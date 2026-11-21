@@ -584,6 +584,17 @@ hstr *hp_str_lit(const char *cstr) {
     return v;
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline, cold))
+#endif
+hstr *hp_str_lit_site_slow(_Atomic(hstr *) *slot, const char *cstr) {
+    hstr *created = hp_str_lit(cstr);
+    hstr *expected = NULL;
+    if (atomic_compare_exchange_strong_explicit(slot, &expected, created,
+            memory_order_release, memory_order_acquire)) return created;
+    return expected;
+}
+
 hstr *hp_str_cstr(const char *cstr) {
     if (!cstr) cstr = "";
     return hp_str_new(cstr, strlen(cstr));

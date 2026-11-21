@@ -4169,7 +4169,13 @@ static void emit_stmt(Codegen *g, Stmt *s) {
         /* Unknown call results include void methods whose return type was not
          * resolved on the expression node. A `void` C call cannot be wrapped
          * in hv(); only emit a discard owner when sema provided a value type. */
+        /* A borrowed result (an assignment's value, a variable) would only be
+         * retained and released again: evaluate it for its effects. */
         if (!expr_returns_void(s->u.expr.expr) && s->u.expr.expr->type &&
+            type_can_own_heap(s->u.expr.expr->type) &&
+            expr_is_borrowed_heap(s->u.expr.expr)) {
+            line(g, "(void)(%s);", buf_take(&e));
+        } else if (!expr_returns_void(s->u.expr.expr) && s->u.expr.expr->type &&
             type_can_own_heap(s->u.expr.expr->type)) {
             int id = g->tmp_id++;
             line(g, "hval _hp_discard_%d = hp_arg_keep_hval(hv(%s), %s);", id,

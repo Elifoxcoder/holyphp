@@ -96,14 +96,18 @@ struct hstr {
 };
 
 hstr *hp_str_lit(const char *cstr);
+/* First use of a literal site: intern and publish (out of line, cold). */
+hstr *hp_str_lit_site_slow(_Atomic(hstr *) *slot, const char *cstr);
+/* Every string literal in generated code goes through here, so the hot path
+ * (already published) must inline to one load: GCC otherwise keeps an
+ * out-of-line copy because of the CAS. */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
 static inline hstr *hp_str_lit_site(_Atomic(hstr *) *slot, const char *cstr) {
     hstr *value = atomic_load_explicit(slot, memory_order_acquire);
-    if (value) return value;
-    hstr *created = hp_str_lit(cstr);
-    hstr *expected = NULL;
-    if (atomic_compare_exchange_strong_explicit(slot, &expected, created,
-            memory_order_release, memory_order_acquire)) return created;
-    return expected;
+    if (__builtin_expect(value != NULL, 1)) return value;
+    return hp_str_lit_site_slow(slot, cstr);
 }
 hstr *hp_str_new(const char *bytes, size_t len);
 /* A fresh (refcounted) copy of a C string. Use this, not hp_str_lit, for

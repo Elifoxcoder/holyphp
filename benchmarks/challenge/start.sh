@@ -106,7 +106,10 @@ export HPHP_WRITE_GROUP_MS="${HPHP_WRITE_GROUP_MS:-1}"
 # These typed fast-array accesses are used only with in-range feed-loop indices.
 # Set 0 to restore runtime bounds checks while diagnosing array logic.
 export HPHP_IARR_FAST="${HPHP_IARR_FAST:-1}"
-# Mixed-ring loop: ring 0 waits for 64 completions or 1 ms. The all-deferred
+# Mixed-ring loop: ring 0 waits for 256 completions or 1 ms (was 64; the Rust
+# leader waits for 256: kernels cap the deferred task work one enter runs in
+# proportion to min_complete, so a small wait sees fewer receives per pass).
+# HPHP_BATCH_N=64 restores the previous wait. The all-deferred
 # loop (HPHP_DEFER_ALL=1 HPHP_FORCE_ENTER=1 HPHP_BATCH_N=256) measured cheaper
 # on WSL and an Ubuntu 6.8 VM, but on the box it cost 31 us/request against
 # 29 us for this loop (#481 at 4f268f4 vs #447 at 4c0adfb), so it stays opt-in.
@@ -116,7 +119,7 @@ case "$HPHP_RINGS" in
   ''|*[!0-9]*) ;;
   *)
     if [ "$HPHP_DIRECT" = "1" ] && [ "$HPHP_RINGS" -gt 1 ] && [ "$HPHP_RING0_WAIT" != "0" ]; then
-      export HPHP_BATCH_N="${HPHP_BATCH_N:-64}"
+      export HPHP_BATCH_N="${HPHP_BATCH_N:-256}"
       export HPHP_BATCH_US="${HPHP_BATCH_US:-1000}"
     fi
     ;;
