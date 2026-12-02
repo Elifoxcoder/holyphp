@@ -1,0 +1,129 @@
+import "fuzzy";
+
+$passed = 0;
+$failed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed, $failed;
+    if ($actual === $expected) {
+        $passed = $passed + 1;
+    } else {
+        $failed = $failed + 1;
+        println("FAIL [" . $label . "]: expected " . $expected . ", got " . $actual);
+    }
+}
+
+function assert_near(float $actual, float $expected, float $eps, string $label): void {
+    global $passed, $failed;
+    if (abs($actual - $expected) <= $eps) {
+        $passed = $passed + 1;
+    } else {
+        $failed = $failed + 1;
+        println("FAIL [" . $label . "]: expected ~" . $expected . ", got " . $actual);
+    }
+}
+
+// 1. fuzzy_levenshtein
+assert_eq(fuzzy_levenshtein("", ""), 0, "lev empty-empty");
+assert_eq(fuzzy_levenshtein("abc", ""), 3, "lev str-empty");
+assert_eq(fuzzy_levenshtein("", "xyz"), 3, "lev empty-str");
+assert_eq(fuzzy_levenshtein("same", "same"), 0, "lev identical");
+assert_eq(fuzzy_levenshtein("kitten", "sitting"), 3, "lev kitten-sitting");
+assert_eq(fuzzy_levenshtein("flaw", "lawn"), 2, "lev flaw-lawn");
+assert_eq(fuzzy_levenshtein("Hello", "hello", true), 1, "lev case-sensitive");
+assert_eq(fuzzy_levenshtein("Hello", "hello", false), 0, "lev case-insensitive");
+
+// 2. fuzzy_similarity
+assert_near(fuzzy_similarity("", ""), 1.0, 0.0001, "sim empty-empty");
+assert_near(fuzzy_similarity("abc", "abc"), 1.0, 0.0001, "sim identical");
+assert_near(fuzzy_similarity("abc", "xyz"), 0.0, 0.0001, "sim disjoint");
+assert_near(fuzzy_similarity("kitten", "sitting"), 4.0 / 7.0, 0.0001, "sim kitten-sitting");
+assert_near(fuzzy_similarity("ABC", "abc", false), 1.0, 0.0001, "sim case-insensitive");
+
+// 3. fuzzy_match
+assert_eq(fuzzy_match("", "anything"), true, "match empty pattern");
+assert_eq(fuzzy_match("hphp", "HolyPHP"), true, "match subsequence case-insensitive");
+assert_eq(fuzzy_match("hphp", "HolyPHP", true), false, "match subsequence case-sensitive");
+assert_eq(fuzzy_match("HPHP", "HolyPHP", true), true, "match subsequence exact case");
+assert_eq(fuzzy_match("abc", "a_b_c"), true, "match spaced subsequence");
+assert_eq(fuzzy_match("cba", "a_b_c"), false, "match wrong order");
+assert_eq(fuzzy_match("longer", "short"), false, "match pattern longer than text");
+
+// 4. fuzzy_search
+$candidates = ["banana", "apple", "application", "apricot", "pineapple"];
+$results = fuzzy_search("app", $candidates, 3);
+assert_eq(count($results), 3, "search limit 3");
+assert_eq($results[0]["value"], "apple", "search top 1 is apple");
+assert_eq($results[1]["value"], "application", "search top 2 is application");
+assert_eq($results[2]["value"], "pineapple", "search top 3 is pineapple");
+
+// Exact match ranks first
+$exactRes = fuzzy_search("apple", $candidates, 2);
+assert_eq($exactRes[0]["value"], "apple", "search exact match first");
+assert_near($exactRes[0]["score"], 1.0, 0.0001, "search exact match score 1.0");
+assert_eq($exactRes[0]["index"], 1, "search preserves original index");
+
+// Limit 0 returns empty
+$zeroRes = fuzzy_search("app", $candidates, 0);
+assert_eq(count($zeroRes), 0, "search limit 0 returns empty");
+
+// Empty candidates returns empty
+$emptyRes = fuzzy_search("app", [], 5);
+assert_eq(count($emptyRes), 0, "search empty candidates returns empty");
+
+// minScore filtering
+$filtered = fuzzy_search("app", $candidates, 10, 0.7);
+assert_eq(count($filtered), 3, "search minScore 0.7 filters non-matches");
+
+// 5. Error handling
+$caughtNegLimit = false;
+try {
+    fuzzy_search("app", $candidates, -1);
+} catch (Exception $e) {
+    $caughtNegLimit = strpos($e->getMessage(), "fuzzy: limit must be a non-negative integer") !== false;
+}
+assert_eq($caughtNegLimit, true, "error on negative limit");
+
+$caughtBadMinScore = false;
+try {
+    fuzzy_search("app", $candidates, 5, 1.5);
+} catch (Exception $e) {
+    $caughtBadMinScore = strpos($e->getMessage(), "fuzzy: minScore must be between 0.0 and 1.0") !== false;
+}
+assert_eq($caughtBadMinScore, true, "error on minScore > 1.0");
+
+$caughtNonString = false;
+try {
+    fuzzy_search("app", ["apple", 123], 5);
+} catch (Exception $e) {
+    $caughtNonString = strpos($e->getMessage(), "fuzzy: all candidates must be strings") !== false;
+}
+assert_eq($caughtNonString, true, "error on non-string candidate");
+
+// 6. fuzzy_score edge cases and subsequence scoring
+assert_near(fuzzy_score("", "nonempty"), 1.0, 0.0001, "score empty query against non-empty candidate");
+assert_near(fuzzy_score("nonempty", ""), 0.0, 0.0001, "score non-empty query against empty candidate");
+assert_near(fuzzy_score("", ""), 1.0, 0.0001, "score empty against empty");
+$subseqScore = fuzzy_score("hphp", "HolyPHP");
+assert_eq($subseqScore > 0.5 && $subseqScore < 0.85, true, "score subsequence match in expected band");
+$csScore = fuzzy_score("hphp", "HolyPHP", true);
+assert_eq($csScore < 0.5, true, "case-sensitive non-subsequence falls back to Levenshtein");
+
+// 7. Tie-breaking in fuzzy_search: shorter string first, then original index order
+$tied = fuzzy_search("", ["alpha", "beta", "x", "gamma", "zeta"], 5);
+assert_eq($tied[0]["value"], "x", "tie-break shortest string first");
+assert_eq($tied[1]["value"], "beta", "tie-break equal length preserves earlier index (beta before zeta)");
+assert_eq($tied[2]["value"], "zeta", "tie-break equal length second (zeta)");
+assert_eq($tied[3]["value"], "alpha", "tie-break equal length 5 preserves earlier index (alpha before gamma)");
+assert_eq($tied[4]["value"], "gamma", "tie-break equal length 5 second (gamma)");
+
+// Ensure index tie-breaker triggers after a swap moves an earlier index past a later index
+$swapTie = fuzzy_search("", ["aa", "bb", "c"], 3);
+assert_eq($swapTie[0]["value"], "c", "swap tie-break shortest first");
+assert_eq($swapTie[1]["value"], "aa", "swap tie-break restores index 0 before index 1");
+assert_eq($swapTie[2]["value"], "bb", "swap tie-break index 1 last");
+
+println("fuzzy tests: " . $passed . " passed, " . $failed . " failed");
+if ($failed > 0) {
+    throw new Exception("fuzzy: " . $failed . " test(s) failed");
+}

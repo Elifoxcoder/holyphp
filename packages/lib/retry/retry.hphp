@@ -1,0 +1,200 @@
+// retry - Retry & circuit breaker utilities for HolyPHP
+
+function retry_backoff_delay(int $attempt, int $baseMs = 100, float $multiplier = 2.0, int $maxMs = 30000): int {
+    if ($attempt < 1) {
+        throw new Exception("retry: attempt must be >= 1, got " . $attempt);
+    }
+    if ($baseMs < 0) {
+        throw new Exception("retry: baseMs must be >= 0, got " . $baseMs);
+    }
+    if ($multiplier < 1.0) {
+        throw new Exception("retry: multiplier must be >= 1.0, got " . $multiplier);
+    }
+    if ($maxMs < 0) {
+        throw new Exception("retry: maxMs must be >= 0, got " . $maxMs);
+    }
+
+    if ($baseMs === 0 || $maxMs === 0) {
+        return 0;
+    }
+
+    $delay = $baseMs * 1.0;
+    $i = 1;
+    while ($i < $attempt) {
+        $delay = $delay * $multiplier;
+        if ($delay >= $maxMs) {
+            return $maxMs;
+        }
+        $i = $i + 1;
+    }
+
+    $result = floor($delay);
+    if ($result > $maxMs) {
+        return $maxMs;
+    }
+    return $result;
+}
+
+function retry_run($fn, int $maxAttempts = 3, $shouldRetry = null, $onRetry = null) {
+    if ($maxAttempts < 1) {
+        throw new Exception("retry: maxAttempts must be >= 1, got " . $maxAttempts);
+    }
+    if ($fn === null) {
+        throw new Exception("retry: operation callback must not be null");
+    }
+
+    $attempt = 1;
+    while ($attempt <= $maxAttempts) {
+        $ok = false;
+        $result = null;
+        $errMsg = "";
+        try {
+            $result = $fn($attempt);
+            $ok = true;
+        } catch (Exception $e) {
+            $errMsg = $e->getMessage();
+        }
+        if ($ok) {
+            return $result;
+        }
+        if ($attempt >= $maxAttempts) {
+            throw new Exception("retry: failed after " . $maxAttempts . " attempts: " . $errMsg);
+        }
+        if ($shouldRetry !== null) {
+            $allow = $shouldRetry($errMsg, $attempt);
+            if (!$allow) {
+                throw new Exception("retry: aborted on attempt " . $attempt . ": " . $errMsg);
+            }
+        }
+        if ($onRetry !== null) {
+            $onRetry($errMsg, $attempt);
+        }
+        $attempt = $attempt + 1;
+    }
+
+    throw new Exception("retry: failed after " . $maxAttempts . " attempts");
+}
+
+class CircuitBreaker {
+    public int $failureThreshold;
+    public int $resetTimeoutSec;
+    public int $halfOpenMaxSuccesses;
+    private string $state;
+    private int $failureCount;
+    private int $successCount;
+    private int $openedAt;
+    private mixed $clock;
+
+    public function __construct(int $failureThreshold = 5, int $resetTimeoutSec = 30, int $halfOpenMaxSuccesses = 1, $clock = null) {
+        if ($failureThreshold < 1) {
+            throw new Exception("retry: failureThreshold must be >= 1, got " . $failureThreshold);
+        }
+        if ($resetTimeoutSec < 0) {
+            throw new Exception("retry: resetTimeoutSec must be >= 0, got " . $resetTimeoutSec);
+        }
+        if ($halfOpenMaxSuccesses < 1) {
+            throw new Exception("retry: halfOpenMaxSuccesses must be >= 1, got " . $halfOpenMaxSuccesses);
+        }
+
+        $this->failureThreshold = $failureThreshold;
+        $this->resetTimeoutSec = $resetTimeoutSec;
+        $this->halfOpenMaxSuccesses = $halfOpenMaxSuccesses;
+        $this->state = "closed";
+        $this->failureCount = 0;
+        $this->successCount = 0;
+        $this->openedAt = 0;
+        $this->clock = $clock;
+    }
+
+    private function now(): int {
+        if ($this->clock !== null) {
+            $fn = $this->clock;
+            return $fn();
+        }
+        return time();
+    }
+
+    public function getState(): string {
+        if ($this->state === "open") {
+            $elapsed = $this->now() - $this->openedAt;
+            if ($elapsed >= $this->resetTimeoutSec) {
+                $this->state = "half-open";
+                $this->successCount = 0;
+            }
+        }
+        return $this->state;
+    }
+
+    public function getFailureCount(): int {
+        return $this->failureCount;
+    }
+
+    public function getSuccessCount(): int {
+        return $this->successCount;
+    }
+
+    public function reset(): void {
+        $this->state = "closed";
+        $this->failureCount = 0;
+        $this->successCount = 0;
+        $this->openedAt = 0;
+    }
+
+    public function recordSuccess(): void {
+        $current = $this->getState();
+        if ($current === "half-open") {
+            $this->successCount = $this->successCount + 1;
+            if ($this->successCount >= $this->halfOpenMaxSuccesses) {
+                $this->state = "closed";
+                $this->failureCount = 0;
+                $this->successCount = 0;
+                $this->openedAt = 0;
+            }
+        } else if ($current === "closed") {
+            $this->failureCount = 0;
+        }
+    }
+
+    public function recordFailure(): void {
+        $current = $this->getState();
+        if ($current === "half-open") {
+            $this->state = "open";
+            $this->openedAt = $this->now();
+            $this->successCount = 0;
+            $this->failureCount = $this->failureCount + 1;
+        } else if ($current === "closed") {
+            $this->failureCount = $this->failureCount + 1;
+            if ($this->failureCount >= $this->failureThreshold) {
+                $this->state = "open";
+                $this->openedAt = $this->now();
+                $this->successCount = 0;
+            }
+        }
+    }
+
+    public function call($fn) {
+        if ($fn === null) {
+            throw new Exception("retry: operation callback must not be null");
+        }
+        $current = $this->getState();
+        if ($current === "open") {
+            throw new Exception("retry: circuit breaker is open");
+        }
+
+        $ok = false;
+        $result = null;
+        $errMsg = "";
+        try {
+            $result = $fn();
+            $ok = true;
+        } catch (Exception $e) {
+            $errMsg = $e->getMessage();
+        }
+        if ($ok) {
+            $this->recordSuccess();
+            return $result;
+        }
+        $this->recordFailure();
+        throw new Exception($errMsg);
+    }
+}

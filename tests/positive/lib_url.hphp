@@ -1,0 +1,190 @@
+import "url";
+
+$passed = 0;
+$failed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed, $failed;
+    if ($actual === $expected) {
+        $passed = $passed + 1;
+    } else {
+        $failed = $failed + 1;
+        println("FAIL: " . $label . " | expected=" . $expected . " actual=" . $actual);
+    }
+}
+
+function assert_throws(string $label, string $expectedSubstr, $fn): void {
+    global $passed, $failed;
+    try {
+        $fn();
+        $failed = $failed + 1;
+        println("FAIL: " . $label . " | expected exception containing '" . $expectedSubstr . "', but none thrown");
+    } catch (Exception $e) {
+        $msg = $e->getMessage();
+        if (strpos($msg, $expectedSubstr) !== false) {
+            $passed = $passed + 1;
+        } else {
+            $failed = $failed + 1;
+            println("FAIL: " . $label . " | unexpected error: " . $msg);
+        }
+    }
+}
+
+// 1. url_encode / url_decode
+assert_eq(url_encode("hello world!"), "hello%20world%21", "url_encode spaces and !");
+assert_eq(url_encode("a-z_0.9~AZ"), "a-z_0.9~AZ", "url_encode unreserved");
+assert_eq(url_decode("hello%20world%21"), "hello world!", "url_decode basic");
+assert_eq(url_decode("hello+world", true), "hello world", "url_decode plus as space");
+assert_eq(url_decode("hello+world", false), "hello+world", "url_decode plus literal");
+
+// 2. url_query_parse / url_query_stringify
+$qp = url_query_parse("?a=1&b=hello+world&c=foo%26bar&flag");
+assert_eq($qp["a"], "1", "query parse a");
+assert_eq($qp["b"], "hello world", "query parse b");
+assert_eq($qp["c"], "foo&bar", "query parse c");
+assert_eq($qp["flag"], "", "query parse flag");
+
+$qs = url_query_stringify(["q" => "holy php", "page" => "2"]);
+assert_eq($qs, "q=holy%20php&page=2", "query stringify");
+
+// 3. url_join_path
+assert_eq(url_join_path("/api/v1/", "/users/"), "/api/v1/users/", "join path slashes");
+assert_eq(url_join_path("/api/v1", "users"), "/api/v1/users", "join path no slashes");
+assert_eq(url_join_path("/", "health"), "/health", "join path root");
+
+// 4. url_parse full URL
+$u = url_parse("HTTPS://alice:secret@example.com:8443/api/v1?x=1&y=2#section");
+assert_eq($u->scheme, "https", "parse scheme lowercased");
+assert_eq($u->userinfo, "alice:secret", "parse userinfo");
+assert_eq($u->host, "example.com", "parse host");
+assert_eq($u->port, 8443, "parse port");
+assert_eq($u->path, "/api/v1", "parse path");
+assert_eq($u->query, "x=1&y=2", "parse query");
+assert_eq($u->fragment, "section", "parse fragment");
+assert_eq(url_build($u), "https://alice:secret@example.com:8443/api/v1?x=1&y=2#section", "url_build roundtrip");
+
+// 5. IPv6 URL
+$v6 = url_parse("http://[::1]:8080/status");
+assert_eq($v6->host, "[::1]", "parse IPv6 host");
+assert_eq($v6->port, 8080, "parse IPv6 port");
+assert_eq(url_build($v6), "http://[::1]:8080/status", "build IPv6 URL");
+
+// 6. Relative URL & fluent builders
+$rel = url_parse("/docs/intro?lang=en#top");
+assert_eq($rel->scheme, "", "relative scheme");
+assert_eq($rel->host, "", "relative host");
+assert_eq($rel->path, "/docs/intro", "relative path");
+assert_eq($rel->query, "lang=en", "relative query");
+assert_eq($rel->fragment, "top", "relative fragment");
+
+$built = $u->joinPath("items/99")->withQueryParams(["sort" => "asc"])->withFragment("list");
+assert_eq(url_build($built), "https://alice:secret@example.com:8443/api/v1/items/99?sort=asc#list", "fluent builder");
+
+// 7. Error handling tests
+assert_throws("empty url", "cannot parse empty URL", function() {
+    url_parse("");
+});
+assert_throws("space in url", "invalid whitespace", function() {
+    url_parse("https://example.com/hello world");
+});
+assert_throws("invalid scheme", "invalid scheme", function() {
+    url_parse("123http://example.com");
+});
+assert_throws("empty authority", "empty authority", function() {
+    url_parse("https:///path");
+});
+assert_throws("invalid port", "invalid port", function() {
+    url_parse("https://example.com:abc/path");
+});
+assert_throws("port out of range", "port out of range", function() {
+    url_parse("https://example.com:70000/path");
+});
+assert_throws("unclosed ipv6", "unclosed IPv6", function() {
+    url_parse("http://[::1:8080/");
+});
+assert_throws("incomplete percent encoding", "incomplete percent-encoding", function() {
+    url_decode("abc%2");
+});
+assert_throws("invalid percent encoding", "invalid percent-encoding", function() {
+    url_decode("abc%ZZ");
+});
+
+// 8. Additional coverage: hex cases, empty query/segments, fluent builders, constructor & parser errors
+assert_eq(url_decode("%2F%3A%2f%3a"), "/:/:", "url_decode upper and lower hex");
+assert_throws("hex val helper invalid", "invalid hex character", function() {
+    _url_hex_val("G");
+});
+
+$emptyQ1 = url_query_parse("");
+assert_eq(count($emptyQ1), 0, "query parse empty string");
+$emptyQ2 = url_query_parse("?");
+assert_eq(count($emptyQ2), 0, "query parse just question mark");
+$sparseQ = url_query_parse("a=1&&b=2&");
+assert_eq($sparseQ["a"], "1", "query parse skips empty pairs a");
+assert_eq($sparseQ["b"], "2", "query parse skips empty pairs b");
+
+assert_eq(url_join_path("", "/users"), "/users", "join path empty base");
+assert_eq(url_join_path("/api", ""), "/api", "join path empty segment");
+assert_eq(url_join_path("/api/", "///"), "/api", "join path slash-only segment");
+
+$hostOnly = url_parse("https://example.com");
+assert_eq($hostOnly->host, "example.com", "host-only url parse");
+assert_eq($hostOnly->path, "", "host-only url empty path");
+assert_eq($hostOnly->port, 0, "host-only url port 0");
+
+$qpObj = $u->queryParams();
+assert_eq($qpObj["x"], "1", "Url::queryParams x");
+assert_eq($qpObj["y"], "2", "Url::queryParams y");
+
+$mut = $u
+    ->withScheme("http")
+    ->withHost("api.holyphp.dev")
+    ->withPort(8080)
+    ->withPath("/v2")
+    ->withQuery("?k=v")
+    ->withFragment("#top")
+    ->withUserinfo("bob:pw");
+assert_eq(url_build($mut), "http://bob:pw@api.holyphp.dev:8080/v2?k=v#top", "all fluent with* builders");
+
+$relPathHost = new Url("http", "example.com", 0, "rel/path");
+assert_eq($relPathHost->toString(), "http://example.com/rel/path", "toString prepends slash to relative path with host");
+
+assert_throws("empty scheme before colon", "invalid scheme", function() {
+    url_parse("://example.com");
+});
+assert_throws("invalid scheme char", "invalid scheme", function() {
+    url_parse("ht!tp://example.com");
+});
+assert_throws("empty port after colon", "port cannot be empty", function() {
+    url_parse("http://example.com:/path");
+});
+assert_throws("port zero", "port out of range", function() {
+    url_parse("http://example.com:0/path");
+});
+assert_throws("missing host after @", "missing host after '@'", function() {
+    url_parse("http://user@");
+});
+assert_throws("unexpected chars after IPv6 host", "unexpected characters after IPv6 host", function() {
+    url_parse("http://[::1]abc/path");
+});
+assert_throws("missing host before port", "missing host before port", function() {
+    url_parse("http://:8080/path");
+});
+assert_throws("Url ctor invalid scheme", "invalid scheme", function() {
+    new Url("123bad");
+});
+assert_throws("Url ctor port out of range", "port out of range", function() {
+    new Url("http", "example.com", -1);
+});
+assert_throws("Url ctor port without host", "cannot specify port without host", function() {
+    new Url("http", "", 8080);
+});
+assert_throws("Url ctor userinfo without host", "cannot specify userinfo without host", function() {
+    new Url("http", "", 0, "", "", "", "alice");
+});
+
+if ($failed > 0) {
+    println("url tests FAILED: " . $passed . " passed, " . $failed . " failed");
+    throw new Exception("url test suite failed");
+}
+println("url tests PASSED: " . $passed . " assertions");

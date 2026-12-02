@@ -1,0 +1,231 @@
+import "jwt";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed++;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but nothing was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected message containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed++;
+}
+
+// 1. SHA-256 test vectors
+assert_eq(
+    jwt_sha256_hex(""),
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "sha256 empty string"
+);
+assert_eq(
+    jwt_sha256_hex("abc"),
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    "sha256 'abc'"
+);
+assert_eq(
+    jwt_sha256_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+    "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+    "sha256 448-bit message"
+);
+
+// 2. HMAC-SHA256 test vectors (RFC 4231)
+assert_eq(
+    jwt_hmac_sha256_hex("what do ya want for nothing?", "Jefe"),
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",
+    "hmac-sha256 RFC 4231 TC2"
+);
+$longKey = "";
+for ($i = 0; $i < 131; $i++) {
+    $longKey = $longKey . chr(0xaa);
+}
+assert_eq(
+    jwt_hmac_sha256_hex("Test Using Larger Than Block-Size Key - Hash Key First", $longKey),
+    "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54",
+    "hmac-sha256 RFC 4231 TC6 (key > 64 bytes)"
+);
+
+// 3. Base64URL helpers
+$rawSample = "hello+world/foo=bar?";
+$b64u = jwt_base64url_encode($rawSample);
+assert_eq(strpos($b64u, "+"), false, "base64url no '+'");
+assert_eq(strpos($b64u, "/"), false, "base64url no '/'");
+assert_eq(strpos($b64u, "="), false, "base64url no '='");
+assert_eq(jwt_base64url_decode($b64u), $rawSample, "base64url round-trip");
+assert_eq(jwt_base64url_decode(""), "", "base64url empty");
+// Padding cases: rem === 2 (1 byte -> 2 chars) and rem === 3 (2 bytes -> 3 chars) and rem === 0 (3 bytes -> 4 chars)
+assert_eq(jwt_base64url_decode(jwt_base64url_encode("a")), "a", "base64url rem==2 round-trip");
+assert_eq(jwt_base64url_decode(jwt_base64url_encode("ab")), "ab", "base64url rem==3 round-trip");
+assert_eq(jwt_base64url_decode(jwt_base64url_encode("abc")), "abc", "base64url rem==0 round-trip");
+
+// jwt_hash_equals coverage (equal, different content, different length)
+assert_eq(jwt_hash_equals("hello", "hello"), true, "hash_equals same");
+assert_eq(jwt_hash_equals("hello", "hellx"), false, "hash_equals diff char");
+assert_eq(jwt_hash_equals("hello", "hell"), false, "hash_equals diff length");
+
+assert_throws(function () {
+    jwt_base64url_decode("abc+def");
+}, "invalid base64url character", "base64url rejects '+'");
+
+assert_throws(function () {
+    jwt_base64url_decode("a");
+}, "invalid base64url length", "base64url rejects length % 4 == 1");
+
+// 4. JWT encode, decode, verify
+$secret = "super-secret-key-2026";
+$payload = [
+    "sub" => "user-42",
+    "name" => "Alice",
+    "admin" => true
+];
+$token = jwt_encode($payload, $secret);
+$parts = explode(".", $token);
+assert_eq(count($parts), 3, "jwt has 3 parts");
+
+$decoded = jwt_decode($token, $secret);
+assert_eq($decoded["sub"], "user-42", "decoded sub");
+assert_eq($decoded["name"], "Alice", "decoded name");
+assert_eq($decoded["admin"], true, "decoded admin");
+assert_eq(jwt_verify($token, $secret), true, "jwt_verify valid");
+assert_eq(jwt_verify($token, "wrong-secret"), false, "jwt_verify wrong secret");
+
+// 5. Custom header & unverified decode
+$tokenWithKid = jwt_encode(["sub" => "99"], $secret, ["kid" => "key-1"]);
+$unverified = jwt_decode_unverified($tokenWithKid);
+assert_eq($unverified["header"]["alg"], "HS256", "unverified header alg");
+assert_eq($unverified["header"]["typ"], "JWT", "unverified header typ");
+assert_eq($unverified["header"]["kid"], "key-1", "unverified header kid");
+assert_eq($unverified["payload"]["sub"], "99", "unverified payload sub");
+
+// 6. Expiration (exp) validation
+$now = 1700000000;
+$validExpToken = jwt_encode(["sub" => "u1", "exp" => $now + 60], $secret);
+$resValidExp = jwt_decode($validExpToken, $secret, 0, $now);
+assert_eq($resValidExp["sub"], "u1", "valid exp passes");
+
+$expiredToken = jwt_encode(["sub" => "u1", "exp" => $now - 10], $secret);
+assert_throws(function () use ($expiredToken, $secret, $now) {
+    jwt_decode($expiredToken, $secret, 0, $now);
+}, "token has expired", "expired token throws");
+assert_eq(jwt_verify($expiredToken, $secret, 0, $now), false, "jwt_verify expired returns false");
+
+// With leeway of 15s, token expired 10s ago is accepted
+$resLeewayExp = jwt_decode($expiredToken, $secret, 15, $now);
+assert_eq($resLeewayExp["sub"], "u1", "expired token within leeway passes");
+
+// 7. Not-before (nbf) validation
+$futureToken = jwt_encode(["sub" => "u2", "nbf" => $now + 30], $secret);
+assert_throws(function () use ($futureToken, $secret, $now) {
+    jwt_decode($futureToken, $secret, 0, $now);
+}, "not valid yet", "future nbf throws");
+assert_eq(jwt_verify($futureToken, $secret, 0, $now), false, "jwt_verify future nbf returns false");
+
+// With leeway of 35s, token valid in 30s is accepted
+$resLeewayNbf = jwt_decode($futureToken, $secret, 35, $now);
+assert_eq($resLeewayNbf["sub"], "u2", "future nbf within leeway passes");
+
+// 8. Error handling edge cases
+assert_throws(function () {
+    jwt_encode(["sub" => "1"], "");
+}, "secret key must not be empty", "encode empty secret");
+
+assert_throws(function () use ($secret) {
+    jwt_encode(["sub" => "1"], $secret, ["alg" => "RS256"]);
+}, "unsupported algorithm", "encode unsupported alg");
+
+assert_throws(function () use ($secret) {
+    jwt_decode("not.a.valid.jwt.token", $secret);
+}, "invalid token format", "decode 5 segments");
+
+assert_throws(function () use ($secret) {
+    jwt_decode("onlyone", $secret);
+}, "invalid token format", "decode 1 segment");
+
+assert_throws(function () use ($secret) {
+    jwt_decode("a..c", $secret);
+}, "empty segment", "decode empty segment");
+
+assert_throws(function () use ($token) {
+    jwt_decode($token, "wrong-secret");
+}, "invalid signature", "decode wrong secret");
+
+// Tampered payload
+$tamperedPayload = jwt_base64url_encode(json_encode(["sub" => "admin"]));
+$tamperedToken = $parts[0] . "." . $tamperedPayload . "." . $parts[2];
+assert_throws(function () use ($tamperedToken, $secret) {
+    jwt_decode($tamperedToken, $secret);
+}, "invalid signature", "decode tampered payload");
+
+// Alg=none attack
+$noneHeader = jwt_base64url_encode(json_encode(["alg" => "none", "typ" => "JWT"]));
+$noneToken = $noneHeader . "." . $parts[1] . "." . $parts[2];
+assert_throws(function () use ($noneToken, $secret) {
+    jwt_decode($noneToken, $secret);
+}, "unsupported or missing algorithm", "decode alg=none rejected");
+
+assert_throws(function () use ($token, $secret) {
+    jwt_decode($token, $secret, -5);
+}, "leeway must be non-negative", "negative leeway rejected");
+
+assert_throws(function () use ($token) {
+    jwt_decode($token, "");
+}, "secret key must not be empty", "decode empty secret");
+
+// jwt_decode_unverified error branches
+assert_throws(function () {
+    jwt_decode_unverified("only.two");
+}, "invalid token format", "decode_unverified wrong segment count");
+
+$badJsonB64 = jwt_base64url_encode("not-json");
+$okObjB64 = jwt_base64url_encode("{}");
+assert_throws(function () use ($badJsonB64, $okObjB64) {
+    jwt_decode_unverified($badJsonB64 . "." . $okObjB64 . ".sig");
+}, "invalid header JSON", "decode_unverified invalid header JSON");
+
+assert_throws(function () use ($badJsonB64, $okObjB64) {
+    jwt_decode_unverified($okObjB64 . "." . $badJsonB64 . ".sig");
+}, "invalid payload JSON", "decode_unverified invalid payload JSON");
+
+// jwt_decode invalid header JSON
+assert_throws(function () use ($badJsonB64, $parts, $secret) {
+    jwt_decode($badJsonB64 . "." . $parts[1] . "." . $parts[2], $secret);
+}, "invalid header JSON", "decode invalid header JSON");
+
+// jwt_decode valid signature but invalid payload JSON
+$hdrValidB64 = jwt_base64url_encode(json_encode(["alg" => "HS256", "typ" => "JWT"]));
+$badPayloadInput = $hdrValidB64 . "." . $badJsonB64;
+$badPayloadSig = jwt_base64url_encode(jwt_hmac_sha256_raw($badPayloadInput, $secret));
+$badPayloadToken = $badPayloadInput . "." . $badPayloadSig;
+assert_throws(function () use ($badPayloadToken, $secret) {
+    jwt_decode($badPayloadToken, $secret);
+}, "invalid payload JSON", "decode invalid payload JSON after valid sig");
+
+// Invalid non-numeric nbf and exp claims
+$badNbfToken = jwt_encode(["sub" => "u3", "nbf" => "tomorrow"], $secret);
+assert_throws(function () use ($badNbfToken, $secret, $now) {
+    jwt_decode($badNbfToken, $secret, 0, $now);
+}, "invalid 'nbf' claim", "decode non-numeric nbf");
+
+$badExpToken = jwt_encode(["sub" => "u3", "exp" => "never"], $secret);
+assert_throws(function () use ($badExpToken, $secret, $now) {
+    jwt_decode($badExpToken, $secret, 0, $now);
+}, "invalid 'exp' claim", "decode non-numeric exp");
+
+println("jwt: all " . $passed . " assertions passed!");

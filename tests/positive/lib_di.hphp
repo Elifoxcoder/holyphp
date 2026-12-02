@@ -1,0 +1,164 @@
+import "di";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    if (!$cond) {
+        throw new Exception("Assertion failed: " . $msg);
+    }
+}
+
+function assert_eq($actual, $expected, string $msg): void {
+    if ($actual !== $expected) {
+        throw new Exception("Assertion failed: " . $msg . " (expected '" . $expected . "', got '" . $actual . "')");
+    }
+}
+
+function assert_throws($fn, string $expectedSubstr, string $msg): void {
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("Assertion failed: " . $msg . " (expected exception, none thrown)");
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("Assertion failed: " . $msg . " (expected message containing '" . $expectedSubstr . "', got '" . $errMsg . "')");
+    }
+}
+
+// 1. di_container() helper & instance()
+$c = di_container();
+$c->instance("env", "production");
+assert_true($c->has("env"), "has('env') should be true");
+assert_true($c->has("  env  "), "has('  env  ') should trim whitespace");
+assert_true(!$c->has("missing"), "has('missing') should be false");
+assert_true(!$c->has(""), "has('') should be false");
+assert_true(!$c->has("   "), "has('   ') should be false");
+assert_eq($c->get("env"), "production", "get('env') returns instance");
+assert_eq($c->make("env"), "production", "make('env') returns instance");
+$passed = $passed + 1;
+
+// 2. bind() creates a fresh value on every call
+$bindCalls = 0;
+$c->bind("transient", function () use (&$bindCalls) {
+    $bindCalls = $bindCalls + 1;
+    return ["value" => $bindCalls];
+});
+$t1 = $c->make("transient");
+$t2 = $c->make("transient");
+assert_eq($t1["value"], 1, "first transient call should be 1");
+assert_eq($t2["value"], 2, "second transient call should be 2");
+$passed = $passed + 1;
+
+// 3. singleton() invokes factory once and caches result
+$singCalls = 0;
+$c->singleton("logger", function () use (&$singCalls) {
+    $singCalls = $singCalls + 1;
+    return ["prefix" => "APP-" . $singCalls];
+});
+$l1 = $c->get("logger");
+$l2 = $c->get("logger");
+assert_eq($l1["prefix"], "APP-1", "first singleton call creates instance");
+assert_eq($l2["prefix"], "APP-1", "second singleton call returns cached instance");
+assert_eq($singCalls, 1, "singleton factory called exactly once");
+$passed = $passed + 1;
+
+// 4. Nested dependency resolution
+$c->singleton("app", function () use ($c) {
+    $logger = $c->get("logger");
+    $env = $c->get("env");
+    return [
+        "logger_prefix" => $logger["prefix"],
+        "env" => $env
+    ];
+});
+$app = $c->make("app");
+assert_eq($app["logger_prefix"], "APP-1", "nested logger resolved");
+assert_eq($app["env"], "production", "nested env resolved");
+$passed = $passed + 1;
+
+// 5. keys() (including unresolved singletons), forget(), clear()
+$c->singleton("lazy_cache", function () { return "cached"; });
+assert_true($c->has("lazy_cache"), "unresolved singleton reported by has()");
+$keysWithLazy = $c->keys();
+assert_eq(count($keysWithLazy), 5, "container should have 5 keys including unresolved singleton");
+assert_true($c->forget("lazy_cache"), "forget unresolved singleton returns true");
+assert_true(!$c->has("lazy_cache"), "forgotten singleton no longer exists");
+
+$keys = $c->keys();
+assert_eq(count($keys), 4, "container should have 4 keys");
+assert_true($c->forget("transient"), "forget existing key returns true");
+assert_true(!$c->has("transient"), "forgotten key no longer exists");
+assert_true(!$c->forget("transient"), "forget missing key returns false");
+assert_eq(count($c->keys()), 3, "container should have 3 keys after forget");
+$passed = $passed + 1;
+
+// 6. Re-binding overwrites previous registration (instance and singleton)
+$c->instance("env", "staging");
+assert_eq($c->get("env"), "staging", "re-bound instance updated");
+$c->bind("logger", function () { return ["prefix" => "REPLACED"]; });
+$replacedLogger = $c->get("logger");
+assert_eq($replacedLogger["prefix"], "REPLACED", "re-binding singleton clears previous singleton and cached instance");
+$passed = $passed + 1;
+
+// 6b. Factory error cleans up resolve state for subsequent calls
+$failOnce = true;
+$c->bind("flaky", function () use (&$failOnce) {
+    if ($failOnce) {
+        $failOnce = false;
+        throw new Exception("boom from factory");
+    }
+    return "recovered";
+});
+assert_throws(function () use ($c) {
+    $c->make("flaky");
+}, "boom from factory", "factory exception propagates");
+assert_eq($c->make("flaky"), "recovered", "resolve state cleaned up after factory exception");
+$passed = $passed + 1;
+
+// 7. Missing service throws clear exception
+assert_throws(function () use ($c) {
+    $c->get("mailer");
+}, "di: service 'mailer' is not registered", "missing service error");
+$passed = $passed + 1;
+
+// 8. Empty service id throws clear exception
+assert_throws(function () use ($c) {
+    $c->bind("   ", function () { return 1; });
+}, "di: service id must be a non-empty string", "empty id error");
+$passed = $passed + 1;
+
+// 9. Circular dependency detection (a -> b -> a)
+$c2 = di_container();
+$c2->bind("a", function () use ($c2) {
+    return $c2->get("b");
+});
+$c2->bind("b", function () use ($c2) {
+    return $c2->get("a");
+});
+assert_throws(function () use ($c2) {
+    $c2->get("a");
+}, "di: circular dependency detected: a -> b -> a", "circular dependency error");
+$passed = $passed + 1;
+
+// 10. Direct self-dependency (self -> self)
+$c2->singleton("self", function () use ($c2) {
+    return $c2->get("self");
+});
+assert_throws(function () use ($c2) {
+    $c2->make("self");
+}, "di: circular dependency detected: self -> self", "self circular dependency error");
+$passed = $passed + 1;
+
+// 11. clear() empties container
+$c->clear();
+assert_eq(count($c->keys()), 0, "clear removes all keys");
+assert_true(!$c->has("env"), "env removed after clear");
+$passed = $passed + 1;
+
+println("di: all " . $passed . " test groups passed!");

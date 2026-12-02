@@ -1,0 +1,952 @@
+// Practical TOML parser and serializer for HolyPHP.
+
+class TomlParser {
+    public string $src;
+    public int $len;
+    public int $pos;
+    public int $line;
+
+    public function __construct(string $src) {
+        $this->src = $src;
+        $this->len = strlen($src);
+        $this->pos = 0;
+        $this->line = 1;
+    }
+
+    public function fail(string $msg): void {
+        throw new Exception("toml: line " . $this->line . ": " . $msg);
+    }
+
+    public function eof(): bool {
+        return $this->pos >= $this->len;
+    }
+
+    public function peek(int $offset = 0): string {
+        $idx = $this->pos + $offset;
+        if ($idx < 0 || $idx >= $this->len) {
+            return "";
+        }
+        return substr($this->src, $idx, 1);
+    }
+
+    public function advance(): string {
+        if ($this->pos >= $this->len) {
+            return "";
+        }
+        $ch = substr($this->src, $this->pos, 1);
+        $this->pos = $this->pos + 1;
+        if ($ch === "\n") {
+            $this->line = $this->line + 1;
+        }
+        return $ch;
+    }
+
+    public function skipHorizontalWs(): void {
+        while (!$this->eof()) {
+            $ch = $this->peek();
+            if ($ch === " " || $ch === "\t") {
+                $this->advance();
+            } else {
+                break;
+            }
+        }
+    }
+
+    public function skipComment(): void {
+        if (!$this->eof() && $this->peek() === "#") {
+            while (!$this->eof() && $this->peek() !== "\n") {
+                $this->advance();
+            }
+        }
+    }
+
+    public function skipWsAndComments(): void {
+        while (!$this->eof()) {
+            $ch = $this->peek();
+            if ($ch === " " || $ch === "\t" || $ch === "\r" || $ch === "\n") {
+                $this->advance();
+            } else if ($ch === "#") {
+                $this->skipComment();
+            } else {
+                break;
+            }
+        }
+    }
+
+    public function expectLineEnd(): void {
+        $this->skipHorizontalWs();
+        $this->skipComment();
+        if ($this->eof()) {
+            return;
+        }
+        $ch = $this->peek();
+        if ($ch === "\r") {
+            $this->advance();
+            if (!$this->eof() && $this->peek() === "\n") {
+                $this->advance();
+            }
+            return;
+        }
+        if ($ch === "\n") {
+            $this->advance();
+            return;
+        }
+        $this->fail("unexpected character '" . $ch . "', expected end of line");
+    }
+
+    public function isBareKeyChar(string $ch): bool {
+        if ($ch === "") {
+            return false;
+        }
+        $o = ord($ch);
+        if ($o >= 65 && $o <= 90) {
+            return true;
+        }
+        if ($o >= 97 && $o <= 122) {
+            return true;
+        }
+        if ($o >= 48 && $o <= 57) {
+            return true;
+        }
+        if ($ch === "_" || $ch === "-") {
+            return true;
+        }
+        return false;
+    }
+
+    public function parseBasicString(): string {
+        $startLine = $this->line;
+        $this->advance(); // consume opening "
+        // Check for multiline """
+        if ($this->peek() === "\"" && $this->peek(1) === "\"") {
+            $this->advance();
+            $this->advance();
+            // Trim immediate newline after opening delimiter
+            if ($this->peek() === "\r" && $this->peek(1) === "\n") {
+                $this->advance();
+                $this->advance();
+            } else if ($this->peek() === "\n") {
+                $this->advance();
+            }
+            $out = "";
+            while (!$this->eof()) {
+                if ($this->peek() === "\"" && $this->peek(1) === "\"" && $this->peek(2) === "\"") {
+                    $this->advance();
+                    $this->advance();
+                    $this->advance();
+                    return $out;
+                }
+                $ch = $this->advance();
+                if ($ch === "\\") {
+                    if ($this->eof()) {
+                        throw new Exception("toml: line " . $startLine . ": unterminated multiline basic string");
+                    }
+                    $esc = $this->advance();
+                    if ($esc === "\n" || $esc === "\r") {
+                        // Line-ending backslash trims whitespace and newlines
+                        while (!$this->eof()) {
+                            $w = $this->peek();
+                            if ($w === " " || $w === "\t" || $w === "\r" || $w === "\n") {
+                                $this->advance();
+                            } else {
+                                break;
+                            }
+                        }
+                    } else {
+                        $out = $out . $this->decodeEscape($esc);
+                    }
+                } else {
+                    $out = $out . $ch;
+                }
+            }
+            throw new Exception("toml: line " . $startLine . ": unterminated multiline basic string");
+        }
+
+        $out = "";
+        while (!$this->eof()) {
+            $ch = $this->advance();
+            if ($ch === "\"") {
+                return $out;
+            }
+            if ($ch === "\n" || $ch === "\r") {
+                throw new Exception("toml: line " . $startLine . ": unterminated basic string");
+            }
+            if ($ch === "\\") {
+                if ($this->eof()) {
+                    throw new Exception("toml: line " . $startLine . ": unterminated escape sequence in string");
+                }
+                $esc = $this->advance();
+                $out = $out . $this->decodeEscape($esc);
+            } else {
+                $out = $out . $ch;
+            }
+        }
+        throw new Exception("toml: line " . $startLine . ": unterminated basic string");
+    }
+
+    public function decodeEscape(string $esc): string {
+        if ($esc === "n") {
+            return "\n";
+        }
+        if ($esc === "r") {
+            return "\r";
+        }
+        if ($esc === "t") {
+            return "\t";
+        }
+        if ($esc === "\"") {
+            return "\"";
+        }
+        if ($esc === "\\") {
+            return "\\";
+        }
+        if ($esc === "b") {
+            return chr(8);
+        }
+        if ($esc === "f") {
+            return chr(12);
+        }
+        $this->fail("invalid escape sequence '\\" . $esc . "'");
+        return "";
+    }
+
+    public function parseLiteralString(): string {
+        $startLine = $this->line;
+        $this->advance(); // consume opening '
+        if ($this->peek() === "'" && $this->peek(1) === "'") {
+            $this->advance();
+            $this->advance();
+            if ($this->peek() === "\r" && $this->peek(1) === "\n") {
+                $this->advance();
+                $this->advance();
+            } else if ($this->peek() === "\n") {
+                $this->advance();
+            }
+            $out = "";
+            while (!$this->eof()) {
+                if ($this->peek() === "'" && $this->peek(1) === "'" && $this->peek(2) === "'") {
+                    $this->advance();
+                    $this->advance();
+                    $this->advance();
+                    return $out;
+                }
+                $out = $out . $this->advance();
+            }
+            throw new Exception("toml: line " . $startLine . ": unterminated multiline literal string");
+        }
+
+        $out = "";
+        while (!$this->eof()) {
+            $ch = $this->advance();
+            if ($ch === "'") {
+                return $out;
+            }
+            if ($ch === "\n" || $ch === "\r") {
+                throw new Exception("toml: line " . $startLine . ": unterminated literal string");
+            }
+            $out = $out . $ch;
+        }
+        throw new Exception("toml: line " . $startLine . ": unterminated literal string");
+    }
+
+    public function parseSingleKey(): string {
+        $this->skipHorizontalWs();
+        if ($this->eof()) {
+            $this->fail("unexpected end of input while reading key");
+        }
+        $ch = $this->peek();
+        if ($ch === "\"") {
+            return $this->parseBasicString();
+        }
+        if ($ch === "'") {
+            return $this->parseLiteralString();
+        }
+        $key = "";
+        while (!$this->eof() && $this->isBareKeyChar($this->peek())) {
+            $key = $key . $this->advance();
+        }
+        if ($key === "") {
+            $this->fail("expected key, found '" . $ch . "'");
+        }
+        return $key;
+    }
+
+    public function parseDottedKey(): array {
+        $parts = [];
+        array_push($parts, $this->parseSingleKey());
+        while (true) {
+            $this->skipHorizontalWs();
+            if (!$this->eof() && $this->peek() === ".") {
+                $this->advance();
+                array_push($parts, $this->parseSingleKey());
+            } else {
+                break;
+            }
+        }
+        return $parts;
+    }
+
+    public function parseArray(): array {
+        $startLine = $this->line;
+        $this->advance(); // consume [
+        $items = [];
+        $this->skipWsAndComments();
+        if (!$this->eof() && $this->peek() === "]") {
+            $this->advance();
+            return $items;
+        }
+        while (!$this->eof()) {
+            $this->skipWsAndComments();
+            if (!$this->eof() && $this->peek() === "]") {
+                $this->advance();
+                return $items;
+            }
+            $val = $this->parseValue();
+            array_push($items, $val);
+            $this->skipWsAndComments();
+            if ($this->eof()) {
+                throw new Exception("toml: line " . $startLine . ": unterminated array");
+            }
+            $ch = $this->peek();
+            if ($ch === ",") {
+                $this->advance();
+                $this->skipWsAndComments();
+                if (!$this->eof() && $this->peek() === "]") {
+                    $this->advance();
+                    return $items;
+                }
+            } else if ($ch === "]") {
+                $this->advance();
+                return $items;
+            } else {
+                $this->fail("expected ',' or ']' in array, found '" . $ch . "'");
+            }
+        }
+        throw new Exception("toml: line " . $startLine . ": unterminated array");
+    }
+
+    public function parseInlineTable(): array {
+        $startLine = $this->line;
+        $this->advance(); // consume {
+        $tbl = [];
+        $this->skipHorizontalWs();
+        if (!$this->eof() && $this->peek() === "}") {
+            $this->advance();
+            return $tbl;
+        }
+        while (!$this->eof()) {
+            $this->skipHorizontalWs();
+            $keyParts = $this->parseDottedKey();
+            $this->skipHorizontalWs();
+            if ($this->eof() || $this->peek() !== "=") {
+                $this->fail("expected '=' in inline table");
+            }
+            $this->advance();
+            $this->skipHorizontalWs();
+            $val = $this->parseValue();
+            $tbl = toml_set_nested($tbl, $keyParts, $val, $this->line);
+            $this->skipHorizontalWs();
+            if ($this->eof()) {
+                throw new Exception("toml: line " . $startLine . ": unterminated inline table");
+            }
+            $ch = $this->peek();
+            if ($ch === ",") {
+                $this->advance();
+            } else if ($ch === "}") {
+                $this->advance();
+                return $tbl;
+            } else {
+                $this->fail("expected ',' or '}' in inline table, found '" . $ch . "'");
+            }
+        }
+        throw new Exception("toml: line " . $startLine . ": unterminated inline table");
+    }
+
+    public function parseValue(): mixed {
+        $this->skipHorizontalWs();
+        if ($this->eof()) {
+            $this->fail("expected value, found end of input");
+        }
+        $ch = $this->peek();
+        if ($ch === "\"") {
+            return $this->parseBasicString();
+        }
+        if ($ch === "'") {
+            return $this->parseLiteralString();
+        }
+        if ($ch === "[") {
+            return $this->parseArray();
+        }
+        if ($ch === "{") {
+            return $this->parseInlineTable();
+        }
+
+        // Read bare token (boolean, int, float)
+        $raw = "";
+        while (!$this->eof()) {
+            $c = $this->peek();
+            if ($c === " " || $c === "\t" || $c === "\r" || $c === "\n" || $c === "#" || $c === "," || $c === "]" || $c === "}") {
+                break;
+            }
+            $raw = $raw . $this->advance();
+        }
+        if ($raw === "") {
+            $this->fail("expected value, found '" . $ch . "'");
+        }
+        if ($raw === "true") {
+            return true;
+        }
+        if ($raw === "false") {
+            return false;
+        }
+        return $this->parseNumber($raw);
+    }
+
+    public function parseNumber(string $raw): mixed {
+        $clean = str_replace("_", "", $raw);
+        if ($clean === "" || $clean === "+" || $clean === "-") {
+            $this->fail("invalid value '" . $raw . "'");
+        }
+        // Validate underscore placement
+        if (substr($raw, 0, 1) === "_" || substr($raw, strlen($raw) - 1, 1) === "_") {
+            $this->fail("invalid number '" . $raw . "'");
+        }
+        if (strpos($raw, "__") !== false) {
+            $this->fail("invalid number '" . $raw . "'");
+        }
+
+        $isFloat = false;
+        $i = 0;
+        $n = strlen($clean);
+        if (substr($clean, 0, 1) === "+" || substr($clean, 0, 1) === "-") {
+            $i = 1;
+        }
+        $digitsBefore = 0;
+        while ($i < $n) {
+            $c = substr($clean, $i, 1);
+            $o = ord($c);
+            if ($o >= 48 && $o <= 57) {
+                $digitsBefore = $digitsBefore + 1;
+                $i = $i + 1;
+            } else {
+                break;
+            }
+        }
+        if ($digitsBefore === 0) {
+            $this->fail("invalid value '" . $raw . "'");
+        }
+        if ($i < $n && substr($clean, $i, 1) === ".") {
+            $isFloat = true;
+            $i = $i + 1;
+            $digitsAfter = 0;
+            while ($i < $n) {
+                $c = substr($clean, $i, 1);
+                $o = ord($c);
+                if ($o >= 48 && $o <= 57) {
+                    $digitsAfter = $digitsAfter + 1;
+                    $i = $i + 1;
+                } else {
+                    break;
+                }
+            }
+            if ($digitsAfter === 0) {
+                $this->fail("invalid float '" . $raw . "'");
+            }
+        }
+        if ($i < $n && (substr($clean, $i, 1) === "e" || substr($clean, $i, 1) === "E")) {
+            $isFloat = true;
+            $i = $i + 1;
+            if ($i < $n && (substr($clean, $i, 1) === "+" || substr($clean, $i, 1) === "-")) {
+                $i = $i + 1;
+            }
+            $expDigits = 0;
+            while ($i < $n) {
+                $c = substr($clean, $i, 1);
+                $o = ord($c);
+                if ($o >= 48 && $o <= 57) {
+                    $expDigits = $expDigits + 1;
+                    $i = $i + 1;
+                } else {
+                    break;
+                }
+            }
+            if ($expDigits === 0) {
+                $this->fail("invalid float exponent '" . $raw . "'");
+            }
+        }
+        if ($i !== $n) {
+            $this->fail("invalid value '" . $raw . "'");
+        }
+
+        $numStr = $clean;
+        if (substr($numStr, 0, 1) === "+") {
+            $numStr = substr($numStr, 1);
+        }
+        return json_decode($numStr);
+    }
+
+    public function parse(): array {
+        $root = [];
+        $currentPath = [];
+        $currentIsArrayTable = false;
+
+        while (!$this->eof()) {
+            $this->skipWsAndComments();
+            if ($this->eof()) {
+                break;
+            }
+            $ch = $this->peek();
+            if ($ch === "[") {
+                $this->advance();
+                $isArrayTable = false;
+                if (!$this->eof() && $this->peek() === "[") {
+                    $isArrayTable = true;
+                    $this->advance();
+                }
+                $headerPath = $this->parseDottedKey();
+                $this->skipHorizontalWs();
+                if ($isArrayTable) {
+                    if ($this->peek() !== "]" || $this->peek(1) !== "]") {
+                        $this->fail("expected ']]' to close array of tables header");
+                    }
+                    $this->advance();
+                    $this->advance();
+                    $root = toml_ensure_array_table($root, $headerPath, $this->line);
+                    $currentPath = $headerPath;
+                    $currentIsArrayTable = true;
+                } else {
+                    if ($this->peek() !== "]") {
+                        $this->fail("expected ']' to close table header");
+                    }
+                    $this->advance();
+                    $root = toml_ensure_table($root, $headerPath, $this->line);
+                    $currentPath = $headerPath;
+                    $currentIsArrayTable = false;
+                }
+                $this->expectLineEnd();
+            } else {
+                $keyParts = $this->parseDottedKey();
+                $this->skipHorizontalWs();
+                if ($this->eof() || $this->peek() !== "=") {
+                    $this->fail("expected '=' after key");
+                }
+                $this->advance();
+                $val = $this->parseValue();
+                $this->expectLineEnd();
+
+                if ($currentIsArrayTable) {
+                    $root = toml_set_in_array_table($root, $currentPath, $keyParts, $val, $this->line);
+                } else {
+                    $fullPath = [];
+                    foreach ($currentPath as $p) {
+                        array_push($fullPath, $p);
+                    }
+                    foreach ($keyParts as $k) {
+                        array_push($fullPath, $k);
+                    }
+                    $root = toml_set_nested($root, $fullPath, $val, $this->line);
+                }
+            }
+        }
+        return $root;
+    }
+}
+
+function toml_is_list(array $arr): bool {
+    $n = count($arr);
+    if ($n === 0) {
+        return true;
+    }
+    $keys = array_keys($arr);
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        if ($keys[$i] !== $i) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function toml_set_nested(array $target, array $path, mixed $val, int $line): array {
+    $n = count($path);
+    if ($n === 0) {
+        return $target;
+    }
+    $head = $path[0];
+    if ($n === 1) {
+        if (isset($target[$head])) {
+            throw new Exception("toml: line " . $line . ": duplicate key '" . $head . "'");
+        }
+        $target[$head] = $val;
+        return $target;
+    }
+    $rest = [];
+    for ($i = 1; $i < $n; $i = $i + 1) {
+        array_push($rest, $path[$i]);
+    }
+    $sub = [];
+    if (isset($target[$head])) {
+        if (!is_array($target[$head])) {
+            throw new Exception("toml: line " . $line . ": cannot redefine non-table key '" . $head . "' as table");
+        }
+        $sub = $target[$head];
+    }
+    $target[$head] = toml_set_nested($sub, $rest, $val, $line);
+    return $target;
+}
+
+function toml_ensure_table(array $target, array $path, int $line): array {
+    $n = count($path);
+    if ($n === 0) {
+        return $target;
+    }
+    $head = $path[0];
+    if ($n === 1) {
+        if (isset($target[$head])) {
+            if (!is_array($target[$head])) {
+                throw new Exception("toml: line " . $line . ": cannot redefine non-table key '" . $head . "' as table");
+            }
+            return $target;
+        }
+        $target[$head] = [];
+        return $target;
+    }
+    $rest = [];
+    for ($i = 1; $i < $n; $i = $i + 1) {
+        array_push($rest, $path[$i]);
+    }
+    $sub = [];
+    if (isset($target[$head])) {
+        if (!is_array($target[$head])) {
+            throw new Exception("toml: line " . $line . ": cannot redefine non-table key '" . $head . "' as table");
+        }
+        $sub = $target[$head];
+    }
+    $target[$head] = toml_ensure_table($sub, $rest, $line);
+    return $target;
+}
+
+function toml_ensure_array_table(array $target, array $path, int $line): array {
+    $n = count($path);
+    if ($n === 0) {
+        return $target;
+    }
+    $head = $path[0];
+    if ($n === 1) {
+        if (!isset($target[$head])) {
+            $target[$head] = [[]];
+            return $target;
+        }
+        if (!is_array($target[$head]) || !toml_is_list($target[$head])) {
+            throw new Exception("toml: line " . $line . ": cannot redefine non-array key '" . $head . "' as array of tables");
+        }
+        $arr = $target[$head];
+        array_push($arr, []);
+        $target[$head] = $arr;
+        return $target;
+    }
+    $rest = [];
+    for ($i = 1; $i < $n; $i = $i + 1) {
+        array_push($rest, $path[$i]);
+    }
+    $sub = [];
+    if (isset($target[$head])) {
+        if (!is_array($target[$head])) {
+            throw new Exception("toml: line " . $line . ": cannot traverse non-table key '" . $head . "'");
+        }
+        $sub = $target[$head];
+    }
+    $target[$head] = toml_ensure_array_table($sub, $rest, $line);
+    return $target;
+}
+
+function toml_set_in_array_table(array $target, array $tablePath, array $keyParts, mixed $val, int $line): array {
+    $n = count($tablePath);
+    if ($n === 0) {
+        return toml_set_nested($target, $keyParts, $val, $line);
+    }
+    $head = $tablePath[0];
+    if ($n === 1) {
+        $arr = $target[$head];
+        $lastIdx = count($arr) - 1;
+        $arr[$lastIdx] = toml_set_nested($arr[$lastIdx], $keyParts, $val, $line);
+        $target[$head] = $arr;
+        return $target;
+    }
+    $rest = [];
+    for ($i = 1; $i < $n; $i = $i + 1) {
+        array_push($rest, $tablePath[$i]);
+    }
+    $target[$head] = toml_set_in_array_table($target[$head], $rest, $keyParts, $val, $line);
+    return $target;
+}
+
+function toml_parse(string $input): array {
+    $parser = new TomlParser($input);
+    return $parser->parse();
+}
+
+function toml_escape_string(string $s): string {
+    $out = "\"";
+    $len = strlen($s);
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $ch = substr($s, $i, 1);
+        if ($ch === "\\") {
+            $out = $out . "\\\\";
+        } else if ($ch === "\"") {
+            $out = $out . "\\\"";
+        } else if ($ch === "\n") {
+            $out = $out . "\\n";
+        } else if ($ch === "\r") {
+            $out = $out . "\\r";
+        } else if ($ch === "\t") {
+            $out = $out . "\\t";
+        } else if (ord($ch) === 8) {
+            $out = $out . "\\b";
+        } else if (ord($ch) === 12) {
+            $out = $out . "\\f";
+        } else {
+            $out = $out . $ch;
+        }
+    }
+    return $out . "\"";
+}
+
+function toml_format_key(string $key): string {
+    if ($key === "") {
+        return "\"\"";
+    }
+    $len = strlen($key);
+    $bare = true;
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $ch = substr($key, $i, 1);
+        $o = ord($ch);
+        $ok = ($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122) || ($o >= 48 && $o <= 57) || $ch === "_" || $ch === "-";
+        if (!$ok) {
+            $bare = false;
+            break;
+        }
+    }
+    if ($bare) {
+        return $key;
+    }
+    return toml_escape_string($key);
+}
+
+function toml_is_assoc_table(mixed $val): bool {
+    if (!is_array($val)) {
+        return false;
+    }
+    if (count($val) === 0) {
+        return false;
+    }
+    return !toml_is_list($val);
+}
+
+function toml_is_array_of_tables(mixed $val): bool {
+    if (!is_array($val) || count($val) === 0 || !toml_is_list($val)) {
+        return false;
+    }
+    foreach ($val as $item) {
+        if (!toml_is_assoc_table($item)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function toml_format_value(mixed $val): string {
+    if (is_string($val)) {
+        return toml_escape_string($val);
+    }
+    if (is_bool($val)) {
+        return $val ? "true" : "false";
+    }
+    if (is_int($val)) {
+        return "" . $val;
+    }
+    if (is_float($val)) {
+        $s = "" . $val;
+        if (strpos($s, ".") === false && strpos($s, "e") === false && strpos($s, "E") === false) {
+            $s = $s . ".0";
+        }
+        return $s;
+    }
+    if (is_array($val)) {
+        if (toml_is_list($val)) {
+            $parts = [];
+            foreach ($val as $item) {
+                array_push($parts, toml_format_value($item));
+            }
+            return "[" . implode(", ", $parts) . "]";
+        }
+        // Inline table
+        $parts = [];
+        $keys = array_keys($val);
+        for ($i = 0; $i < count($keys); $i = $i + 1) {
+            $k = $keys[$i];
+            array_push($parts, toml_format_key("" . $k) . " = " . toml_format_value($val[$k]));
+        }
+        return "{ " . implode(", ", $parts) . " }";
+    }
+    if (is_null($val)) {
+        throw new Exception("toml: TOML does not support null values");
+    }
+    throw new Exception("toml: unsupported value type for serialization");
+}
+
+function toml_stringify_section(array $data, array $prefix): string {
+    $lines = [];
+    $subTableKeys = [];
+    $arrayTableKeys = [];
+
+    $keys = array_keys($data);
+    for ($i = 0; $i < count($keys); $i = $i + 1) {
+        $k = $keys[$i];
+        $v = $data[$k];
+        $keyStr = "" . $k;
+        if (toml_is_assoc_table($v)) {
+            array_push($subTableKeys, $k);
+        } else if (toml_is_array_of_tables($v)) {
+            array_push($arrayTableKeys, $k);
+        } else {
+            array_push($lines, toml_format_key($keyStr) . " = " . toml_format_value($v));
+        }
+    }
+
+    $out = "";
+    if (count($lines) > 0) {
+        $out = implode("\n", $lines) . "\n";
+    }
+
+    for ($i = 0; $i < count($subTableKeys); $i = $i + 1) {
+        $k = $subTableKeys[$i];
+        $tbl = $data[$k];
+        $newPrefix = [];
+        foreach ($prefix as $p) {
+            array_push($newPrefix, $p);
+        }
+        array_push($newPrefix, toml_format_key("" . $k));
+        if ($out !== "") {
+            $out = $out . "\n";
+        }
+        $out = $out . "[" . implode(".", $newPrefix) . "]\n";
+        $out = $out . toml_stringify_section($tbl, $newPrefix);
+    }
+
+    for ($i = 0; $i < count($arrayTableKeys); $i = $i + 1) {
+        $k = $arrayTableKeys[$i];
+        $items = $data[$k];
+        $newPrefix = [];
+        foreach ($prefix as $p) {
+            array_push($newPrefix, $p);
+        }
+        array_push($newPrefix, toml_format_key("" . $k));
+        foreach ($items as $tbl) {
+            if ($out !== "") {
+                $out = $out . "\n";
+            }
+            $out = $out . "[[" . implode(".", $newPrefix) . "]]\n";
+            $out = $out . toml_stringify_section($tbl, $newPrefix);
+        }
+    }
+
+    return $out;
+}
+
+function toml_stringify(array $data): string {
+    if (count($data) > 0 && toml_is_list($data)) {
+        throw new Exception("toml: root value must be a table (associative array), not a list");
+    }
+    return toml_stringify_section($data, []);
+}
+
+class TomlDoc {
+    public array $data;
+
+    public function __construct(array $data = []) {
+        $this->data = $data;
+    }
+
+    public static function parse(string $input): TomlDoc {
+        return new TomlDoc(toml_parse($input));
+    }
+
+    public function get(string $path, mixed $default = null): mixed {
+        if ($path === "") {
+            return $this->data;
+        }
+        $parts = explode(".", $path);
+        return toml_doc_get_path($this->data, $parts, 0, $default);
+    }
+
+    public function has(string $path): bool {
+        if ($path === "") {
+            return true;
+        }
+        $parts = explode(".", $path);
+        return toml_doc_has_path($this->data, $parts, 0);
+    }
+
+    public function set(string $path, mixed $value): void {
+        if ($path === "") {
+            throw new Exception("toml: path cannot be empty");
+        }
+        $parts = explode(".", $path);
+        $this->data = toml_doc_set_path($this->data, $parts, $value);
+    }
+
+    public function toArray(): array {
+        return $this->data;
+    }
+
+    public function toString(): string {
+        return toml_stringify($this->data);
+    }
+}
+
+function toml_doc_get_path(mixed $cur, array $parts, int $idx, mixed $default): mixed {
+    if ($idx >= count($parts)) {
+        return $cur;
+    }
+    if (!is_array($cur)) {
+        return $default;
+    }
+    $part = $parts[$idx];
+    if (!isset($cur[$part])) {
+        return $default;
+    }
+    return toml_doc_get_path($cur[$part], $parts, $idx + 1, $default);
+}
+
+function toml_doc_has_path(mixed $cur, array $parts, int $idx): bool {
+    if ($idx >= count($parts)) {
+        return true;
+    }
+    if (!is_array($cur)) {
+        return false;
+    }
+    $part = $parts[$idx];
+    if (!isset($cur[$part])) {
+        return false;
+    }
+    return toml_doc_has_path($cur[$part], $parts, $idx + 1);
+}
+
+function toml_doc_set_path(array $target, array $parts, mixed $value): array {
+    $n = count($parts);
+    $head = $parts[0];
+    if ($n === 1) {
+        $target[$head] = $value;
+        return $target;
+    }
+    $rest = [];
+    for ($i = 1; $i < $n; $i = $i + 1) {
+        array_push($rest, $parts[$i]);
+    }
+    $sub = [];
+    if (isset($target[$head]) && is_array($target[$head])) {
+        $sub = $target[$head];
+    }
+    $target[$head] = toml_doc_set_path($sub, $rest, $value);
+    return $target;
+}

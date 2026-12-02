@@ -1,0 +1,113 @@
+<!-- docs/libraries/src/heap.html: source of hphp.ch/libraries/heap/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency binary <code>MinHeap</code>, <code>MaxHeap</code>, and <code>PriorityQueue</code> data structures for HolyPHP.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">priority</span>
+  <span class="pill">queue</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;heap&quot;;
+
+$min = heap_min_from([5, 1, 8, 2]);
+println($min-&gt;peek()); // 1
+println($min-&gt;pop());  // 1
+println($min-&gt;pop());  // 2
+
+$max = heap_max_from([5, 1, 8, 2]);
+println($max-&gt;pop());  // 8
+
+$pq = heap_priority_queue();
+$pq-&gt;push(&quot;send email&quot;, 5);
+$pq-&gt;push(&quot;fix outage&quot;, 1);
+$pq-&gt;push(&quot;write docs&quot;, 10);
+println($pq-&gt;pop());   // &quot;fix outage&quot;</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Functions</h3>
+<ul>
+  <li><code>heap_min(): MinHeap</code> — Create an empty <code>MinHeap</code>.</li>
+  <li><code>heap_min_from(array $items): MinHeap</code> — Create a <code>MinHeap</code> initialized with <code>$items</code>.</li>
+  <li><code>heap_max(): MaxHeap</code> — Create an empty <code>MaxHeap</code>.</li>
+  <li><code>heap_max_from(array $items): MaxHeap</code> — Create a <code>MaxHeap</code> initialized with <code>$items</code>.</li>
+  <li><code>heap_priority_queue(): PriorityQueue</code> — Create a min-priority <code>PriorityQueue</code> (lowest numeric priority dequeued first).</li>
+  <li><code>heap_max_priority_queue(): PriorityQueue</code> — Create a max-priority <code>PriorityQueue</code> (highest numeric priority dequeued first).</li>
+</ul>
+<h3><code>MinHeap</code> &amp; <code>MaxHeap</code></h3>
+<p>Both classes support <code>int</code>, <code>float</code>, and <code>string</code> values.</p>
+<ul>
+  <li><code>new MinHeap()</code> / <code>new MaxHeap()</code></li>
+  <li><code>push($value): void</code> — Insert a value into the heap in $O(\log n)$ time.</li>
+  <li><code>pushAll(array $items): void</code> — Insert all elements of <code>$items</code> into the heap.</li>
+  <li><code>pop()</code> — Remove and return the minimum (<code>MinHeap</code>) or maximum (<code>MaxHeap</code>) value in $O(\log n)$ time.</li>
+  <li><code>peek()</code> — Return the top value without removing it in $O(1)$ time.</li>
+  <li><code>size(): int</code> — Return the number of elements in the heap.</li>
+  <li><code>isEmpty(): bool</code> — Return <code>true</code> if the heap has no elements.</li>
+  <li><code>clear(): void</code> — Remove all elements from the heap.</li>
+  <li><code>toArray(): array</code> — Return all elements in sorted order (ascending for <code>MinHeap</code>, descending for <code>MaxHeap</code>) without mutating the heap.</li>
+</ul>
+<h3><code>PriorityQueue</code></h3>
+<p>Supports arbitrary item values paired with numeric (<code>int</code> or <code>float</code>) priorities. Ties are broken stably in FIFO insertion order.</p>
+<ul>
+  <li><code>new PriorityQueue(bool $maxFirst = false)</code></li>
+  <li><code>push($item, $priority): void</code> — Enqueue <code>$item</code> with numeric <code>$priority</code>.</li>
+  <li><code>pop()</code> — Remove and return the highest-priority item.</li>
+  <li><code>peek()</code> — Return the highest-priority item without removing it.</li>
+  <li><code>peekPriority()</code> — Return the numeric priority of the top item without removing it.</li>
+  <li><code>size(): int</code> — Return the number of queued items.</li>
+  <li><code>isEmpty(): bool</code> — Return <code>true</code> if the queue is empty.</li>
+  <li><code>clear(): void</code> — Remove all items from the queue.</li>
+  <li><code>toArray(): array</code> — Return all items in priority order without mutating the queue.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid operations throw an <code>Exception</code> prefixed with <code>heap:</code>:</p>
+<ul>
+  <li>Popping or peeking an empty <code>MinHeap</code>, <code>MaxHeap</code>, or <code>PriorityQueue</code>:
+    <ul>
+      <li><code>heap: cannot pop from an empty MinHeap</code></li>
+      <li><code>heap: cannot peek into an empty MaxHeap</code></li>
+      <li><code>heap: cannot pop from an empty PriorityQueue</code></li>
+      <li><code>heap: cannot peekPriority into an empty PriorityQueue</code></li>
+    </ul>
+  </li>
+  <li>Pushing an unsupported type into <code>MinHeap</code> or <code>MaxHeap</code>:
+    <ul>
+      <li><code>heap: MinHeap::push expects int, float, or string</code></li>
+    </ul>
+  </li>
+  <li>Pushing a non-numeric priority into <code>PriorityQueue</code>:
+    <ul>
+      <li><code>heap: PriorityQueue::push expects numeric priority (int or float)</code></li>
+    </ul>
+  </li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;heap&quot;;</code> works offline in any file, or add it to a project with <code>hphp install heap</code>.</p>
+<pre><code class="hphp">import &quot;heap&quot;;
+
+$min = heap_min_from([5, 1, 8, 2]);
+println($min-&gt;peek()); // 1
+println($min-&gt;pop());  // 1
+println($min-&gt;pop());  // 2
+
+$max = heap_max_from([5, 1, 8, 2]);
+println($max-&gt;pop());  // 8
+
+$pq = heap_priority_queue();
+$pq-&gt;push(&quot;send email&quot;, 5);
+$pq-&gt;push(&quot;fix outage&quot;, 1);
+$pq-&gt;push(&quot;write docs&quot;, 10);
+println($pq-&gt;pop());   // &quot;fix outage&quot;</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install heap
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_heap.hphp</code>.</p>
+</section>

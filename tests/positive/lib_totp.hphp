@@ -1,0 +1,166 @@
+import "totp";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected '" . $expected . "', got '" . $actual . "'");
+    }
+    $passed++;
+}
+
+function assert_throws($fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but nothing was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected error containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed++;
+}
+
+// 1. Base32 encode/decode (including empty & non-5-byte-aligned inputs)
+assert_eq(totp_base32_encode(""), "", "base32 encode empty");
+assert_eq(totp_base32_encode("f"), "MY", "base32 encode 1 byte");
+assert_eq(totp_base32_encode("fo"), "MZXQ", "base32 encode 2 bytes");
+assert_eq(totp_base32_encode("foo"), "MZXW6", "base32 encode 3 bytes");
+assert_eq(totp_base32_encode("foob"), "MZXW6YQ", "base32 encode 4 bytes");
+
+$rfcSecretRaw = "12345678901234567890";
+$rfcSecretB32 = totp_base32_encode($rfcSecretRaw);
+assert_eq($rfcSecretB32, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", "base32 encode RFC secret");
+
+$decoded = totp_base32_decode("gezd-gnbv gy3t qojq gezd gnbv gy3t qojq====");
+assert_eq(count($decoded), 20, "base32 decode length with formatting/padding");
+assert_eq($decoded[0], ord("1"), "base32 decode first byte");
+assert_eq($decoded[19], ord("0"), "base32 decode last byte");
+
+// Long key (> 64 bytes) exercises HMAC-SHA1 key hashing branch
+$longRaw = "0123456789012345678901234567890123456789012345678901234567890123456789";
+$longSecretB32 = totp_base32_encode($longRaw);
+$longCode = hotp_generate($longSecretB32, 0, 6);
+assert_eq(strlen($longCode), 6, "hotp_generate with >64 byte key returns 6 digits");
+assert_eq(totp_verify($longSecretB32, $longCode, 0, 30, 6, 1), true, "totp_verify at timestamp 0 skips negative counter offset");
+
+// 2. RFC 4226 HOTP test vectors (6 digits)
+$hotpExpected = [
+    "755224",
+    "287082",
+    "359152",
+    "969429",
+    "338314",
+    "254676",
+    "287922",
+    "162583",
+    "399871",
+    "520489"
+];
+for ($c = 0; $c < 10; $c++) {
+    $code = hotp_generate($rfcSecretB32, $c, 6);
+    assert_eq($code, $hotpExpected[$c], "RFC 4226 HOTP counter=" . $c);
+}
+
+// 3. RFC 6238 TOTP test vectors (SHA1, 8 digits, period=30)
+assert_eq(totp_generate($rfcSecretB32, 59, 30, 8), "94287082", "RFC 6238 TOTP T=59");
+assert_eq(totp_generate($rfcSecretB32, 1111111109, 30, 8), "07081804", "RFC 6238 TOTP T=1111111109");
+assert_eq(totp_generate($rfcSecretB32, 1111111111, 30, 8), "14050471", "RFC 6238 TOTP T=1111111111");
+assert_eq(totp_generate($rfcSecretB32, 1234567890, 30, 8), "89005924", "RFC 6238 TOTP T=1234567890");
+assert_eq(totp_generate($rfcSecretB32, 2000000000, 30, 8), "69279037", "RFC 6238 TOTP T=2000000000");
+
+// 4. Default current timestamp generation & verification
+$nowCode = totp_generate($rfcSecretB32);
+assert_eq(strlen($nowCode), 6, "totp_generate default 6 digits");
+assert_eq(totp_verify($rfcSecretB32, $nowCode), true, "totp_verify current code");
+
+// 5. Window verification (clock drift)
+$codeAt120 = totp_generate($rfcSecretB32, 120, 30, 6);
+assert_eq(totp_verify($rfcSecretB32, $codeAt120, 120, 30, 6, 0), true, "verify exact match window=0");
+assert_eq(totp_verify($rfcSecretB32, $codeAt120, 150, 30, 6, 1), true, "verify +1 step within window=1");
+assert_eq(totp_verify($rfcSecretB32, $codeAt120, 90, 30, 6, 1), true, "verify -1 step within window=1");
+assert_eq(totp_verify($rfcSecretB32, $codeAt120, 180, 30, 6, 1), false, "verify +2 steps outside window=1");
+assert_eq(totp_verify($rfcSecretB32, "000000", 120, 30, 6, 1), false, "verify wrong code");
+assert_eq(totp_verify($rfcSecretB32, "123", 120, 30, 6, 1), false, "verify wrong length code");
+
+// 6. otpauth:// URI builder
+$uri1 = totp_uri("gezd-gnbv gy3t qojq", "alice@example.com", "My App", 30, 6);
+assert_eq(
+    $uri1,
+    "otpauth://totp/My%20App:alice%40example.com?secret=GEZDGNBVGY3TQOJQ&issuer=My%20App&algorithm=SHA1&digits=6&period=30",
+    "totp_uri with issuer"
+);
+
+$uri2 = totp_uri("JBSWY3DPEHPK3PXP", "bob", "", 60, 8);
+assert_eq(
+    $uri2,
+    "otpauth://totp/bob?secret=JBSWY3DPEHPK3PXP&algorithm=SHA1&digits=8&period=60",
+    "totp_uri without issuer"
+);
+
+// 7. Error handling on invalid inputs
+assert_throws(function() {
+    totp_base32_decode("");
+}, "secret must not be empty", "empty secret");
+
+assert_throws(function() {
+    totp_base32_decode("JBSWY3DP189");
+}, "invalid Base32 character", "invalid base32 char");
+
+assert_throws(function() {
+    totp_base32_decode("A");
+}, "too short", "too short base32 secret");
+
+assert_throws(function() {
+    hotp_generate("JBSWY3DPEHPK3PXP", -1, 6);
+}, "counter must be non-negative", "negative counter");
+
+assert_throws(function() {
+    hotp_generate("JBSWY3DPEHPK3PXP", 0, 5);
+}, "digits must be between 6 and 8", "digits too small");
+
+assert_throws(function() {
+    hotp_generate("JBSWY3DPEHPK3PXP", 0, 9);
+}, "digits must be between 6 and 8", "digits too large");
+
+assert_throws(function() {
+    totp_generate("JBSWY3DPEHPK3PXP", 100, 0, 6);
+}, "period must be a positive integer", "zero period");
+
+assert_throws(function() {
+    totp_generate("JBSWY3DPEHPK3PXP", 100, -30, 6);
+}, "period must be a positive integer", "negative period");
+
+assert_throws(function() {
+    totp_generate("JBSWY3DPEHPK3PXP", -5, 30, 6);
+}, "timestamp must be non-negative", "negative timestamp");
+
+assert_throws(function() {
+    totp_generate("JBSWY3DPEHPK3PXP", "not-an-int", 30, 6);
+}, "timestamp must be an integer or null", "non-int timestamp in generate");
+
+assert_throws(function() {
+    totp_verify("JBSWY3DPEHPK3PXP", "123456", "not-an-int", 30, 6, 1);
+}, "timestamp must be an integer or null", "non-int timestamp in verify");
+
+assert_throws(function() {
+    totp_verify("JBSWY3DPEHPK3PXP", "123456", -10, 30, 6, 1);
+}, "timestamp must be non-negative", "negative timestamp in verify");
+
+assert_throws(function() {
+    totp_verify("JBSWY3DPEHPK3PXP", "123456", 100, 30, 6, -1);
+}, "window must be non-negative", "negative window");
+
+assert_throws(function() {
+    totp_uri("JBSWY3DPEHPK3PXP", "   ", "App");
+}, "account name must not be empty", "empty account in uri");
+
+println("totp: all " . $passed . " tests passed!");

@@ -1,0 +1,318 @@
+// table - Pretty ASCII & Unicode terminal table renderer for HolyPHP
+
+function table_repeat(string $s, int $n): string {
+    if ($n <= 0) {
+        return "";
+    }
+    $out = "";
+    for ($i = 0; $i < $n; $i++) {
+        $out = $out . $s;
+    }
+    return $out;
+}
+
+function table_to_string($val): string {
+    if (is_null($val)) {
+        return "";
+    }
+    if (is_bool($val)) {
+        return $val ? "true" : "false";
+    }
+    if (is_string($val)) {
+        return $val;
+    }
+    return "" . $val;
+}
+
+function table_validate_style(string $style): void {
+    if ($style != "ascii" && $style != "unicode" && $style != "markdown" && $style != "compact") {
+        throw new Exception("table: invalid border style '" . $style . "' (expected one of: ascii, unicode, markdown, compact)");
+    }
+}
+
+function table_validate_align(string $align): void {
+    if ($align != "left" && $align != "right" && $align != "center") {
+        throw new Exception("table: invalid alignment '" . $align . "' (expected one of: left, right, center)");
+    }
+}
+
+function table_pad(string $text, int $width, string $align): string {
+    $len = strlen($text);
+    if ($len >= $width) {
+        return $text;
+    }
+    $diff = $width - $len;
+    if ($align == "right") {
+        return table_repeat(" ", $diff) . $text;
+    }
+    if ($align == "center") {
+        $left = intdiv($diff, 2);
+        $right = $diff - $left;
+        return table_repeat(" ", $left) . $text . table_repeat(" ", $right);
+    }
+    return $text . table_repeat(" ", $diff);
+}
+
+class Table {
+    public array $headers;
+    public array $rows;
+    public array $alignments;
+    public string $style;
+    public int $padding;
+
+    public function __construct(array $headers = [], array $rows = [], string $style = "ascii") {
+        table_validate_style($style);
+        $this->headers = [];
+        $this->rows = [];
+        $this->alignments = [];
+        $this->style = $style;
+        $this->padding = 1;
+
+        if (count($headers) > 0) {
+            $this->setHeaders($headers);
+        }
+        if (count($rows) > 0) {
+            $this->addRows($rows);
+        }
+    }
+
+    public function setHeaders(array $headers): Table {
+        $this->headers = [];
+        for ($i = 0; $i < count($headers); $i++) {
+            array_push($this->headers, table_to_string($headers[$i]));
+        }
+        return $this;
+    }
+
+    public function addRow(array $row): Table {
+        $strRow = [];
+        for ($i = 0; $i < count($row); $i++) {
+            array_push($strRow, table_to_string($row[$i]));
+        }
+        array_push($this->rows, $strRow);
+        return $this;
+    }
+
+    public function addRows(array $rows): Table {
+        for ($i = 0; $i < count($rows); $i++) {
+            if (!is_array($rows[$i])) {
+                throw new Exception("table: each row must be an array");
+            }
+            $this->addRow($rows[$i]);
+        }
+        return $this;
+    }
+
+    public function setStyle(string $style): Table {
+        table_validate_style($style);
+        $this->style = $style;
+        return $this;
+    }
+
+    public function setPadding(int $padding): Table {
+        if ($padding < 0) {
+            throw new Exception("table: padding must be >= 0");
+        }
+        $this->padding = $padding;
+        return $this;
+    }
+
+    public function setAlign(int $col, string $align): Table {
+        if ($col < 0) {
+            throw new Exception("table: column index must be >= 0");
+        }
+        table_validate_align($align);
+        $this->alignments[$col] = $align;
+        return $this;
+    }
+
+    public function setAlignments(array $alignments): Table {
+        $this->alignments = [];
+        for ($i = 0; $i < count($alignments); $i++) {
+            $a = table_to_string($alignments[$i]);
+            table_validate_align($a);
+            $this->alignments[$i] = $a;
+        }
+        return $this;
+    }
+
+    private function getAlign(int $col): string {
+        if (isset($this->alignments[$col])) {
+            return $this->alignments[$col];
+        }
+        return "left";
+    }
+
+    private function computeWidths(int $numCols): array {
+        $widths = [];
+        for ($c = 0; $c < $numCols; $c++) {
+            $w = 0;
+            if ($c < count($this->headers)) {
+                $hl = strlen($this->headers[$c]);
+                if ($hl > $w) {
+                    $w = $hl;
+                }
+            }
+            for ($r = 0; $r < count($this->rows); $r++) {
+                $row = $this->rows[$r];
+                if ($c < count($row)) {
+                    $cl = strlen($row[$c]);
+                    if ($cl > $w) {
+                        $w = $cl;
+                    }
+                }
+            }
+            if ($this->style == "markdown" && $w < 3) {
+                $w = 3;
+            }
+            array_push($widths, $w);
+        }
+        return $widths;
+    }
+
+    private function renderRule(array $widths, string $left, string $mid, string $right, string $horiz): string {
+        $pad = $this->padding;
+        $line = $left;
+        $numCols = count($widths);
+        for ($c = 0; $c < $numCols; $c++) {
+            $line = $line . table_repeat($horiz, $widths[$c] + $pad * 2);
+            if ($c < $numCols - 1) {
+                $line = $line . $mid;
+            }
+        }
+        $line = $line . $right;
+        return $line;
+    }
+
+    private function renderMarkdownSep(array $widths): string {
+        $padStr = table_repeat(" ", $this->padding);
+        $line = "|";
+        $numCols = count($widths);
+        for ($c = 0; $c < $numCols; $c++) {
+            $w = $widths[$c];
+            $align = $this->getAlign($c);
+            $seg = "";
+            if ($align == "right") {
+                $seg = table_repeat("-", $w - 1) . ":";
+            } else if ($align == "center") {
+                $seg = ":" . table_repeat("-", $w - 2) . ":";
+            } else {
+                $seg = table_repeat("-", $w);
+            }
+            $line = $line . $padStr . $seg . $padStr . "|";
+        }
+        return $line;
+    }
+
+    private function renderRow(array $cells, array $widths, string $left, string $sep, string $right): string {
+        $padStr = table_repeat(" ", $this->padding);
+        $line = $left;
+        $numCols = count($widths);
+        for ($c = 0; $c < $numCols; $c++) {
+            $val = "";
+            if ($c < count($cells)) {
+                $val = $cells[$c];
+            }
+            $align = $this->getAlign($c);
+            $padded = table_pad($val, $widths[$c], $align);
+            if ($this->style == "compact") {
+                $line = $line . $padded;
+                if ($c < $numCols - 1) {
+                    $line = $line . $sep;
+                }
+            } else {
+                $line = $line . $padStr . $padded . $padStr;
+                if ($c < $numCols - 1) {
+                    $line = $line . $sep;
+                }
+            }
+        }
+        $line = $line . $right;
+        return $line;
+    }
+
+    public function render(): string {
+        $numCols = count($this->headers);
+        for ($r = 0; $r < count($this->rows); $r++) {
+            $rc = count($this->rows[$r]);
+            if ($rc > $numCols) {
+                $numCols = $rc;
+            }
+        }
+
+        if ($numCols == 0) {
+            return "";
+        }
+
+        $widths = $this->computeWidths($numCols);
+        $lines = [];
+        $hasHeaders = count($this->headers) > 0;
+
+        if ($this->style == "ascii") {
+            $rule = $this->renderRule($widths, "+", "+", "+", "-");
+            array_push($lines, $rule);
+            if ($hasHeaders) {
+                array_push($lines, $this->renderRow($this->headers, $widths, "|", "|", "|"));
+                array_push($lines, $rule);
+            }
+            for ($r = 0; $r < count($this->rows); $r++) {
+                array_push($lines, $this->renderRow($this->rows[$r], $widths, "|", "|", "|"));
+            }
+            array_push($lines, $rule);
+        } else if ($this->style == "unicode") {
+            $top = $this->renderRule($widths, "┌", "┬", "┐", "─");
+            $mid = $this->renderRule($widths, "├", "┼", "┤", "─");
+            $bot = $this->renderRule($widths, "└", "┴", "┘", "─");
+            array_push($lines, $top);
+            if ($hasHeaders) {
+                array_push($lines, $this->renderRow($this->headers, $widths, "│", "│", "│"));
+                array_push($lines, $mid);
+            }
+            for ($r = 0; $r < count($this->rows); $r++) {
+                array_push($lines, $this->renderRow($this->rows[$r], $widths, "│", "│", "│"));
+            }
+            array_push($lines, $bot);
+        } else if ($this->style == "markdown") {
+            if ($hasHeaders) {
+                array_push($lines, $this->renderRow($this->headers, $widths, "|", "|", "|"));
+                array_push($lines, $this->renderMarkdownSep($widths));
+            }
+            for ($r = 0; $r < count($this->rows); $r++) {
+                array_push($lines, $this->renderRow($this->rows[$r], $widths, "|", "|", "|"));
+            }
+        } else if ($this->style == "compact") {
+            $sep = table_repeat(" ", $this->padding * 2);
+            if ($sep == "") {
+                $sep = " ";
+            }
+            if ($hasHeaders) {
+                array_push($lines, $this->renderRow($this->headers, $widths, "", $sep, ""));
+                $ul = "";
+                for ($c = 0; $c < $numCols; $c++) {
+                    $ul = $ul . table_repeat("-", $widths[$c]);
+                    if ($c < $numCols - 1) {
+                        $ul = $ul . $sep;
+                    }
+                }
+                array_push($lines, $ul);
+            }
+            for ($r = 0; $r < count($this->rows); $r++) {
+                array_push($lines, $this->renderRow($this->rows[$r], $widths, "", $sep, ""));
+            }
+        }
+
+        return implode("\n", $lines);
+    }
+}
+
+function table_create(array $headers = [], array $rows = [], string $style = "ascii"): Table {
+    return new Table($headers, $rows, $style);
+}
+
+function table_render(array $headers, array $rows, string $style = "ascii", array $alignments = []): string {
+    $t = new Table($headers, $rows, $style);
+    if (count($alignments) > 0) {
+        $t->setAlignments($alignments);
+    }
+    return $t->render();
+}

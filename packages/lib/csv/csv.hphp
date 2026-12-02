@@ -1,0 +1,288 @@
+// RFC 4180 CSV parser and writer for HolyPHP
+
+function csv_validate_options(string $delimiter, string $quote): void {
+    if (strlen($delimiter) !== 1) {
+        throw new Exception("csv: delimiter must be a single character");
+    }
+    if (strlen($quote) !== 1) {
+        throw new Exception("csv: quote must be a single character");
+    }
+    if ($delimiter === "\r" || $delimiter === "\n") {
+        throw new Exception("csv: delimiter cannot be a newline character");
+    }
+    if ($quote === "\r" || $quote === "\n") {
+        throw new Exception("csv: quote cannot be a newline character");
+    }
+    if ($delimiter === $quote) {
+        throw new Exception("csv: delimiter and quote characters must be different");
+    }
+}
+
+function csv_validate_newline(string $newline): void {
+    if ($newline !== "\r\n" && $newline !== "\n" && $newline !== "\r") {
+        throw new Exception("csv: newline must be \"\\r\\n\", \"\\n\", or \"\\r\"");
+    }
+}
+
+function csv_parse(string $input, string $delimiter = ",", string $quote = "\""): array {
+    csv_validate_options($delimiter, $quote);
+
+    $len = strlen($input);
+    if ($len === 0) {
+        return [];
+    }
+
+    $rows = [];
+    $row = [];
+    $field = "";
+    $inQuotes = false;
+    $fieldStarted = false;
+    $afterClosingQuote = false;
+    $line = 1;
+    $col = 1;
+    $quoteStartLine = 1;
+
+    $i = 0;
+    while ($i < $len) {
+        $ch = substr($input, $i, 1);
+
+        if ($inQuotes) {
+            if ($ch === $quote) {
+                if ($i + 1 < $len && substr($input, $i + 1, 1) === $quote) {
+                    $field = $field . $quote;
+                    $i = $i + 2;
+                    $col = $col + 2;
+                    continue;
+                } else {
+                    $inQuotes = false;
+                    $afterClosingQuote = true;
+                    $i = $i + 1;
+                    $col = $col + 1;
+                    continue;
+                }
+            } else {
+                $field = $field . $ch;
+                if ($ch === "\n") {
+                    $line = $line + 1;
+                    $col = 1;
+                } else {
+                    $col = $col + 1;
+                }
+                $i = $i + 1;
+                continue;
+            }
+        }
+
+        if ($afterClosingQuote) {
+            if ($ch === $delimiter) {
+                array_push($row, $field);
+                $field = "";
+                $fieldStarted = false;
+                $afterClosingQuote = false;
+                $i = $i + 1;
+                $col = $col + 1;
+                continue;
+            } elseif ($ch === "\r" || $ch === "\n") {
+                array_push($row, $field);
+                array_push($rows, $row);
+                $row = [];
+                $field = "";
+                $fieldStarted = false;
+                $afterClosingQuote = false;
+                if ($ch === "\r" && $i + 1 < $len && substr($input, $i + 1, 1) === "\n") {
+                    $i = $i + 2;
+                } else {
+                    $i = $i + 1;
+                }
+                $line = $line + 1;
+                $col = 1;
+                continue;
+            } else {
+                throw new Exception("csv: unexpected character after closing quote at line " . $line . ", column " . $col);
+            }
+        }
+
+        if ($ch === $quote) {
+            if ($fieldStarted) {
+                throw new Exception("csv: unexpected quote in unquoted field at line " . $line . ", column " . $col);
+            }
+            $inQuotes = true;
+            $fieldStarted = true;
+            $quoteStartLine = $line;
+            $i = $i + 1;
+            $col = $col + 1;
+            continue;
+        }
+
+        if ($ch === $delimiter) {
+            array_push($row, $field);
+            $field = "";
+            $fieldStarted = false;
+            $i = $i + 1;
+            $col = $col + 1;
+            continue;
+        }
+
+        if ($ch === "\r" || $ch === "\n") {
+            array_push($row, $field);
+            array_push($rows, $row);
+            $row = [];
+            $field = "";
+            $fieldStarted = false;
+            if ($ch === "\r" && $i + 1 < $len && substr($input, $i + 1, 1) === "\n") {
+                $i = $i + 2;
+            } else {
+                $i = $i + 1;
+            }
+            $line = $line + 1;
+            $col = 1;
+            continue;
+        }
+
+        $field = $field . $ch;
+        $fieldStarted = true;
+        $i = $i + 1;
+        $col = $col + 1;
+    }
+
+    if ($inQuotes) {
+        throw new Exception("csv: unclosed quoted field starting at line " . $quoteStartLine);
+    }
+
+    if ($fieldStarted || count($row) > 0) {
+        array_push($row, $field);
+        array_push($rows, $row);
+    }
+
+    return $rows;
+}
+
+function csv_parse_assoc(string $input, string $delimiter = ",", string $quote = "\""): array {
+    $rows = csv_parse($input, $delimiter, $quote);
+    $rowCount = count($rows);
+    if ($rowCount === 0) {
+        return [];
+    }
+
+    $headers = $rows[0];
+    $headerCount = count($headers);
+    $seen = [];
+    for ($h = 0; $h < $headerCount; $h = $h + 1) {
+        $name = $headers[$h];
+        if (isset($seen[$name])) {
+            throw new Exception("csv: duplicate header \"" . $name . "\"");
+        }
+        $seen[$name] = true;
+    }
+
+    $result = [];
+    for ($r = 1; $r < $rowCount; $r = $r + 1) {
+        $row = $rows[$r];
+        $colCount = count($row);
+        if ($colCount !== $headerCount) {
+            throw new Exception("csv: row " . ($r + 1) . " has " . $colCount . " columns, expected " . $headerCount . " to match headers");
+        }
+        $assoc = [];
+        for ($c = 0; $c < $headerCount; $c = $c + 1) {
+            $assoc[$headers[$c]] = $row[$c];
+        }
+        array_push($result, $assoc);
+    }
+
+    return $result;
+}
+
+function csv_value_to_string($val): string {
+    if (is_null($val)) {
+        return "";
+    }
+    if (is_string($val)) {
+        return $val;
+    }
+    if (is_bool($val)) {
+        return $val ? "true" : "false";
+    }
+    if (is_int($val) || is_float($val)) {
+        return "" . $val;
+    }
+    throw new Exception("csv: cannot serialize non-scalar cell value");
+}
+
+function csv_escape_field(string $value, string $delimiter, string $quote, bool $quoteAll): string {
+    $needsQuote = $quoteAll;
+    if (!$needsQuote) {
+        if (strpos($value, $delimiter) !== false ||
+            strpos($value, $quote) !== false ||
+            strpos($value, "\r") !== false ||
+            strpos($value, "\n") !== false) {
+            $needsQuote = true;
+        }
+    }
+    if (!$needsQuote) {
+        return $value;
+    }
+    $escaped = str_replace($quote, $quote . $quote, $value);
+    return $quote . $escaped . $quote;
+}
+
+function csv_stringify(array $rows, string $delimiter = ",", string $quote = "\"", string $newline = "\r\n", bool $quoteAll = false): string {
+    csv_validate_options($delimiter, $quote);
+    csv_validate_newline($newline);
+
+    $lines = [];
+    $rowCount = count($rows);
+    for ($r = 0; $r < $rowCount; $r = $r + 1) {
+        $row = $rows[$r];
+        if (!is_array($row)) {
+            throw new Exception("csv: row " . $r . " must be an array");
+        }
+        $fields = [];
+        $colCount = count($row);
+        for ($c = 0; $c < $colCount; $c = $c + 1) {
+            $strVal = csv_value_to_string($row[$c]);
+            array_push($fields, csv_escape_field($strVal, $delimiter, $quote, $quoteAll));
+        }
+        array_push($lines, implode($delimiter, $fields));
+    }
+
+    return implode($newline, $lines);
+}
+
+function csv_stringify_assoc(array $rows, array $headers = [], string $delimiter = ",", string $quote = "\"", string $newline = "\r\n", bool $quoteAll = false): string {
+    csv_validate_options($delimiter, $quote);
+    csv_validate_newline($newline);
+
+    $rowCount = count($rows);
+    if ($rowCount === 0 && count($headers) === 0) {
+        return "";
+    }
+
+    $cols = $headers;
+    if (count($cols) === 0) {
+        if (!is_array($rows[0])) {
+            throw new Exception("csv: row 0 must be an associative array");
+        }
+        $cols = array_keys($rows[0]);
+    }
+
+    $table = [$cols];
+    $headerCount = count($cols);
+    for ($r = 0; $r < $rowCount; $r = $r + 1) {
+        $row = $rows[$r];
+        if (!is_array($row)) {
+            throw new Exception("csv: row " . $r . " must be an associative array");
+        }
+        $line = [];
+        for ($h = 0; $h < $headerCount; $h = $h + 1) {
+            $key = $cols[$h];
+            if (isset($row[$key])) {
+                array_push($line, $row[$key]);
+            } else {
+                array_push($line, "");
+            }
+        }
+        array_push($table, $line);
+    }
+
+    return csv_stringify($table, $delimiter, $quote, $newline, $quoteAll);
+}

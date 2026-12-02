@@ -1,0 +1,272 @@
+// HolyPHP Graph Library (directed & undirected, BFS, DFS, Dijkstra, toposort, cycle detection)
+
+class Graph {
+    public bool $directed;
+    public array $adj;
+
+    public function __construct(bool $directed = true) {
+        $this->directed = $directed;
+        $this->adj = [];
+    }
+
+    public function isDirected(): bool { return $this->directed; }
+
+    public function addNode(string $node): Graph {
+        if (trim($node) === "") {
+            throw new Exception("graph: node name cannot be empty");
+        }
+        if (!isset($this->adj[$node])) {
+            $this->adj[$node] = [];
+        }
+        return $this;
+    }
+
+    public function hasNode(string $node): bool {
+        return isset($this->adj[$node]);
+    }
+
+    public function nodes(): array {
+        return array_keys($this->adj);
+    }
+
+    public function addEdge(string $from, string $to, float $weight = 1.0): Graph {
+        $this->addNode($from);
+        $this->addNode($to);
+        $this->adj[$from][$to] = $weight;
+        if (!$this->directed) {
+            $this->adj[$to][$from] = $weight;
+        }
+        return $this;
+    }
+
+    public function neighbors(string $node): array {
+        if (!isset($this->adj[$node])) {
+            throw new Exception("graph: node '" . $node . "' does not exist");
+        }
+        return $this->adj[$node];
+    }
+
+    public function bfs(string $start): array {
+        if (!isset($this->adj[$start])) {
+            throw new Exception("graph: start node '" . $start . "' does not exist");
+        }
+        $visited = [$start => true];
+        $queue = [$start];
+        $head = 0;
+        $order = [];
+        while ($head < count($queue)) {
+            $u = $queue[$head];
+            $head = $head + 1;
+            array_push($order, $u);
+            $nbrs = array_keys($this->adj[$u]);
+            for ($i = 0; $i < count($nbrs); $i++) {
+                $v = $nbrs[$i];
+                if (!isset($visited[$v])) {
+                    $visited[$v] = true;
+                    array_push($queue, $v);
+                }
+            }
+        }
+        return $order;
+    }
+
+    public function dfs(string $start): array {
+        if (!isset($this->adj[$start])) {
+            throw new Exception("graph: start node '" . $start . "' does not exist");
+        }
+        $visited = [];
+        $order = [];
+        $stack = [];
+        array_push($stack, $start);
+        while (count($stack) > 0) {
+            $topIdx = count($stack) - 1;
+            $u = $stack[$topIdx];
+            $newStack = [];
+            for ($k = 0; $k < $topIdx; $k++) { array_push($newStack, $stack[$k]); }
+            $stack = $newStack;
+            if (isset($visited[$u])) { continue; }
+            $visited[$u] = true;
+            array_push($order, $u);
+            $nbrs = array_keys($this->adj[$u]);
+            for ($i = count($nbrs) - 1; $i >= 0; $i--) {
+                $v = $nbrs[$i];
+                if (!isset($visited[$v])) {
+                    array_push($stack, $v);
+                }
+            }
+        }
+        return $order;
+    }
+
+    public function dijkstra(string $start, string $target = "") {
+        if (!isset($this->adj[$start])) {
+            throw new Exception("graph: start node '" . $start . "' does not exist");
+        }
+        if ($target !== "" && !isset($this->adj[$target])) {
+            throw new Exception("graph: target node '" . $target . "' does not exist");
+        }
+        $all = array_keys($this->adj);
+        $n = count($all);
+        $dist = [];
+        $prev = [];
+        $visited = [];
+        $hasDist = [];
+        for ($i = 0; $i < $n; $i++) {
+            $u = $all[$i];
+            $nbrs = array_keys($this->adj[$u]);
+            for ($j = 0; $j < count($nbrs); $j++) {
+                if ($this->adj[$u][$nbrs[$j]] < 0.0) {
+                    throw new Exception("graph: dijkstra does not support negative edge weights");
+                }
+            }
+        }
+        $dist[$start] = 0.0;
+        $hasDist[$start] = true;
+        for ($step = 0; $step < $n; $step++) {
+            $u = "";
+            $best = 0.0;
+            $found = false;
+            for ($i = 0; $i < $n; $i++) {
+                $cand = $all[$i];
+                if (!isset($visited[$cand]) && isset($hasDist[$cand])) {
+                    if (!$found || $dist[$cand] < $best) {
+                        $best = $dist[$cand];
+                        $u = $cand;
+                        $found = true;
+                    }
+                }
+            }
+            if (!$found) { break; }
+            $visited[$u] = true;
+            if ($target !== "" && $u === $target) { break; }
+            $nbrs = array_keys($this->adj[$u]);
+            for ($j = 0; $j < count($nbrs); $j++) {
+                $v = $nbrs[$j];
+                if (isset($visited[$v])) { continue; }
+                $alt = $dist[$u] + $this->adj[$u][$v];
+                if (!isset($hasDist[$v]) || $alt < $dist[$v]) {
+                    $dist[$v] = $alt;
+                    $hasDist[$v] = true;
+                    $prev[$v] = $u;
+                }
+            }
+        }
+        if ($target === "") {
+            return ["distances" => $dist, "previous" => $prev];
+        }
+        if (!isset($hasDist[$target])) {
+            return ["distance" => -1.0, "reachable" => false, "path" => []];
+        }
+        $rev = [];
+        $cur = $target;
+        while ($cur !== "") {
+            array_push($rev, $cur);
+            $cur = isset($prev[$cur]) ? $prev[$cur] : "";
+        }
+        $path = [];
+        for ($i = count($rev) - 1; $i >= 0; $i--) { array_push($path, $rev[$i]); }
+        return ["distance" => $dist[$target], "reachable" => true, "path" => $path];
+    }
+
+    public function toposort(): array {
+        if (!$this->directed) {
+            throw new Exception("graph: toposort requires a directed graph");
+        }
+        $all = array_keys($this->adj);
+        $n = count($all);
+        $inDeg = [];
+        for ($i = 0; $i < $n; $i++) { $inDeg[$all[$i]] = 0; }
+        for ($i = 0; $i < $n; $i++) {
+            $u = $all[$i];
+            $nbrs = array_keys($this->adj[$u]);
+            for ($j = 0; $j < count($nbrs); $j++) {
+                $inDeg[$nbrs[$j]] = $inDeg[$nbrs[$j]] + 1;
+            }
+        }
+        $queue = [];
+        for ($i = 0; $i < $n; $i++) {
+            if ($inDeg[$all[$i]] === 0) { array_push($queue, $all[$i]); }
+        }
+        $head = 0;
+        $order = [];
+        while ($head < count($queue)) {
+            $u = $queue[$head];
+            $head = $head + 1;
+            array_push($order, $u);
+            $nbrs = array_keys($this->adj[$u]);
+            for ($j = 0; $j < count($nbrs); $j++) {
+                $v = $nbrs[$j];
+                $inDeg[$v] = $inDeg[$v] - 1;
+                if ($inDeg[$v] === 0) { array_push($queue, $v); }
+            }
+        }
+        if (count($order) !== $n) {
+            throw new Exception("graph: cannot toposort graph containing a cycle");
+        }
+        return $order;
+    }
+
+    public function hasCycle(): bool {
+        if ($this->directed) {
+            $all = array_keys($this->adj);
+            $n = count($all);
+            $inDeg = [];
+            for ($i = 0; $i < $n; $i++) { $inDeg[$all[$i]] = 0; }
+            for ($i = 0; $i < $n; $i++) {
+                $u = $all[$i];
+                $nbrs = array_keys($this->adj[$u]);
+                for ($j = 0; $j < count($nbrs); $j++) {
+                    $inDeg[$nbrs[$j]] = $inDeg[$nbrs[$j]] + 1;
+                }
+            }
+            $queue = [];
+            for ($i = 0; $i < $n; $i++) {
+                if ($inDeg[$all[$i]] === 0) { array_push($queue, $all[$i]); }
+            }
+            $head = 0;
+            $visitedCount = 0;
+            while ($head < count($queue)) {
+                $u = $queue[$head];
+                $head = $head + 1;
+                $visitedCount = $visitedCount + 1;
+                $nbrs = array_keys($this->adj[$u]);
+                for ($j = 0; $j < count($nbrs); $j++) {
+                    $v = $nbrs[$j];
+                    $inDeg[$v] = $inDeg[$v] - 1;
+                    if ($inDeg[$v] === 0) { array_push($queue, $v); }
+                }
+            }
+            return $visitedCount !== $n;
+        }
+        $all = array_keys($this->adj);
+        $visited = [];
+        for ($i = 0; $i < count($all); $i++) {
+            $start = $all[$i];
+            if (isset($visited[$start])) { continue; }
+            $visited[$start] = true;
+            $qNode = [$start];
+            $qParent = [""];
+            $head = 0;
+            while ($head < count($qNode)) {
+                $u = $qNode[$head];
+                $p = $qParent[$head];
+                $head = $head + 1;
+                $nbrs = array_keys($this->adj[$u]);
+                for ($j = 0; $j < count($nbrs); $j++) {
+                    $v = $nbrs[$j];
+                    if (!isset($visited[$v])) {
+                        $visited[$v] = true;
+                        array_push($qNode, $v);
+                        array_push($qParent, $u);
+                    } elseif ($v !== $p) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+}
+
+function graph_directed(): Graph { return new Graph(true); }
+function graph_undirected(): Graph { return new Graph(false); }

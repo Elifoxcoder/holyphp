@@ -1,0 +1,236 @@
+// Descriptive statistics & math library for HolyPHP
+
+function _stats_validate_numbers(array $values, string $fn): array {
+    $n = count($values);
+    if ($n === 0) {
+        throw new Exception("stats: " . $fn . "() requires a non-empty array");
+    }
+    $out = [];
+    for ($i = 0; $i < $n; $i++) {
+        $v = $values[$i];
+        if (!is_int($v) && !is_float($v)) {
+            throw new Exception("stats: " . $fn . "() expects numeric values, got non-numeric at index " . $i);
+        }
+        $out[] = $v + 0.0;
+    }
+    return $out;
+}
+
+function _stats_sort(array $values): array {
+    $n = count($values);
+    $arr = [];
+    for ($i = 0; $i < $n; $i++) {
+        $arr[] = $values[$i];
+    }
+    // Insertion sort (stable, zero-dependency, fast for typical stats arrays)
+    for ($i = 1; $i < $n; $i++) {
+        $key = $arr[$i];
+        $j = $i - 1;
+        while ($j >= 0 && $arr[$j] > $key) {
+            $arr[$j + 1] = $arr[$j];
+            $j = $j - 1;
+        }
+        $arr[$j + 1] = $key;
+    }
+    return $arr;
+}
+
+function stats_sum(array $values): float {
+    $nums = _stats_validate_numbers($values, "stats_sum");
+    $total = 0.0;
+    $n = count($nums);
+    for ($i = 0; $i < $n; $i++) {
+        $total = $total + $nums[$i];
+    }
+    return $total;
+}
+
+function stats_mean(array $values): float {
+    $nums = _stats_validate_numbers($values, "stats_mean");
+    $total = 0.0;
+    $n = count($nums);
+    for ($i = 0; $i < $n; $i++) {
+        $total = $total + $nums[$i];
+    }
+    return $total / $n;
+}
+
+function stats_min(array $values): float {
+    $nums = _stats_validate_numbers($values, "stats_min");
+    $m = $nums[0];
+    $n = count($nums);
+    for ($i = 1; $i < $n; $i++) {
+        if ($nums[$i] < $m) {
+            $m = $nums[$i];
+        }
+    }
+    return $m;
+}
+
+function stats_max(array $values): float {
+    $nums = _stats_validate_numbers($values, "stats_max");
+    $m = $nums[0];
+    $n = count($nums);
+    for ($i = 1; $i < $n; $i++) {
+        if ($nums[$i] > $m) {
+            $m = $nums[$i];
+        }
+    }
+    return $m;
+}
+
+function stats_median(array $values): float {
+    $nums = _stats_validate_numbers($values, "stats_median");
+    $sorted = _stats_sort($nums);
+    $n = count($sorted);
+    $mid = intdiv($n, 2);
+    if ($n % 2 === 1) {
+        return $sorted[$mid];
+    }
+    return ($sorted[$mid - 1] + $sorted[$mid]) / 2.0;
+}
+
+function stats_mode(array $values): float {
+    $nums = _stats_validate_numbers($values, "stats_mode");
+    $sorted = _stats_sort($nums);
+    $n = count($sorted);
+
+    $bestVal = $sorted[0];
+    $bestCount = 1;
+    $curVal = $sorted[0];
+    $curCount = 1;
+
+    for ($i = 1; $i < $n; $i++) {
+        if ($sorted[$i] === $curVal) {
+            $curCount = $curCount + 1;
+        } else {
+            if ($curCount > $bestCount) {
+                $bestCount = $curCount;
+                $bestVal = $curVal;
+            }
+            $curVal = $sorted[$i];
+            $curCount = 1;
+        }
+    }
+    if ($curCount > $bestCount) {
+        $bestVal = $curVal;
+    }
+    return $bestVal;
+}
+
+function stats_variance(array $values, bool $sample = false): float {
+    $nums = _stats_validate_numbers($values, "stats_variance");
+    $n = count($nums);
+    if ($sample && $n < 2) {
+        throw new Exception("stats: stats_variance() with sample=true requires at least 2 values");
+    }
+    $mean = stats_mean($nums);
+    $sumSq = 0.0;
+    for ($i = 0; $i < $n; $i++) {
+        $diff = $nums[$i] - $mean;
+        $sumSq = $sumSq + ($diff * $diff);
+    }
+    $denom = $sample ? ($n - 1) : $n;
+    return $sumSq / $denom;
+}
+
+function stats_stddev(array $values, bool $sample = false): float {
+    $nums = _stats_validate_numbers($values, "stats_stddev");
+    if ($sample && count($nums) < 2) {
+        throw new Exception("stats: stats_stddev() with sample=true requires at least 2 values");
+    }
+    return sqrt(stats_variance($nums, $sample));
+}
+
+function stats_percentile(array $values, float $p): float {
+    $nums = _stats_validate_numbers($values, "stats_percentile");
+    if ($p < 0.0 || $p > 100.0) {
+        throw new Exception("stats: stats_percentile() requires percentile between 0 and 100, got " . $p);
+    }
+    $sorted = _stats_sort($nums);
+    $n = count($sorted);
+    if ($n === 1) {
+        return $sorted[0];
+    }
+    $rank = ($p / 100.0) * ($n - 1);
+    $lower = 0;
+    while ($lower + 1 <= $rank) {
+        $lower = $lower + 1;
+    }
+    $upper = $lower;
+    if ($lower < $rank) {
+        $upper = $lower + 1;
+    }
+    if ($lower === $upper) {
+        return $sorted[$lower];
+    }
+    $weight = $rank - $lower;
+    return $sorted[$lower] + ($sorted[$upper] - $sorted[$lower]) * $weight;
+}
+
+function stats_correlation(array $xs, array $ys): float {
+    $x = _stats_validate_numbers($xs, "stats_correlation");
+    $y = _stats_validate_numbers($ys, "stats_correlation");
+    $n = count($x);
+    if ($n !== count($y)) {
+        throw new Exception("stats: stats_correlation() requires arrays of equal length");
+    }
+    if ($n < 2) {
+        throw new Exception("stats: stats_correlation() requires at least 2 data points");
+    }
+    $meanX = stats_mean($x);
+    $meanY = stats_mean($y);
+    $num = 0.0;
+    $denX = 0.0;
+    $denY = 0.0;
+    for ($i = 0; $i < $n; $i++) {
+        $dx = $x[$i] - $meanX;
+        $dy = $y[$i] - $meanY;
+        $num = $num + ($dx * $dy);
+        $denX = $denX + ($dx * $dx);
+        $denY = $denY + ($dy * $dy);
+    }
+    if ($denX === 0.0 || $denY === 0.0) {
+        throw new Exception("stats: stats_correlation() is undefined when either series has zero variance");
+    }
+    return $num / sqrt($denX * $denY);
+}
+
+function stats_linear_regression(array $xs, array $ys) {
+    $x = _stats_validate_numbers($xs, "stats_linear_regression");
+    $y = _stats_validate_numbers($ys, "stats_linear_regression");
+    $n = count($x);
+    if ($n !== count($y)) {
+        throw new Exception("stats: stats_linear_regression() requires arrays of equal length");
+    }
+    if ($n < 2) {
+        throw new Exception("stats: stats_linear_regression() requires at least 2 data points");
+    }
+    $meanX = stats_mean($x);
+    $meanY = stats_mean($y);
+    $sxx = 0.0;
+    $sxy = 0.0;
+    $syy = 0.0;
+    for ($i = 0; $i < $n; $i++) {
+        $dx = $x[$i] - $meanX;
+        $dy = $y[$i] - $meanY;
+        $sxx = $sxx + ($dx * $dx);
+        $sxy = $sxy + ($dx * $dy);
+        $syy = $syy + ($dy * $dy);
+    }
+    if ($sxx === 0.0) {
+        throw new Exception("stats: stats_linear_regression() is undefined when x values have zero variance");
+    }
+    $slope = $sxy / $sxx;
+    $intercept = $meanY - ($slope * $meanX);
+    $r2 = 1.0;
+    if ($syy > 0.0) {
+        $r = $sxy / sqrt($sxx * $syy);
+        $r2 = $r * $r;
+    }
+    return [
+        "slope" => $slope,
+        "intercept" => $intercept,
+        "r2" => $r2
+    ];
+}

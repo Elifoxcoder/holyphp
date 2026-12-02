@@ -1,0 +1,157 @@
+import "heap";
+
+$passed = 0;
+
+function assertEq($actual, $expected, string $msg): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("ASSERT FAILED: " . $msg . " (expected " . json_encode($expected) . ", got " . json_encode($actual) . ")");
+    }
+    $passed = $passed + 1;
+}
+
+function assertThrows($fn, string $expectedSubstr, string $msg): void {
+    global $passed;
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        if (strpos($e->getMessage(), $expectedSubstr) === false) {
+            throw new Exception("ASSERT FAILED: " . $msg . " (expected error containing '" . $expectedSubstr . "', got '" . $e->getMessage() . "')");
+        }
+    }
+    if (!$threw) {
+        throw new Exception("ASSERT FAILED: " . $msg . " (expected exception, but none was thrown)");
+    }
+    $passed = $passed + 1;
+}
+
+// --- MinHeap tests ---
+$min = heap_min();
+assertEq($min->isEmpty(), true, "MinHeap initially empty");
+assertEq($min->size(), 0, "MinHeap initial size 0");
+
+$min->push(5);
+$min->push(2);
+$min->push(8);
+$min->push(1);
+$min->push(3);
+
+assertEq($min->isEmpty(), false, "MinHeap not empty");
+assertEq($min->size(), 5, "MinHeap size 5");
+assertEq($min->peek(), 1, "MinHeap peek 1");
+assertEq($min->toArray(), [1, 2, 3, 5, 8], "MinHeap toArray sorted ascending");
+assertEq($min->size(), 5, "MinHeap toArray does not mutate heap");
+
+assertEq($min->pop(), 1, "MinHeap pop 1");
+assertEq($min->pop(), 2, "MinHeap pop 2");
+assertEq($min->pop(), 3, "MinHeap pop 3");
+assertEq($min->pop(), 5, "MinHeap pop 5");
+assertEq($min->pop(), 8, "MinHeap pop 8");
+assertEq($min->isEmpty(), true, "MinHeap empty after pops");
+
+// MinHeap with initial array & duplicates & negatives
+$min2 = heap_min_from([10, -5, 0, -5, 4]);
+assertEq($min2->toArray(), [-5, -5, 0, 4, 10], "MinHeap heap_min_from with items");
+$min2->clear();
+assertEq($min2->isEmpty(), true, "MinHeap clear");
+
+// MinHeap with strings
+$minStr = heap_min_from(["banana", "apple", "cherry"]);
+assertEq($minStr->pop(), "apple", "MinHeap string pop 1");
+assertEq($minStr->pop(), "banana", "MinHeap string pop 2");
+assertEq($minStr->pop(), "cherry", "MinHeap string pop 3");
+
+// --- MaxHeap tests ---
+$maxEmpty = heap_max();
+assertEq($maxEmpty->isEmpty(), true, "heap_max() initially empty");
+assertEq($maxEmpty->size(), 0, "heap_max() initial size 0");
+// Trigger MaxHeap::siftDown right-child dominance: [10, 5, 8, 1] -> pop 10 moves 1 to root, right child 8 > left child 5
+$maxEmpty->push(10);
+$maxEmpty->push(5);
+$maxEmpty->push(8);
+$maxEmpty->push(1);
+assertEq($maxEmpty->pop(), 10, "heap_max pop 10");
+assertEq($maxEmpty->pop(), 8, "heap_max pop 8 (siftDown chose right child)");
+assertEq($maxEmpty->pop(), 5, "heap_max pop 5");
+assertEq($maxEmpty->pop(), 1, "heap_max pop 1");
+assertEq($maxEmpty->isEmpty(), true, "heap_max empty after draining");
+
+$max = heap_max_from([3, 1, 9, 4, 7]);
+assertEq($max->size(), 5, "MaxHeap size 5");
+assertEq($max->peek(), 9, "MaxHeap peek 9");
+assertEq($max->toArray(), [9, 7, 4, 3, 1], "MaxHeap toArray sorted descending");
+assertEq($max->size(), 5, "MaxHeap toArray does not mutate");
+
+assertEq($max->pop(), 9, "MaxHeap pop 9");
+assertEq($max->pop(), 7, "MaxHeap pop 7");
+$max->push(12);
+assertEq($max->peek(), 12, "MaxHeap peek after push 12");
+assertEq($max->pop(), 12, "MaxHeap pop 12");
+$max->clear();
+assertEq($max->isEmpty(), true, "MaxHeap clear");
+
+// --- PriorityQueue (min-first, default) ---
+$pq = heap_priority_queue();
+assertEq($pq->isEmpty(), true, "PQ initially empty");
+$pq->push("low", 10);
+$pq->push("urgent-1", 1);
+$pq->push("medium", 5);
+$pq->push("urgent-2", 1);
+
+assertEq($pq->size(), 4, "PQ size 4");
+assertEq($pq->peek(), "urgent-1", "PQ peek stable FIFO for equal priority");
+assertEq($pq->peekPriority(), 1, "PQ peekPriority 1");
+assertEq($pq->toArray(), ["urgent-1", "urgent-2", "medium", "low"], "PQ toArray order");
+assertEq($pq->size(), 4, "PQ toArray does not mutate");
+
+assertEq($pq->pop(), "urgent-1", "PQ pop 1");
+assertEq($pq->pop(), "urgent-2", "PQ pop 2");
+assertEq($pq->pop(), "medium", "PQ pop 3");
+assertEq($pq->pop(), "low", "PQ pop 4");
+assertEq($pq->isEmpty(), true, "PQ empty after pops");
+
+// PriorityQueue::clear() resets data and seq
+$pq->push("x", 2);
+$pq->push("y", 1);
+$pq->clear();
+assertEq($pq->isEmpty(), true, "PQ clear makes queue empty");
+assertEq($pq->size(), 0, "PQ size 0 after clear");
+$pq->push("first", 5);
+$pq->push("second", 5);
+assertEq($pq->pop(), "first", "PQ FIFO preserved after clear (1)");
+assertEq($pq->pop(), "second", "PQ FIFO preserved after clear (2)");
+
+// --- PriorityQueue (max-first) ---
+$maxPq = heap_max_priority_queue();
+$maxPq->push("a", 1.5);
+$maxPq->push("b", 9.2);
+$maxPq->push("c", 9.2);
+$maxPq->push("d", 3.0);
+assertEq($maxPq->peek(), "b", "Max-first PQ peek");
+assertEq($maxPq->peekPriority(), 9.2, "Max-first PQ peekPriority");
+assertEq($maxPq->toArray(), ["b", "c", "d", "a"], "Max-first PQ toArray");
+assertEq($maxPq->pop(), "b", "Max-first PQ pop 1");
+assertEq($maxPq->pop(), "c", "Max-first PQ pop 2");
+$maxPq->clear();
+assertEq($maxPq->isEmpty(), true, "Max-first PQ clear");
+
+// --- Error handling tests ---
+$emptyMin = new MinHeap();
+assertThrows(function() use ($emptyMin) { $emptyMin->pop(); }, "cannot pop from an empty MinHeap", "MinHeap pop empty throws");
+assertThrows(function() use ($emptyMin) { $emptyMin->peek(); }, "cannot peek into an empty MinHeap", "MinHeap peek empty throws");
+assertThrows(function() use ($emptyMin) { $emptyMin->push([1, 2]); }, "expects int, float, or string", "MinHeap push invalid type throws");
+
+$emptyMax = new MaxHeap();
+assertThrows(function() use ($emptyMax) { $emptyMax->pop(); }, "cannot pop from an empty MaxHeap", "MaxHeap pop empty throws");
+assertThrows(function() use ($emptyMax) { $emptyMax->peek(); }, "cannot peek into an empty MaxHeap", "MaxHeap peek empty throws");
+assertThrows(function() use ($emptyMax) { $emptyMax->push(null); }, "expects int, float, or string", "MaxHeap push invalid type throws");
+
+$emptyPq = new PriorityQueue(false);
+assertThrows(function() use ($emptyPq) { $emptyPq->pop(); }, "cannot pop from an empty PriorityQueue", "PQ pop empty throws");
+assertThrows(function() use ($emptyPq) { $emptyPq->peek(); }, "cannot peek into an empty PriorityQueue", "PQ peek empty throws");
+assertThrows(function() use ($emptyPq) { $emptyPq->peekPriority(); }, "cannot peekPriority into an empty PriorityQueue", "PQ peekPriority empty throws");
+assertThrows(function() use ($emptyPq) { $emptyPq->push("task", "high"); }, "expects numeric priority", "PQ push non-numeric priority throws");
+
+println("heap: all " . $passed . " assertions passed!");

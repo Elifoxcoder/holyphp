@@ -1,0 +1,36 @@
+<!-- docs/libraries/src/mathx.html: source of hphp.ch/libraries/mathx/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Tiny integer math helpers for HolyPHP: clamp integers into a range and compute squares. Also used as the example package in the <a href="../../pkg.html">Packages</a> walkthrough.</p>
+<div>
+  <span class="pill e">community registry</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">clampi &amp; sqi</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import "mathx";
+
+echo "clamped: " . clampi(42, 0, 10);  // 10
+echo "squared: " . sqi(7);             // 49</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<ul>
+  <li><code>clampi(int $v, int $lo, int $hi): int</code> — Clamps <code>$v</code> into the inclusive range <code>[$lo, $hi]</code>.</li>
+  <li><code>sqi(int $v): int</code> — Returns <code>$v * $v</code>.</li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Clamping and squaring integers</h2>
+<p>Install <code>mathx</code> from the community registry, then import it in any HolyPHP file.</p>
+<pre><code class="hphp">import "mathx";
+
+println("clamped high: " . clampi(42, 0, 10));   // 10
+println("clamped low:  " . clampi(-5, 0, 10));   // 0
+println("squared:      " . sqi(9));              // 81</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install mathx
+hphp run main.hphp</code></pre></div>
+</article>
+</section>

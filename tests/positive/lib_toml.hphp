@@ -1,0 +1,265 @@
+import "toml";
+
+$passed = 0;
+
+function assert_eq(mixed $actual, mixed $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but nothing was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected message containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Basic key-values, types, comments
+$src1 = "# Sample TOML config\n"
+    . "title = \"HolyPHP App\" # inline comment\n"
+    . "literal = 'C:\\Users\\demo'\n"
+    . "port = 8080\n"
+    . "negative = -42\n"
+    . "big = 1_000_000\n"
+    . "pi = 3.14159\n"
+    . "sci = 1.5e2\n"
+    . "enabled = true\n"
+    . "debug = false\n"
+    . "tags = [\"web\", \"api\", \"fast\",]\n"
+    . "matrix = [[1, 2], [3, 4]]\n";
+
+$doc1 = toml_parse($src1);
+assert_eq($doc1["title"], "HolyPHP App", "basic string");
+assert_eq($doc1["literal"], "C:\\Users\\demo", "literal string");
+assert_eq($doc1["port"], 8080, "int");
+assert_eq($doc1["negative"], -42, "negative int");
+assert_eq($doc1["big"], 1000000, "int with underscores");
+assert_eq($doc1["pi"], 3.14159, "float");
+assert_eq($doc1["sci"], 150.0, "scientific float");
+assert_eq($doc1["enabled"], true, "bool true");
+assert_eq($doc1["debug"], false, "bool false");
+assert_eq(count($doc1["tags"]), 3, "array length");
+assert_eq($doc1["tags"][1], "api", "array item");
+assert_eq($doc1["matrix"][1][0], 3, "nested array");
+
+// 2. Escape sequences and multiline strings
+$src2 = "escaped = \"line1\\nline2\\t\\\"quoted\\\"\\\\\"\n"
+    . "multi = \"\"\"\nhello\nworld\"\"\"\n"
+    . "litmulti = '''\nraw \\n text'''\n";
+$doc2 = toml_parse($src2);
+assert_eq($doc2["escaped"], "line1\nline2\t\"quoted\"\\", "escape sequences");
+assert_eq($doc2["multi"], "hello\nworld", "multiline basic string");
+assert_eq($doc2["litmulti"], "raw \\n text", "multiline literal string");
+
+// 3. Tables, nested dotted keys, quoted keys, inline tables, array of tables
+$src3 = "app.name = \"demo\"\n"
+    . "app.version = \"1.0\"\n"
+    . "\"special.key\" = 99\n"
+    . "point = { x = 10, y = 20 }\n"
+    . "\n"
+    . "[database]\n"
+    . "host = \"localhost\"\n"
+    . "port = 5432\n"
+    . "\n"
+    . "[database.pool]\n"
+    . "max = 16\n"
+    . "\n"
+    . "[[servers]]\n"
+    . "name = \"alpha\"\n"
+    . "ip = \"10.0.0.1\"\n"
+    . "\n"
+    . "[[servers]]\n"
+    . "name = \"beta\"\n"
+    . "ip = \"10.0.0.2\"\n";
+
+$doc3 = toml_parse($src3);
+assert_eq($doc3["app"]["name"], "demo", "dotted key");
+assert_eq($doc3["special.key"], 99, "quoted key");
+assert_eq($doc3["point"]["x"], 10, "inline table x");
+assert_eq($doc3["point"]["y"], 20, "inline table y");
+assert_eq($doc3["database"]["host"], "localhost", "table host");
+assert_eq($doc3["database"]["pool"]["max"], 16, "nested table");
+assert_eq(count($doc3["servers"]), 2, "array of tables count");
+assert_eq($doc3["servers"][0]["name"], "alpha", "array of tables 0");
+assert_eq($doc3["servers"][1]["ip"], "10.0.0.2", "array of tables 1");
+
+// 4. Round-trip stringify -> parse
+$serialized = toml_stringify($doc3);
+$reparsed = toml_parse($serialized);
+assert_eq($reparsed["app"]["name"], "demo", "roundtrip dotted");
+assert_eq($reparsed["database"]["pool"]["max"], 16, "roundtrip nested table");
+assert_eq($reparsed["servers"][1]["name"], "beta", "roundtrip array of tables");
+assert_eq($reparsed["special.key"], 99, "roundtrip quoted key");
+
+// 5. TomlDoc helper
+$td = TomlDoc::parse($src3);
+assert_eq($td->get("database.host"), "localhost", "TomlDoc::get nested");
+assert_eq($td->get("database.missing", "fallback"), "fallback", "TomlDoc::get default");
+assert_eq($td->has("database.pool.max"), true, "TomlDoc::has true");
+assert_eq($td->has("database.pool.min"), false, "TomlDoc::has false");
+$td->set("database.pool.min", 2);
+assert_eq($td->get("database.pool.min"), 2, "TomlDoc::set");
+$tdOut = $td->toString();
+$td2 = TomlDoc::parse($tdOut);
+assert_eq($td2->get("database.pool.min"), 2, "TomlDoc::toString roundtrip");
+
+// 6. Error handling with clear line numbers
+assert_throws(function() {
+    toml_parse("a = 1\nb = \"unterminated\n");
+}, "line 2", "unterminated string error");
+
+assert_throws(function() {
+    toml_parse("a = 1\nb 2\n");
+}, "line 2", "missing equals error");
+
+assert_throws(function() {
+    toml_parse("a = 1\n[broken\n");
+}, "line 2", "unclosed table header error");
+
+assert_throws(function() {
+    toml_parse("a = 1\na = 2\n");
+}, "duplicate key", "duplicate key error");
+
+assert_throws(function() {
+    toml_parse("a = 1\nb = [1, 2\n");
+}, "unterminated array", "unterminated array error");
+
+assert_throws(function() {
+    toml_stringify([1, 2, 3]);
+}, "root value must be a table", "stringify list root error");
+
+// 7. Extended coverage: CRLF, escapes, multiline strings, keys, inline tables, numbers, nested array tables, TomlDoc & errors
+$ext = "Key_1-A = +42\r\n"
+    . "'lit.key' = 1e+2\r"
+    . "sci_neg = 2.5e-1\n"
+    . "empty_str = \"\"\n"
+    . "esc_all = \"\\r\\b\\f\"\n"
+    . "ml_crlf = \"\"\"\r\nhello \\\n   world\\nend\"\"\"\n"
+    . "lit_crlf = '''\r\nraw'''\n"
+    . "empty_arr = []\n"
+    . "empty_tbl = {}\n"
+    . "[reopen]\n"
+    . "x = 1\n"
+    . "[reopen]\n"
+    . "y = 2\n"
+    . "[[parent.items]]\n"
+    . "name = \"one\"\n"
+    . "[[parent.items]]\n"
+    . "name = \"two\"\n"
+    . "  # trailing comment at eof";
+$extDoc = toml_parse($ext);
+assert_eq($extDoc["Key_1-A"], 42, "bare key uppercase/digit/underscore/dash and leading plus int");
+assert_eq($extDoc["lit.key"], 100.0, "literal single-quoted key and positive exponent");
+assert_eq($extDoc["sci_neg"], 0.25, "negative exponent float");
+assert_eq($extDoc["empty_str"], "", "empty basic string");
+assert_eq($extDoc["esc_all"], "\r" . chr(8) . chr(12), "escapes \\r \\b \\f");
+assert_eq($extDoc["ml_crlf"], "hello world\nend", "multiline CRLF, line-ending backslash, and escape");
+assert_eq($extDoc["lit_crlf"], "raw", "multiline literal CRLF");
+assert_eq(count($extDoc["empty_arr"]), 0, "empty array");
+assert_eq(count($extDoc["empty_tbl"]), 0, "empty inline table");
+assert_eq($extDoc["reopen"]["x"], 1, "reopened table x");
+assert_eq($extDoc["reopen"]["y"], 2, "reopened table y");
+assert_eq($extDoc["parent"]["items"][0]["name"], "one", "nested array of tables 0");
+assert_eq($extDoc["parent"]["items"][1]["name"], "two", "nested array of tables 1");
+
+// EOF without trailing newline
+$noNewline = toml_parse("a = 1");
+assert_eq($noNewline["a"], 1, "parse value at EOF without newline");
+assert_eq(toml_parse("s = \"\""), ["s" => ""], "empty string at EOF");
+
+// Stringify all value types, escapes, empty key, empty list, floats, mixed list with inline table, nested array of tables
+$strInput = [];
+$strInput[""] = "empty-key";
+$strInput["escapes"] = "a\\b\"c\nd\re\tf" . chr(8) . chr(12);
+$strInput["flag_t"] = true;
+$strInput["flag_f"] = false;
+$strInput["pi"] = 3.5;
+$strInput["whole_f"] = 2.0;
+$strInput["empty_list"] = [];
+$strInput["nums"] = [1, 2, 3];
+$inlineEntry = [];
+$inlineEntry["k"] = "v";
+$strInput["mixed"] = [$inlineEntry, 9];
+$pItem1 = [];
+$pItem1["name"] = "first";
+$pItem2 = [];
+$pItem2["name"] = "second";
+$pParent = [];
+$pParent["items"] = [$pItem1, $pItem2];
+$strInput["parent"] = $pParent;
+$strOut = toml_stringify($strInput);
+$strBack = toml_parse($strOut);
+assert_eq($strBack[""], "empty-key", "stringify/parse empty key");
+assert_eq($strBack["escapes"], "a\\b\"c\nd\re\tf" . chr(8) . chr(12), "stringify/parse all string escapes");
+assert_eq($strBack["flag_t"], true, "stringify bool true");
+assert_eq($strBack["flag_f"], false, "stringify bool false");
+assert_eq($strBack["pi"], 3.5, "stringify float");
+assert_eq($strBack["whole_f"], 2.0, "stringify whole float");
+assert_eq(count($strBack["empty_list"]), 0, "stringify empty list");
+assert_eq($strBack["nums"][2], 3, "stringify primitive list");
+assert_eq($strBack["mixed"][0]["k"], "v", "stringify inline table inside mixed list");
+assert_eq($strBack["parent"]["items"][1]["name"], "second", "stringify nested array of tables");
+
+// TomlDoc extra methods & edge cases
+$tdExtra = TomlDoc::parse("a = 1\n[b]\nc = \"hi\"\n");
+assert_eq($tdExtra->get("")["a"], 1, "TomlDoc::get empty path returns root");
+assert_eq($tdExtra->has(""), true, "TomlDoc::has empty path returns true");
+assert_eq($tdExtra->toArray()["a"], 1, "TomlDoc::toArray");
+assert_eq($tdExtra->get("a.sub", "def"), "def", "TomlDoc::get through non-array returns default");
+assert_eq($tdExtra->has("a.sub"), false, "TomlDoc::has through non-array returns false");
+assert_throws(function() use ($tdExtra) {
+    $tdExtra->set("", 1);
+}, "path cannot be empty", "TomlDoc::set empty path throws");
+
+// Additional parser & serializer error branches
+assert_throws(function() { toml_parse("a = 1 extra"); }, "expected end of line", "trailing chars on line");
+assert_throws(function() { toml_parse("s = \"\"\"abc\\"); }, "unterminated multiline basic string", "unterminated escape in multiline string");
+assert_throws(function() { toml_parse("s = \"\"\"hello"); }, "unterminated multiline basic string", "unterminated multiline basic string");
+assert_throws(function() { toml_parse("s = \"abc\\"); }, "unterminated escape sequence", "unterminated escape in basic string");
+assert_throws(function() { toml_parse("s = \"abc"); }, "unterminated basic string", "unterminated basic string at EOF");
+assert_throws(function() { toml_parse("s = \"\\z\""); }, "invalid escape sequence", "invalid escape char");
+assert_throws(function() { toml_parse("s = '''hello"); }, "unterminated multiline literal string", "unterminated multiline literal");
+assert_throws(function() { toml_parse("s = 'hello\n"); }, "unterminated literal string", "unterminated literal newline");
+assert_throws(function() { toml_parse("s = 'hello"); }, "unterminated literal string", "unterminated literal EOF");
+assert_throws(function() { toml_parse("a."); }, "unexpected end of input while reading key", "EOF reading dotted key");
+assert_throws(function() { toml_parse("= 1"); }, "expected key", "invalid key start");
+assert_throws(function() { toml_parse("a = [1 2]"); }, "expected ',' or ']' in array", "missing comma in array");
+assert_throws(function() { toml_parse("a = [1,"); }, "unterminated array", "unterminated array after comma");
+assert_throws(function() { toml_parse("t = { a 1 }"); }, "expected '=' in inline table", "missing equals in inline table");
+assert_throws(function() { toml_parse("t = { a = 1"); }, "unterminated inline table", "unterminated inline table after value");
+assert_throws(function() { toml_parse("t = { a = 1 b = 2 }"); }, "expected ',' or '}' in inline table", "missing comma in inline table");
+assert_throws(function() { toml_parse("t = { a = 1,"); }, "unterminated inline table", "unterminated inline table after comma");
+assert_throws(function() { toml_parse("a = "); }, "expected value, found end of input", "EOF expecting value");
+assert_throws(function() { toml_parse("a = ]"); }, "expected value, found ']'", "delimiter as value");
+assert_throws(function() { toml_parse("a = +"); }, "invalid value", "bare plus value");
+assert_throws(function() { toml_parse("a = _1"); }, "invalid number", "leading underscore in number");
+assert_throws(function() { toml_parse("a = 1__2"); }, "invalid number", "double underscore in number");
+assert_throws(function() { toml_parse("a = abc"); }, "invalid value", "non-numeric bare value");
+assert_throws(function() { toml_parse("a = 1."); }, "invalid float", "trailing dot float");
+assert_throws(function() { toml_parse("a = 1e+x"); }, "invalid float exponent", "bad float exponent");
+assert_throws(function() { toml_parse("a = 123abc"); }, "invalid value", "trailing junk on number");
+assert_throws(function() { toml_parse("[[arr]"); }, "expected ']]'", "unclosed array of tables header");
+assert_throws(function() { toml_parse("a = 1\na.b = 2"); }, "cannot redefine non-table key", "dotted key over scalar");
+assert_throws(function() { toml_parse("a = 1\n[a]\nb = 2"); }, "cannot redefine non-table key", "table header over scalar");
+assert_throws(function() { toml_parse("a = 1\n[a.b]\nc = 2"); }, "cannot redefine non-table key", "nested table header over scalar");
+assert_throws(function() { toml_parse("a = 1\n[[a]]\nb = 2"); }, "cannot redefine non-array key", "array table over scalar");
+assert_throws(function() { toml_parse("a = 1\n[[a.b]]\nc = 2"); }, "cannot traverse non-table key", "nested array table over scalar");
+assert_throws(function() { $m = []; $m["x"] = null; toml_stringify($m); }, "does not support null", "stringify null throws");
+assert_throws(function() { $m = []; $m["x"] = new TomlDoc(); toml_stringify($m); }, "unsupported value type", "stringify object throws");
+
+println("toml tests passed: " . $passed);

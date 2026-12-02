@@ -1,0 +1,127 @@
+<!-- docs/libraries/src/validate.html: source of hphp.ch/libraries/validate/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Declarative schema and input validator for HolyPHP. Provides a <code>Validator</code> class and <code>validate_data</code> / <code>validate_or_throw</code> helpers with structured per-field error messages.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">schema</span>
+  <span class="pill">rules</span>
+  <span class="pill">form</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;validate&quot;;
+
+$rules = [
+    &quot;username&quot; =&gt; &quot;required|string|alnum|min:3|max:20&quot;,
+    &quot;email&quot;    =&gt; &quot;required|email&quot;,
+    &quot;age&quot;      =&gt; &quot;required|int|min:18|max:120&quot;,
+    &quot;website&quot;  =&gt; &quot;url&quot;,
+    &quot;role&quot;     =&gt; &quot;required|in:admin,editor,viewer&quot;
+];
+
+$data = [
+    &quot;username&quot; =&gt; &quot;alice99&quot;,
+    &quot;email&quot;    =&gt; &quot;alice@example.com&quot;,
+    &quot;age&quot;      =&gt; 28,
+    &quot;website&quot;  =&gt; &quot;https://alice.dev&quot;,
+    &quot;role&quot;     =&gt; &quot;editor&quot;
+];
+
+$result = validate_data($data, $rules);
+if ($result[&quot;valid&quot;]) {
+    println(&quot;Valid!&quot;);
+} else {
+    println(json_encode($result[&quot;errors&quot;]));
+}
+
+// Or throw an Exception on failure:
+$v = new Validator($rules);
+$validated = $v-&gt;validateOrThrow($data);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>Supported Rules</h2>
+<p>Rules can be specified as a pipe-delimited string (<code>&quot;required|string|min:3&quot;</code>) or an array of rule strings (<code>[&quot;required&quot;, &quot;string&quot;, &quot;min:3&quot;]</code>).</p>
+<table>
+  <tr><th>Rule</th><th>Description</th></tr>
+  <tr><td><code>required</code></td><td>Field must be present, non-null, non-empty string (after trim), and non-empty array.</td></tr>
+  <tr><td><code>string</code></td><td>Value must be a string.</td></tr>
+  <tr><td><code>int</code></td><td>Value must be an integer.</td></tr>
+  <tr><td><code>float</code></td><td>Value must be a float.</td></tr>
+  <tr><td><code>bool</code></td><td>Value must be a boolean.</td></tr>
+  <tr><td><code>array</code></td><td>Value must be an array.</td></tr>
+  <tr><td><code>min:&lt;n&gt;</code></td><td>Minimum string length, numeric value, or array item count.</td></tr>
+  <tr><td><code>max:&lt;n&gt;</code></td><td>Maximum string length, numeric value, or array item count.</td></tr>
+  <tr><td><code>email</code></td><td>Value must be a valid email address string.</td></tr>
+  <tr><td><code>url</code></td><td>Value must be a valid <code>http://</code> or <code>https://</code> URL string.</td></tr>
+  <tr><td><code>in:a,b,c</code></td><td>Value must match one of the comma-separated allowed values.</td></tr>
+  <tr><td><code>alpha</code></td><td>Value must be a non-empty string containing only ASCII letters (<code>A-Z</code>, <code>a-z</code>).</td></tr>
+  <tr><td><code>alnum</code></td><td>Value must be a non-empty string containing only ASCII letters and digits (<code>A-Z</code>, <code>a-z</code>, <code>0-9</code>).</td></tr>
+</table>
+<p>Optional fields (rules without <code>required</code>) are skipped when missing or <code>null</code>.</p>
+
+<h2>API Reference</h2>
+<h3><code>Validator</code></h3>
+<ul>
+  <li><code>new Validator(array $rules)</code> — Create a validator with an associative array of field rules.</li>
+  <li><code>validate(array $data): array</code> — Validate <code>$data</code> and return <code>[&quot;valid&quot; =&gt; bool, &quot;errors&quot; =&gt; [field =&gt; [msg, ...]]]</code>.</li>
+  <li><code>validateOrThrow(array $data): array</code> — Validate <code>$data</code>; returns <code>$data</code> on success, or throws <code>Exception</code> with per-field error details on failure.</li>
+  <li><code>passes(array $data): bool</code> — Returns <code>true</code> if <code>$data</code> passes validation.</li>
+  <li><code>fails(array $data): bool</code> — Returns <code>true</code> if <code>$data</code> fails validation.</li>
+  <li><code>errors(): array</code> — Returns the per-field error map from the last validation run.</li>
+</ul>
+<h3>Top-Level Helpers</h3>
+<ul>
+  <li><code>validate_data(array $data, array $rules): array</code> — Shorthand for <code>(new Validator($rules))-&gt;validate($data)</code>.</li>
+  <li><code>validate_or_throw(array $data, array $rules): array</code> — Shorthand for <code>(new Validator($rules))-&gt;validateOrThrow($data)</code>.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>Invalid schemas, invalid inputs, or failed <code>validateOrThrow</code> calls throw <code>Exception</code> with clear <code>validate: ...</code> messages:</p>
+<ul>
+  <li><code>validate: rules must be an associative array</code></li>
+  <li><code>validate: data must be an array</code></li>
+  <li><code>validate: rules for field '&lt;name&gt;' must be a string or array</code></li>
+  <li><code>validate: unknown rule '&lt;rule&gt;' for field '&lt;name&gt;'</code></li>
+  <li><code>validate: rule 'min' for field '&lt;name&gt;' requires a numeric parameter</code></li>
+  <li><code>validate: rule 'in' for field '&lt;name&gt;' requires a comma-separated list of values</code></li>
+  <li><code>validate: validation failed (&lt;field&gt;: &lt;message&gt;; ...)</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;validate&quot;;</code> works offline in any file, or add it to a project with <code>hphp install validate</code>.</p>
+<pre><code class="hphp">import &quot;validate&quot;;
+
+$rules = [
+    &quot;username&quot; =&gt; &quot;required|string|alnum|min:3|max:20&quot;,
+    &quot;email&quot;    =&gt; &quot;required|email&quot;,
+    &quot;age&quot;      =&gt; &quot;required|int|min:18|max:120&quot;,
+    &quot;website&quot;  =&gt; &quot;url&quot;,
+    &quot;role&quot;     =&gt; &quot;required|in:admin,editor,viewer&quot;
+];
+
+$data = [
+    &quot;username&quot; =&gt; &quot;alice99&quot;,
+    &quot;email&quot;    =&gt; &quot;alice@example.com&quot;,
+    &quot;age&quot;      =&gt; 28,
+    &quot;website&quot;  =&gt; &quot;https://alice.dev&quot;,
+    &quot;role&quot;     =&gt; &quot;editor&quot;
+];
+
+$result = validate_data($data, $rules);
+if ($result[&quot;valid&quot;]) {
+    println(&quot;Valid!&quot;);
+} else {
+    println(json_encode($result[&quot;errors&quot;]));
+}
+
+// Or throw an Exception on failure:
+$v = new Validator($rules);
+$validated = $v-&gt;validateOrThrow($data);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install validate
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_validate.hphp</code>.</p>
+</section>

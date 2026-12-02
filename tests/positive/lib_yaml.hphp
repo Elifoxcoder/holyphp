@@ -1,0 +1,241 @@
+import "yaml";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(string $yamlInput, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        yaml_parse($yamlInput);
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but none thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected error containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Scalars: strings, ints, floats, bools, nulls
+assert_eq(yaml_parse(""), null, "empty document");
+assert_eq(yaml_parse("# only a comment\n   # another"), null, "comments only");
+assert_eq(yaml_parse("hello world"), "hello world", "unquoted string");
+assert_eq(yaml_parse("\"hello\\nworld\""), "hello\nworld", "double-quoted with escape");
+assert_eq(yaml_parse("'it''s ok'"), "it's ok", "single-quoted with escaped quote");
+assert_eq(yaml_parse("42"), 42, "positive int");
+assert_eq(yaml_parse("-17"), -17, "negative int");
+assert_eq(yaml_parse("3.14"), 3.14, "float");
+assert_eq(yaml_parse("true"), true, "bool true");
+assert_eq(yaml_parse("false"), false, "bool false");
+assert_eq(yaml_parse("null"), null, "null keyword");
+assert_eq(yaml_parse("~"), null, "tilde null");
+
+// 2. Simple and nested mappings with comments
+$doc = "---\n"
+    . "# Server configuration\n"
+    . "name: holy-api\n"
+    . "port: 8080 # inline comment\n"
+    . "debug: false\n"
+    . "ratio: 0.75\n"
+    . "empty_val:\n"
+    . "database:\n"
+    . "  host: localhost\n"
+    . "  port: 5432\n"
+    . "  ssl: true\n"
+    . "  url: \"https://example.com:8443/db#main\"\n"
+    . "...\n";
+
+$parsed = yaml_parse($doc);
+assert_eq($parsed["name"], "holy-api", "mapping string");
+assert_eq($parsed["port"], 8080, "mapping int with inline comment");
+assert_eq($parsed["debug"], false, "mapping bool");
+assert_eq($parsed["ratio"], 0.75, "mapping float");
+assert_eq($parsed["empty_val"], null, "mapping empty value -> null");
+assert_eq($parsed["database"]["host"], "localhost", "nested mapping host");
+assert_eq($parsed["database"]["port"], 5432, "nested mapping port");
+assert_eq($parsed["database"]["ssl"], true, "nested mapping bool");
+assert_eq($parsed["database"]["url"], "https://example.com:8443/db#main", "quoted string with colon and hash");
+
+// 3. Sequences (block, nested, and sequence of mappings)
+$seqDoc = "fruits:\n"
+    . "  - apple\n"
+    . "  - banana\n"
+    . "  - cherry\n"
+    . "users:\n"
+    . "  - name: Alice\n"
+    . "    role: admin\n"
+    . "  - name: Bob\n"
+    . "    role: editor\n"
+    . "matrix:\n"
+    . "  -\n"
+    . "    - 1\n"
+    . "    - 2\n"
+    . "  -\n"
+    . "    - 3\n"
+    . "    - 4\n";
+
+$seqParsed = yaml_parse($seqDoc);
+assert_eq(count($seqParsed["fruits"]), 3, "block sequence count");
+assert_eq($seqParsed["fruits"][0], "apple", "block sequence item 0");
+assert_eq($seqParsed["fruits"][2], "cherry", "block sequence item 2");
+assert_eq($seqParsed["users"][0]["name"], "Alice", "seq of map 0 name");
+assert_eq($seqParsed["users"][0]["role"], "admin", "seq of map 0 role");
+assert_eq($seqParsed["users"][1]["name"], "Bob", "seq of map 1 name");
+assert_eq($seqParsed["matrix"][0][1], 2, "nested sequence [0][1]");
+assert_eq($seqParsed["matrix"][1][0], 3, "nested sequence [1][0]");
+
+// 4. Inline arrays and inline mappings
+$inlineDoc = "tags: [php, yaml, \"holy,php\", 123, true, null]\n"
+    . "empty: []\n"
+    . "nested: [[1, 2], [3, 4]]\n"
+    . "point: {x: 10, y: 20}\n";
+
+$inlineParsed = yaml_parse($inlineDoc);
+assert_eq(count($inlineParsed["tags"]), 6, "inline array count");
+assert_eq($inlineParsed["tags"][0], "php", "inline array string");
+assert_eq($inlineParsed["tags"][2], "holy,php", "inline array quoted comma");
+assert_eq($inlineParsed["tags"][3], 123, "inline array int");
+assert_eq($inlineParsed["tags"][4], true, "inline array bool");
+assert_eq($inlineParsed["tags"][5], null, "inline array null");
+assert_eq(count($inlineParsed["empty"]), 0, "empty inline array");
+assert_eq($inlineParsed["nested"][1][1], 4, "nested inline array");
+assert_eq($inlineParsed["point"]["x"], 10, "inline mapping x");
+assert_eq($inlineParsed["point"]["y"], 20, "inline mapping y");
+
+// 5. yaml_stringify and round-trip
+$data = [
+    "app" => "demo",
+    "version" => 2,
+    "enabled" => true,
+    "nothing" => null,
+    "note" => "hello: #world",
+    "items" => ["one", "two", "true"],
+    "nested" => [
+        "a" => 1,
+        "b" => 2.5
+    ]
+];
+
+$emitted = yaml_stringify($data);
+$roundTrip = yaml_parse($emitted);
+assert_eq($roundTrip["app"], "demo", "roundtrip app");
+assert_eq($roundTrip["version"], 2, "roundtrip version");
+assert_eq($roundTrip["enabled"], true, "roundtrip enabled");
+assert_eq($roundTrip["nothing"], null, "roundtrip null");
+assert_eq($roundTrip["note"], "hello: #world", "roundtrip quoted special string");
+assert_eq($roundTrip["items"][0], "one", "roundtrip list 0");
+assert_eq($roundTrip["items"][2], "true", "roundtrip quoted bool-like string");
+assert_eq($roundTrip["nested"]["a"], 1, "roundtrip nested a");
+assert_eq($roundTrip["nested"]["b"], 2.5, "roundtrip nested b");
+
+// 6. Error handling tests
+assert_throws("a: 1\n\tb: 2", "tabs are not allowed", "tab indentation error");
+assert_throws("a: \"unterminated", "unterminated double-quoted", "unterminated double quote");
+assert_throws("a: 'unterminated", "unterminated single-quoted", "unterminated single quote");
+assert_throws("a: [1, 2", "unterminated inline array", "unterminated inline array");
+assert_throws("a: 1\n  b: 2", "unexpected indentation", "bad mapping indentation");
+assert_throws("not a mapping\nanother line", "unexpected content", "unexpected trailing content");
+assert_throws("a: [1, ]", "trailing comma", "trailing comma in inline array");
+
+// Invalid indent in yaml_stringify
+$indentThrew = false;
+try {
+    yaml_stringify(["a" => 1], 0);
+} catch (Exception $e) {
+    $indentThrew = strpos($e->getMessage(), "positive integer") !== false;
+}
+assert_eq($indentThrew, true, "yaml_stringify invalid indent throws");
+
+// 7. Extended coverage: document markers, inline collections, escapes, keys, numbers, edge cases & errors
+assert_eq(yaml_parse("---\n"), null, "bare document start marker");
+assert_eq(yaml_parse("...\n"), null, "immediate document end marker");
+assert_eq(yaml_parse("[1, 2]"), [1, 2], "root inline array");
+assert_eq(yaml_parse("{a: 1, b: 2}"), ["a" => 1, "b" => 2], "root inline mapping");
+
+$seqEnd = yaml_parse("- a\n- b\n...\n");
+assert_eq($seqEnd, ["a", "b"], "sequence terminated by document end");
+
+$sameIndentSeq = yaml_parse("items:\n- x\n- y\nnext: 1\n");
+assert_eq($sameIndentSeq["items"], ["x", "y"], "sequence at same indent as mapping key");
+assert_eq($sameIndentSeq["next"], 1, "mapping continues after same-indent sequence");
+
+$nullSeqItem = yaml_parse("-\n- ok\n");
+assert_eq($nullSeqItem[0], null, "bare dash sequence item is null");
+assert_eq($nullSeqItem[1], "ok", "second item after null item");
+
+$nestedDedented = yaml_parse("a:\n  x: 1\nb: 2\n");
+assert_eq($nestedDedented["a"]["x"], 1, "nested mapping x");
+assert_eq($nestedDedented["b"], 2, "outer key after nested mapping");
+
+$quotedKeys = yaml_parse("\"a:b\": 1\n'c:d': 2\n");
+assert_eq($quotedKeys["a:b"], 1, "double-quoted mapping key");
+assert_eq($quotedKeys["c:d"], 2, "single-quoted mapping key");
+
+$inlineEmptyVal = yaml_parse("{a: , b: 2}");
+assert_eq($inlineEmptyVal["a"], null, "inline mapping empty value is null");
+assert_eq($inlineEmptyVal["b"], 2, "inline mapping second key");
+
+assert_eq(yaml_parse("\"a\\rb\\tc\\\"d\\\\e\\/f\""), "a\rb\tc\"d\\e/f", "all double-quoted escapes");
+
+$inlineComplex = yaml_parse("[\"a\\\"b\", 'it''s', {k: 1}, [2, 3]]");
+assert_eq($inlineComplex[0], "a\"b", "inline array escaped double quote");
+assert_eq($inlineComplex[1], "it's", "inline array escaped single quote");
+assert_eq($inlineComplex[2]["k"], 1, "inline array nested inline map");
+assert_eq($inlineComplex[3][1], 3, "inline array nested inline array");
+
+assert_eq(yaml_parse("+42"), 42, "leading plus int");
+assert_eq(yaml_parse("+1.5"), 1.5, "leading plus float");
+assert_eq(yaml_parse("+"), "+", "bare plus is string");
+assert_eq(yaml_parse("1.2.3"), "1.2.3", "version string with two dots");
+
+// Emitter edge cases
+assert_eq(yaml_stringify(""), "\"\"", "stringify empty string");
+assert_eq(yaml_stringify(" pad "), "\" pad \"", "stringify padded string");
+assert_eq(yaml_stringify("123"), "\"123\"", "stringify numeric string");
+assert_eq(yaml_stringify("-dash"), "\"-dash\"", "stringify dash-prefixed string");
+assert_eq(yaml_stringify("a\\b\"c\nd\re\tf"), "\"a\\\\b\\\"c\\nd\\re\\tf\"", "stringify escapes");
+assert_eq(yaml_stringify([]), "[]", "stringify empty array");
+$nestedListYaml = yaml_stringify([[1, 2], ["k" => "v"]]);
+assert_eq(yaml_parse($nestedListYaml), [[1, 2], ["k" => "v"]], "stringify & roundtrip list of arrays");
+
+$unsupportedThrew = false;
+try {
+    yaml_stringify(function() {});
+} catch (Exception $e) {
+    $unsupportedThrew = strpos($e->getMessage(), "unsupported value type") !== false;
+}
+assert_eq($unsupportedThrew, true, "yaml_stringify unsupported type throws");
+
+// Additional parser error branches
+assert_throws("- a\n  - b", "unexpected indentation in sequence", "over-indented sequence item");
+assert_throws("- a: 1\n  - b", "unexpected indentation in sequence", "sequence item inside sequence map");
+assert_throws("- a: 1\n  badline", "expected mapping entry in sequence item", "non-mapping line in sequence map");
+assert_throws("a: 1\n- b", "unexpected sequence item inside mapping", "sequence item inside mapping");
+assert_throws("a: 1\njust text", "expected ':' in mapping entry", "missing colon in mapping");
+assert_throws(": val", "empty mapping key", "empty mapping key");
+assert_throws("a: {x: 1", "unterminated inline mapping", "unterminated inline mapping");
+assert_throws("a: \"foo\"bar", "unterminated double-quoted string", "trailing chars after double quote");
+assert_throws("a: 'foo'bar", "unterminated single-quoted string", "trailing chars after single quote");
+assert_throws("a: \"\\q\"", "unsupported escape sequence", "unsupported escape in double quote");
+assert_throws("a: 'x' 'y'", "unescaped single quote", "unescaped single quote");
+assert_throws("a: [1, 2]]", "unexpected ']'", "extra closing bracket");
+assert_throws("a: {x: 1}}", "unexpected '}'", "extra closing brace");
+assert_throws("a: [1, , 2]", "empty item in inline collection", "empty inline item");
+assert_throws("a: [[1, 2]", "unclosed bracket or brace", "unclosed nested bracket");
+assert_throws("a: {foo}", "expected ':' in inline mapping entry", "missing colon in inline map");
+assert_throws("a: {: 1}", "empty key in inline mapping", "empty key in inline map");
+
+println("yaml tests passed: " . $passed . "/" . $passed);

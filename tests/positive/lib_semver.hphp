@@ -1,0 +1,189 @@
+import "semver";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    if (!$cond) {
+        throw new Exception("TEST FAILED: " . $msg);
+    }
+}
+
+function assert_eq($actual, $expected, string $msg): void {
+    if ($actual !== $expected) {
+        throw new Exception("TEST FAILED: " . $msg . " (expected " . $expected . ", got " . $actual . ")");
+    }
+}
+
+function assert_throws(string $label, string $expected_substr, $fn): void {
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("TEST FAILED: expected exception for " . $label);
+    }
+    if (strpos($msg, $expected_substr) === false) {
+        throw new Exception("TEST FAILED: exception for " . $label . " did not contain '" . $expected_substr . "', got: " . $msg);
+    }
+}
+
+// 1. Parsing & toString
+$v1 = semver_parse("1.2.3");
+assert_eq($v1->major, 1, "major");
+assert_eq($v1->minor, 2, "minor");
+assert_eq($v1->patch, 3, "patch");
+assert_eq($v1->prerelease, "", "empty prerelease");
+assert_eq($v1->build, "", "empty build");
+assert_eq($v1->toString(), "1.2.3", "toString basic");
+$passed++;
+
+$v2 = semver_parse("2.0.0-alpha.1+build.007");
+assert_eq($v2->major, 2, "major 2");
+assert_eq($v2->minor, 0, "minor 0");
+assert_eq($v2->patch, 0, "patch 0");
+assert_eq($v2->prerelease, "alpha.1", "prerelease");
+assert_eq($v2->build, "build.007", "build");
+assert_eq($v2->toString(), "2.0.0-alpha.1+build.007", "toString full");
+
+$vUpper = semver_parse("1.0.0-ALPHA-1+BUILD-2");
+assert_eq($vUpper->toString(), "1.0.0-ALPHA-1+BUILD-2", "uppercase and hyphen identifiers");
+$passed++;
+
+// 2. semver_valid
+assert_true(semver_valid("0.0.0"), "0.0.0 valid");
+assert_true(semver_valid("1.2.3-rc.1+exp.sha.5114f85"), "full valid");
+assert_true(!semver_valid(""), "empty invalid");
+assert_true(!semver_valid("1.2"), "missing patch invalid");
+assert_true(!semver_valid("01.2.3"), "leading zero major invalid");
+assert_true(!semver_valid("1.02.3"), "leading zero minor invalid");
+assert_true(!semver_valid("1.2.03"), "leading zero patch invalid");
+assert_true(!semver_valid("1.2.3-01"), "leading zero numeric prerelease invalid");
+assert_true(semver_valid("1.2.3-01a"), "alphanumeric prerelease with leading zero valid");
+assert_true(!semver_valid("v1.2.3"), "leading v invalid");
+$passed++;
+
+// 3. Precedence & comparison (SemVer 2.0.0 Section 11)
+assert_eq(semver_compare("1.0.0-alpha", "1.0.0-alpha.1"), -1, "alpha < alpha.1");
+assert_eq(semver_compare("1.0.0-alpha.1", "1.0.0-alpha"), 1, "alpha.1 > alpha");
+assert_eq(semver_compare("1.0.0-alpha.1", "1.0.0-alpha.1"), 0, "equal prereleases");
+assert_eq(semver_compare("1.0.0-alpha.1", "1.0.0-alpha.beta"), -1, "alpha.1 < alpha.beta");
+assert_eq(semver_compare("1.0.0-alpha.beta", "1.0.0-alpha.1"), 1, "alpha.beta > alpha.1");
+assert_eq(semver_compare("1.0.0-alpha.beta", "1.0.0-beta"), -1, "alpha.beta < beta");
+assert_eq(semver_compare("1.0.0-beta", "1.0.0-alpha"), 1, "beta > alpha");
+assert_eq(semver_compare("1.0.0-a", "1.0.0-ab"), -1, "shorter prefix < longer");
+assert_eq(semver_compare("1.0.0-ab", "1.0.0-a"), 1, "longer prefix > shorter");
+assert_eq(semver_compare("1.0.0-beta", "1.0.0-beta.2"), -1, "beta < beta.2");
+assert_eq(semver_compare("1.0.0-beta.2", "1.0.0-beta.11"), -1, "beta.2 < beta.11");
+assert_eq(semver_compare("1.0.0-beta.11", "1.0.0-beta.2"), 1, "beta.11 > beta.2");
+assert_eq(semver_compare("1.0.0-beta.11", "1.0.0-rc.1"), -1, "beta.11 < rc.1");
+assert_eq(semver_compare("1.0.0-rc.1", "1.0.0"), -1, "rc.1 < 1.0.0");
+assert_eq(semver_compare("1.0.0", "1.0.0-rc.1"), 1, "1.0.0 > rc.1");
+assert_eq(semver_compare("1.0.0+build.1", "1.0.0+build.2"), 0, "build metadata ignored in compare");
+assert_eq(semver_compare("2.0.0", "1.9.9"), 1, "2.0.0 > 1.9.9");
+$passed++;
+
+// 4. SemVer comparison methods
+$a = semver_parse("1.2.3");
+$b = semver_parse("1.2.4");
+assert_true($a->lt($b), "lt");
+assert_true($a->lte($b), "lte");
+assert_true($b->gt($a), "gt");
+assert_true($b->gte($a), "gte");
+assert_true($a->equals(semver_parse("1.2.3+meta")), "equals ignores build");
+$passed++;
+
+// 5. Bumping
+$v = semver_parse("1.2.3-alpha+build");
+assert_eq($v->bumpMajor()->toString(), "2.0.0", "bumpMajor");
+assert_eq($v->bumpMinor()->toString(), "1.3.0", "bumpMinor");
+assert_eq($v->bumpPatch()->toString(), "1.2.4", "bumpPatch");
+assert_eq($v->bump("major")->toString(), "2.0.0", "bump('major')");
+assert_eq($v->bump("minor")->toString(), "1.3.0", "bump('minor')");
+assert_eq($v->bump("patch")->toString(), "1.2.4", "bump('patch')");
+$passed++;
+
+// 6. Range matching
+assert_true(semver_satisfies("1.2.3", "=1.2.3"), "exact =");
+assert_true(semver_satisfies("1.2.3", "1.2.3"), "exact bare");
+assert_true(!semver_satisfies("1.2.4", "=1.2.3"), "exact mismatch");
+
+assert_true(semver_satisfies("1.2.4", ">1.2.3"), "strict >");
+assert_true(!semver_satisfies("1.2.3", ">1.2.3"), "strict > boundary");
+assert_true(semver_satisfies("1.2.3", "<=1.2.3"), "<= boundary");
+assert_true(!semver_satisfies("1.2.4", "<=1.2.3"), "<= miss");
+
+assert_true(semver_satisfies("1.5.0", ">=1.2.0   <2.0.0"), "compound AND with extra spaces");
+assert_true(!semver_satisfies("2.0.0", ">=1.2.0 <2.0.0"), "compound AND upper bound");
+
+assert_true(semver_satisfies("1.9.9", "^1.2.3"), "caret major > 0");
+assert_true(!semver_satisfies("1.2.2", "^1.2.3"), "caret lower bound");
+assert_true(!semver_satisfies("2.0.0", "^1.2.3"), "caret major > 0 upper");
+assert_true(semver_satisfies("0.2.9", "^0.2.3"), "caret 0.minor");
+assert_true(!semver_satisfies("0.3.0", "^0.2.3"), "caret 0.minor upper");
+assert_true(semver_satisfies("0.0.3", "^0.0.3"), "caret 0.0.patch exact");
+assert_true(!semver_satisfies("0.0.4", "^0.0.3"), "caret 0.0.patch upper");
+
+assert_true(semver_satisfies("1.2.9", "~1.2.3"), "tilde");
+assert_true(!semver_satisfies("1.2.2", "~1.2.3"), "tilde lower bound");
+assert_true(!semver_satisfies("1.3.0", "~1.2.3"), "tilde upper");
+
+assert_true(semver_satisfies("2.1.0", "^1.0.0 || ^2.0.0"), "OR range");
+assert_true(!semver_satisfies("3.0.0", "^1.0.0 || ^2.0.0"), "OR range miss");
+
+assert_true($a->satisfies("^1.0.0"), "SemVer::satisfies");
+$passed++;
+
+// 7. Error handling
+assert_throws("empty version", "semver: empty version string", function() {
+    semver_parse("");
+});
+assert_throws("missing patch", "semver: invalid version", function() {
+    semver_parse("1.2");
+});
+assert_throws("empty major component", "empty major version component", function() {
+    semver_parse(".2.3");
+});
+assert_throws("leading zero", "leading zeros are not allowed", function() {
+    semver_parse("01.2.3");
+});
+assert_throws("negative constructor component", "must be non-negative integers", function() {
+    new SemVer(-1, 0, 0);
+});
+assert_throws("empty prerelease after dash", "empty prerelease after '-'", function() {
+    semver_parse("1.0.0-");
+});
+assert_throws("empty build after plus", "empty build metadata after '+'", function() {
+    semver_parse("1.0.0+");
+});
+assert_throws("empty prerelease identifier", "empty identifier", function() {
+    semver_parse("1.0.0-alpha..1");
+});
+assert_throws("invalid prerelease char", "invalid character in identifier", function() {
+    semver_parse("1.0.0-alpha_1");
+});
+assert_throws("empty build identifier", "empty identifier", function() {
+    semver_parse("1.0.0+build..1");
+});
+assert_throws("invalid build char", "invalid character in identifier", function() {
+    semver_parse("1.0.0+build_1");
+});
+assert_throws("invalid bump", "semver: invalid bump part", function() {
+    $v = semver_parse("1.0.0");
+    $v->bump("pre");
+});
+assert_throws("empty range", "semver: empty version range", function() {
+    semver_satisfies("1.0.0", "   ");
+});
+assert_throws("empty OR group", "empty comparator group", function() {
+    semver_satisfies("2.0.0", "^1.0.0 || ");
+});
+assert_throws("missing version in comparator", "semver: missing version in comparator", function() {
+    semver_satisfies("1.0.0", ">=");
+});
+$passed++;
+
+println("semver: all " . $passed . " test groups passed!");

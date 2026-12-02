@@ -1,0 +1,441 @@
+// glob - Glob pattern matcher for HolyPHP
+// Supports *, ?, **, [abc]/[!abc]/[a-z] character classes, {a,b} brace alternation, and \ escapes.
+
+// Token layout: [$type, $char, $negated, $chars, $ranges]
+
+function glob_validate(string $pattern): bool {
+    _glob_expand_braces($pattern);
+    return true;
+}
+
+function glob_escape(string $text): string {
+    $len = strlen($text);
+    $out = "";
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $ch = substr($text, $i, 1);
+        if ($ch == "*" || $ch == "?" || $ch == "[" || $ch == "]" || $ch == "{" || $ch == "}" || $ch == "\\" || $ch == ",") {
+            $out = $out . "\\" . $ch;
+        } else {
+            $out = $out . $ch;
+        }
+    }
+    return $out;
+}
+
+function glob_expand(string $pattern): array {
+    return _glob_expand_braces($pattern);
+}
+
+function glob_match(string $pattern, string $text): bool {
+    $expanded = _glob_expand_braces($pattern);
+    $count = count($expanded);
+    for ($i = 0; $i < $count; $i = $i + 1) {
+        $tokens = _glob_tokenize($expanded[$i]);
+        if (_glob_match_tokens($tokens, $text)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function glob_filter(string $pattern, array $items): array {
+    $expanded = _glob_expand_braces($pattern);
+    $compiled = [];
+    $expCount = count($expanded);
+    for ($i = 0; $i < $expCount; $i = $i + 1) {
+        array_push($compiled, _glob_tokenize($expanded[$i]));
+    }
+
+    $result = [];
+    $itemCount = count($items);
+    for ($i = 0; $i < $itemCount; $i = $i + 1) {
+        $item = $items[$i];
+        if (!is_string($item)) {
+            throw new Exception("glob: glob_filter expects all items to be strings, got non-string at index " . $i);
+        }
+        $matched = false;
+        for ($j = 0; $j < $expCount; $j = $j + 1) {
+            if (_glob_match_tokens($compiled[$j], $item)) {
+                $matched = true;
+                break;
+            }
+        }
+        if ($matched) {
+            array_push($result, $item);
+        }
+    }
+    return $result;
+}
+
+function _glob_expand_braces(string $pattern): array {
+    $len = strlen($pattern);
+    $braceStart = -1;
+    $braceEnd = -1;
+    $depth = 0;
+    $inClass = false;
+    $classStart = -1;
+
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $ch = substr($pattern, $i, 1);
+
+        if ($ch == "\\") {
+            if ($i + 1 >= $len) {
+                throw new Exception("glob: trailing escape '\\' at end of pattern: " . $pattern);
+            }
+            $i = $i + 1;
+            continue;
+        }
+
+        if ($inClass) {
+            if ($ch == "]" && $i > $classStart + 1) {
+                $inClass = false;
+            }
+            continue;
+        }
+
+        if ($ch == "[") {
+            $inClass = true;
+            $classStart = $i;
+            if ($i + 1 < $len) {
+                $next = substr($pattern, $i + 1, 1);
+                if ($next == "!" || $next == "^") {
+                    $classStart = $i + 1;
+                    $i = $i + 1;
+                }
+            }
+            continue;
+        }
+
+        if ($ch == "{") {
+            if ($depth == 0 && $braceStart == -1) {
+                $braceStart = $i;
+            }
+            $depth = $depth + 1;
+            continue;
+        }
+
+        if ($ch == "}") {
+            if ($depth == 0) {
+                throw new Exception("glob: unmatched closing brace '}' at index " . $i . " in pattern: " . $pattern);
+            }
+            $depth = $depth - 1;
+            if ($depth == 0 && $braceEnd == -1) {
+                $braceEnd = $i;
+            }
+            continue;
+        }
+    }
+
+    if ($inClass) {
+        throw new Exception("glob: unclosed character class '[' in pattern: " . $pattern);
+    }
+
+    if ($depth > 0) {
+        throw new Exception("glob: unclosed brace '{' in pattern: " . $pattern);
+    }
+
+    if ($braceStart == -1) {
+        _glob_tokenize($pattern);
+        return [$pattern];
+    }
+
+    $prefix = substr($pattern, 0, $braceStart);
+    $inner = substr($pattern, $braceStart + 1, $braceEnd - $braceStart - 1);
+    $suffix = substr($pattern, $braceEnd + 1, $len - $braceEnd - 1);
+
+    $alts = _glob_split_brace_alternatives($inner);
+    $results = [];
+    $altCount = count($alts);
+    for ($i = 0; $i < $altCount; $i = $i + 1) {
+        $combined = $prefix . $alts[$i] . $suffix;
+        $sub = _glob_expand_braces($combined);
+        $subCount = count($sub);
+        for ($j = 0; $j < $subCount; $j = $j + 1) {
+            array_push($results, $sub[$j]);
+        }
+    }
+    return $results;
+}
+
+function _glob_split_brace_alternatives(string $inner): array {
+    $len = strlen($inner);
+    $alts = [];
+    $current = "";
+    $depth = 0;
+    $inClass = false;
+    $classStart = -1;
+
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $ch = substr($inner, $i, 1);
+
+        if ($ch == "\\") {
+            if ($i + 1 < $len) {
+                $current = $current . $ch . substr($inner, $i + 1, 1);
+                $i = $i + 1;
+            } else {
+                $current = $current . $ch;
+            }
+            continue;
+        }
+
+        if ($inClass) {
+            $current = $current . $ch;
+            if ($ch == "]" && $i > $classStart + 1) {
+                $inClass = false;
+            }
+            continue;
+        }
+
+        if ($ch == "[") {
+            $inClass = true;
+            $classStart = $i;
+            $current = $current . $ch;
+            if ($i + 1 < $len) {
+                $next = substr($inner, $i + 1, 1);
+                if ($next == "!" || $next == "^") {
+                    $classStart = $i + 1;
+                    $current = $current . $next;
+                    $i = $i + 1;
+                }
+            }
+            continue;
+        }
+
+        if ($ch == "{") {
+            $depth = $depth + 1;
+            $current = $current . $ch;
+            continue;
+        }
+
+        if ($ch == "}") {
+            $depth = $depth - 1;
+            $current = $current . $ch;
+            continue;
+        }
+
+        if ($ch == "," && $depth == 0) {
+            array_push($alts, $current);
+            $current = "";
+            continue;
+        }
+
+        $current = $current . $ch;
+    }
+
+    array_push($alts, $current);
+    return $alts;
+}
+
+function _glob_tokenize(string $pattern): array {
+    $len = strlen($pattern);
+    $tokens = [];
+    $i = 0;
+
+    while ($i < $len) {
+        $ch = substr($pattern, $i, 1);
+
+        if ($ch == "\\") {
+            if ($i + 1 >= $len) {
+                throw new Exception("glob: trailing escape '\\' at end of pattern: " . $pattern);
+            }
+            $lit = substr($pattern, $i + 1, 1);
+            array_push($tokens, ["literal", $lit, false, "", []]);
+            $i = $i + 2;
+            continue;
+        }
+
+        if ($ch == "?") {
+            array_push($tokens, ["any_char", "", false, "", []]);
+            $i = $i + 1;
+            continue;
+        }
+
+        if ($ch == "*") {
+            if ($i + 1 < $len && substr($pattern, $i + 1, 1) == "*") {
+                while ($i < $len && substr($pattern, $i, 1) == "*") {
+                    $i = $i + 1;
+                }
+                if ($i < $len && substr($pattern, $i, 1) == "/") {
+                    array_push($tokens, ["globstar_slash", "", false, "", []]);
+                    $i = $i + 1;
+                } else {
+                    array_push($tokens, ["globstar", "", false, "", []]);
+                }
+            } else {
+                array_push($tokens, ["star", "", false, "", []]);
+                $i = $i + 1;
+            }
+            continue;
+        }
+
+        if ($ch == "[") {
+            $parsed = _glob_parse_class($pattern, $i);
+            array_push($tokens, $parsed[0]);
+            $i = $parsed[1];
+            continue;
+        }
+
+        array_push($tokens, ["literal", $ch, false, "", []]);
+        $i = $i + 1;
+    }
+
+    return $tokens;
+}
+
+function _glob_parse_class(string $pattern, int $start): array {
+    $len = strlen($pattern);
+    $i = $start + 1;
+    $negated = false;
+
+    if ($i < $len) {
+        $first = substr($pattern, $i, 1);
+        if ($first == "!" || $first == "^") {
+            $negated = true;
+            $i = $i + 1;
+        }
+    }
+
+    $chars = "";
+    $ranges = [];
+    $contentStart = $i;
+    $closed = false;
+
+    while ($i < $len) {
+        $ch = substr($pattern, $i, 1);
+        if ($ch == "]" && $i > $contentStart) {
+            $closed = true;
+            $i = $i + 1;
+            break;
+        }
+
+        if ($ch == "\\") {
+            if ($i + 1 >= $len) {
+                throw new Exception("glob: unclosed character class '[' in pattern: " . $pattern);
+            }
+            $ch = substr($pattern, $i + 1, 1);
+            $i = $i + 2;
+        } else {
+            $i = $i + 1;
+        }
+
+        if ($i + 1 < $len && substr($pattern, $i, 1) == "-" && substr($pattern, $i + 1, 1) != "]") {
+            $i = $i + 1;
+            $endCh = substr($pattern, $i, 1);
+            if ($endCh == "\\") {
+                if ($i + 1 >= $len) {
+                    throw new Exception("glob: unclosed character class '[' in pattern: " . $pattern);
+                }
+                $endCh = substr($pattern, $i + 1, 1);
+                $i = $i + 2;
+            } else {
+                $i = $i + 1;
+            }
+            $lo = ord($ch);
+            $hi = ord($endCh);
+            if ($lo > $hi) {
+                throw new Exception("glob: invalid character range '" . $ch . "-" . $endCh . "' in pattern: " . $pattern);
+            }
+            array_push($ranges, [$lo, $hi]);
+        } else {
+            $chars = $chars . $ch;
+        }
+    }
+
+    if (!$closed) {
+        throw new Exception("glob: unclosed character class '[' in pattern: " . $pattern);
+    }
+
+    $tok = ["class", "", $negated, $chars, $ranges];
+    return [$tok, $i];
+}
+
+function _glob_class_matches(array $token, string $ch): bool {
+    if ($ch == "/") {
+        return false;
+    }
+    $found = false;
+    $chars = $token[3];
+    if (strlen($chars) > 0 && strpos($chars, $ch) !== false) {
+        $found = true;
+    }
+    if (!$found) {
+        $code = ord($ch);
+        $ranges = $token[4];
+        $rCount = count($ranges);
+        for ($i = 0; $i < $rCount; $i = $i + 1) {
+            $r = $ranges[$i];
+            if ($code >= $r[0] && $code <= $r[1]) {
+                $found = true;
+                break;
+            }
+        }
+    }
+    if ($token[2]) {
+        return !$found;
+    }
+    return $found;
+}
+
+function _glob_match_tokens(array $tokens, string $text): bool {
+    $tLen = count($tokens);
+    $sLen = strlen($text);
+    $stride = $sLen + 1;
+    $total = ($tLen + 1) * $stride;
+
+    $dp = [];
+    for ($i = 0; $i < $total; $i = $i + 1) {
+        array_push($dp, false);
+    }
+    $dp[$tLen * $stride + $sLen] = true;
+
+    for ($ti = $tLen - 1; $ti >= 0; $ti = $ti - 1) {
+        $tok = $tokens[$ti];
+        $type = $tok[0];
+        $row = $ti * $stride;
+        $nextRow = ($ti + 1) * $stride;
+
+        for ($si = $sLen; $si >= 0; $si = $si - 1) {
+            $val = false;
+
+            if ($type == "literal") {
+                if ($si < $sLen && substr($text, $si, 1) == $tok[1]) {
+                    $val = $dp[$nextRow + $si + 1];
+                }
+            } else if ($type == "any_char") {
+                if ($si < $sLen && substr($text, $si, 1) != "/") {
+                    $val = $dp[$nextRow + $si + 1];
+                }
+            } else if ($type == "class") {
+                if ($si < $sLen && _glob_class_matches($tok, substr($text, $si, 1))) {
+                    $val = $dp[$nextRow + $si + 1];
+                }
+            } else if ($type == "star") {
+                $val = $dp[$nextRow + $si];
+                if (!$val && $si < $sLen && substr($text, $si, 1) != "/") {
+                    $val = $dp[$row + $si + 1];
+                }
+            } else if ($type == "globstar") {
+                $val = $dp[$nextRow + $si];
+                if (!$val && $si < $sLen) {
+                    $val = $dp[$row + $si + 1];
+                }
+            } else if ($type == "globstar_slash") {
+                $val = $dp[$nextRow + $si];
+                if (!$val) {
+                    for ($k = $si; $k < $sLen; $k = $k + 1) {
+                        if (substr($text, $k, 1) == "/") {
+                            if ($dp[$nextRow + $k + 1]) {
+                                $val = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            $dp[$row + $si] = $val;
+        }
+    }
+
+    return $dp[0];
+}

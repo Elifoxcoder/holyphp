@@ -1,0 +1,129 @@
+import "ratelimit";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("ASSERTION FAILED: " . $msg);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_near(float $actual, float $expected, float $eps, string $msg): void {
+    global $passed;
+    if (abs($actual - $expected) > $eps) {
+        throw new Exception("ASSERTION FAILED: " . $msg . " (expected " . $expected . ", got " . $actual . ")");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $msg): void {
+    global $passed;
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("ASSERTION FAILED: " . $msg . " (did not throw)");
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("ASSERTION FAILED: " . $msg . " (unexpected message: " . $errMsg . ")");
+    }
+    $passed = $passed + 1;
+}
+
+// --- TokenBucket tests ---
+$tb = ratelimit_token_bucket(3.0, 1.0); // capacity 3, 1 token/sec
+assert_near($tb->remaining("alice", 100.0), 3.0, 0.0001, "initial remaining equals capacity");
+assert_true($tb->allow("alice", 100.0) === true, "alice req 1 allowed");
+assert_true($tb->allow("alice", 100.0) === true, "alice req 2 allowed");
+assert_true($tb->allow("alice", 100.0) === true, "alice req 3 allowed");
+assert_true($tb->allow("alice", 100.0) === false, "alice req 4 denied");
+assert_near($tb->remaining("alice", 100.0), 0.0, 0.0001, "alice remaining is 0");
+assert_near($tb->retryAfter("alice", 100.0), 1.0, 0.0001, "alice retryAfter is 1.0s");
+
+// Per-key isolation
+assert_true($tb->allow("bob", 100.0) === true, "bob is independent of alice");
+assert_near($tb->remaining("bob", 100.0), 2.0, 0.0001, "bob remaining is 2.0");
+
+// Refill over time
+assert_near($tb->remaining("alice", 100.5), 0.5, 0.0001, "alice refills 0.5 after 0.5s");
+assert_near($tb->retryAfter("alice", 100.5), 0.5, 0.0001, "alice retryAfter 0.5s");
+assert_true($tb->allow("alice", 101.0) === true, "alice allowed after 1.0s refill");
+assert_near($tb->remaining("alice", 110.0), 3.0, 0.0001, "alice capped at capacity");
+
+// Custom cost
+assert_true($tb->allow("alice", 110.0, 2.5) === true, "alice custom cost 2.5 allowed");
+assert_near($tb->remaining("alice", 110.0), 0.5, 0.0001, "alice remaining 0.5 after cost 2.5");
+assert_near($tb->retryAfter("alice", 110.0, 2.0), 1.5, 0.0001, "alice retryAfter for cost 2.0");
+
+// Reset
+$tb->reset("alice");
+assert_near($tb->remaining("alice", 110.0), 3.0, 0.0001, "alice reset restores capacity");
+assert_near($tb->retryAfter("alice", 110.0, 1.0), 0.0, 0.0001, "alice retryAfter is 0.0 when enough tokens");
+$tb->resetAll();
+assert_near($tb->remaining("bob", 100.0), 3.0, 0.0001, "resetAll restores bob");
+
+// Default system clock (now = -1.0) on TokenBucket
+$tbLive = ratelimit_token_bucket(2.0, 1.0);
+assert_true($tbLive->allow("live_user") === true, "tb live clock req 1 allowed");
+assert_true($tbLive->remaining("live_user") >= 0.99, "tb live clock remaining >= 1");
+assert_near($tbLive->retryAfter("live_user"), 0.0, 0.0001, "tb live clock retryAfter 0");
+
+// --- SlidingWindowLimiter tests ---
+$sw = ratelimit_sliding_window(2, 10.0); // 2 reqs per 10s
+assert_true($sw->remaining("ip1", 100.0) === 2, "sw initial remaining is 2");
+assert_true($sw->allow("ip1", 100.0) === true, "sw req 1 allowed");
+assert_true($sw->allow("ip1", 103.0) === true, "sw req 2 allowed");
+assert_true($sw->allow("ip1", 105.0) === false, "sw req 3 denied");
+assert_true($sw->remaining("ip1", 105.0) === 0, "sw remaining is 0");
+assert_near($sw->retryAfter("ip1", 105.0), 5.0, 0.0001, "sw retryAfter is 5.0s");
+
+// Per-key isolation
+assert_true($sw->allow("ip2", 105.0) === true, "sw ip2 independent");
+assert_true($sw->remaining("ip2", 105.0) === 1, "sw ip2 remaining is 1");
+
+// Window expiration
+assert_true($sw->remaining("ip1", 110.0) === 1, "sw first req expired at t=110");
+assert_near($sw->retryAfter("ip1", 110.0), 0.0, 0.0001, "sw retryAfter 0 when slot free");
+assert_true($sw->allow("ip1", 110.0) === true, "sw allowed at t=110");
+assert_true($sw->allow("ip1", 110.0) === false, "sw denied again at t=110");
+assert_near($sw->retryAfter("ip1", 110.0), 3.0, 0.0001, "sw retryAfter is 3.0s (103+10-110)");
+
+// Out-of-order timestamps in SlidingWindowLimiter (ensures oldest is found across all entries)
+$swOoo = ratelimit_sliding_window(2, 10.0);
+assert_true($swOoo->allow("oo", 105.0) === true, "sw out-of-order req 1 at t=105");
+assert_true($swOoo->allow("oo", 102.0) === true, "sw out-of-order req 2 at t=102");
+assert_true($swOoo->allow("oo", 106.0) === false, "sw out-of-order req 3 denied");
+assert_near($swOoo->retryAfter("oo", 106.0), 6.0, 0.0001, "sw out-of-order retryAfter uses oldest t=102 (102+10-106=6)");
+
+// Default system clock (now = -1.0) on SlidingWindowLimiter
+$swLive = ratelimit_sliding_window(2, 60.0);
+assert_true($swLive->allow("live_ip") === true, "sw live clock req 1 allowed");
+assert_true($swLive->remaining("live_ip") === 1, "sw live clock remaining is 1");
+assert_near($swLive->retryAfter("live_ip"), 0.0, 0.0001, "sw live clock retryAfter 0");
+
+// Reset
+$sw->reset("ip1");
+assert_true($sw->remaining("ip1", 110.0) === 2, "sw reset restores limit");
+$sw->resetAll();
+assert_true($sw->remaining("ip2", 105.0) === 2, "sw resetAll restores ip2");
+
+// --- Validation error tests ---
+assert_throws(function() { new TokenBucket(0.0, 1.0); }, "ratelimit: capacity must be greater than 0", "non-positive capacity");
+assert_throws(function() { new TokenBucket(-5.0, 1.0); }, "ratelimit: capacity must be greater than 0", "negative capacity");
+assert_throws(function() { new TokenBucket(5.0, 0.0); }, "ratelimit: refillRate must be greater than 0", "non-positive refillRate");
+assert_throws(function() { new SlidingWindowLimiter(0, 10.0); }, "ratelimit: limit must be greater than 0", "non-positive limit");
+assert_throws(function() { new SlidingWindowLimiter(5, 0.0); }, "ratelimit: windowSeconds must be greater than 0", "non-positive windowSeconds");
+assert_throws(function() { $tb = new TokenBucket(5.0, 1.0); $tb->allow("", 100.0); }, "ratelimit: key must be a non-empty string", "empty key on TokenBucket");
+assert_throws(function() { $sw = new SlidingWindowLimiter(5, 10.0); $sw->allow("", 100.0); }, "ratelimit: key must be a non-empty string", "empty key on SlidingWindowLimiter");
+assert_throws(function() { $tb = new TokenBucket(5.0, 1.0); $tb->allow("k", 100.0, 0.0); }, "ratelimit: cost must be greater than 0", "non-positive cost");
+assert_throws(function() { $tb = new TokenBucket(5.0, 1.0); $tb->retryAfter("k", 100.0, 0.0); }, "ratelimit: cost must be greater than 0", "non-positive cost on retryAfter");
+assert_throws(function() { $tb = new TokenBucket(5.0, 1.0); $tb->retryAfter("k", 100.0, 6.0); }, "ratelimit: cost cannot exceed bucket capacity", "cost > capacity");
+
+println("ratelimit: all " . $passed . " assertions passed!");

@@ -1,0 +1,243 @@
+class BitSet {
+    private int $size;
+    private array $words;
+
+    public function __construct(int $size) {
+        if ($size < 0) {
+            throw new Exception("bitset: size must be non-negative, got " . $size);
+        }
+        $this->size = $size;
+        $this->words = [];
+        $wordCount = intdiv($size + 29, 30);
+        for ($i = 0; $i < $wordCount; $i++) {
+            $this->words[$i] = 0;
+        }
+    }
+
+    private function checkIndex(int $index): void {
+        if ($index < 0 || $index >= $this->size) {
+            throw new Exception("bitset: index " . $index . " out of bounds for size " . $this->size);
+        }
+    }
+
+    private function checkSameSize(BitSet $other, string $op): void {
+        if ($this->size != $other->size()) {
+            throw new Exception("bitset: cannot perform " . $op . " on BitSets of different sizes (" . $this->size . " vs " . $other->size() . ")");
+        }
+    }
+
+    public function size(): int {
+        return $this->size;
+    }
+
+    public function getWord(int $wordIndex): int {
+        return $this->words[$wordIndex];
+    }
+
+    public function setWord(int $wordIndex, int $value): void {
+        $this->words[$wordIndex] = $value;
+    }
+
+    public function wordCount(): int {
+        return count($this->words);
+    }
+
+    public function set(int $index): void {
+        $this->checkIndex($index);
+        $w = intdiv($index, 30);
+        $b = $index % 30;
+        $cur = $this->getWord($w);
+        $this->words[$w] = $cur | (1 << $b);
+    }
+
+    public function clear(int $index): void {
+        $this->checkIndex($index);
+        $w = intdiv($index, 30);
+        $b = $index % 30;
+        $cur = $this->getWord($w);
+        $mask = ((1 << 30) - 1) ^ (1 << $b);
+        $this->words[$w] = $cur & $mask;
+    }
+
+    public function toggle(int $index): void {
+        $this->checkIndex($index);
+        $w = intdiv($index, 30);
+        $b = $index % 30;
+        $cur = $this->getWord($w);
+        $this->words[$w] = $cur ^ (1 << $b);
+    }
+
+    public function get(int $index): bool {
+        $this->checkIndex($index);
+        $w = intdiv($index, 30);
+        $b = $index % 30;
+        $cur = $this->getWord($w);
+        return (($cur >> $b) & 1) == 1;
+    }
+
+    public function setAll(): void {
+        $wordCount = count($this->words);
+        if ($wordCount == 0) {
+            return;
+        }
+        $fullMask = (1 << 30) - 1;
+        for ($i = 0; $i < $wordCount - 1; $i++) {
+            $this->words[$i] = $fullMask;
+        }
+        $rem = $this->size % 30;
+        if ($rem == 0) {
+            $this->words[$wordCount - 1] = $fullMask;
+        } else {
+            $this->words[$wordCount - 1] = (1 << $rem) - 1;
+        }
+    }
+
+    public function clearAll(): void {
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            $this->words[$i] = 0;
+        }
+    }
+
+    public function count(): int {
+        $total = 0;
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            $v = $this->getWord($i);
+            while ($v > 0) {
+                $v = $v & ($v - 1);
+                $total = $total + 1;
+            }
+        }
+        return $total;
+    }
+
+    public function isEmpty(): bool {
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            if ($this->getWord($i) != 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public function cloneSet(): BitSet {
+        $copy = new BitSet($this->size);
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            $copy->setWord($i, $this->getWord($i));
+        }
+        return $copy;
+    }
+
+    public function equals(BitSet $other): bool {
+        if ($this->size != $other->size()) {
+            return false;
+        }
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            if ($this->getWord($i) != $other->getWord($i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public function bitAnd(BitSet $other): BitSet {
+        $this->checkSameSize($other, "bitAnd");
+        $result = new BitSet($this->size);
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            $result->setWord($i, $this->getWord($i) & $other->getWord($i));
+        }
+        return $result;
+    }
+
+    public function bitOr(BitSet $other): BitSet {
+        $this->checkSameSize($other, "bitOr");
+        $result = new BitSet($this->size);
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            $result->setWord($i, $this->getWord($i) | $other->getWord($i));
+        }
+        return $result;
+    }
+
+    public function bitXor(BitSet $other): BitSet {
+        $this->checkSameSize($other, "bitXor");
+        $result = new BitSet($this->size);
+        $wordCount = count($this->words);
+        for ($i = 0; $i < $wordCount; $i++) {
+            $result->setWord($i, $this->getWord($i) ^ $other->getWord($i));
+        }
+        return $result;
+    }
+
+    public function bitNot(): BitSet {
+        $result = new BitSet($this->size);
+        $wordCount = count($this->words);
+        if ($wordCount == 0) {
+            return $result;
+        }
+        $fullMask = (1 << 30) - 1;
+        for ($i = 0; $i < $wordCount - 1; $i++) {
+            $cur = $this->getWord($i);
+            $result->setWord($i, $cur ^ $fullMask);
+        }
+        $rem = $this->size % 30;
+        $lastMask = $rem == 0 ? $fullMask : ((1 << $rem) - 1);
+        $lastCur = $this->getWord($wordCount - 1);
+        $result->setWord($wordCount - 1, $lastCur ^ $lastMask);
+        return $result;
+    }
+
+    public function toBinaryString(): string {
+        $out = "";
+        for ($i = 0; $i < $this->size; $i++) {
+            if ($this->get($i)) {
+                $out = $out . "1";
+            } else {
+                $out = $out . "0";
+            }
+        }
+        return $out;
+    }
+
+    public function toIndices(): array {
+        $indices = [];
+        for ($i = 0; $i < $this->size; $i++) {
+            if ($this->get($i)) {
+                array_push($indices, $i);
+            }
+        }
+        return $indices;
+    }
+}
+
+function bitset_create(int $size): BitSet {
+    return new BitSet($size);
+}
+
+function bitset_from_binary_string(string $bits): BitSet {
+    $len = strlen($bits);
+    $bs = new BitSet($len);
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($bits, $i, 1);
+        if ($ch == "1") {
+            $bs->set($i);
+        } else if ($ch != "0") {
+            throw new Exception("bitset: invalid character '" . $ch . "' at index " . $i . " in binary string (expected '0' or '1')");
+        }
+    }
+    return $bs;
+}
+
+function bitset_from_indices(int $size, array $indices): BitSet {
+    $bs = new BitSet($size);
+    $n = count($indices);
+    for ($i = 0; $i < $n; $i++) {
+        $bs->set($indices[$i]);
+    }
+    return $bs;
+}

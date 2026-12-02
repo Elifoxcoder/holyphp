@@ -1,0 +1,176 @@
+class EventEmitter {
+    private array $events;
+
+    public function __construct() {
+        $this->events = [];
+    }
+
+    private function validateEventName(string $event): void {
+        if (trim($event) === "") {
+            throw new Exception("event: event name must be a non-empty string");
+        }
+    }
+
+    private function validateListener($listener): void {
+        if ($listener === null) {
+            throw new Exception("event: listener must not be null");
+        }
+    }
+
+    private function addListener(string $event, $listener, bool $once): EventEmitter {
+        $this->validateEventName($event);
+        $this->validateListener($listener);
+
+        if (!isset($this->events[$event])) {
+            $this->events[$event] = [];
+        }
+
+        $entry = [
+            "callback" => $listener,
+            "once" => $once
+        ];
+        array_push($this->events[$event], $entry);
+        return $this;
+    }
+
+    public function on(string $event, $listener): EventEmitter {
+        return $this->addListener($event, $listener, false);
+    }
+
+    public function once(string $event, $listener): EventEmitter {
+        return $this->addListener($event, $listener, true);
+    }
+
+    public function off(string $event, $listener): EventEmitter {
+        $this->validateEventName($event);
+        $this->validateListener($listener);
+
+        if (!isset($this->events[$event])) {
+            return $this;
+        }
+
+        $remaining = [];
+        $removed = false;
+        $list = $this->events[$event];
+        $n = count($list);
+        for ($i = 0; $i < $n; $i++) {
+            $entry = $list[$i];
+            if (!$removed && $entry["callback"] === $listener) {
+                $removed = true;
+                continue;
+            }
+            array_push($remaining, $entry);
+        }
+
+        if (count($remaining) === 0) {
+            unset($this->events[$event]);
+        } else {
+            $this->events[$event] = $remaining;
+        }
+
+        return $this;
+    }
+
+    public function emit(string $event, $payload = null): bool {
+        $this->validateEventName($event);
+        if ($event === "*") {
+            throw new Exception("event: cannot emit wildcard '*' directly");
+        }
+
+        $called = false;
+
+        // Snapshot specific event listeners and remove 'once' listeners before invoking
+        if (isset($this->events[$event])) {
+            $snapshot = $this->events[$event];
+            $remaining = [];
+            $n = count($snapshot);
+            for ($i = 0; $i < $n; $i++) {
+                if (!$snapshot[$i]["once"]) {
+                    array_push($remaining, $snapshot[$i]);
+                }
+            }
+            if (count($remaining) === 0) {
+                unset($this->events[$event]);
+            } else {
+                $this->events[$event] = $remaining;
+            }
+
+            for ($i = 0; $i < $n; $i++) {
+                $cb = $snapshot[$i]["callback"];
+                $cb($payload);
+                $called = true;
+            }
+        }
+
+        // Snapshot wildcard '*' listeners and remove 'once' listeners before invoking
+        if (isset($this->events["*"])) {
+            $wildSnapshot = $this->events["*"];
+            $wildRemaining = [];
+            $wn = count($wildSnapshot);
+            for ($i = 0; $i < $wn; $i++) {
+                if (!$wildSnapshot[$i]["once"]) {
+                    array_push($wildRemaining, $wildSnapshot[$i]);
+                }
+            }
+            if (count($wildRemaining) === 0) {
+                unset($this->events["*"]);
+            } else {
+                $this->events["*"] = $wildRemaining;
+            }
+
+            for ($i = 0; $i < $wn; $i++) {
+                $cb = $wildSnapshot[$i]["callback"];
+                $cb($event, $payload);
+                $called = true;
+            }
+        }
+
+        return $called;
+    }
+
+    public function listeners(string $event): array {
+        $this->validateEventName($event);
+
+        if (!isset($this->events[$event])) {
+            return [];
+        }
+
+        $result = [];
+        $list = $this->events[$event];
+        $n = count($list);
+        for ($i = 0; $i < $n; $i++) {
+            array_push($result, $list[$i]["callback"]);
+        }
+        return $result;
+    }
+
+    public function listenerCount(string $event): int {
+        $this->validateEventName($event);
+
+        if (!isset($this->events[$event])) {
+            return 0;
+        }
+        return count($this->events[$event]);
+    }
+
+    public function eventNames(): array {
+        return array_keys($this->events);
+    }
+
+    public function removeAllListeners(string $event = ""): EventEmitter {
+        if ($event === "") {
+            $this->events = [];
+            return $this;
+        }
+
+        $this->validateEventName($event);
+        if (isset($this->events[$event])) {
+            unset($this->events[$event]);
+        }
+        return $this;
+    }
+}
+
+function event_emitter(): EventEmitter {
+    return new EventEmitter();
+}

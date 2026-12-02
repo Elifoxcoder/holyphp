@@ -1,0 +1,91 @@
+<!-- docs/libraries/src/stats.html: source of hphp.ch/libraries/stats/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency descriptive statistics and math library for HolyPHP.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">math</span>
+  <span class="pill">statistics</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;stats&quot;;
+
+$data = [2, 4, 4, 4, 5, 5, 7, 9];
+
+println(&quot;Mean: &quot; . stats_mean($data));           // 5
+println(&quot;Median: &quot; . stats_median($data));       // 4.5
+println(&quot;Mode: &quot; . stats_mode($data));           // 4
+println(&quot;StdDev: &quot; . stats_stddev($data));       // 2
+println(&quot;P90: &quot; . stats_percentile($data, 90));  // 7.6
+
+$reg = stats_linear_regression([1, 2, 3, 4], [3, 5, 7, 9]);
+println(&quot;y = &quot; . $reg[&quot;slope&quot;] . &quot;x + &quot; . $reg[&quot;intercept&quot;]); // y = 2x + 1</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>stats_sum(array $values): float</code></h3>
+<p>Returns the sum of all numeric elements in <code>$values</code>.</p>
+<h3><code>stats_mean(array $values): float</code></h3>
+<p>Returns the arithmetic mean of <code>$values</code>.</p>
+<h3><code>stats_median(array $values): float</code></h3>
+<p>Returns the median of <code>$values</code> (does not mutate the input array).</p>
+<h3><code>stats_mode(array $values): float</code></h3>
+<p>Returns the most frequently occurring value in <code>$values</code>. Ties are broken by returning the smallest value.</p>
+<h3><code>stats_min(array $values): float</code></h3>
+<p>Returns the minimum value in <code>$values</code>.</p>
+<h3><code>stats_max(array $values): float</code></h3>
+<p>Returns the maximum value in <code>$values</code>.</p>
+<h3><code>stats_variance(array $values, bool $sample = false): float</code></h3>
+<p>Returns the variance of <code>$values</code>.</p>
+<ul>
+  <li><code>$sample = false</code> (default): population variance (divides by <code>n</code>).</li>
+  <li><code>$sample = true</code>: sample variance (divides by <code>n - 1</code>; requires at least 2 values).</li>
+</ul>
+<h3><code>stats_stddev(array $values, bool $sample = false): float</code></h3>
+<p>Returns the standard deviation (<code>sqrt(stats_variance($values, $sample))</code>).</p>
+<h3><code>stats_percentile(array $values, float $p): float</code></h3>
+<p>Returns the <code>$p</code>-th percentile (<code>0 &lt;= $p &lt;= 100</code>) using linear interpolation between closest ranks.</p>
+<h3><code>stats_correlation(array $xs, array $ys): float</code></h3>
+<p>Returns the Pearson correlation coefficient <code>r</code> in <code>[-1, 1]</code> between <code>$xs</code> and <code>$ys</code>.</p>
+<h3><code>stats_linear_regression(array $xs, array $ys): array</code></h3>
+<p>Computes ordinary least squares linear regression <code>y = slope * x + intercept</code> and returns an associative array:</p>
+<ul>
+  <li><code>&quot;slope&quot;</code> (<code>float</code>): slope of the fitted line</li>
+  <li><code>&quot;intercept&quot;</code> (<code>float</code>): y-intercept of the fitted line</li>
+  <li><code>&quot;r2&quot;</code> (<code>float</code>): coefficient of determination (<code>R²</code>)</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All functions validate their inputs and throw <code>Exception</code> with a clear <code>stats: ...</code> message on invalid input:</p>
+<ul>
+  <li><strong>Empty array</strong>: <code>stats: stats_mean() requires a non-empty array</code></li>
+  <li><strong>Non-numeric elements</strong>: <code>stats: stats_sum() expects numeric values, got non-numeric at index 1</code></li>
+  <li><strong>Out-of-range percentile</strong>: <code>stats: stats_percentile() requires percentile between 0 and 100, got 105</code></li>
+  <li><strong>Sample variance/stddev with &lt; 2 items</strong>: <code>stats: stats_variance() with sample=true requires at least 2 values</code></li>
+  <li><strong>Mismatched array lengths</strong>: <code>stats: stats_correlation() requires arrays of equal length</code></li>
+  <li><strong>Zero variance</strong>: <code>stats: stats_correlation() is undefined when either series has zero variance</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;stats&quot;;</code> works offline in any file, or add it to a project with <code>hphp install stats</code>.</p>
+<pre><code class="hphp">import &quot;stats&quot;;
+
+$data = [2, 4, 4, 4, 5, 5, 7, 9];
+
+println(&quot;Mean: &quot; . stats_mean($data));           // 5
+println(&quot;Median: &quot; . stats_median($data));       // 4.5
+println(&quot;Mode: &quot; . stats_mode($data));           // 4
+println(&quot;StdDev: &quot; . stats_stddev($data));       // 2
+println(&quot;P90: &quot; . stats_percentile($data, 90));  // 7.6
+
+$reg = stats_linear_regression([1, 2, 3, 4], [3, 5, 7, 9]);
+println(&quot;y = &quot; . $reg[&quot;slope&quot;] . &quot;x + &quot; . $reg[&quot;intercept&quot;]); // y = 2x + 1</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install stats
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_stats.hphp</code>.</p>
+</section>

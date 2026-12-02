@@ -1,0 +1,549 @@
+// plural - English pluralize/singularize engine for HolyPHP
+
+function _plural_ends_with(string $haystack, string $needle): bool {
+    $nlen = strlen($needle);
+    if ($nlen == 0) {
+        return true;
+    }
+    $hlen = strlen($haystack);
+    if ($nlen > $hlen) {
+        return false;
+    }
+    return substr($haystack, $hlen - $nlen, $nlen) == $needle;
+}
+
+function _plural_is_vowel(string $ch): bool {
+    return $ch == "a" || $ch == "e" || $ch == "i" || $ch == "o" || $ch == "u";
+}
+
+function _plural_restore_case(string $original, string $result): string {
+    if (strlen($original) == 0 || strlen($result) == 0) {
+        return $result;
+    }
+    if ($original == strtoupper($original) && $original != strtolower($original)) {
+        return strtoupper($result);
+    }
+    $first = substr($original, 0, 1);
+    if ($first == strtoupper($first) && $first != strtolower($first)) {
+        return strtoupper(substr($result, 0, 1)) . substr($result, 1, strlen($result) - 1);
+    }
+    return $result;
+}
+
+class PluralEngine {
+    public array $irregulars;
+    public array $irregularsReverse;
+    public array $uncountables;
+    public array $customPluralRules;
+    public array $customSingularRules;
+
+    public function __construct() {
+        $this->irregulars = [];
+        $this->irregularsReverse = [];
+        $this->uncountables = [];
+        $this->customPluralRules = [];
+        $this->customSingularRules = [];
+        $this->_initDefaults();
+    }
+
+    public function _initDefaults(): void {
+        // Common English irregulars (singular => plural)
+        $irreg = [
+            "person" => "people",
+            "man" => "men",
+            "woman" => "women",
+            "child" => "children",
+            "tooth" => "teeth",
+            "foot" => "feet",
+            "goose" => "geese",
+            "mouse" => "mice",
+            "louse" => "lice",
+            "ox" => "oxen",
+            "die" => "dice",
+            "penny" => "pence",
+            "cactus" => "cacti",
+            "focus" => "foci",
+            "fungus" => "fungi",
+            "nucleus" => "nuclei",
+            "syllabus" => "syllabi",
+            "radius" => "radii",
+            "alumnus" => "alumni",
+            "stimulus" => "stimuli",
+            "analysis" => "analyses",
+            "basis" => "bases",
+            "crisis" => "crises",
+            "diagnosis" => "diagnoses",
+            "ellipsis" => "ellipses",
+            "hypothesis" => "hypotheses",
+            "oasis" => "oases",
+            "paralysis" => "paralyses",
+            "parenthesis" => "parentheses",
+            "synthesis" => "syntheses",
+            "synopsis" => "synopses",
+            "thesis" => "theses",
+            "axis" => "axes",
+            "criterion" => "criteria",
+            "phenomenon" => "phenomena",
+            "automaton" => "automata",
+            "datum" => "data",
+            "medium" => "media",
+            "bacterium" => "bacteria",
+            "curriculum" => "curricula",
+            "memorandum" => "memoranda",
+            "millennium" => "millennia",
+            "stratum" => "strata",
+            "appendix" => "appendices",
+            "index" => "indices",
+            "matrix" => "matrices",
+            "vertex" => "vertices",
+            "vortex" => "vortices",
+            "formula" => "formulae",
+            "alga" => "algae",
+            "antenna" => "antennae",
+            "larva" => "larvae",
+            "nebula" => "nebulae",
+            "vertebra" => "vertebrae",
+            "vita" => "vitae",
+            "leaf" => "leaves",
+            "loaf" => "loaves",
+            "wolf" => "wolves",
+            "calf" => "calves",
+            "half" => "halves",
+            "knife" => "knives",
+            "life" => "lives",
+            "wife" => "wives",
+            "thief" => "thieves",
+            "shelf" => "shelves",
+            "elf" => "elves",
+            "self" => "selves",
+            "sheaf" => "sheaves",
+            "scarf" => "scarves",
+            "wharf" => "wharves",
+            "hero" => "heroes",
+            "potato" => "potatoes",
+            "tomato" => "tomatoes",
+            "echo" => "echoes",
+            "torpedo" => "torpedoes",
+            "veto" => "vetoes",
+            "embargo" => "embargoes",
+            "mosquito" => "mosquitoes",
+            "volcano" => "volcanoes",
+            "quiz" => "quizzes",
+            "fez" => "fezzes",
+            "gas" => "gases",
+            "bus" => "buses",
+            "status" => "statuses",
+            "campus" => "campuses",
+            "virus" => "viruses",
+            "bonus" => "bonuses",
+            "chorus" => "choruses",
+            "circus" => "circuses",
+            "lotus" => "lotuses",
+            "plus" => "pluses",
+            "sinus" => "sinuses",
+            "walrus" => "walruses",
+            "octopus" => "octopuses",
+            "roof" => "roofs",
+            "chief" => "chiefs",
+            "belief" => "beliefs",
+            "brief" => "briefs",
+            "chef" => "chefs",
+            "cliff" => "cliffs",
+            "cuff" => "cuffs",
+            "grief" => "griefs",
+            "proof" => "proofs",
+            "reef" => "reefs",
+            "safe" => "safes",
+            "cafe" => "cafes",
+            "giraffe" => "giraffes",
+            "photo" => "photos",
+            "piano" => "pianos",
+            "halo" => "halos",
+            "studio" => "studios",
+            "radio" => "radios",
+            "video" => "videos",
+            "zoo" => "zoos",
+            "kilo" => "kilos",
+            "logo" => "logos",
+            "memo" => "memos",
+            "pro" => "pros",
+            "solo" => "solos",
+            "soprano" => "sopranos",
+            "auto" => "autos",
+            "casino" => "casinos",
+            "disco" => "discos",
+            "avocado" => "avocados",
+            "taco" => "tacos",
+            "zero" => "zeros",
+            "move" => "moves",
+            "sex" => "sexes",
+            "zombie" => "zombies",
+            "movie" => "movies",
+            "cookie" => "cookies",
+            "brownie" => "brownies",
+            "calorie" => "calories",
+            "genie" => "genies",
+            "hippie" => "hippies",
+            "rookie" => "rookies",
+            "selfie" => "selfies",
+            "smoothie" => "smoothies",
+            "auntie" => "aunties",
+            "beanie" => "beanies",
+            "birdie" => "birdies",
+            "boogie" => "boogies",
+            "collie" => "collies",
+            "cutie" => "cuties",
+            "doggie" => "doggies",
+            "foodie" => "foodies",
+            "goalie" => "goalies",
+            "hoodie" => "hoodies",
+            "indie" => "indies",
+            "junkie" => "junkies",
+            "kiddie" => "kiddies",
+            "lassie" => "lassies",
+            "newbie" => "newbies",
+            "oldie" => "oldies",
+            "pixie" => "pixies",
+            "preemie" => "preemies",
+            "quickie" => "quickies",
+            "roadie" => "roadies",
+            "sweetie" => "sweeties",
+            "talkie" => "talkies",
+            "techie" => "techies",
+            "veggie" => "veggies",
+            "walkie" => "walkies",
+            "yankee" => "yankees"
+        ];
+
+        $keys = array_keys($irreg);
+        $n = count($keys);
+        for ($i = 0; $i < $n; $i++) {
+            $s = $keys[$i];
+            $p = $irreg[$s];
+            $this->irregulars[$s] = $p;
+            $this->irregularsReverse[$p] = $s;
+        }
+
+        // Common uncountable nouns
+        $uncount = [
+            "sheep", "fish", "deer", "moose", "series", "species", "money",
+            "rice", "information", "equipment", "furniture", "luggage",
+            "baggage", "advice", "news", "knowledge", "software", "hardware",
+            "firmware", "malware", "music", "art", "love", "happiness",
+            "water", "air", "sand", "salt", "sugar", "milk", "butter",
+            "cheese", "bread", "meat", "traffic", "weather", "work",
+            "homework", "housework", "research", "evidence", "feedback",
+            "progress", "slang", "scenery", "machinery", "jewelry",
+            "poetry", "clothing", "electricity", "energy", "oxygen",
+            "hydrogen", "helium", "gold", "silver", "iron", "copper",
+            "wood", "plastic", "glass", "paper", "cotton", "wool",
+            "leather", "oil", "petrol", "fuel", "blood", "sweat",
+            "rain", "snow", "ice", "fog", "wind", "thunder", "lightning",
+            "aircraft", "spacecraft", "hovercraft", "watercraft",
+            "offspring", "swine", "trout", "salmon", "cod", "pike",
+            "shrimp", "bison", "buffalo", "elk", "reindeer", "caribou",
+            "corps", "means", "headquarters", "crossroads", "barracks",
+            "gallows", "jeans", "pants", "shorts", "trousers", "scissors",
+            "glasses", "spectacles", "binoculars", "pliers", "tongs",
+            "tweezers", "pajamas", "pyjamas", "clothes", "police",
+            "cattle", "livestock", "poultry", "vermin", "folk", "staff",
+            "audio", "video", "media", "data", "metadata", "spam",
+            "emoji", "sushi", "tofu", "pasta", "spaghetti", "macaroni"
+        ];
+
+        $un = count($uncount);
+        for ($i = 0; $i < $un; $i++) {
+            $this->uncountables[$uncount[$i]] = true;
+        }
+    }
+
+    public function addIrregular(string $singular, string $plural): void {
+        $s = strtolower(trim($singular));
+        $p = strtolower(trim($plural));
+        if (strlen($s) == 0 || strlen($p) == 0) {
+            throw new Exception("plural: singular and plural words must be non-empty");
+        }
+        $this->irregulars[$s] = $p;
+        $this->irregularsReverse[$p] = $s;
+    }
+
+    public function addUncountable(string $word): void {
+        $w = strtolower(trim($word));
+        if (strlen($w) == 0) {
+            throw new Exception("plural: uncountable word must be non-empty");
+        }
+        $this->uncountables[$w] = true;
+    }
+
+    public function addPluralRule(string $suffix, string $replacement): void {
+        $s = strtolower(trim($suffix));
+        if (strlen($s) == 0) {
+            throw new Exception("plural: rule suffix must be non-empty");
+        }
+        array_push($this->customPluralRules, ["suffix" => $s, "replacement" => strtolower($replacement)]);
+    }
+
+    public function addSingularRule(string $suffix, string $replacement): void {
+        $s = strtolower(trim($suffix));
+        if (strlen($s) == 0) {
+            throw new Exception("plural: rule suffix must be non-empty");
+        }
+        array_push($this->customSingularRules, ["suffix" => $s, "replacement" => strtolower($replacement)]);
+    }
+
+    public function pluralize(string $word): string {
+        $trimmed = trim($word);
+        if (strlen($trimmed) == 0) {
+            throw new Exception("plural: word must be non-empty");
+        }
+
+        $lower = strtolower($trimmed);
+
+        // Uncountable
+        if (isset($this->uncountables[$lower])) {
+            return $trimmed;
+        }
+
+        // Already a known irregular plural
+        if (isset($this->irregularsReverse[$lower])) {
+            return $trimmed;
+        }
+
+        // Known irregular singular
+        if (isset($this->irregulars[$lower])) {
+            return _plural_restore_case($trimmed, $this->irregulars[$lower]);
+        }
+
+        // Custom plural rules (last registered wins)
+        $cCount = count($this->customPluralRules);
+        for ($i = $cCount - 1; $i >= 0; $i--) {
+            $rule = $this->customPluralRules[$i];
+            $suf = $rule["suffix"];
+            if (_plural_ends_with($lower, $suf)) {
+                $stem = substr($lower, 0, strlen($lower) - strlen($suf));
+                return _plural_restore_case($trimmed, $stem . $rule["replacement"]);
+            }
+        }
+
+        $len = strlen($lower);
+        $result = $lower;
+
+        // Ends in s, x, z, ch, sh -> +es
+        if (
+            _plural_ends_with($lower, "s") ||
+            _plural_ends_with($lower, "x") ||
+            _plural_ends_with($lower, "z") ||
+            _plural_ends_with($lower, "ch") ||
+            _plural_ends_with($lower, "sh")
+        ) {
+            $result = $lower . "es";
+        } else if (_plural_ends_with($lower, "y") && $len > 1) {
+            $prev = substr($lower, $len - 2, 1);
+            if (!_plural_is_vowel($prev)) {
+                $result = substr($lower, 0, $len - 1) . "ies";
+            } else {
+                $result = $lower . "s";
+            }
+        } else if (_plural_ends_with($lower, "fe") && $len > 2) {
+            $result = substr($lower, 0, $len - 2) . "ves";
+        } else if (_plural_ends_with($lower, "f") && $len > 1 && !_plural_ends_with($lower, "ff")) {
+            $result = substr($lower, 0, $len - 1) . "ves";
+        } else {
+            $result = $lower . "s";
+        }
+
+        return _plural_restore_case($trimmed, $result);
+    }
+
+    public function singularize(string $word): string {
+        $trimmed = trim($word);
+        if (strlen($trimmed) == 0) {
+            throw new Exception("plural: word must be non-empty");
+        }
+
+        $lower = strtolower($trimmed);
+
+        // Uncountable
+        if (isset($this->uncountables[$lower])) {
+            return $trimmed;
+        }
+
+        // Already a known irregular singular
+        if (isset($this->irregulars[$lower])) {
+            return $trimmed;
+        }
+
+        // Known irregular plural
+        if (isset($this->irregularsReverse[$lower])) {
+            return _plural_restore_case($trimmed, $this->irregularsReverse[$lower]);
+        }
+
+        // Custom singular rules (last registered wins)
+        $cCount = count($this->customSingularRules);
+        for ($i = $cCount - 1; $i >= 0; $i--) {
+            $rule = $this->customSingularRules[$i];
+            $suf = $rule["suffix"];
+            if (_plural_ends_with($lower, $suf)) {
+                $stem = substr($lower, 0, strlen($lower) - strlen($suf));
+                return _plural_restore_case($trimmed, $stem . $rule["replacement"]);
+            }
+        }
+
+        $len = strlen($lower);
+        $result = $lower;
+
+        if (_plural_ends_with($lower, "ies") && $len > 3) {
+            $result = substr($lower, 0, $len - 3) . "y";
+        } else if (
+            _plural_ends_with($lower, "ches") ||
+            _plural_ends_with($lower, "shes") ||
+            _plural_ends_with($lower, "xes") ||
+            _plural_ends_with($lower, "zes") ||
+            _plural_ends_with($lower, "sses")
+        ) {
+            $result = substr($lower, 0, $len - 2);
+        } else if (_plural_ends_with($lower, "ves") && $len > 3) {
+            $result = substr($lower, 0, $len - 3) . "f";
+        } else if (_plural_ends_with($lower, "ss") || _plural_ends_with($lower, "us") || _plural_ends_with($lower, "is")) {
+            // Words ending in -ss, -us, -is are typically singular (e.g. "class", "status", "axis")
+            $result = $lower;
+        } else if (_plural_ends_with($lower, "s") && $len > 1) {
+            $result = substr($lower, 0, $len - 1);
+        }
+
+        return _plural_restore_case($trimmed, $result);
+    }
+
+    public function isPlural(string $word): bool {
+        $trimmed = trim($word);
+        if (strlen($trimmed) == 0) {
+            throw new Exception("plural: word must be non-empty");
+        }
+        $lower = strtolower($trimmed);
+        if (isset($this->uncountables[$lower])) {
+            return true;
+        }
+        if (isset($this->irregularsReverse[$lower])) {
+            return true;
+        }
+        if (isset($this->irregulars[$lower])) {
+            return false;
+        }
+        return strtolower($this->pluralize($this->singularize($trimmed))) == $lower &&
+            strtolower($this->singularize($trimmed)) != $lower;
+    }
+
+    public function isSingular(string $word): bool {
+        $trimmed = trim($word);
+        if (strlen($trimmed) == 0) {
+            throw new Exception("plural: word must be non-empty");
+        }
+        $lower = strtolower($trimmed);
+        if (isset($this->uncountables[$lower])) {
+            return true;
+        }
+        if (isset($this->irregulars[$lower])) {
+            return true;
+        }
+        if (isset($this->irregularsReverse[$lower])) {
+            return false;
+        }
+        return strtolower($this->singularize($trimmed)) == $lower;
+    }
+
+    public function count(int $count, string $word, bool $inclusive = true): string {
+        $trimmed = trim($word);
+        if (strlen($trimmed) == 0) {
+            throw new Exception("plural: word must be non-empty");
+        }
+        $inflected = ($count == 1 || $count == -1)
+            ? $this->singularize($trimmed)
+            : $this->pluralize($trimmed);
+        if ($inclusive) {
+            return $count . " " . $inflected;
+        }
+        return $inflected;
+    }
+
+    public function ordinalSuffix(int $n): string {
+        $absN = $n < 0 ? -$n : $n;
+        $mod100 = $absN % 100;
+        if ($mod100 >= 11 && $mod100 <= 13) {
+            return "th";
+        }
+        $mod10 = $absN % 10;
+        if ($mod10 == 1) {
+            return "st";
+        }
+        if ($mod10 == 2) {
+            return "nd";
+        }
+        if ($mod10 == 3) {
+            return "rd";
+        }
+        return "th";
+    }
+
+    public function ordinal(int $n): string {
+        return $n . $this->ordinalSuffix($n);
+    }
+}
+
+$_plural_default_engine = null;
+
+function _plural_engine(): PluralEngine {
+    global $_plural_default_engine;
+    if (is_null($_plural_default_engine)) {
+        $_plural_default_engine = new PluralEngine();
+    }
+    return $_plural_default_engine;
+}
+
+function plural_pluralize(string $word): string {
+    return _plural_engine()->pluralize($word);
+}
+
+function plural_singularize(string $word): string {
+    return _plural_engine()->singularize($word);
+}
+
+function plural_is_plural(string $word): bool {
+    return _plural_engine()->isPlural($word);
+}
+
+function plural_is_singular(string $word): bool {
+    return _plural_engine()->isSingular($word);
+}
+
+function plural_count(int $count, string $word, bool $inclusive = true): string {
+    return _plural_engine()->count($count, $word, $inclusive);
+}
+
+function plural_ordinal(int $n): string {
+    return _plural_engine()->ordinal($n);
+}
+
+function plural_ordinal_suffix(int $n): string {
+    return _plural_engine()->ordinalSuffix($n);
+}
+
+function plural_add_irregular(string $singular, string $plural): void {
+    _plural_engine()->addIrregular($singular, $plural);
+}
+
+function plural_add_uncountable(string $word): void {
+    _plural_engine()->addUncountable($word);
+}
+
+function plural_add_plural_rule(string $suffix, string $replacement): void {
+    _plural_engine()->addPluralRule($suffix, $replacement);
+}
+
+function plural_add_singular_rule(string $suffix, string $replacement): void {
+    _plural_engine()->addSingularRule($suffix, $replacement);
+}
+
+function plural_reset(): void {
+    global $_plural_default_engine;
+    $_plural_default_engine = new PluralEngine();
+}

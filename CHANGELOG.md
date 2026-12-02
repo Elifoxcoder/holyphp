@@ -9,6 +9,21 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- Promoted 50 libraries from the community registry to official bundled
+  libraries shipped inside `hphp` (`ansi`, `base32`, `bitset`, `bloom`,
+  `checksum`, `cipher`, `cliargs`, `collections`, `color`, `cron`, `csv`,
+  `datetime`, `di`, `diff`, `envfile`, `event`, `format`, `fsm`, `fuzzy`,
+  `glob`, `graph`, `heap`, `ini`, `jwt`, `lexer`, `logger`, `lru`, `markdown`,
+  `password`, `plural`, `ratelimit`, `retry`, `ringbuffer`, `router`,
+  `sanitize`, `semver`, `set`, `stats`, `str`, `table`, `template`, `test`,
+  `toml`, `totp`, `trie`, `url`, `uuid`, `validate`, `xml`, `yaml`), bringing
+  the compiler to 59 bundled libraries with full documentation pages and
+  99.37% automated test coverage (every library >= 98%).
+- Fixed four refcounting/memory bugs in exception handling, static method calls,
+  and closures: `$e->getMessage()` and rethrowing inside `catch` no longer
+  double-free the exception string, static method arguments are properly
+  retained, and by-value heap captures reassigned inside closures no longer
+  corrupt the closure environment.
 - Turning numbers into strings (`"id" . $n`, `(string)$n`, `strval`) and the
   results of `json_encode`, `base64_encode`, `hash_hmac`, `number_format`,
   `realpath` and `password_hash` no longer pile up in memory for the whole

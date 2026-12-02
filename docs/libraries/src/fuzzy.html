@@ -1,0 +1,105 @@
+<!-- docs/libraries/src/fuzzy.html: source of hphp.ch/libraries/fuzzy/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency fuzzy string matching library for HolyPHP. Provides Levenshtein edit distance, normalized similarity scoring, subsequence matching, and ranked candidate search.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">levenshtein</span>
+  <span class="pill">search</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;fuzzy&quot;;
+
+$dist = fuzzy_levenshtein(&quot;kitten&quot;, &quot;sitting&quot;);       // 3
+$sim  = fuzzy_similarity(&quot;kitten&quot;, &quot;sitting&quot;);        // ~0.5714
+$ok   = fuzzy_match(&quot;hphp&quot;, &quot;HolyPHP&quot;);               // true
+
+$candidates = [&quot;apple&quot;, &quot;application&quot;, &quot;banana&quot;, &quot;apricot&quot;, &quot;pineapple&quot;];
+$results = fuzzy_search(&quot;app&quot;, $candidates, 3);
+
+foreach ($results as $r) {
+    println($r[&quot;value&quot;] . &quot; (score: &quot; . $r[&quot;score&quot;] . &quot;)&quot;);
+}</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>fuzzy_levenshtein(string $a, string $b, bool $caseSensitive = true): int</code></h3>
+<p>Computes the Levenshtein edit distance (minimum insertions, deletions, and substitutions) between <code>$a</code> and <code>$b</code>.</p>
+<ul>
+  <li><code>$a</code> (<code>string</code>): First string.</li>
+  <li><code>$b</code> (<code>string</code>): Second string.</li>
+  <li><code>$caseSensitive</code> (<code>bool</code>, default <code>true</code>): Whether comparison is case-sensitive.</li>
+  <li><strong>Returns:</strong> <code>int</code> — Edit distance (<code>&gt;= 0</code>).</li>
+</ul>
+<h3><code>fuzzy_similarity(string $a, string $b, bool $caseSensitive = true): float</code></h3>
+<p>Computes a normalized similarity score in the range <code>[0.0, 1.0]</code> derived from Levenshtein distance: <code>1.0 - (distance / max(len($a), len($b)))</code>. Two empty strings return <code>1.0</code>.</p>
+<ul>
+  <li><code>$a</code> (<code>string</code>): First string.</li>
+  <li><code>$b</code> (<code>string</code>): Second string.</li>
+  <li><code>$caseSensitive</code> (<code>bool</code>, default <code>true</code>): Whether comparison is case-sensitive.</li>
+  <li><strong>Returns:</strong> <code>float</code> — Similarity score between <code>0.0</code> and <code>1.0</code>.</li>
+</ul>
+<h3><code>fuzzy_match(string $pattern, string $text, bool $caseSensitive = false): bool</code></h3>
+<p>Checks whether <code>$pattern</code> is a subsequence of <code>$text</code> (every character of <code>$pattern</code> appears in <code>$text</code> in order, not necessarily contiguously). An empty pattern always matches.</p>
+<ul>
+  <li><code>$pattern</code> (<code>string</code>): Pattern to match.</li>
+  <li><code>$text</code> (<code>string</code>): Target text.</li>
+  <li><code>$caseSensitive</code> (<code>bool</code>, default <code>false</code>): Whether comparison is case-sensitive.</li>
+  <li><strong>Returns:</strong> <code>bool</code> — <code>true</code> if <code>$pattern</code> is a subsequence of <code>$text</code>, <code>false</code> otherwise.</li>
+</ul>
+<h3><code>fuzzy_score(string $query, string $candidate, bool $caseSensitive = false): float</code></h3>
+<p>Computes a relevance score in <code>[0.0, 1.0]</code> for ranking a candidate against a query. Exact matches score <code>1.0</code>, prefix matches score <code>&gt;= 0.85</code>, substring matches score <code>&gt;= 0.70</code>, subsequence matches score <code>&gt;= 0.50</code>, and other strings fall back to scaled Levenshtein similarity.</p>
+<ul>
+  <li><code>$query</code> (<code>string</code>): Search query.</li>
+  <li><code>$candidate</code> (<code>string</code>): Candidate string.</li>
+  <li><code>$caseSensitive</code> (<code>bool</code>, default <code>false</code>): Whether comparison is case-sensitive.</li>
+  <li><strong>Returns:</strong> <code>float</code> — Relevance score between <code>0.0</code> and <code>1.0</code>.</li>
+</ul>
+<h3><code>fuzzy_search(string $query, array $candidates, int $limit = 10, float $minScore = 0.0, bool $caseSensitive = false): array</code></h3>
+<p>Ranks <code>$candidates</code> against <code>$query</code> and returns up to <code>$limit</code> matches with score <code>&gt;= $minScore</code>, sorted descending by score (ties broken by shorter length, then original index).</p>
+<ul>
+  <li><code>$query</code> (<code>string</code>): Search query.</li>
+  <li><code>$candidates</code> (<code>array</code>): List of candidate strings.</li>
+  <li><code>$limit</code> (<code>int</code>, default <code>10</code>): Maximum number of results to return (<code>&gt;= 0</code>).</li>
+  <li><code>$minScore</code> (<code>float</code>, default <code>0.0</code>): Minimum relevance score threshold (<code>0.0</code> to <code>1.0</code>).</li>
+  <li><code>$caseSensitive</code> (<code>bool</code>, default <code>false</code>): Whether comparison is case-sensitive.</li>
+  <li><strong>Returns:</strong> <code>array</code> — List of associative arrays, each containing:
+    <ul>
+      <li><code>&quot;value&quot;</code> (<code>string</code>): The matched candidate string.</li>
+      <li><code>&quot;score&quot;</code> (<code>float</code>): The relevance score.</li>
+      <li><code>&quot;index&quot;</code> (<code>int</code>): The candidate's original index in <code>$candidates</code>.</li>
+    </ul>
+  </li>
+</ul>
+
+<h2>Error Handling</h2>
+<p><code>fuzzy_search</code> validates its arguments and throws <code>Exception</code> with clear, actionable messages:</p>
+<ul>
+  <li>Negative <code>$limit</code>: <code>fuzzy: limit must be a non-negative integer, got -1</code></li>
+  <li>Out-of-range <code>$minScore</code> (<code>&lt; 0.0</code> or <code>&gt; 1.0</code>): <code>fuzzy: minScore must be between 0.0 and 1.0, got 1.5</code></li>
+  <li>Non-string element in <code>$candidates</code>: <code>fuzzy: all candidates must be strings, got non-string at index 1</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;fuzzy&quot;;</code> works offline in any file, or add it to a project with <code>hphp install fuzzy</code>.</p>
+<pre><code class="hphp">import &quot;fuzzy&quot;;
+
+$dist = fuzzy_levenshtein(&quot;kitten&quot;, &quot;sitting&quot;);       // 3
+$sim  = fuzzy_similarity(&quot;kitten&quot;, &quot;sitting&quot;);        // ~0.5714
+$ok   = fuzzy_match(&quot;hphp&quot;, &quot;HolyPHP&quot;);               // true
+
+$candidates = [&quot;apple&quot;, &quot;application&quot;, &quot;banana&quot;, &quot;apricot&quot;, &quot;pineapple&quot;];
+$results = fuzzy_search(&quot;app&quot;, $candidates, 3);
+
+foreach ($results as $r) {
+    println($r[&quot;value&quot;] . &quot; (score: &quot; . $r[&quot;score&quot;] . &quot;)&quot;);
+}</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install fuzzy
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_fuzzy.hphp</code>.</p>
+</section>

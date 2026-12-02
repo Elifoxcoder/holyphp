@@ -1,0 +1,91 @@
+import "base32";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected '" . $expected . "', got '" . $actual . "'");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but none was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// --- RFC 4648 Base32 test vectors ---
+assert_eq(base32_encode(""), "", "b32 encode empty");
+assert_eq(base32_encode("f"), "MY======", "b32 encode f");
+assert_eq(base32_encode("fo"), "MZXQ====", "b32 encode fo");
+assert_eq(base32_encode("foo"), "MZXW6===", "b32 encode foo");
+assert_eq(base32_encode("foob"), "MZXW6YQ=", "b32 encode foob");
+assert_eq(base32_encode("fooba"), "MZXW6YTB", "b32 encode fooba");
+assert_eq(base32_encode("foobar"), "MZXW6YTBOI======", "b32 encode foobar");
+assert_eq(base32_encode("foobar", false), "MZXW6YTBOI", "b32 encode foobar unpadded");
+
+assert_eq(base32_decode(""), "", "b32 decode empty");
+assert_eq(base32_decode("MY======"), "f", "b32 decode f");
+assert_eq(base32_decode("MZXQ===="), "fo", "b32 decode fo");
+assert_eq(base32_decode("MZXW6==="), "foo", "b32 decode foo");
+assert_eq(base32_decode("MZXW6YQ="), "foob", "b32 decode foob");
+assert_eq(base32_decode("MZXW6YTB"), "fooba", "b32 decode fooba");
+assert_eq(base32_decode("MZXW6YTBOI======"), "foobar", "b32 decode foobar");
+assert_eq(base32_decode("mzxw6ytboi"), "foobar", "b32 decode lowercase unpadded");
+
+// --- Crockford Base32 ---
+assert_eq(base32_crockford_encode(""), "", "crockford encode empty");
+assert_eq(base32_crockford_encode("foobar"), "CSQPYRK1E8", "crockford encode foobar");
+assert_eq(base32_crockford_decode("CSQPYRK1E8"), "foobar", "crockford decode foobar");
+assert_eq(base32_crockford_decode("csqp-yrk1-e8"), "foobar", "crockford decode lowercase with hyphens");
+// I/L -> 1, O -> 0
+assert_eq(base32_crockford_decode("CSQPYRKIE8"), "foobar", "crockford I->1");
+assert_eq(base32_crockford_decode("CSQPYRKLE8"), "foobar", "crockford L->1");
+assert_eq(base32_crockford_encode(chr(0)), "00", "crockford encode zero byte");
+assert_eq(base32_crockford_decode("OO"), chr(0), "crockford O->0");
+
+// --- Base58 ---
+assert_eq(base58_encode(""), "", "base58 encode empty");
+assert_eq(base58_decode(""), "", "base58 decode empty");
+assert_eq(base58_encode("Hello World!"), "2NEpo7TZRRrLZSi2U", "base58 encode Hello World!");
+assert_eq(base58_decode("2NEpo7TZRRrLZSi2U"), "Hello World!", "base58 decode Hello World!");
+assert_eq(base58_encode("The quick brown fox jumps over the lazy dog."), "USm3fpXnKG5EUBx2ndxBDMPVciP5hGey2Jh4NDv6gmeo1LkMeiKrLJUUBk6Z", "base58 encode pangram");
+assert_eq(base58_decode("USm3fpXnKG5EUBx2ndxBDMPVciP5hGey2Jh4NDv6gmeo1LkMeiKrLJUUBk6Z"), "The quick brown fox jumps over the lazy dog.", "base58 decode pangram");
+
+// Leading zero bytes
+$withZeros = chr(0) . chr(0) . "hi";
+$encZeros = base58_encode($withZeros);
+assert_eq(substr($encZeros, 0, 2), "11", "base58 leading zero bytes");
+assert_eq(base58_decode($encZeros), $withZeros, "base58 roundtrip leading zeros");
+
+// --- Error handling ---
+assert_throws(function() { base32_decode("MZXW!==="); }, "invalid character", "b32 invalid char");
+assert_throws(function() { base32_decode("MY=A===="); }, "after padding", "b32 char after padding");
+assert_throws(function() { base32_decode("MY==="); }, "multiple of 8", "b32 bad padded length");
+assert_throws(function() { base32_decode("MZXW6Y=="); }, "invalid padding length", "b32 invalid pad count");
+assert_throws(function() { base32_decode("A"); }, "invalid encoded length", "b32 invalid unpadded length");
+
+assert_throws(function() { base32_crockford_decode("U0"); }, "invalid Crockford character", "crockford invalid U");
+assert_throws(function() { base32_crockford_decode("A"); }, "invalid Crockford encoded length", "crockford invalid length");
+
+assert_throws(function() { base58_decode("0abc"); }, "invalid Base58 character", "base58 invalid 0");
+assert_throws(function() { base58_decode("Oabc"); }, "invalid Base58 character", "base58 invalid O");
+assert_throws(function() { base58_decode("Iabc"); }, "invalid Base58 character", "base58 invalid I");
+assert_throws(function() { base58_decode("labc"); }, "invalid Base58 character", "base58 invalid l");
+
+println("base32: all " . $passed . " tests passed!");

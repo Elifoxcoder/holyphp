@@ -1,0 +1,116 @@
+<!-- docs/libraries/src/url.html: source of hphp.ch/libraries/url/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">URL parser, builder, query string encoder/decoder, percent-encoding, and path joiner for HolyPHP with clear validation errors for malformed URLs.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">uri</span>
+  <span class="pill">query</span>
+  <span class="pill">http</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;url&quot;;
+
+$u = url_parse(&quot;https://user:pass@example.com:8443/api/v1?page=2&amp;q=hello+world#top&quot;);
+println($u-&gt;scheme);   // &quot;https&quot;
+println($u-&gt;host);     // &quot;example.com&quot;
+println($u-&gt;port);     // 8443
+println($u-&gt;path);     // &quot;/api/v1&quot;
+
+$params = $u-&gt;queryParams();
+println($params[&quot;q&quot;]); // &quot;hello world&quot;
+
+$next = $u-&gt;joinPath(&quot;users/42&quot;)
+          -&gt;withQueryParams([&quot;active&quot; =&gt; &quot;true&quot;, &quot;role&quot; =&gt; &quot;admin&quot;])
+          -&gt;withFragment(&quot;profile&quot;);
+println(url_build($next));
+// &quot;https://user:pass@example.com:8443/api/v1/users/42?active=true&amp;role=admin#profile&quot;</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>Url</code> Class</h3>
+<p>Represents a parsed or constructed URL.</p>
+<h4>Properties</h4>
+<ul>
+  <li><code>public string $scheme</code> — Lowercased scheme (e.g. <code>&quot;https&quot;</code>), or <code>&quot;&quot;</code>.</li>
+  <li><code>public string $userinfo</code> — User info (e.g. <code>&quot;user:pass&quot;</code>), or <code>&quot;&quot;</code>.</li>
+  <li><code>public string $host</code> — Hostname or bracketed IPv6 literal (e.g. <code>&quot;example.com&quot;</code>, <code>&quot;[::1]&quot;</code>), or <code>&quot;&quot;</code>.</li>
+  <li><code>public int $port</code> — Port number (<code>1</code>–<code>65535</code>), or <code>0</code> if unset.</li>
+  <li><code>public string $path</code> — Path component (e.g. <code>&quot;/api/v1&quot;</code>).</li>
+  <li><code>public string $query</code> — Raw query string without leading <code>?</code>.</li>
+  <li><code>public string $fragment</code> — Fragment without leading <code>#</code>.</li>
+</ul>
+<h4>Constructor</h4>
+<pre><code class="hphp">new Url(
+    string $scheme = &quot;&quot;,
+    string $host = &quot;&quot;,
+    int $port = 0,
+    string $path = &quot;&quot;,
+    string $query = &quot;&quot;,
+    string $fragment = &quot;&quot;,
+    string $userinfo = &quot;&quot;
+)</code></pre>
+<h4>Methods</h4>
+<ul>
+  <li><code>queryParams(): array</code> — Parses <code>$this-&gt;query</code> into an associative array.</li>
+  <li><code>withScheme(string $scheme): Url</code> — Returns a new <code>Url</code> with updated scheme.</li>
+  <li><code>withHost(string $host): Url</code> — Returns a new <code>Url</code> with updated host.</li>
+  <li><code>withPort(int $port): Url</code> — Returns a new <code>Url</code> with updated port (<code>0</code> clears port).</li>
+  <li><code>withPath(string $path): Url</code> — Returns a new <code>Url</code> with updated path.</li>
+  <li><code>withQuery(string $query): Url</code> — Returns a new <code>Url</code> with updated query string (strips leading <code>?</code>).</li>
+  <li><code>withQueryParams(array $params): Url</code> — Returns a new <code>Url</code> with encoded query parameters.</li>
+  <li><code>withFragment(string $fragment): Url</code> — Returns a new <code>Url</code> with updated fragment (strips leading <code>#</code>).</li>
+  <li><code>withUserinfo(string $userinfo): Url</code> — Returns a new <code>Url</code> with updated userinfo.</li>
+  <li><code>joinPath(string $segment): Url</code> — Returns a new <code>Url</code> with <code>$segment</code> joined onto <code>$this-&gt;path</code>.</li>
+  <li><code>toString(): string</code> — Serializes the <code>Url</code> back into a URL string.</li>
+</ul>
+<h3>Functions</h3>
+<ul>
+  <li><code>url_parse(string $raw): Url</code> — Parses a URL string into a <code>Url</code> object. Throws <code>Exception</code> on malformed input.</li>
+  <li><code>url_build(Url $url): string</code> — Serializes a <code>Url</code> object to a string.</li>
+  <li><code>url_query_parse(string $query): array</code> — Parses a query string (with or without leading <code>?</code>) into an associative array. Decodes <code>+</code> as space and <code>%XX</code> sequences.</li>
+  <li><code>url_query_stringify(array $params): string</code> — Encodes an associative array into a <code>k1=v1&amp;k2=v2</code> query string.</li>
+  <li><code>url_encode(string $str): string</code> — RFC 3986 percent-encoding (preserves <code>A-Z</code>, <code>a-z</code>, <code>0-9</code>, <code>-</code>, <code>_</code>, <code>.</code>, <code>~</code>).</li>
+  <li><code>url_decode(string $str, bool $plusAsSpace = false): string</code> — Decodes <code>%XX</code> percent-encoded sequences (and optionally <code>+</code> as space).</li>
+  <li><code>url_join_path(string $base, string $segment): string</code> — Joins two path segments cleanly with a single <code>/</code>.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation and parsing errors throw <code>Exception</code> with a descriptive <code>url: ...</code> message:</p>
+<ul>
+  <li>Empty URL: <code>url: cannot parse empty URL</code></li>
+  <li>Raw whitespace or control chars: <code>url: invalid whitespace or control character at index ...</code></li>
+  <li>Invalid scheme: <code>url: invalid scheme '...'</code></li>
+  <li>Empty authority: <code>url: empty authority after '//'</code></li>
+  <li>Missing host: <code>url: missing host ...</code></li>
+  <li>Unclosed IPv6 bracket: <code>url: unclosed IPv6 host bracket '['</code></li>
+  <li>Invalid or out-of-range port: <code>url: invalid port '...'</code> / <code>url: port out of range '...'</code></li>
+  <li>Malformed percent-encoding: <code>url: incomplete percent-encoding at index ...</code> / <code>url: invalid percent-encoding '...'</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;url&quot;;</code> works offline in any file, or add it to a project with <code>hphp install url</code>.</p>
+<pre><code class="hphp">import &quot;url&quot;;
+
+$u = url_parse(&quot;https://user:pass@example.com:8443/api/v1?page=2&amp;q=hello+world#top&quot;);
+println($u-&gt;scheme);   // &quot;https&quot;
+println($u-&gt;host);     // &quot;example.com&quot;
+println($u-&gt;port);     // 8443
+println($u-&gt;path);     // &quot;/api/v1&quot;
+
+$params = $u-&gt;queryParams();
+println($params[&quot;q&quot;]); // &quot;hello world&quot;
+
+$next = $u-&gt;joinPath(&quot;users/42&quot;)
+          -&gt;withQueryParams([&quot;active&quot; =&gt; &quot;true&quot;, &quot;role&quot; =&gt; &quot;admin&quot;])
+          -&gt;withFragment(&quot;profile&quot;);
+println(url_build($next));
+// &quot;https://user:pass@example.com:8443/api/v1/users/42?active=true&amp;role=admin#profile&quot;</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install url
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_url.hphp</code>.</p>
+</section>

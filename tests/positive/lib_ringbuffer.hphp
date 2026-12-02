@@ -1,0 +1,133 @@
+import "ringbuffer";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg) {
+    if (!$cond) {
+        throw new Exception("Assertion failed: " . $msg);
+    }
+}
+
+function assert_eq($actual, $expected, string $msg) {
+    if ($actual !== $expected) {
+        throw new Exception("Assertion failed (" . $msg . "): expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+}
+
+function assert_throws($fn, string $expectedSubstr, string $msg) {
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("Assertion failed (" . $msg . "): expected Exception but none was thrown");
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("Assertion failed (" . $msg . "): expected error containing '" . $expectedSubstr . "', got '" . $errMsg . "'");
+    }
+}
+
+// 1. Basic construction and empty state
+$rb = new RingBuffer(3);
+assert_eq($rb->capacity(), 3, "capacity is 3");
+assert_eq($rb->size(), 0, "initial size is 0");
+assert_true($rb->isEmpty(), "initially empty");
+assert_true(!$rb->isFull(), "initially not full");
+assert_eq(json_encode($rb->toArray()), "[]", "empty toArray");
+$passed = $passed + 1;
+
+// 2. Push, peek, pop FIFO order
+$rb->push(10);
+$rb->push(20);
+assert_eq($rb->size(), 2, "size after 2 pushes");
+assert_true(!$rb->isEmpty(), "not empty");
+assert_true(!$rb->isFull(), "not full yet");
+assert_eq($rb->peek(), 10, "peek returns oldest");
+assert_eq($rb->size(), 2, "peek does not remove");
+
+$rb->push(30);
+assert_true($rb->isFull(), "full at capacity 3");
+assert_eq($rb->size(), 3, "size is 3");
+assert_eq(json_encode($rb->toArray()), "[10,20,30]", "toArray full");
+$passed = $passed + 1;
+
+// 3. Overwriting oldest elements on wrap-around
+$rb->push(40);
+assert_true($rb->isFull(), "still full after overwrite");
+assert_eq($rb->size(), 3, "size stays 3");
+assert_eq($rb->peek(), 20, "oldest is now 20");
+assert_eq(json_encode($rb->toArray()), "[20,30,40]", "toArray after 1 overwrite");
+
+$rb->push(50);
+$rb->push(60);
+assert_eq(json_encode($rb->toArray()), "[40,50,60]", "toArray after multiple overwrites");
+$passed = $passed + 1;
+
+// 4. Popping elements
+assert_eq($rb->pop(), 40, "pop 40");
+assert_true(!$rb->isFull(), "not full after pop");
+assert_eq($rb->size(), 2, "size is 2");
+assert_eq($rb->pop(), 50, "pop 50");
+assert_eq($rb->pop(), 60, "pop 60");
+assert_true($rb->isEmpty(), "empty after popping all");
+assert_eq($rb->size(), 0, "size is 0");
+assert_eq(json_encode($rb->toArray()), "[]", "toArray empty after popping all");
+$passed = $passed + 1;
+
+// 5. Clear and reuse
+$rb->push("a");
+$rb->push("b");
+$rb->clear();
+assert_true($rb->isEmpty(), "empty after clear");
+assert_eq($rb->size(), 0, "size 0 after clear");
+assert_eq(json_encode($rb->toArray()), "[]", "toArray empty after clear");
+$rb->push("x");
+assert_eq($rb->peek(), "x", "reuse after clear");
+assert_eq($rb->pop(), "x", "pop after clear");
+$passed = $passed + 1;
+
+// 6. Capacity 1 edge case & helper function
+$rb1 = ringbuffer_create(1);
+assert_eq($rb1->capacity(), 1, "capacity 1");
+$rb1->push(100);
+assert_true($rb1->isFull(), "cap 1 is full");
+$rb1->push(200);
+assert_eq($rb1->size(), 1, "cap 1 size stays 1");
+assert_eq($rb1->pop(), 200, "cap 1 overwritten value");
+assert_true($rb1->isEmpty(), "cap 1 empty after pop");
+$passed = $passed + 1;
+
+// 7. Storing null values
+$rbNull = new RingBuffer(2);
+$rbNull->push(null);
+$rbNull->push(42);
+assert_eq($rbNull->size(), 2, "size with null");
+assert_eq($rbNull->peek(), null, "peek null");
+assert_eq($rbNull->pop(), null, "pop null");
+assert_eq($rbNull->pop(), 42, "pop 42 after null");
+$passed = $passed + 1;
+
+// 8. Error handling: invalid capacity, pop/peek on empty
+assert_throws(function() {
+    new RingBuffer(0);
+}, "ringbuffer: capacity must be a positive integer", "zero capacity throws");
+
+assert_throws(function() {
+    new RingBuffer(-5);
+}, "ringbuffer: capacity must be a positive integer", "negative capacity throws");
+
+$emptyRb = new RingBuffer(2);
+assert_throws(function() use ($emptyRb) {
+    $emptyRb->pop();
+}, "ringbuffer: cannot pop from an empty buffer", "pop empty throws");
+
+assert_throws(function() use ($emptyRb) {
+    $emptyRb->peek();
+}, "ringbuffer: cannot peek an empty buffer", "peek empty throws");
+$passed = $passed + 1;
+
+println("ringbuffer: all " . $passed . " test groups passed!");

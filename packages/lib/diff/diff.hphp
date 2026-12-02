@@ -1,0 +1,251 @@
+// diff - Line-by-line text diffing library (LCS-based) for HolyPHP
+
+function _diff_split_lines(string $text): array {
+    if (strlen($text) == 0) {
+        return [];
+    }
+    $normalized = str_replace("\r\n", "\n", $text);
+    $len = strlen($normalized);
+    if ($len > 0 && substr($normalized, $len - 1, 1) == "\n") {
+        $normalized = substr($normalized, 0, $len - 1);
+    }
+    if (strlen($normalized) == 0) {
+        return [""];
+    }
+    return explode("\n", $normalized);
+}
+
+function _diff_validate_inputs($old, $new): void {
+    if (!is_string($old)) {
+        throw new Exception("diff: old text must be a string");
+    }
+    if (!is_string($new)) {
+        throw new Exception("diff: new text must be a string");
+    }
+}
+
+function diff_lines(string $old, string $new): array {
+    _diff_validate_inputs($old, $new);
+
+    $oldLines = _diff_split_lines($old);
+    $newLines = _diff_split_lines($new);
+    $m = count($oldLines);
+    $n = count($newLines);
+
+    // Build LCS DP table (bottom-up from end to start so backtracking yields forward order)
+    $dp = [];
+    for ($i = 0; $i <= $m; $i = $i + 1) {
+        $row = [];
+        for ($j = 0; $j <= $n; $j = $j + 1) {
+            array_push($row, 0);
+        }
+        array_push($dp, $row);
+    }
+
+    for ($i = $m - 1; $i >= 0; $i = $i - 1) {
+        for ($j = $n - 1; $j >= 0; $j = $j - 1) {
+            if ($oldLines[$i] == $newLines[$j]) {
+                $dp[$i][$j] = $dp[$i + 1][$j + 1] + 1;
+            } else {
+                if ($dp[$i + 1][$j] >= $dp[$i][$j + 1]) {
+                    $dp[$i][$j] = $dp[$i + 1][$j];
+                } else {
+                    $dp[$i][$j] = $dp[$i][$j + 1];
+                }
+            }
+        }
+    }
+
+    // Backtrack to emit diff operations
+    $ops = [];
+    $i = 0;
+    $j = 0;
+    while ($i < $m && $j < $n) {
+        if ($oldLines[$i] == $newLines[$j]) {
+            array_push($ops, [
+                "type" => "equal",
+                "line" => $oldLines[$i],
+                "old_line" => $i + 1,
+                "new_line" => $j + 1
+            ]);
+            $i = $i + 1;
+            $j = $j + 1;
+        } else if ($dp[$i + 1][$j] >= $dp[$i][$j + 1]) {
+            array_push($ops, [
+                "type" => "remove",
+                "line" => $oldLines[$i],
+                "old_line" => $i + 1,
+                "new_line" => null
+            ]);
+            $i = $i + 1;
+        } else {
+            array_push($ops, [
+                "type" => "add",
+                "line" => $newLines[$j],
+                "old_line" => null,
+                "new_line" => $j + 1
+            ]);
+            $j = $j + 1;
+        }
+    }
+
+    while ($i < $m) {
+        array_push($ops, [
+            "type" => "remove",
+            "line" => $oldLines[$i],
+            "old_line" => $i + 1,
+            "new_line" => null
+        ]);
+        $i = $i + 1;
+    }
+
+    while ($j < $n) {
+        array_push($ops, [
+            "type" => "add",
+            "line" => $newLines[$j],
+            "old_line" => null,
+            "new_line" => $j + 1
+        ]);
+        $j = $j + 1;
+    }
+
+    return $ops;
+}
+
+function diff_stats(string $old, string $new) {
+    _diff_validate_inputs($old, $new);
+
+    $ops = diff_lines($old, $new);
+    $added = 0;
+    $removed = 0;
+    $unchanged = 0;
+
+    $len = count($ops);
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $t = $ops[$i]["type"];
+        if ($t == "add") {
+            $added = $added + 1;
+        } else if ($t == "remove") {
+            $removed = $removed + 1;
+        } else {
+            $unchanged = $unchanged + 1;
+        }
+    }
+
+    return [
+        "added" => $added,
+        "removed" => $removed,
+        "unchanged" => $unchanged,
+        "total" => $len
+    ];
+}
+
+function diff_has_changes(string $old, string $new): bool {
+    $stats = diff_stats($old, $new);
+    return ($stats["added"] > 0 || $stats["removed"] > 0);
+}
+
+function diff_unified(string $old, string $new, string $oldLabel = "a", string $newLabel = "b", int $context = 3): string {
+    _diff_validate_inputs($old, $new);
+
+    if ($context < 0) {
+        throw new Exception("diff: context must be a non-negative integer");
+    }
+
+    $ops = diff_lines($old, $new);
+    $total = count($ops);
+
+    // Find indices of changed operations
+    $changeIndices = [];
+    for ($i = 0; $i < $total; $i = $i + 1) {
+        if ($ops[$i]["type"] != "equal") {
+            array_push($changeIndices, $i);
+        }
+    }
+
+    if (count($changeIndices) == 0) {
+        return "";
+    }
+
+    // Group changes into hunks [startIdx, endIdx]
+    $hunks = [];
+    $numChanges = count($changeIndices);
+    $hunkStart = $changeIndices[0] - $context;
+    if ($hunkStart < 0) {
+        $hunkStart = 0;
+    }
+    $hunkEnd = $changeIndices[0] + $context;
+    if ($hunkEnd >= $total) {
+        $hunkEnd = $total - 1;
+    }
+
+    for ($c = 1; $c < $numChanges; $c = $c + 1) {
+        $nextStart = $changeIndices[$c] - $context;
+        if ($nextStart < 0) {
+            $nextStart = 0;
+        }
+        $nextEnd = $changeIndices[$c] + $context;
+        if ($nextEnd >= $total) {
+            $nextEnd = $total - 1;
+        }
+
+        if ($nextStart <= $hunkEnd + 1) {
+            if ($nextEnd > $hunkEnd) {
+                $hunkEnd = $nextEnd;
+            }
+        } else {
+            array_push($hunks, ["start" => $hunkStart, "end" => $hunkEnd]);
+            $hunkStart = $nextStart;
+            $hunkEnd = $nextEnd;
+        }
+    }
+    array_push($hunks, ["start" => $hunkStart, "end" => $hunkEnd]);
+
+    // Render unified diff
+    $out = [];
+    array_push($out, "--- " . $oldLabel);
+    array_push($out, "+++ " . $newLabel);
+
+    $numHunks = count($hunks);
+    for ($h = 0; $h < $numHunks; $h = $h + 1) {
+        $start = $hunks[$h]["start"];
+        $end = $hunks[$h]["end"];
+
+        $oldStart = 0;
+        $oldCount = 0;
+        $newStart = 0;
+        $newCount = 0;
+
+        for ($i = $start; $i <= $end; $i = $i + 1) {
+            $op = $ops[$i];
+            if ($op["type"] == "equal" || $op["type"] == "remove") {
+                if ($oldStart == 0) {
+                    $oldStart = $op["old_line"];
+                }
+                $oldCount = $oldCount + 1;
+            }
+            if ($op["type"] == "equal" || $op["type"] == "add") {
+                if ($newStart == 0) {
+                    $newStart = $op["new_line"];
+                }
+                $newCount = $newCount + 1;
+            }
+        }
+
+        $header = "@@ -" . $oldStart . "," . $oldCount . " +" . $newStart . "," . $newCount . " @@";
+        array_push($out, $header);
+
+        for ($i = $start; $i <= $end; $i = $i + 1) {
+            $op = $ops[$i];
+            if ($op["type"] == "equal") {
+                array_push($out, " " . $op["line"]);
+            } else if ($op["type"] == "remove") {
+                array_push($out, "-" . $op["line"]);
+            } else {
+                array_push($out, "+" . $op["line"]);
+            }
+        }
+    }
+
+    return implode("\n", $out);
+}

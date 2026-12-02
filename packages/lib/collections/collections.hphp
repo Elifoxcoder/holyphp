@@ -1,0 +1,311 @@
+// collections - Fluent collection & array pipeline utilities for HolyPHP
+
+function _collections_assert_array($value, string $fnName): void {
+    if (!is_array($value)) {
+        throw new Exception("collections: " . $fnName . "() expects an array as its first argument");
+    }
+}
+
+function collections_map($arr, $fn) {
+    _collections_assert_array($arr, "map");
+    $result = [];
+    foreach ($arr as $k => $v) {
+        $result[] = $fn($v, $k);
+    }
+    return $result;
+}
+
+function collections_filter($arr, $fn = null) {
+    _collections_assert_array($arr, "filter");
+    $result = [];
+    foreach ($arr as $k => $v) {
+        if ($fn === null) {
+            if ($v) {
+                $result[] = $v;
+            }
+        } else {
+            if ($fn($v, $k)) {
+                $result[] = $v;
+            }
+        }
+    }
+    return $result;
+}
+
+function collections_reduce($arr, $fn, $initial = null) {
+    _collections_assert_array($arr, "reduce");
+    $acc = $initial;
+    foreach ($arr as $k => $v) {
+        $acc = $fn($acc, $v, $k);
+    }
+    return $acc;
+}
+
+function collections_groupBy($arr, $keyOrFn) {
+    _collections_assert_array($arr, "groupBy");
+    if (!is_string($keyOrFn) && !is_int($keyOrFn) && is_null($keyOrFn)) {
+        throw new Exception("collections: groupBy() requires a string/int key or callback function");
+    }
+    $groups = [];
+    foreach ($arr as $k => $item) {
+        $groupKey = null;
+        if (is_string($keyOrFn) || is_int($keyOrFn)) {
+            if (!is_array($item) || !isset($item[$keyOrFn])) {
+                throw new Exception("collections: groupBy() key '" . $keyOrFn . "' not found in item");
+            }
+            $groupKey = "" . $item[$keyOrFn];
+        } else {
+            $groupKey = "" . $keyOrFn($item, $k);
+        }
+        if (!isset($groups[$groupKey])) {
+            $groups[$groupKey] = [];
+        }
+        $bucket = $groups[$groupKey];
+        $bucket[] = $item;
+        $groups[$groupKey] = $bucket;
+    }
+    return $groups;
+}
+
+function collections_chunk($arr, int $size) {
+    _collections_assert_array($arr, "chunk");
+    if ($size <= 0) {
+        throw new Exception("collections: chunk() size must be a positive integer greater than 0, got " . $size);
+    }
+    $chunks = [];
+    $current = [];
+    $count = 0;
+    foreach ($arr as $item) {
+        $current[] = $item;
+        $count = $count + 1;
+        if ($count === $size) {
+            $chunks[] = $current;
+            $current = [];
+            $count = 0;
+        }
+    }
+    if ($count > 0) {
+        $chunks[] = $current;
+    }
+    return $chunks;
+}
+
+function _collections_flatten_into($arr, int $depth, $out) {
+    $res = $out;
+    foreach ($arr as $item) {
+        if (is_array($item) && $depth !== 0) {
+            $nextDepth = $depth > 0 ? $depth - 1 : -1;
+            $res = _collections_flatten_into($item, $nextDepth, $res);
+        } else {
+            $res[] = $item;
+        }
+    }
+    return $res;
+}
+
+function collections_flatten($arr, int $depth = -1) {
+    _collections_assert_array($arr, "flatten");
+    if ($depth < -1) {
+        throw new Exception("collections: flatten() depth must be -1 (infinite) or >= 0, got " . $depth);
+    }
+    return _collections_flatten_into($arr, $depth, []);
+}
+
+function collections_pluck($arr, $key) {
+    _collections_assert_array($arr, "pluck");
+    if (!is_string($key) && !is_int($key)) {
+        throw new Exception("collections: pluck() key must be a string or integer");
+    }
+    $result = [];
+    foreach ($arr as $item) {
+        if (!is_array($item)) {
+            throw new Exception("collections: pluck() expects each element to be an associative array");
+        }
+        if (isset($item[$key])) {
+            $result[] = $item[$key];
+        } else {
+            $result[] = null;
+        }
+    }
+    return $result;
+}
+
+function collections_unique($arr) {
+    _collections_assert_array($arr, "unique");
+    $result = [];
+    foreach ($arr as $item) {
+        $found = false;
+        foreach ($result as $existing) {
+            if ($existing === $item) {
+                $found = true;
+                break;
+            }
+        }
+        if (!$found) {
+            $result[] = $item;
+        }
+    }
+    return $result;
+}
+
+function collections_zip($arr, $other) {
+    _collections_assert_array($arr, "zip");
+    if (!is_array($other)) {
+        throw new Exception("collections: zip() expects an array as its second argument");
+    }
+    $a = array_values($arr);
+    $b = array_values($other);
+    $len = min(count($a), count($b));
+    $result = [];
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $result[] = [$a[$i], $b[$i]];
+    }
+    return $result;
+}
+
+function collections_take($arr, int $n) {
+    _collections_assert_array($arr, "take");
+    if ($n < 0) {
+        throw new Exception("collections: take() count must be >= 0, got " . $n);
+    }
+    $result = [];
+    $taken = 0;
+    foreach ($arr as $item) {
+        if ($taken >= $n) {
+            break;
+        }
+        $result[] = $item;
+        $taken = $taken + 1;
+    }
+    return $result;
+}
+
+function collections_skip($arr, int $n) {
+    _collections_assert_array($arr, "skip");
+    if ($n < 0) {
+        throw new Exception("collections: skip() count must be >= 0, got " . $n);
+    }
+    $result = [];
+    $skipped = 0;
+    foreach ($arr as $item) {
+        if ($skipped < $n) {
+            $skipped = $skipped + 1;
+            continue;
+        }
+        $result[] = $item;
+    }
+    return $result;
+}
+
+function collections_first($arr, $default = null) {
+    _collections_assert_array($arr, "first");
+    foreach ($arr as $item) {
+        return $item;
+    }
+    return $default;
+}
+
+function collections_last($arr, $default = null) {
+    _collections_assert_array($arr, "last");
+    $found = false;
+    $lastVal = $default;
+    foreach ($arr as $item) {
+        $lastVal = $item;
+        $found = true;
+    }
+    if (!$found) {
+        return $default;
+    }
+    return $lastVal;
+}
+
+function collections_count($arr): int {
+    _collections_assert_array($arr, "count");
+    return count($arr);
+}
+
+function collections_toArray($value) {
+    if (is_array($value)) {
+        return $value;
+    }
+    throw new Exception("collections: toArray() expects an array");
+}
+
+class Collection {
+    public array $items;
+
+    public function __construct($items = []) {
+        if (!is_array($items)) {
+            throw new Exception("collections: Collection expects an array");
+        }
+        $this->items = $items;
+    }
+
+    public function map($fn): Collection {
+        return new Collection(collections_map($this->items, $fn));
+    }
+
+    public function filter($fn = null): Collection {
+        return new Collection(collections_filter($this->items, $fn));
+    }
+
+    public function reduce($fn, $initial = null) {
+        return collections_reduce($this->items, $fn, $initial);
+    }
+
+    public function groupBy($keyOrFn): Collection {
+        return new Collection(collections_groupBy($this->items, $keyOrFn));
+    }
+
+    public function chunk(int $size): Collection {
+        return new Collection(collections_chunk($this->items, $size));
+    }
+
+    public function flatten(int $depth = -1): Collection {
+        return new Collection(collections_flatten($this->items, $depth));
+    }
+
+    public function pluck($key): Collection {
+        return new Collection(collections_pluck($this->items, $key));
+    }
+
+    public function unique(): Collection {
+        return new Collection(collections_unique($this->items));
+    }
+
+    public function zip($other): Collection {
+        return new Collection(collections_zip($this->items, $other));
+    }
+
+    public function take(int $n): Collection {
+        return new Collection(collections_take($this->items, $n));
+    }
+
+    public function skip(int $n): Collection {
+        return new Collection(collections_skip($this->items, $n));
+    }
+
+    public function first($default = null) {
+        return collections_first($this->items, $default);
+    }
+
+    public function last($default = null) {
+        return collections_last($this->items, $default);
+    }
+
+    public function count(): int {
+        return collections_count($this->items);
+    }
+
+    public function isEmpty(): bool {
+        return count($this->items) === 0;
+    }
+
+    public function toArray() {
+        return $this->items;
+    }
+}
+
+function collect($items = []): Collection {
+    return new Collection($items);
+}

@@ -1,0 +1,307 @@
+// str - Rich string manipulation helpers for HolyPHP
+
+function str__is_upper(string $ch): bool {
+    $c = ord($ch);
+    return $c >= 65 && $c <= 90;
+}
+
+function str__is_lower(string $ch): bool {
+    $c = ord($ch);
+    return $c >= 97 && $c <= 122;
+}
+
+function str__is_digit(string $ch): bool {
+    $c = ord($ch);
+    return $c >= 48 && $c <= 57;
+}
+
+function str__is_alnum(string $ch): bool {
+    return str__is_upper($ch) || str__is_lower($ch) || str__is_digit($ch);
+}
+
+function str__capitalize(string $word): string {
+    $len = strlen($word);
+    if ($len === 0) {
+        return "";
+    }
+    $first = strtoupper(substr($word, 0, 1));
+    if ($len === 1) {
+        return $first;
+    }
+    return $first . strtolower(substr($word, 1, $len - 1));
+}
+
+function str__split_words(string $s): array {
+    $words = [];
+    $current = "";
+    $len = strlen($s);
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($s, $i, 1);
+
+        if (!str__is_alnum($ch)) {
+            if ($current !== "") {
+                array_push($words, strtolower($current));
+                $current = "";
+            }
+            continue;
+        }
+
+        if ($current !== "" && str__is_upper($ch)) {
+            $prev = substr($s, $i - 1, 1);
+            $nextIsLower = ($i + 1 < $len) && str__is_lower(substr($s, $i + 1, 1));
+
+            if (str__is_lower($prev) || str__is_digit($prev) || (str__is_upper($prev) && $nextIsLower)) {
+                array_push($words, strtolower($current));
+                $current = $ch;
+                continue;
+            }
+        }
+
+        $current = $current . $ch;
+    }
+
+    if ($current !== "") {
+        array_push($words, strtolower($current));
+    }
+
+    return $words;
+}
+
+function str_camel(string $s): string {
+    $words = str__split_words($s);
+    $n = count($words);
+    if ($n === 0) {
+        return "";
+    }
+    $result = $words[0];
+    for ($i = 1; $i < $n; $i++) {
+        $result = $result . str__capitalize($words[$i]);
+    }
+    return $result;
+}
+
+function str_pascal(string $s): string {
+    $words = str__split_words($s);
+    $n = count($words);
+    if ($n === 0) {
+        return "";
+    }
+    $result = "";
+    for ($i = 0; $i < $n; $i++) {
+        $result = $result . str__capitalize($words[$i]);
+    }
+    return $result;
+}
+
+function str_snake(string $s): string {
+    $words = str__split_words($s);
+    return implode("_", $words);
+}
+
+function str_kebab(string $s): string {
+    $words = str__split_words($s);
+    return implode("-", $words);
+}
+
+function str_slug(string $s, string $separator = "-"): string {
+    if ($separator === "") {
+        throw new Exception("str: str_slug() separator cannot be empty");
+    }
+    $words = [];
+    $current = "";
+    $len = strlen($s);
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($s, $i, 1);
+        if (str__is_alnum($ch)) {
+            $current = $current . $ch;
+        } else {
+            if ($current !== "") {
+                array_push($words, strtolower($current));
+                $current = "";
+            }
+        }
+    }
+    if ($current !== "") {
+        array_push($words, strtolower($current));
+    }
+    return implode($separator, $words);
+}
+
+function str_truncate(string $s, int $maxLen, string $suffix = "..."): string {
+    if ($maxLen < 0) {
+        throw new Exception("str: str_truncate() maxLen must be >= 0, got " . $maxLen);
+    }
+    $len = strlen($s);
+    if ($len <= $maxLen) {
+        return $s;
+    }
+    $suffixLen = strlen($suffix);
+    if ($suffixLen >= $maxLen) {
+        return substr($suffix, 0, $maxLen);
+    }
+    return substr($s, 0, $maxLen - $suffixLen) . $suffix;
+}
+
+function str__build_pad(int $needed, string $pad): string {
+    $padLen = strlen($pad);
+    $out = "";
+    while (strlen($out) < $needed) {
+        $remaining = $needed - strlen($out);
+        if ($remaining >= $padLen) {
+            $out = $out . $pad;
+        } else {
+            $out = $out . substr($pad, 0, $remaining);
+        }
+    }
+    return $out;
+}
+
+function str_pad_left(string $s, int $length, string $pad = " "): string {
+    if ($length < 0) {
+        throw new Exception("str: str_pad_left() length must be >= 0, got " . $length);
+    }
+    if ($pad === "") {
+        throw new Exception("str: str_pad_left() pad string cannot be empty");
+    }
+    $len = strlen($s);
+    if ($len >= $length) {
+        return $s;
+    }
+    return str__build_pad($length - $len, $pad) . $s;
+}
+
+function str_pad_right(string $s, int $length, string $pad = " "): string {
+    if ($length < 0) {
+        throw new Exception("str: str_pad_right() length must be >= 0, got " . $length);
+    }
+    if ($pad === "") {
+        throw new Exception("str: str_pad_right() pad string cannot be empty");
+    }
+    $len = strlen($s);
+    if ($len >= $length) {
+        return $s;
+    }
+    return $s . str__build_pad($length - $len, $pad);
+}
+
+function str_wrap(string $s, int $width, string $break = "\n"): string {
+    if ($width <= 0) {
+        throw new Exception("str: str_wrap() width must be > 0, got " . $width);
+    }
+    if ($s === "") {
+        return "";
+    }
+
+    $paragraphs = explode("\n", $s);
+    $wrappedParagraphs = [];
+    $pCount = count($paragraphs);
+
+    for ($p = 0; $p < $pCount; $p++) {
+        $para = $paragraphs[$p];
+        if (strlen($para) <= $width) {
+            array_push($wrappedParagraphs, $para);
+            continue;
+        }
+
+        $words = explode(" ", $para);
+        $lines = [];
+        $currentLine = "";
+        $wCount = count($words);
+
+        for ($i = 0; $i < $wCount; $i++) {
+            $word = $words[$i];
+            if ($word === "") {
+                continue;
+            }
+
+            if ($currentLine === "") {
+                if (strlen($word) <= $width) {
+                    $currentLine = $word;
+                } else {
+                    // Break long word across lines
+                    $offset = 0;
+                    $wLen = strlen($word);
+                    while ($offset < $wLen) {
+                        $chunk = substr($word, $offset, $width);
+                        if ($offset + $width < $wLen) {
+                            array_push($lines, $chunk);
+                        } else {
+                            $currentLine = $chunk;
+                        }
+                        $offset = $offset + $width;
+                    }
+                }
+            } else {
+                if (strlen($currentLine) + 1 + strlen($word) <= $width) {
+                    $currentLine = $currentLine . " " . $word;
+                } else {
+                    array_push($lines, $currentLine);
+                    if (strlen($word) <= $width) {
+                        $currentLine = $word;
+                    } else {
+                        $currentLine = "";
+                        $offset = 0;
+                        $wLen = strlen($word);
+                        while ($offset < $wLen) {
+                            $chunk = substr($word, $offset, $width);
+                            if ($offset + $width < $wLen) {
+                                array_push($lines, $chunk);
+                            } else {
+                                $currentLine = $chunk;
+                            }
+                            $offset = $offset + $width;
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($currentLine !== "") {
+            array_push($lines, $currentLine);
+        }
+
+        array_push($wrappedParagraphs, implode($break, $lines));
+    }
+
+    return implode($break, $wrappedParagraphs);
+}
+
+function str_starts_with(string $s, string $prefix): bool {
+    $pLen = strlen($prefix);
+    if ($pLen === 0) {
+        return true;
+    }
+    if ($pLen > strlen($s)) {
+        return false;
+    }
+    return substr($s, 0, $pLen) === $prefix;
+}
+
+function str_ends_with(string $s, string $suffix): bool {
+    $sLen = strlen($s);
+    $sufLen = strlen($suffix);
+    if ($sufLen === 0) {
+        return true;
+    }
+    if ($sufLen > $sLen) {
+        return false;
+    }
+    return substr($s, $sLen - $sufLen, $sufLen) === $suffix;
+}
+
+function str_contains(string $s, string $needle): bool {
+    if ($needle === "") {
+        return true;
+    }
+    return strpos($s, $needle) !== false;
+}
+
+function str_reverse(string $s): string {
+    $len = strlen($s);
+    $out = "";
+    for ($i = $len - 1; $i >= 0; $i--) {
+        $out = $out . substr($s, $i, 1);
+    }
+    return $out;
+}

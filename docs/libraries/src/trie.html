@@ -1,0 +1,81 @@
+<!-- docs/libraries/src/trie.html: source of hphp.ch/libraries/trie/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency prefix tree (<code>Trie</code>) library for HolyPHP supporting fast word insertion, lookup, deletion with node pruning, prefix checking, lexicographically sorted autocomplete, and word counting.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">prefix</span>
+  <span class="pill">autocomplete</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;trie&quot;;
+
+$trie = trie_from_array([&quot;apple&quot;, &quot;app&quot;, &quot;application&quot;, &quot;apricot&quot;, &quot;banana&quot;]);
+
+println($trie-&gt;search(&quot;app&quot;));           // true
+println($trie-&gt;startsWith(&quot;apr&quot;));       // true
+println($trie-&gt;count());                 // 5
+
+$suggestions = $trie-&gt;autocomplete(&quot;app&quot;, 3);
+// [&quot;app&quot;, &quot;apple&quot;, &quot;application&quot;]
+
+$trie-&gt;delete(&quot;app&quot;);
+println($trie-&gt;search(&quot;app&quot;));           // false
+println($trie-&gt;search(&quot;apple&quot;));         // true</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Functions</h3>
+<ul>
+  <li><code>trie_create(): Trie</code> — Creates and returns a new empty <code>Trie</code>.</li>
+  <li><code>trie_from_array(array $words): Trie</code> — Creates a <code>Trie</code> populated with all strings in <code>$words</code>. Throws if any element is not a string or is empty.</li>
+</ul>
+<h3><code>Trie</code> Class</h3>
+<ul>
+  <li><code>new Trie()</code> — Constructs an empty prefix tree.</li>
+  <li><code>insert(string $word): void</code> — Inserts <code>$word</code> into the trie. Inserting an existing word is a no-op (word count is unchanged). Throws if <code>$word</code> is empty.</li>
+  <li><code>search(string $word): bool</code> — Returns <code>true</code> if <code>$word</code> exists in the trie, <code>false</code> otherwise.</li>
+  <li><code>has(string $word): bool</code> — Alias for <code>search($word)</code>.</li>
+  <li><code>startsWith(string $prefix): bool</code> — Returns <code>true</code> if at least one word in the trie starts with <code>$prefix</code>. For an empty prefix, returns <code>true</code> iff the trie is non-empty.</li>
+  <li><code>delete(string $word): bool</code> — Removes <code>$word</code> from the trie and prunes unused nodes. Returns <code>true</code> if the word was found and removed, <code>false</code> otherwise. Throws if <code>$word</code> is empty.</li>
+  <li><code>autocomplete(string $prefix, int $limit = 10): array</code> — Returns up to <code>$limit</code> words starting with <code>$prefix</code> in lexicographical order. Throws if <code>$limit &lt; 0</code>.</li>
+  <li><code>words(): array</code> — Returns all words stored in the trie in lexicographical order.</li>
+  <li><code>count(): int</code> — Returns the number of distinct words in the trie.</li>
+  <li><code>isEmpty(): bool</code> — Returns <code>true</code> if the trie contains no words.</li>
+  <li><code>clear(): void</code> — Removes all words from the trie.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>Invalid arguments throw an <code>Exception</code> with a clear <code>trie: ...</code> message:</p>
+<ul>
+  <li><code>insert(&quot;&quot;)</code> -&gt; <code>Exception(&quot;trie: word must not be empty&quot;)</code></li>
+  <li><code>delete(&quot;&quot;)</code> -&gt; <code>Exception(&quot;trie: word must not be empty&quot;)</code></li>
+  <li><code>autocomplete(&quot;a&quot;, -1)</code> -&gt; <code>Exception(&quot;trie: limit must be non-negative, got -1&quot;)</code></li>
+  <li><code>trie_from_array([123])</code> -&gt; <code>Exception(&quot;trie: all elements in words array must be strings&quot;)</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;trie&quot;;</code> works offline in any file, or add it to a project with <code>hphp install trie</code>.</p>
+<pre><code class="hphp">import &quot;trie&quot;;
+
+$trie = trie_from_array([&quot;apple&quot;, &quot;app&quot;, &quot;application&quot;, &quot;apricot&quot;, &quot;banana&quot;]);
+
+println($trie-&gt;search(&quot;app&quot;));           // true
+println($trie-&gt;startsWith(&quot;apr&quot;));       // true
+println($trie-&gt;count());                 // 5
+
+$suggestions = $trie-&gt;autocomplete(&quot;app&quot;, 3);
+// [&quot;app&quot;, &quot;apple&quot;, &quot;application&quot;]
+
+$trie-&gt;delete(&quot;app&quot;);
+println($trie-&gt;search(&quot;app&quot;));           // false
+println($trie-&gt;search(&quot;apple&quot;));         // true</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install trie
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_trie.hphp</code>.</p>
+</section>

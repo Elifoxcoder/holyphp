@@ -23,6 +23,8 @@
 .lib-tagline { margin:6px 0 12px; color:var(--dim); font-size:18px }
 .lib-meta { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-size:12.5px }
 .lib-meta span { padding:3px 9px; border:1px solid var(--line); border-radius:99px; color:var(--dim) }
+.lib-meta .lib-badge-community { border-color:var(--purple); color:var(--purple-hi) }
+.lib-meta .lib-badge-bundled { border-color:var(--ember); color:var(--ember) }
 .lib-meta code { font-size:12.5px }
 .lib-glyph { flex:none; display:grid; place-items:center; width:56px; height:56px; border-radius:14px; background:var(--bg2); border:1px solid var(--line); color:var(--ember); font:600 20px var(--mono) }
 .lib-related { margin-top:56px; padding-top:22px; border-top:1px solid var(--line) }
@@ -37,9 +39,17 @@
 .libs-hero h1 { font-size:44px; margin:8px 0 10px; letter-spacing:-.02em }
 .libs-search input { width:100%; max-width:640px; margin-top:8px; padding:14px 18px; font-size:16px; border:1px solid var(--line); border-radius:12px; background:var(--bg2); color:var(--fg); outline:none }
 .libs-search input:focus { border-color:var(--purple) }
-.libs-chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px }
+.libs-sources { display:flex; flex-wrap:wrap; gap:8px; margin-top:16px }
+.src-chip { padding:6px 14px; border:1px solid var(--line); border-radius:9px; background:var(--bg2); color:var(--dim); font:600 13px var(--sans); cursor:pointer }
+.src-chip small { margin-left:4px; opacity:.75; font:500 11.5px var(--mono) }
+.src-chip:hover { color:var(--fg); border-color:var(--purple) }
+.src-chip.active { background:var(--ember-dim); color:#fff; border-color:var(--ember-dim) }
+.libs-chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px }
 .chip { padding:6px 13px; border:1px solid var(--line); border-radius:99px; background:transparent; color:var(--dim); font:600 13px var(--sans); cursor:pointer }
 .chip:hover { color:var(--fg) } .chip.active { background:var(--fg); color:var(--bg); border-color:var(--fg) }
+.src-tag { font-style:normal; font-weight:600 }
+.src-tag.bundled { color:var(--ember) }
+.src-tag.community { color:var(--purple-hi) }
 .libs-section { margin-top:42px } .libs-section h2 { font-size:20px; margin:0 0 14px }
 .lib-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:12px }
 .lib-card { display:flex; gap:14px; padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--bg2); color:var(--fg)!important; text-decoration:none!important; transition:border-color .12s, transform .12s }

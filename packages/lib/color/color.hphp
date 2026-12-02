@@ -1,0 +1,336 @@
+// HolyPHP Color Library
+// Zero-dependency color parsing, conversion, manipulation, and WCAG contrast utilities.
+
+function _color_hex_digit(string $ch): int {
+    $code = ord($ch);
+    if ($code >= 48 && $code <= 57) {
+        return $code - 48;
+    }
+    if ($code >= 65 && $code <= 70) {
+        return $code - 55;
+    }
+    if ($code >= 97 && $code <= 102) {
+        return $code - 87;
+    }
+    return -1;
+}
+
+function _color_parse_hex_byte(string $hi, string $lo, string $orig): int {
+    $h = _color_hex_digit($hi);
+    $l = _color_hex_digit($lo);
+    if ($h < 0 || $l < 0) {
+        throw new Exception("color: invalid hex character in '" . $orig . "'");
+    }
+    return $h * 16 + $l;
+}
+
+function _color_byte_to_hex(int $val): string {
+    $chars = "0123456789abcdef";
+    $hi = intdiv($val, 16);
+    $lo = $val - ($hi * 16);
+    return substr($chars, $hi, 1) . substr($chars, $lo, 1);
+}
+
+function _color_clamp_float(float $val, float $lo, float $hi): float {
+    if ($val < $lo) {
+        return $lo;
+    }
+    if ($val > $hi) {
+        return $hi;
+    }
+    return $val;
+}
+
+function _color_clamp_int(int $val, int $lo, int $hi): int {
+    if ($val < $lo) {
+        return $lo;
+    }
+    if ($val > $hi) {
+        return $hi;
+    }
+    return $val;
+}
+
+function _color_round_int(float $val): int {
+    return intval(floor($val + 0.5));
+}
+
+function _color_linearize_channel(int $channel): float {
+    $c = $channel / 255.0;
+    if ($c <= 0.03928) {
+        return $c / 12.92;
+    }
+    return pow(($c + 0.055) / 1.055, 2.4);
+}
+
+class Color {
+    public int $r;
+    public int $g;
+    public int $b;
+    public float $a;
+
+    public function __construct(int $r, int $g, int $b, float $a = 1.0) {
+        if ($r < 0 || $r > 255) {
+            throw new Exception("color: red channel must be between 0 and 255, got " . $r);
+        }
+        if ($g < 0 || $g > 255) {
+            throw new Exception("color: green channel must be between 0 and 255, got " . $g);
+        }
+        if ($b < 0 || $b > 255) {
+            throw new Exception("color: blue channel must be between 0 and 255, got " . $b);
+        }
+        if ($a < 0.0 || $a > 1.0) {
+            throw new Exception("color: alpha channel must be between 0.0 and 1.0, got " . $a);
+        }
+        $this->r = $r;
+        $this->g = $g;
+        $this->b = $b;
+        $this->a = $a;
+    }
+
+    public function toHex(bool $includeAlpha = false): string {
+        $hex = "#" . _color_byte_to_hex($this->r) . _color_byte_to_hex($this->g) . _color_byte_to_hex($this->b);
+        if ($includeAlpha) {
+            $alphaByte = _color_clamp_int(_color_round_int($this->a * 255.0), 0, 255);
+            $hex = $hex . _color_byte_to_hex($alphaByte);
+        }
+        return $hex;
+    }
+
+    public function toRgb() {
+        return [
+            "r" => $this->r,
+            "g" => $this->g,
+            "b" => $this->b,
+            "a" => $this->a
+        ];
+    }
+
+    public function toRgbString(): string {
+        if ($this->a < 1.0) {
+            return "rgba(" . $this->r . ", " . $this->g . ", " . $this->b . ", " . $this->a . ")";
+        }
+        return "rgb(" . $this->r . ", " . $this->g . ", " . $this->b . ")";
+    }
+
+    public function toHsl() {
+        $r = $this->r / 255.0;
+        $g = $this->g / 255.0;
+        $b = $this->b / 255.0;
+
+        $maxVal = $r;
+        if ($g > $maxVal) {
+            $maxVal = $g;
+        }
+        if ($b > $maxVal) {
+            $maxVal = $b;
+        }
+
+        $minVal = $r;
+        if ($g < $minVal) {
+            $minVal = $g;
+        }
+        if ($b < $minVal) {
+            $minVal = $b;
+        }
+
+        $l = ($maxVal + $minVal) / 2.0;
+        $d = $maxVal - $minVal;
+
+        $h = 0.0;
+        $s = 0.0;
+
+        if ($d > 0.000001) {
+            if ($l > 0.5) {
+                $s = $d / (2.0 - $maxVal - $minVal);
+            } else {
+                $s = $d / ($maxVal + $minVal);
+            }
+
+            if ($maxVal == $r) {
+                $h = ($g - $b) / $d;
+                if ($g < $b) {
+                    $h = $h + 6.0;
+                }
+            } else if ($maxVal == $g) {
+                $h = ($b - $r) / $d + 2.0;
+            } else {
+                $h = ($r - $g) / $d + 4.0;
+            }
+            $h = $h * 60.0;
+        }
+
+        return [
+            "h" => $h,
+            "s" => $s * 100.0,
+            "l" => $l * 100.0,
+            "a" => $this->a
+        ];
+    }
+
+    public function lighten(float $amount): Color {
+        if ($amount < 0.0 || $amount > 100.0) {
+            throw new Exception("color: lighten amount must be between 0.0 and 100.0, got " . $amount);
+        }
+        $hsl = $this->toHsl();
+        $newL = _color_clamp_float($hsl["l"] + $amount, 0.0, 100.0);
+        return color_from_hsl($hsl["h"], $hsl["s"], $newL, $this->a);
+    }
+
+    public function darken(float $amount): Color {
+        if ($amount < 0.0 || $amount > 100.0) {
+            throw new Exception("color: darken amount must be between 0.0 and 100.0, got " . $amount);
+        }
+        $hsl = $this->toHsl();
+        $newL = _color_clamp_float($hsl["l"] - $amount, 0.0, 100.0);
+        return color_from_hsl($hsl["h"], $hsl["s"], $newL, $this->a);
+    }
+
+    public function mix(Color $other, float $weight = 0.5): Color {
+        if ($weight < 0.0 || $weight > 1.0) {
+            throw new Exception("color: mix weight must be between 0.0 and 1.0, got " . $weight);
+        }
+        $inv = 1.0 - $weight;
+        $r = _color_clamp_int(_color_round_int($this->r * $inv + $other->r * $weight), 0, 255);
+        $g = _color_clamp_int(_color_round_int($this->g * $inv + $other->g * $weight), 0, 255);
+        $b = _color_clamp_int(_color_round_int($this->b * $inv + $other->b * $weight), 0, 255);
+        $a = _color_clamp_float($this->a * $inv + $other->a * $weight, 0.0, 1.0);
+        return new Color($r, $g, $b, $a);
+    }
+
+    public function luminance(): float {
+        $rl = _color_linearize_channel($this->r);
+        $gl = _color_linearize_channel($this->g);
+        $bl = _color_linearize_channel($this->b);
+        return 0.2126 * $rl + 0.7152 * $gl + 0.0722 * $bl;
+    }
+
+    public function contrastRatio(Color $other): float {
+        $l1 = $this->luminance();
+        $l2 = $other->luminance();
+        if ($l2 > $l1) {
+            $tmp = $l1;
+            $l1 = $l2;
+            $l2 = $tmp;
+        }
+        return ($l1 + 0.05) / ($l2 + 0.05);
+    }
+
+    public function equals(Color $other): bool {
+        return $this->r == $other->r && $this->g == $other->g && $this->b == $other->b && abs($this->a - $other->a) < 0.001;
+    }
+}
+
+function color_from_rgb(int $r, int $g, int $b, float $a = 1.0): Color {
+    return new Color($r, $g, $b, $a);
+}
+
+function color_from_hex(string $hex): Color {
+    $trimmed = trim($hex);
+    if (strlen($trimmed) == 0) {
+        throw new Exception("color: invalid hex color '' (expected #RGB, #RGBA, #RRGGBB, or #RRGGBBAA)");
+    }
+    $raw = $trimmed;
+    if (substr($raw, 0, 1) == "#") {
+        $raw = substr($raw, 1, strlen($raw) - 1);
+    }
+    $len = strlen($raw);
+    if ($len == 3) {
+        $c0 = substr($raw, 0, 1);
+        $c1 = substr($raw, 1, 1);
+        $c2 = substr($raw, 2, 1);
+        $r = _color_parse_hex_byte($c0, $c0, $hex);
+        $g = _color_parse_hex_byte($c1, $c1, $hex);
+        $b = _color_parse_hex_byte($c2, $c2, $hex);
+        return new Color($r, $g, $b, 1.0);
+    }
+    if ($len == 4) {
+        $c0 = substr($raw, 0, 1);
+        $c1 = substr($raw, 1, 1);
+        $c2 = substr($raw, 2, 1);
+        $c3 = substr($raw, 3, 1);
+        $r = _color_parse_hex_byte($c0, $c0, $hex);
+        $g = _color_parse_hex_byte($c1, $c1, $hex);
+        $b = _color_parse_hex_byte($c2, $c2, $hex);
+        $a = _color_parse_hex_byte($c3, $c3, $hex) / 255.0;
+        return new Color($r, $g, $b, $a);
+    }
+    if ($len == 6) {
+        $r = _color_parse_hex_byte(substr($raw, 0, 1), substr($raw, 1, 1), $hex);
+        $g = _color_parse_hex_byte(substr($raw, 2, 1), substr($raw, 3, 1), $hex);
+        $b = _color_parse_hex_byte(substr($raw, 4, 1), substr($raw, 5, 1), $hex);
+        return new Color($r, $g, $b, 1.0);
+    }
+    if ($len == 8) {
+        $r = _color_parse_hex_byte(substr($raw, 0, 1), substr($raw, 1, 1), $hex);
+        $g = _color_parse_hex_byte(substr($raw, 2, 1), substr($raw, 3, 1), $hex);
+        $b = _color_parse_hex_byte(substr($raw, 4, 1), substr($raw, 5, 1), $hex);
+        $a = _color_parse_hex_byte(substr($raw, 6, 1), substr($raw, 7, 1), $hex) / 255.0;
+        return new Color($r, $g, $b, $a);
+    }
+    throw new Exception("color: invalid hex color '" . $hex . "' (expected 3, 4, 6, or 8 hex digits)");
+}
+
+function color_from_hsl(float $h, float $s, float $l, float $a = 1.0): Color {
+    if ($h < 0.0 || $h > 360.0) {
+        throw new Exception("color: hue must be between 0.0 and 360.0, got " . $h);
+    }
+    if ($s < 0.0 || $s > 100.0) {
+        throw new Exception("color: saturation must be between 0.0 and 100.0, got " . $s);
+    }
+    if ($l < 0.0 || $l > 100.0) {
+        throw new Exception("color: lightness must be between 0.0 and 100.0, got " . $l);
+    }
+    if ($a < 0.0 || $a > 1.0) {
+        throw new Exception("color: alpha channel must be between 0.0 and 1.0, got " . $a);
+    }
+
+    $hn = $h;
+    if ($hn >= 360.0) {
+        $hn = 0.0;
+    }
+    $sn = $s / 100.0;
+    $ln = $l / 100.0;
+
+    $c = (1.0 - abs(2.0 * $ln - 1.0)) * $sn;
+    $hp = $hn / 60.0;
+    $mod2 = $hp - 2.0 * floor($hp / 2.0);
+    $x = $c * (1.0 - abs($mod2 - 1.0));
+    $m = $ln - $c / 2.0;
+
+    $r1 = 0.0;
+    $g1 = 0.0;
+    $b1 = 0.0;
+
+    if ($hp < 1.0) {
+        $r1 = $c;
+        $g1 = $x;
+        $b1 = 0.0;
+    } else if ($hp < 2.0) {
+        $r1 = $x;
+        $g1 = $c;
+        $b1 = 0.0;
+    } else if ($hp < 3.0) {
+        $r1 = 0.0;
+        $g1 = $c;
+        $b1 = $x;
+    } else if ($hp < 4.0) {
+        $r1 = 0.0;
+        $g1 = $x;
+        $b1 = $c;
+    } else if ($hp < 5.0) {
+        $r1 = $x;
+        $g1 = 0.0;
+        $b1 = $c;
+    } else {
+        $r1 = $c;
+        $g1 = 0.0;
+        $b1 = $x;
+    }
+
+    $r = _color_clamp_int(_color_round_int(($r1 + $m) * 255.0), 0, 255);
+    $g = _color_clamp_int(_color_round_int(($g1 + $m) * 255.0), 0, 255);
+    $b = _color_clamp_int(_color_round_int(($b1 + $m) * 255.0), 0, 255);
+
+    return new Color($r, $g, $b, $a);
+}

@@ -1,0 +1,121 @@
+<!-- docs/libraries/src/ini.html: source of hphp.ch/libraries/ini/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency INI configuration file parser and writer for HolyPHP with sections, comments, quoted values, typed getters, and clear line-numbered syntax errors.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">config</span>
+  <span class="pill">sections</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;ini&quot;;
+
+$raw = &quot;
+app_name = MyApp
+
+[database]
+host = 127.0.0.1
+port = 5432
+ssl = true
+password = \&quot;s3cr3t;value\&quot; ; inline comment
+&quot;;
+
+$config = IniConfig::parse($raw);
+
+println($config-&gt;get(&quot;&quot;, &quot;app_name&quot;));              // MyApp
+println($config-&gt;get(&quot;database&quot;, &quot;host&quot;));          // 127.0.0.1
+println($config-&gt;getInt(&quot;database&quot;, &quot;port&quot;));       // 5432
+println($config-&gt;getBool(&quot;database&quot;, &quot;ssl&quot;));       // true
+println($config-&gt;get(&quot;database&quot;, &quot;password&quot;));      // s3cr3t;value
+
+$config-&gt;set(&quot;database&quot;, &quot;pool_size&quot;, 10);
+println($config-&gt;stringify());</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Functions</h3>
+<h4><code>ini_parse(string $content): array</code></h4>
+<p>Parses an INI string into an associative array.</p>
+<ul>
+  <li>Top-level keys (before any <code>[section]</code>) are placed at the root of the returned array.</li>
+  <li>Section keys are placed in nested associative arrays keyed by section name.</li>
+  <li>Supports <code>;</code> and <code>#</code> full-line and inline comments, single-quoted (<code>'...'</code>) and double-quoted (<code>&quot;...&quot;</code>) strings with escape sequences (<code>\&quot;</code>, <code>\\</code>, <code>\n</code>, <code>\r</code>, <code>\t</code>), and CRLF/LF line endings.</li>
+</ul>
+<h4><code>ini_stringify(array $data): string</code></h4>
+<p>Serializes an associative array back into a formatted INI string.</p>
+<ul>
+  <li>Automatically quotes and escapes strings containing spaces at the edges, <code>;</code>, <code>#</code>, <code>=</code>, <code>&quot;</code>, <code>\</code>, or control characters.</li>
+  <li>Formats booleans as <code>true</code>/<code>false</code>.</li>
+</ul>
+<h3>Class <code>IniConfig</code></h3>
+<h4><code>new IniConfig(array $data = [])</code></h4>
+<p>Creates a configuration object from an associative array.</p>
+<h4><code>IniConfig::parse(string $content): IniConfig</code></h4>
+<p>Parses an INI string and returns a new <code>IniConfig</code> instance.</p>
+<h4><code>get(string $section, string $key, $default = null)</code></h4>
+<p>Returns the value for <code>$key</code> in <code>$section</code> (pass <code>&quot;&quot;</code> for global keys), or <code>$default</code> if not found.</p>
+<h4><code>getInt(string $section, string $key, int $default = 0): int</code></h4>
+<p>Returns the integer value for <code>$key</code> in <code>$section</code>, or <code>$default</code> if not found. Throws an <code>Exception</code> if the value is not a valid integer.</p>
+<h4><code>getBool(string $section, string $key, bool $default = false): bool</code></h4>
+<p>Returns the boolean value for <code>$key</code> in <code>$section</code>, or <code>$default</code> if not found. Accepts <code>true</code>/<code>false</code>, <code>1</code>/<code>0</code>, <code>yes</code>/<code>no</code>, <code>on</code>/<code>off</code> (case-insensitive). Throws an <code>Exception</code> if the value is not a valid boolean.</p>
+<h4><code>getSection(string $section): array</code></h4>
+<p>Returns all key-value pairs in <code>$section</code> (or all global keys when <code>$section === &quot;&quot;</code>). Returns <code>[]</code> if the section does not exist.</p>
+<h4><code>has(string $section, string $key): bool</code></h4>
+<p>Returns <code>true</code> if <code>$key</code> exists in <code>$section</code>.</p>
+<h4><code>hasSection(string $section): bool</code></h4>
+<p>Returns <code>true</code> if <code>$section</code> exists.</p>
+<h4><code>set(string $section, string $key, $value): void</code></h4>
+<p>Sets <code>$key</code> to <code>$value</code> in <code>$section</code> (creating the section if needed). Pass <code>&quot;&quot;</code> for global keys.</p>
+<h4><code>stringify(): string</code></h4>
+<p>Serializes the configuration to an INI string.</p>
+<h4><code>toArray(): array</code></h4>
+<p>Returns the underlying associative array.</p>
+
+<h2>Error Handling</h2>
+<p>All syntax and validation errors throw <code>Exception</code> with clear messages prefixed with <code>ini:</code>:</p>
+<ul>
+  <li><code>ini: unclosed section header on line 3</code></li>
+  <li><code>ini: empty section name on line 2</code></li>
+  <li><code>ini: unexpected characters after section header on line 4</code></li>
+  <li><code>ini: missing '=' in assignment on line 5</code></li>
+  <li><code>ini: empty key in assignment on line 6</code></li>
+  <li><code>ini: unclosed quoted value on line 7</code></li>
+  <li><code>ini: unexpected characters after closing quote on line 8</code></li>
+  <li><code>ini: value for '[database] port' is not a valid integer: 'abc'</code></li>
+  <li><code>ini: value for '[database] ssl' is not a valid boolean: 'maybe'</code></li>
+  <li><code>ini: key cannot be empty</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;ini&quot;;</code> works offline in any file, or add it to a project with <code>hphp install ini</code>.</p>
+<pre><code class="hphp">import &quot;ini&quot;;
+
+$raw = &quot;
+app_name = MyApp
+
+[database]
+host = 127.0.0.1
+port = 5432
+ssl = true
+password = \&quot;s3cr3t;value\&quot; ; inline comment
+&quot;;
+
+$config = IniConfig::parse($raw);
+
+println($config-&gt;get(&quot;&quot;, &quot;app_name&quot;));              // MyApp
+println($config-&gt;get(&quot;database&quot;, &quot;host&quot;));          // 127.0.0.1
+println($config-&gt;getInt(&quot;database&quot;, &quot;port&quot;));       // 5432
+println($config-&gt;getBool(&quot;database&quot;, &quot;ssl&quot;));       // true
+println($config-&gt;get(&quot;database&quot;, &quot;password&quot;));      // s3cr3t;value
+
+$config-&gt;set(&quot;database&quot;, &quot;pool_size&quot;, 10);
+println($config-&gt;stringify());</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install ini
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_ini.hphp</code>.</p>
+</section>

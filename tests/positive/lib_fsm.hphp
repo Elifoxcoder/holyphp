@@ -1,0 +1,153 @@
+import "fsm";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg) {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_eq($actual, $expected, string $msg) {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected=" . $expected . ", actual=" . $actual . ")");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws($fn, string $expectedSubstr, string $msg) {
+    global $passed;
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: " . $msg . " (did not throw)");
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("FAIL: " . $msg . " (unexpected error: " . $errMsg . ")");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Basic creation, states, and transitions
+$order = fsm_create("draft")
+    ->addStates(["pending", "paid", "shipped", "cancelled"])
+    ->addTransition("draft", "submit", "pending")
+    ->addTransition("pending", "pay", "paid")
+    ->addTransition("pending", "cancel", "cancelled")
+    ->addTransition("paid", "ship", "shipped");
+
+assert_eq($order->state(), "draft", "initial state is draft");
+assert_true($order->is("draft"), "is(draft) is true");
+assert_true(!$order->is("paid"), "is(paid) is false");
+assert_true($order->hasState("shipped"), "hasState(shipped) is true");
+assert_true(!$order->hasState("refunded"), "hasState(refunded) is false");
+assert_eq(count($order->states()), 5, "5 registered states");
+
+// 2. can() and availableEvents()
+assert_true($order->can("submit"), "can submit from draft");
+assert_true(!$order->can("pay"), "cannot pay from draft");
+$avail = $order->availableEvents();
+assert_eq(count($avail), 1, "1 available event from draft");
+assert_eq($avail[0], "submit", "available event is submit");
+
+// 3. Hooks (onExit and onEnter) + payload + history
+$log = [];
+$order->onExit("draft", function($from, $to, $event, $payload) use (&$log) {
+    array_push($log, "exit:" . $from . "->" . $to . ":" . $event);
+});
+$order->onEnter("pending", function($from, $to, $event, $payload) use (&$log) {
+    array_push($log, "enter:" . $to . ":" . $payload);
+});
+
+$next = $order->trigger("submit", "order-42");
+assert_eq($next, "pending", "trigger returns new state");
+assert_eq($order->state(), "pending", "state updated to pending");
+assert_eq(count($log), 2, "both exit and enter hooks fired");
+assert_eq($log[0], "exit:draft->pending:submit", "onExit fired first");
+assert_eq($log[1], "enter:pending:order-42", "onEnter fired second with payload");
+
+$order->trigger("pay", "txn-99");
+assert_eq($order->state(), "paid", "state updated to paid");
+
+$hist = $order->history();
+assert_eq(count($hist), 2, "history has 2 entries");
+assert_eq($hist[0]["from"], "draft", "hist[0].from");
+assert_eq($hist[0]["to"], "pending", "hist[0].to");
+assert_eq($hist[0]["event"], "submit", "hist[0].event");
+assert_eq($hist[0]["payload"], "order-42", "hist[0].payload");
+assert_eq($hist[1]["from"], "pending", "hist[1].from");
+assert_eq($hist[1]["to"], "paid", "hist[1].to");
+
+// 4. transitionsFrom() and terminal state (no outgoing transitions)
+$pendingTrans = $order->transitionsFrom("pending");
+assert_eq($pendingTrans["pay"], "paid", "transitionsFrom pending pay -> paid");
+assert_eq($pendingTrans["cancel"], "cancelled", "transitionsFrom pending cancel -> cancelled");
+
+$shippedTrans = $order->transitionsFrom("shipped");
+assert_eq(count($shippedTrans), 0, "transitionsFrom terminal state returns empty array");
+
+$order->trigger("ship");
+assert_eq($order->state(), "shipped", "transitioned to terminal state shipped");
+assert_true(!$order->can("pay"), "can() returns false in terminal state with no transitions");
+assert_eq(count($order->availableEvents()), 0, "availableEvents() returns empty array in terminal state");
+
+// Standalone addState()
+$order->addState("archived");
+assert_true($order->hasState("archived"), "addState registers archived");
+
+// 5. reset()
+$order->reset();
+assert_eq($order->state(), "draft", "reset returns to initial state");
+assert_eq(count($order->history()), 0, "reset clears history");
+
+// 6. Error handling
+assert_throws(function() {
+    fsm_create("");
+}, "fsm: initial state must be a non-empty string", "empty initial state throws");
+
+assert_throws(function() use ($order) {
+    $order->addState("   ");
+}, "fsm: state name must be a non-empty string", "empty/whitespace state name in addState throws");
+
+assert_throws(function() use ($order) {
+    $order->addTransition("", "submit", "pending");
+}, "fsm: source state must be a non-empty string", "empty source state in addTransition throws");
+
+assert_throws(function() use ($order) {
+    $order->addTransition("draft", "", "pending");
+}, "fsm: event name must be a non-empty string", "empty event in addTransition throws");
+
+assert_throws(function() use ($order) {
+    $order->addTransition("draft", "submit", "   ");
+}, "fsm: target state must be a non-empty string", "empty target state in addTransition throws");
+
+assert_throws(function() use ($order) {
+    $order->trigger("");
+}, "fsm: event name must be a non-empty string", "empty event in trigger throws");
+
+assert_throws(function() use ($order) {
+    $order->trigger("ship");
+}, "fsm: invalid transition on event 'ship' from state 'draft'", "invalid transition throws");
+
+assert_throws(function() use ($order) {
+    $order->onEnter("nonexistent", function($f, $t, $e, $p) {});
+}, "fsm: unknown state 'nonexistent'", "onEnter unknown state throws");
+
+assert_throws(function() use ($order) {
+    $order->onExit("ghost", function($f, $t, $e, $p) {});
+}, "fsm: unknown state 'ghost'", "onExit unknown state throws");
+
+assert_throws(function() use ($order) {
+    $order->transitionsFrom("ghost");
+}, "fsm: unknown state 'ghost'", "transitionsFrom unknown state throws");
+
+println("fsm tests passed: " . $passed . " assertions");

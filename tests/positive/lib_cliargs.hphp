@@ -1,0 +1,203 @@
+import "cliargs";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+}
+
+function assert_eq($actual, $expected, string $msg): void {
+    if ($actual !== $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected '" . $expected . "', got '" . $actual . "')");
+    }
+}
+
+function assert_throws(string $label, string $expectedSubstr, $fn): void {
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: expected exception for " . $label);
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL: " . $label . " expected '" . $expectedSubstr . "' in '" . $msg . "'");
+    }
+}
+
+// 1. Flags, options (--key=val, --key val, -k val, -k=val), defaults, positionals
+$p = new CliParser("mytool", "A sample CLI tool");
+$p->flag("verbose", "v", "Verbose output")
+  ->flag("force", "f", "Force overwrite")
+  ->option("host", "H", "Host address", "localhost", false)
+  ->option("port", "p", "Port number", "8080", true)
+  ->option("mode", "m", "Run mode", "dev", false);
+
+$res = $p->parse(["-vf", "--port=9090", "-m", "prod", "file1.txt", "file2.txt"]);
+assert_true($res["options"]["verbose"] == true, "verbose flag");
+assert_true($res["options"]["force"] == true, "force flag");
+assert_eq($res["options"]["host"], "localhost", "default host");
+assert_eq($res["options"]["port"], "9090", "port via --key=val");
+assert_eq($res["options"]["mode"], "prod", "mode via -m val");
+assert_eq(count($res["args"]), 2, "two positionals");
+assert_eq($res["args"][0], "file1.txt", "first positional");
+assert_eq($res["args"][1], "file2.txt", "second positional");
+assert_true($res["help"] === false, "help not requested");
+$passed = $passed + 1; println("passed " . $passed);
+
+// 2. --key val and -k=val and -- separator
+$res2 = $p->parse(["--port", "3000", "-H=0.0.0.0", "--", "--not-a-flag", "-x"]);
+assert_eq($res2["options"]["port"], "3000", "port via --key val");
+assert_eq($res2["options"]["host"], "0.0.0.0", "host via -H=val");
+assert_eq(count($res2["args"]), 2, "args after --");
+assert_eq($res2["args"][0], "--not-a-flag", "literal flag after --");
+assert_eq($res2["args"][1], "-x", "literal short flag after --");
+$passed = $passed + 1; println("passed " . $passed);
+
+// 3. --help / -h bypasses required validation and generates help text
+$resHelp = $p->parse(["--help"]);
+assert_true($resHelp["help"] === true, "help requested");
+$helpText = $p->help();
+assert_true(strpos($helpText, "Usage: mytool [OPTIONS] [ARGS...]") !== false, "help usage line");
+assert_true(strpos($helpText, "--port <value>") !== false, "help includes --port");
+assert_true(strpos($helpText, "(required)") !== false, "help includes required marker");
+assert_true(strpos($helpText, "[default: localhost]") !== false, "help includes default marker");
+assert_true(strpos($helpText, "-h, --help") !== false, "help includes -h, --help");
+$passed = $passed + 1; println("passed " . $passed);
+
+// 4. Another CliParser instance
+$p2 = new CliParser("greet", "Greet someone");
+$p2->flag("debug", "d", "Debug mode")
+   ->option("name", "n", "Name", "", true);
+$quick = $p2->parse(["--name=alice", "-d", "input.txt"]);
+assert_eq($quick["options"]["name"], "alice", "cli option");
+assert_true($quick["options"]["debug"] == true, "cli flag");
+assert_eq($quick["args"][0], "input.txt", "cli positional");
+assert_true(strpos($p2->help(), "Usage: greet") !== false, "cli helpText");
+$passed = $passed + 1; println("passed " . $passed);
+
+// 5. allowUnknown mode
+$pUnknown = new CliParser("flex");
+$pUnknown->allowUnknown(true)->flag("ok", "o");
+$resU = $pUnknown->parse(["--unknown", "-z", "-o", "arg1"]);
+assert_true($resU["options"]["ok"] == true, "known flag parsed with allowUnknown");
+assert_eq($resU["args"][0], "arg1", "positional preserved with allowUnknown");
+$passed = $passed + 1; println("passed " . $passed);
+
+// 6. Error handling tests
+$threw = false;
+try { $p->parse(["--port=80", "--bogus"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: unknown option '--bogus'") !== false); }
+assert_true($threw, "unknown long option");
+
+$threw = false;
+try { $p->parse(["--port=80", "-z"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: unknown short option '-z'") !== false); }
+assert_true($threw, "unknown short option");
+
+$threw = false;
+try { $p->parse(["-v"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: missing required option '--port'") !== false); }
+assert_true($threw, "missing required option");
+
+$threw = false;
+try { $p->parse(["--port"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: option '--port' requires a value") !== false); }
+assert_true($threw, "missing option value");
+
+$threw = false;
+try { $p->parse(["--port=80", "--verbose=1"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: flag '--verbose' does not accept a value") !== false); }
+assert_true($threw, "flag with value");
+
+$threw = false;
+try { new CliParser("   "); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: program name cannot be empty") !== false); }
+assert_true($threw, "empty program name");
+
+$threw = false;
+try { $x = new CliParser("x"); $x->flag("dup")->flag("dup"); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: duplicate option '--dup'") !== false); }
+assert_true($threw, "duplicate option");
+
+$threw = false;
+try { $x = new CliParser("x"); $x->flag("   "); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: flag name cannot be empty") !== false); }
+assert_true($threw, "empty flag name");
+
+$threw = false;
+try { $x = new CliParser("x"); $x->option("   "); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: option name cannot be empty") !== false); }
+assert_true($threw, "empty option name");
+
+$threw = false;
+try { $x = new CliParser("x"); $x->option("dup")->option("dup"); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: duplicate option '--dup'") !== false); }
+assert_true($threw, "duplicate option via option()");
+
+$threw = false;
+try { $x = new CliParser("x"); $x->flag("dup")->option("dup"); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: duplicate option '--dup'") !== false); }
+assert_true($threw, "duplicate option colliding with flag");
+
+$threw = false;
+try { $p->parse(["--port=80", "-q=123"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: unknown short option '-q'") !== false); }
+assert_true($threw, "unknown short option with =");
+
+$threw = false;
+try { $p->parse(["-p"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: option '-p' requires a value") !== false); }
+assert_true($threw, "short option missing value");
+
+$threw = false;
+try { $p->parse(["--port=80", "-vq"]); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "cli: unknown short option '-q'") !== false); }
+assert_true($threw, "unknown short flag in bundle");
+
+$passed = $passed + 1; println("passed " . $passed);
+
+// 7. Long flag without '=', single '-', '-h', allowUnknown with -q=val and bundled unknown
+$resLongFlag = $p->parse(["--verbose", "--port=8081", "-"]);
+assert_true($resLongFlag["options"]["verbose"] === true, "long flag --verbose sets true");
+assert_true($resLongFlag["options"]["force"] === false, "unset flag remains false");
+assert_eq($resLongFlag["options"]["port"], "8081", "port parsed alongside long flag");
+assert_eq(count($resLongFlag["args"]), 1, "single dash treated as positional");
+assert_eq($resLongFlag["args"][0], "-", "single dash positional value");
+
+$resShortHelp = $p->parse(["-h"]);
+assert_true($resShortHelp["help"] === true, "-h sets help true");
+
+$resU2 = $pUnknown->parse(["-q=ignored", "-oz", "pos"]);
+assert_true($resU2["options"]["ok"] === true, "known flag in bundle with unknown allowed");
+assert_eq(count($resU2["args"]), 1, "positional after ignored unknown short options");
+assert_eq($resU2["args"][0], "pos", "positional value with allowUnknown");
+
+$noDesc = new CliParser("nodesc");
+$noDesc->flag("quiet", "", "Quiet mode")->option("out", "", "Output path");
+$noDescHelp = $noDesc->help();
+assert_true(strpos($noDescHelp, "    --quiet  Quiet mode") !== false, "help formats long-only flag");
+assert_true(strpos($noDescHelp, "    --out <value>  Output path") !== false, "help formats long-only option");
+$passed = $passed + 1; println("passed " . $passed);
+
+// 8. cli_parse declarative helper
+$spec = [
+    "name" => "builder",
+    "description" => "Build project artifacts",
+    "flags" => [
+        ["long" => "release", "short" => "r", "description" => "Release build"],
+        ["long" => "dry-run"]
+    ],
+    "options" => [
+        ["long" => "target", "short" => "t", "description" => "Build target", "default" => "x64", "required" => false],
+        ["long" => "entry", "required" => true]
+    ]
+];
+$cp = cli_parse(["--release", "--entry", "main.hphp", "extra"], $spec);
+assert_true($cp["options"]["release"] === true, "cli_parse flag release");
+assert_true($cp["options"]["dry-run"] === false, "cli_parse unset flag dry-run");
+assert_eq($cp["options"]["target"], "x64", "cli_parse default option");
+assert_eq($cp["options"]["entry"], "main.hphp", "cli_parse required option");
+assert_eq(count($cp["args"]), 1, "cli_parse positional count");
+assert_eq($cp["args"][0], "extra", "cli_parse positional");
+assert_true(strpos($cp["helpText"], "Usage: builder [OPTIONS] [ARGS...]") !== false, "cli_parse helpText");
+assert_true(strpos($cp["helpText"], "Build project artifacts") !== false, "cli_parse description in helpText");
+
+$cpMin = cli_parse(["a", "b"], []);
+assert_eq(count($cpMin["args"]), 2, "cli_parse minimal spec args");
+assert_true(strpos($cpMin["helpText"], "Usage: app [OPTIONS] [ARGS...]") !== false, "cli_parse default name");
+$passed = $passed + 1; println("passed " . $passed);
+
+println("cli: all " . $passed . " test groups passed!");

@@ -1,0 +1,145 @@
+<!-- docs/libraries/src/router.html: source of hphp.ch/libraries/router/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency HTTP/path URL router for HolyPHP with HTTP method matching, named route parameters, wildcard routes, route grouping/prefixing, sub-router mounting, and structured <code>404</code>/<code>405</code> match results.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">http</span>
+  <span class="pill">routes</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;router&quot;;
+
+$r = router_create();
+
+$r-&gt;get(&quot;/&quot;, &quot;home_handler&quot;)
+  -&gt;get(&quot;/users/:id&quot;, &quot;get_user&quot;)
+  -&gt;post(&quot;/users&quot;, &quot;create_user&quot;)
+  -&gt;get(&quot;/files/*&quot;, &quot;serve_file&quot;)
+  -&gt;any(&quot;/health&quot;, &quot;health_check&quot;);
+
+// Grouped routes with prefix
+$r-&gt;beginGroup(&quot;/api/v1&quot;)
+    -&gt;get(&quot;/status&quot;, &quot;api_status&quot;)
+    -&gt;delete(&quot;/sessions/:id&quot;, &quot;revoke_session&quot;)
+  -&gt;endGroup();
+
+$match = $r-&gt;resolve(&quot;GET&quot;, &quot;/users/42?expand=profile&quot;);
+if ($match-&gt;isMatched()) {
+    println(&quot;Handler: &quot; . $match-&gt;handler);
+    println(&quot;User ID: &quot; . $match-&gt;param(&quot;id&quot;));
+} else if ($match-&gt;isMethodNotAllowed()) {
+    println(&quot;405: &quot; . $match-&gt;error);
+} else {
+    println(&quot;404: &quot; . $match-&gt;error);
+}</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Functions</h3>
+<ul>
+  <li><code>router_create(): Router</code> — Creates a new <code>Router</code> with no base prefix.</li>
+  <li><code>router_create_with_prefix(string $prefix): Router</code> — Creates a new <code>Router</code> with a normalized base path prefix.</li>
+  <li><code>router_normalize_path(string $path): string</code> — Validates and normalizes a URL path (strips query string <code>?…</code> and fragment <code>#…</code>, collapses <code>//</code>, removes trailing <code>/</code> except on root <code>/</code>).</li>
+  <li><code>router_join_paths(string $prefix, string $path): string</code> — Joins a prefix and path into a single normalized path.</li>
+</ul>
+<h3><code>Router</code> Class</h3>
+<h4>Route Registration</h4>
+<p>All registration methods validate the method/pattern/handler and return <code>$this</code> for fluent chaining.</p>
+<ul>
+  <li><code>add(string $method, string $pattern, mixed $handler): Router</code> Registers a route for any supported HTTP method (<code>GET</code>, <code>POST</code>, <code>PUT</code>, <code>DELETE</code>, <code>PATCH</code>, <code>HEAD</code>, <code>OPTIONS</code>, or <code>ANY</code>).</li>
+  <li><code>get(string $pattern, mixed $handler): Router</code></li>
+  <li><code>post(string $pattern, mixed $handler): Router</code></li>
+  <li><code>put(string $pattern, mixed $handler): Router</code></li>
+  <li><code>delete(string $pattern, mixed $handler): Router</code></li>
+  <li><code>patch(string $pattern, mixed $handler): Router</code></li>
+  <li><code>any(string $pattern, mixed $handler): Router</code></li>
+</ul>
+<h4>Route Patterns</h4>
+<ul>
+  <li><strong>Static segments</strong>: <code>/about</code>, <code>/api/v1/status</code></li>
+  <li><strong>Named parameters</strong>: <code>/users/:id/posts/:postId</code> — captured in <code>$match-&gt;params[&quot;id&quot;]</code> and <code>$match-&gt;params[&quot;postId&quot;]</code>.</li>
+  <li><strong>Wildcard</strong>: <code>/files/*</code> — must be the final segment; captures zero or more remaining path segments into <code>$match-&gt;params[&quot;*&quot;]</code>.</li>
+</ul>
+<h4>Grouping &amp; Mounting</h4>
+<ul>
+  <li><code>beginGroup(string $prefix): Router</code> — Pushes a path prefix onto the group stack (supports arbitrary nesting).</li>
+  <li><code>endGroup(): Router</code> — Pops the most recent group prefix. Throws if called without a matching <code>beginGroup()</code>.</li>
+  <li><code>mount(string $prefix, Router $subRouter): Router</code> — Copies all routes from <code>$subRouter</code> under <code>$prefix</code>.</li>
+</ul>
+<h4>Resolution &amp; Introspection</h4>
+<ul>
+  <li><code>resolve(string $method, string $path): RouteMatch</code> — Resolves an HTTP method and request path against registered routes in registration order.</li>
+  <li><code>routes(): array</code> — Returns the array of registered route definitions.</li>
+  <li><code>count(): int</code> — Returns the number of registered routes.</li>
+</ul>
+<h3><code>RouteMatch</code> Class</h3>
+<p>Returned by <code>Router::resolve()</code>.</p>
+<h4>Properties</h4>
+<ul>
+  <li><code>bool $matched</code> — <code>true</code> if a route matched both path and method.</li>
+  <li><code>int $status</code> — <code>200</code> (matched), <code>404</code> (not found), or <code>405</code> (method not allowed).</li>
+  <li><code>string $method</code> — Normalized uppercase HTTP method.</li>
+  <li><code>string $path</code> — Normalized request path.</li>
+  <li><code>string $pattern</code> — Matched route pattern (or <code>&quot;&quot;</code> if unmatched).</li>
+  <li><code>mixed $handler</code> — Matched route handler (or <code>null</code> if unmatched).</li>
+  <li><code>array $params</code> — Extracted named parameters and <code>&quot;*&quot;</code> wildcard capture.</li>
+  <li><code>array $allowedMethods</code> — Allowed HTTP methods when <code>$status === 405</code>.</li>
+  <li><code>string $error</code> — Empty string on match, or a descriptive 404/405 message.</li>
+</ul>
+<h4>Methods</h4>
+<ul>
+  <li><code>isMatched(): bool</code> — Returns <code>$this-&gt;matched</code>.</li>
+  <li><code>isNotFound(): bool</code> — Returns <code>$this-&gt;status === 404</code>.</li>
+  <li><code>isMethodNotAllowed(): bool</code> — Returns <code>$this-&gt;status === 405</code>.</li>
+  <li><code>param(string $name, mixed $default = null): mixed</code> — Returns the named parameter value or <code>$default</code> if not present.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation errors throw an <code>Exception</code> prefixed with <code>router:</code>:</p>
+<ul>
+  <li>Empty or unsupported HTTP method: <code>router: unsupported HTTP method '...'</code></li>
+  <li>Empty path or missing leading slash: <code>router: route path must start with '/'</code></li>
+  <li>Non-terminal wildcard: <code>router: wildcard '*' is only allowed as the final segment in pattern '...'</code></li>
+  <li>Empty or duplicate parameter name: <code>router: empty parameter name ':'</code> / <code>router: duplicate parameter name ':id'</code></li>
+  <li>Null handler: <code>router: handler cannot be null for route '...'</code></li>
+  <li>Mismatched <code>endGroup()</code>: <code>router: endGroup() called without matching beginGroup()</code></li>
+  <li>Calling <code>resolve(&quot;ANY&quot;, ...)</code>: <code>router: cannot match with method 'ANY'; pass a concrete HTTP method like GET or POST</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;router&quot;;</code> works offline in any file, or add it to a project with <code>hphp install router</code>.</p>
+<pre><code class="hphp">import &quot;router&quot;;
+
+$r = router_create();
+
+$r-&gt;get(&quot;/&quot;, &quot;home_handler&quot;)
+  -&gt;get(&quot;/users/:id&quot;, &quot;get_user&quot;)
+  -&gt;post(&quot;/users&quot;, &quot;create_user&quot;)
+  -&gt;get(&quot;/files/*&quot;, &quot;serve_file&quot;)
+  -&gt;any(&quot;/health&quot;, &quot;health_check&quot;);
+
+// Grouped routes with prefix
+$r-&gt;beginGroup(&quot;/api/v1&quot;)
+    -&gt;get(&quot;/status&quot;, &quot;api_status&quot;)
+    -&gt;delete(&quot;/sessions/:id&quot;, &quot;revoke_session&quot;)
+  -&gt;endGroup();
+
+$match = $r-&gt;resolve(&quot;GET&quot;, &quot;/users/42?expand=profile&quot;);
+if ($match-&gt;isMatched()) {
+    println(&quot;Handler: &quot; . $match-&gt;handler);
+    println(&quot;User ID: &quot; . $match-&gt;param(&quot;id&quot;));
+} else if ($match-&gt;isMethodNotAllowed()) {
+    println(&quot;405: &quot; . $match-&gt;error);
+} else {
+    println(&quot;404: &quot; . $match-&gt;error);
+}</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install router
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_router.hphp</code>.</p>
+</section>

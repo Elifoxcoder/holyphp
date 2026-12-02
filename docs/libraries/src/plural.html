@@ -1,0 +1,101 @@
+<!-- docs/libraries/src/plural.html: source of hphp.ch/libraries/plural/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">An English pluralization and singularization engine for HolyPHP with built-in irregular words, uncountable nouns, case preservation, custom rule registration, count formatting, and ordinal numbers.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">inflect</span>
+  <span class="pill">singular</span>
+  <span class="pill">ordinal</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;plural&quot;;
+
+println(plural_pluralize(&quot;box&quot;));       // &quot;boxes&quot;
+println(plural_pluralize(&quot;person&quot;));    // &quot;people&quot;
+println(plural_pluralize(&quot;City&quot;));      // &quot;Cities&quot;
+println(plural_singularize(&quot;knives&quot;));  // &quot;knife&quot;
+println(plural_count(3, &quot;box&quot;));        // &quot;3 boxes&quot;
+println(plural_count(1, &quot;boxes&quot;));      // &quot;1 box&quot;
+println(plural_ordinal(21));            // &quot;21st&quot;</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Top-Level Functions</h3>
+<p>All top-level functions operate on a shared default <code>PluralEngine</code> instance.</p>
+<h4><code>plural_pluralize(string $word): string</code></h4>
+<p>Returns the English plural form of <code>$word</code>, preserving lowercase, Title Case, and UPPERCASE formatting. Uncountable nouns and already-plural irregulars are returned unchanged.</p>
+<h4><code>plural_singularize(string $word): string</code></h4>
+<p>Returns the English singular form of <code>$word</code>, preserving original casing. Uncountable nouns and already-singular irregulars are returned unchanged.</p>
+<h4><code>plural_is_plural(string $word): bool</code></h4>
+<p>Returns <code>true</code> if <code>$word</code> is in plural form (or is uncountable), <code>false</code> otherwise.</p>
+<h4><code>plural_is_singular(string $word): bool</code></h4>
+<p>Returns <code>true</code> if <code>$word</code> is in singular form (or is uncountable), <code>false</code> otherwise.</p>
+<h4><code>plural_count(int $count, string $word, bool $inclusive = true): string</code></h4>
+<p>Inflects <code>$word</code> according to <code>$count</code> (singular for <code>1</code> and <code>-1</code>, plural otherwise).</p>
+<ul>
+  <li>When <code>$inclusive</code> is <code>true</code> (default), returns <code>&quot;$count $inflected&quot;</code> (e.g. <code>plural_count(3, &quot;box&quot;)</code> -&gt; <code>&quot;3 boxes&quot;</code>).</li>
+  <li>When <code>$inclusive</code> is <code>false</code>, returns only the inflected word (e.g. <code>plural_count(3, &quot;box&quot;, false)</code> -&gt; <code>&quot;boxes&quot;</code>).</li>
+</ul>
+<h4><code>plural_ordinal(int $n): string</code></h4>
+<p>Formats an integer as an English ordinal string (e.g. <code>1</code> -&gt; <code>&quot;1st&quot;</code>, <code>2</code> -&gt; <code>&quot;2nd&quot;</code>, <code>3</code> -&gt; <code>&quot;3rd&quot;</code>, <code>11</code> -&gt; <code>&quot;11th&quot;</code>, <code>21</code> -&gt; <code>&quot;21st&quot;</code>, <code>-3</code> -&gt; <code>&quot;-3rd&quot;</code>).</p>
+<h4><code>plural_ordinal_suffix(int $n): string</code></h4>
+<p>Returns only the ordinal suffix (<code>&quot;st&quot;</code>, <code>&quot;nd&quot;</code>, <code>&quot;rd&quot;</code>, or <code>&quot;th&quot;</code>) for <code>$n</code>.</p>
+<h4><code>plural_add_irregular(string $singular, string $plural): void</code></h4>
+<p>Registers a custom irregular singular/plural pair on the default engine.</p>
+<h4><code>plural_add_uncountable(string $word): void</code></h4>
+<p>Registers a custom uncountable noun on the default engine.</p>
+<h4><code>plural_add_plural_rule(string $suffix, string $replacement): void</code></h4>
+<p>Registers a custom suffix replacement rule for pluralization (most recently added rule takes precedence).</p>
+<h4><code>plural_add_singular_rule(string $suffix, string $replacement): void</code></h4>
+<p>Registers a custom suffix replacement rule for singularization (most recently added rule takes precedence).</p>
+<h4><code>plural_reset(): void</code></h4>
+<p>Resets the default engine back to its built-in rules, clearing all custom additions.</p>
+<h3><code>PluralEngine</code> Class</h3>
+<p>For isolated rule sets that do not affect the global default engine, instantiate <code>PluralEngine</code> directly:</p>
+<pre><code class="hphp">$engine = new PluralEngine();
+$engine-&gt;addIrregular(&quot;widget&quot;, &quot;widgeti&quot;);
+println($engine-&gt;pluralize(&quot;widget&quot;)); // &quot;widgeti&quot;</code></pre>
+<p>Methods:</p>
+<ul>
+  <li><code>pluralize(string $word): string</code></li>
+  <li><code>singularize(string $word): string</code></li>
+  <li><code>isPlural(string $word): bool</code></li>
+  <li><code>isSingular(string $word): bool</code></li>
+  <li><code>count(int $count, string $word, bool $inclusive = true): string</code></li>
+  <li><code>ordinal(int $n): string</code></li>
+  <li><code>ordinalSuffix(int $n): string</code></li>
+  <li><code>addIrregular(string $singular, string $plural): void</code></li>
+  <li><code>addUncountable(string $word): void</code></li>
+  <li><code>addPluralRule(string $suffix, string $replacement): void</code></li>
+  <li><code>addSingularRule(string $suffix, string $replacement): void</code></li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All functions validate their inputs and throw an <code>Exception</code> prefixed with <code>plural:</code> on invalid input:</p>
+<ul>
+  <li>Empty or whitespace-only <code>$word</code> in <code>plural_pluralize</code>, <code>plural_singularize</code>, <code>plural_is_plural</code>, <code>plural_is_singular</code>, or <code>plural_count</code>: <code>plural: word must be non-empty</code></li>
+  <li>Empty singular or plural argument in <code>plural_add_irregular</code>: <code>plural: singular and plural words must be non-empty</code></li>
+  <li>Empty word in <code>plural_add_uncountable</code>: <code>plural: uncountable word must be non-empty</code></li>
+  <li>Empty suffix in <code>plural_add_plural_rule</code> or <code>plural_add_singular_rule</code>: <code>plural: rule suffix must be non-empty</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;plural&quot;;</code> works offline in any file, or add it to a project with <code>hphp install plural</code>.</p>
+<pre><code class="hphp">import &quot;plural&quot;;
+
+println(plural_pluralize(&quot;box&quot;));       // &quot;boxes&quot;
+println(plural_pluralize(&quot;person&quot;));    // &quot;people&quot;
+println(plural_pluralize(&quot;City&quot;));      // &quot;Cities&quot;
+println(plural_singularize(&quot;knives&quot;));  // &quot;knife&quot;
+println(plural_count(3, &quot;box&quot;));        // &quot;3 boxes&quot;
+println(plural_count(1, &quot;boxes&quot;));      // &quot;1 box&quot;
+println(plural_ordinal(21));            // &quot;21st&quot;</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install plural
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_plural.hphp</code>.</p>
+</section>

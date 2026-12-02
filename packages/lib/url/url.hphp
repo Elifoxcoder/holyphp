@@ -1,0 +1,436 @@
+// HolyPHP URL Library
+// URL parser, builder, query string encoder/decoder, percent-encoding, and path joiner.
+
+function _url_is_hex(string $ch): bool {
+    $c = ord($ch);
+    return ($c >= 48 && $c <= 57) || ($c >= 65 && $c <= 70) || ($c >= 97 && $c <= 102);
+}
+
+function _url_hex_val(string $ch): int {
+    $c = ord($ch);
+    if ($c >= 48 && $c <= 57) {
+        return $c - 48;
+    }
+    if ($c >= 65 && $c <= 70) {
+        return $c - 55;
+    }
+    if ($c >= 97 && $c <= 102) {
+        return $c - 87;
+    }
+    throw new Exception("url: invalid hex character '" . $ch . "'");
+}
+
+function _url_byte_to_hex(int $b): string {
+    $hex = "0123456789ABCDEF";
+    $hi = intdiv($b, 16);
+    $lo = $b - ($hi * 16);
+    return substr($hex, $hi, 1) . substr($hex, $lo, 1);
+}
+
+function _url_is_unreserved(int $c): bool {
+    // A-Z, a-z, 0-9, '-', '_', '.', '~'
+    if ($c >= 65 && $c <= 90) {
+        return true;
+    }
+    if ($c >= 97 && $c <= 122) {
+        return true;
+    }
+    if ($c >= 48 && $c <= 57) {
+        return true;
+    }
+    return $c == 45 || $c == 95 || $c == 46 || $c == 126;
+}
+
+function _url_is_valid_scheme(string $scheme): bool {
+    $len = strlen($scheme);
+    if ($len == 0) {
+        return false;
+    }
+    $first = ord(substr($scheme, 0, 1));
+    if (!(($first >= 65 && $first <= 90) || ($first >= 97 && $first <= 122))) {
+        return false;
+    }
+    for ($i = 1; $i < $len; $i = $i + 1) {
+        $c = ord(substr($scheme, $i, 1));
+        $ok = ($c >= 65 && $c <= 90)
+            || ($c >= 97 && $c <= 122)
+            || ($c >= 48 && $c <= 57)
+            || $c == 43 // +
+            || $c == 45 // -
+            || $c == 46; // .
+        if (!$ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function _url_parse_port(string $portStr): int {
+    $len = strlen($portStr);
+    if ($len == 0) {
+        throw new Exception("url: port cannot be empty after ':'");
+    }
+    $val = 0;
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $c = ord(substr($portStr, $i, 1));
+        if ($c < 48 || $c > 57) {
+            throw new Exception("url: invalid port '" . $portStr . "' (must be numeric 1-65535)");
+        }
+        $val = $val * 10 + ($c - 48);
+        if ($val > 65535) {
+            throw new Exception("url: port out of range '" . $portStr . "' (must be 1-65535)");
+        }
+    }
+    if ($val < 1 || $val > 65535) {
+        throw new Exception("url: port out of range '" . $portStr . "' (must be 1-65535)");
+    }
+    return $val;
+}
+
+function url_encode(string $str): string {
+    $len = strlen($str);
+    $out = "";
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $ch = substr($str, $i, 1);
+        $c = ord($ch);
+        if (_url_is_unreserved($c)) {
+            $out = $out . $ch;
+        } else {
+            $out = $out . "%" . _url_byte_to_hex($c);
+        }
+    }
+    return $out;
+}
+
+function url_decode(string $str, bool $plusAsSpace = false): string {
+    $len = strlen($str);
+    $out = "";
+    $i = 0;
+    while ($i < $len) {
+        $ch = substr($str, $i, 1);
+        if ($ch == "%" ) {
+            if ($i + 2 >= $len) {
+                throw new Exception("url: incomplete percent-encoding at index " . $i);
+            }
+            $h1 = substr($str, $i + 1, 1);
+            $h2 = substr($str, $i + 2, 1);
+            if (!_url_is_hex($h1) || !_url_is_hex($h2)) {
+                throw new Exception("url: invalid percent-encoding '%" . $h1 . $h2 . "' at index " . $i);
+            }
+            $byte = _url_hex_val($h1) * 16 + _url_hex_val($h2);
+            $out = $out . chr($byte);
+            $i = $i + 3;
+        } else if ($plusAsSpace && $ch == "+") {
+            $out = $out . " ";
+            $i = $i + 1;
+        } else {
+            $out = $out . $ch;
+            $i = $i + 1;
+        }
+    }
+    return $out;
+}
+
+function url_query_parse(string $query) {
+    $q = $query;
+    if (strlen($q) > 0 && substr($q, 0, 1) == "?") {
+        $q = substr($q, 1);
+    }
+    $result = [];
+    if (strlen($q) == 0) {
+        return $result;
+    }
+    $pairs = explode("&", $q);
+    $n = count($pairs);
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $pair = $pairs[$i];
+        if (strlen($pair) == 0) {
+            continue;
+        }
+        $eq = strpos($pair, "=");
+        if ($eq === false) {
+            $key = url_decode($pair, true);
+            $result[$key] = "";
+        } else {
+            $key = url_decode(substr($pair, 0, $eq), true);
+            $val = url_decode(substr($pair, $eq + 1), true);
+            $result[$key] = $val;
+        }
+    }
+    return $result;
+}
+
+function url_query_stringify($params): string {
+    $keys = array_keys($params);
+    $n = count($keys);
+    $parts = [];
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $k = $keys[$i];
+        $v = $params[$k];
+        $encodedKey = url_encode("" . $k);
+        $encodedVal = url_encode("" . $v);
+        array_push($parts, $encodedKey . "=" . $encodedVal);
+    }
+    return implode("&", $parts);
+}
+
+function url_join_path(string $base, string $segment): string {
+    if (strlen($base) == 0) {
+        return $segment;
+    }
+    if (strlen($segment) == 0) {
+        return $base;
+    }
+    $b = $base;
+    while (strlen($b) > 1 && substr($b, strlen($b) - 1, 1) == "/") {
+        $b = substr($b, 0, strlen($b) - 1);
+    }
+    $s = $segment;
+    while (strlen($s) > 0 && substr($s, 0, 1) == "/") {
+        $s = substr($s, 1);
+    }
+    if ($b == "/") {
+        return "/" . $s;
+    }
+    if (strlen($s) == 0) {
+        return $b;
+    }
+    return $b . "/" . $s;
+}
+
+class Url {
+    public string $scheme;
+    public string $userinfo;
+    public string $host;
+    public int $port;
+    public string $path;
+    public string $query;
+    public string $fragment;
+
+    public function __construct(
+        string $scheme = "",
+        string $host = "",
+        int $port = 0,
+        string $path = "",
+        string $query = "",
+        string $fragment = "",
+        string $userinfo = ""
+    ) {
+        if (strlen($scheme) > 0 && !_url_is_valid_scheme($scheme)) {
+            throw new Exception("url: invalid scheme '" . $scheme . "'");
+        }
+        if ($port < 0 || $port > 65535) {
+            throw new Exception("url: port out of range " . $port . " (must be 0 or 1-65535)");
+        }
+        if ($port > 0 && strlen($host) == 0) {
+            throw new Exception("url: cannot specify port without host");
+        }
+        if (strlen($userinfo) > 0 && strlen($host) == 0) {
+            throw new Exception("url: cannot specify userinfo without host");
+        }
+        $this->scheme = strtolower($scheme);
+        $this->userinfo = $userinfo;
+        $this->host = $host;
+        $this->port = $port;
+        $this->path = $path;
+        $this->query = $query;
+        $this->fragment = $fragment;
+    }
+
+    public function queryParams() {
+        return url_query_parse($this->query);
+    }
+
+    public function withScheme(string $scheme): Url {
+        return new Url($scheme, $this->host, $this->port, $this->path, $this->query, $this->fragment, $this->userinfo);
+    }
+
+    public function withHost(string $host): Url {
+        return new Url($this->scheme, $host, $this->port, $this->path, $this->query, $this->fragment, $this->userinfo);
+    }
+
+    public function withPort(int $port): Url {
+        return new Url($this->scheme, $this->host, $port, $this->path, $this->query, $this->fragment, $this->userinfo);
+    }
+
+    public function withPath(string $path): Url {
+        return new Url($this->scheme, $this->host, $this->port, $path, $this->query, $this->fragment, $this->userinfo);
+    }
+
+    public function withQuery(string $query): Url {
+        $q = $query;
+        if (strlen($q) > 0 && substr($q, 0, 1) == "?") {
+            $q = substr($q, 1);
+        }
+        return new Url($this->scheme, $this->host, $this->port, $this->path, $q, $this->fragment, $this->userinfo);
+    }
+
+    public function withQueryParams($params): Url {
+        $q = url_query_stringify($params);
+        return new Url($this->scheme, $this->host, $this->port, $this->path, $q, $this->fragment, $this->userinfo);
+    }
+
+    public function withFragment(string $fragment): Url {
+        $f = $fragment;
+        if (strlen($f) > 0 && substr($f, 0, 1) == "#") {
+            $f = substr($f, 1);
+        }
+        return new Url($this->scheme, $this->host, $this->port, $this->path, $this->query, $f, $this->userinfo);
+    }
+
+    public function withUserinfo(string $userinfo): Url {
+        return new Url($this->scheme, $this->host, $this->port, $this->path, $this->query, $this->fragment, $userinfo);
+    }
+
+    public function joinPath(string $segment): Url {
+        $joined = url_join_path($this->path, $segment);
+        return new Url($this->scheme, $this->host, $this->port, $joined, $this->query, $this->fragment, $this->userinfo);
+    }
+
+    public function toString(): string {
+        $out = "";
+        if (strlen($this->scheme) > 0) {
+            $out = $out . $this->scheme . ":";
+        }
+        if (strlen($this->host) > 0) {
+            $out = $out . "//";
+            if (strlen($this->userinfo) > 0) {
+                $out = $out . $this->userinfo . "@";
+            }
+            $out = $out . $this->host;
+            if ($this->port > 0) {
+                $out = $out . ":" . $this->port;
+            }
+        }
+        if (strlen($this->path) > 0) {
+            if (strlen($this->host) > 0 && substr($this->path, 0, 1) != "/") {
+                $out = $out . "/" . $this->path;
+            } else {
+                $out = $out . $this->path;
+            }
+        }
+        if (strlen($this->query) > 0) {
+            $out = $out . "?" . $this->query;
+        }
+        if (strlen($this->fragment) > 0) {
+            $out = $out . "#" . $this->fragment;
+        }
+        return $out;
+    }
+}
+
+function url_parse(string $raw): Url {
+    $len = strlen($raw);
+    if ($len == 0) {
+        throw new Exception("url: cannot parse empty URL");
+    }
+    // Reject control characters and raw whitespace
+    for ($i = 0; $i < $len; $i = $i + 1) {
+        $c = ord(substr($raw, $i, 1));
+        if ($c <= 32 || $c == 127) {
+            throw new Exception("url: invalid whitespace or control character at index " . $i);
+        }
+    }
+
+    $rest = $raw;
+    $scheme = "";
+    $userinfo = "";
+    $host = "";
+    $port = 0;
+    $path = "";
+    $query = "";
+    $fragment = "";
+
+    // 1. Extract fragment (#...)
+    $hashPos = strpos($rest, "#");
+    if ($hashPos !== false) {
+        $fragment = substr($rest, $hashPos + 1);
+        $rest = substr($rest, 0, $hashPos);
+    }
+
+    // 2. Extract query (?...)
+    $qPos = strpos($rest, "?");
+    if ($qPos !== false) {
+        $query = substr($rest, $qPos + 1);
+        $rest = substr($rest, 0, $qPos);
+    }
+
+    // 3. Extract scheme (scheme:...)
+    $colonPos = strpos($rest, ":");
+    $slashPos = strpos($rest, "/");
+    if ($colonPos !== false && ($slashPos === false || $colonPos < $slashPos)) {
+        $candidate = substr($rest, 0, $colonPos);
+        if (!_url_is_valid_scheme($candidate)) {
+            throw new Exception("url: invalid scheme '" . $candidate . "'");
+        }
+        $scheme = strtolower($candidate);
+        $rest = substr($rest, $colonPos + 1);
+    }
+
+    // 4. Extract authority (//...)
+    if (strlen($rest) >= 2 && substr($rest, 0, 2) == "//") {
+        $rest = substr($rest, 2);
+        $pathStart = strpos($rest, "/");
+        $authority = "";
+        if ($pathStart === false) {
+            $authority = $rest;
+            $rest = "";
+        } else {
+            $authority = substr($rest, 0, $pathStart);
+            $rest = substr($rest, $pathStart);
+        }
+
+        if (strlen($authority) == 0) {
+            throw new Exception("url: empty authority after '//'");
+        }
+
+        // Userinfo (user[:pass]@)
+        $atPos = strpos($authority, "@");
+        if ($atPos !== false) {
+            $userinfo = substr($authority, 0, $atPos);
+            $authority = substr($authority, $atPos + 1);
+            if (strlen($authority) == 0) {
+                throw new Exception("url: missing host after '@'");
+            }
+        }
+
+        // Host & Port (handle IPv6 literals [::1]:8080)
+        if (substr($authority, 0, 1) == "[") {
+            $closeBracket = strpos($authority, "]");
+            if ($closeBracket === false) {
+                throw new Exception("url: unclosed IPv6 host bracket '['");
+            }
+            $host = substr($authority, 0, $closeBracket + 1);
+            $after = substr($authority, $closeBracket + 1);
+            if (strlen($after) > 0) {
+                if (substr($after, 0, 1) != ":") {
+                    throw new Exception("url: unexpected characters after IPv6 host '" . $after . "'");
+                }
+                $port = _url_parse_port(substr($after, 1));
+            }
+        } else {
+            $portColon = strpos($authority, ":");
+            if ($portColon !== false) {
+                $host = substr($authority, 0, $portColon);
+                $portStr = substr($authority, $portColon + 1);
+                if (strlen($host) == 0) {
+                    throw new Exception("url: missing host before port ':" . $portStr . "'");
+                }
+                $port = _url_parse_port($portStr);
+            } else {
+                $host = $authority;
+            }
+        }
+
+        if (strlen($host) == 0) {
+            throw new Exception("url: missing host in authority");
+        }
+    }
+
+    $path = $rest;
+    return new Url($scheme, $host, $port, $path, $query, $fragment, $userinfo);
+}
+
+function url_build(Url $url): string {
+    return $url->toString();
+}

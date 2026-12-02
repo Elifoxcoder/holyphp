@@ -1,0 +1,93 @@
+<!-- docs/libraries/src/graph.html: source of hphp.ch/libraries/graph/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency directed and undirected weighted <code>Graph</code> library for HolyPHP with BFS, DFS, Dijkstra shortest path, topological sort, and cycle detection.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">bfs</span>
+  <span class="pill">dfs</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;graph&quot;;
+
+$g = graph_directed();
+$g-&gt;addEdge(&quot;A&quot;, &quot;B&quot;, 2.0);
+$g-&gt;addEdge(&quot;B&quot;, &quot;C&quot;, 3.0);
+$g-&gt;addEdge(&quot;A&quot;, &quot;C&quot;, 10.0);
+
+$res = $g-&gt;dijkstra(&quot;A&quot;, &quot;C&quot;);
+println(&quot;Distance: &quot; . $res[&quot;distance&quot;]);        // 5
+println(&quot;Path: &quot; . implode(&quot; -&gt; &quot;, $res[&quot;path&quot;])); // A -&gt; B -&gt; C
+
+$order = $g-&gt;toposort();
+println(&quot;Topo: &quot; . implode(&quot;, &quot;, $order));       // A, B, C</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Factory Functions</h3>
+<ul>
+  <li><code>graph_directed(): Graph</code> — Creates a new directed <code>Graph</code>.</li>
+  <li><code>graph_undirected(): Graph</code> — Creates a new undirected <code>Graph</code>.</li>
+</ul>
+<h3><code>class Graph</code></h3>
+<h4>Constructor</h4>
+<ul>
+  <li><code>__construct(bool $directed = true)</code> — Creates a directed (<code>true</code>) or undirected (<code>false</code>) graph.</li>
+</ul>
+<h4>Inspection &amp; Mutation</h4>
+<ul>
+  <li><code>isDirected(): bool</code> — Returns <code>true</code> if the graph is directed.</li>
+  <li><code>addNode(string $node): void</code> — Adds a node if it does not already exist. Throws if <code>$node</code> is empty/whitespace.</li>
+  <li><code>hasNode(string $node): bool</code> — Returns <code>true</code> if <code>$node</code> exists in the graph.</li>
+  <li><code>nodes(): array</code> — Returns an array of all node names.</li>
+  <li><code>addEdge(string $from, string $to, float $weight = 1.0): void</code> — Adds a weighted edge (auto-adding endpoints if needed). For undirected graphs, adds both <code>$from -&gt; $to</code> and <code>$to -&gt; $from</code>.</li>
+  <li><code>neighbors(string $node): array</code> — Returns an associative array of <code>neighbor =&gt; weight</code> for <code>$node</code>.</li>
+</ul>
+<h4>Traversal &amp; Algorithms</h4>
+<ul>
+  <li><code>bfs(string $start): array</code> — Breadth-first search starting from <code>$start</code>. Returns node names in visit order.</li>
+  <li><code>dfs(string $start): array</code> — Depth-first search starting from <code>$start</code>. Returns node names in visit order.</li>
+  <li><code>dijkstra(string $start, string $end = &quot;&quot;): array</code> — Computes shortest paths using Dijkstra's algorithm:
+    <ul>
+      <li>When <code>$end === &quot;&quot;</code>: returns <code>[&quot;distances&quot; =&gt; [...], &quot;previous&quot; =&gt; [...]]</code> for all nodes (<code>null</code> for unreachable nodes).</li>
+      <li>When <code>$end !== &quot;&quot;</code>: returns <code>[&quot;distance&quot; =&gt; float|null, &quot;path&quot; =&gt; string[]]</code>.</li>
+    </ul>
+  </li>
+  <li><code>hasCycle(): bool</code> — Returns <code>true</code> if the graph contains a cycle (supports both directed and undirected graphs).</li>
+  <li><code>toposort(): array</code> — Returns a topological ordering of nodes for a directed acyclic graph (DAG).</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid operations throw <code>Exception</code> with clear, prefixed messages:</p>
+<ul>
+  <li>Empty node/edge names: <code>graph: node name cannot be empty</code> / <code>graph: edge endpoints cannot be empty</code></li>
+  <li>Missing nodes (<code>neighbors</code>, <code>bfs</code>, <code>dfs</code>, <code>dijkstra</code>): <code>graph: node '&lt;name&gt;' does not exist</code> / <code>graph: start node '&lt;name&gt;' does not exist</code> / <code>graph: target node '&lt;name&gt;' does not exist</code></li>
+  <li>Negative weights in Dijkstra: <code>graph: dijkstra does not support negative edge weights (found &lt;w&gt; on edge '&lt;u&gt;' -&gt; '&lt;v&gt;')</code></li>
+  <li>Topological sort on undirected graph: <code>graph: toposort is only supported on directed graphs</code></li>
+  <li>Topological sort on cyclic graph: <code>graph: cannot perform topological sort on a graph containing a cycle</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;graph&quot;;</code> works offline in any file, or add it to a project with <code>hphp install graph</code>.</p>
+<pre><code class="hphp">import &quot;graph&quot;;
+
+$g = graph_directed();
+$g-&gt;addEdge(&quot;A&quot;, &quot;B&quot;, 2.0);
+$g-&gt;addEdge(&quot;B&quot;, &quot;C&quot;, 3.0);
+$g-&gt;addEdge(&quot;A&quot;, &quot;C&quot;, 10.0);
+
+$res = $g-&gt;dijkstra(&quot;A&quot;, &quot;C&quot;);
+println(&quot;Distance: &quot; . $res[&quot;distance&quot;]);        // 5
+println(&quot;Path: &quot; . implode(&quot; -&gt; &quot;, $res[&quot;path&quot;])); // A -&gt; B -&gt; C
+
+$order = $g-&gt;toposort();
+println(&quot;Topo: &quot; . implode(&quot;, &quot;, $order));       // A, B, C</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install graph
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_graph.hphp</code>.</p>
+</section>

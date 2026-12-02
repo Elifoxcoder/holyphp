@@ -1,0 +1,138 @@
+<!-- docs/libraries/src/table.html: source of hphp.ch/libraries/table/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Pretty ASCII &amp; Unicode terminal table renderer for HolyPHP with headers, column alignment (<code>left</code>, <code>right</code>, <code>center</code>), border styles (<code>ascii</code>, <code>unicode</code>, <code>markdown</code>, <code>compact</code>), and automatic column sizing.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">terminal</span>
+  <span class="pill">ascii</span>
+  <span class="pill">unicode</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;table&quot;;
+
+$out = table_render(
+    [&quot;Name&quot;, &quot;Role&quot;, &quot;Score&quot;],
+    [
+        [&quot;Alice&quot;, &quot;Admin&quot;, 98],
+        [&quot;Bob&quot;, &quot;User&quot;, 7],
+        [&quot;Charlie&quot;, &quot;Moderator&quot;, 142]
+    ],
+    &quot;unicode&quot;,
+    [&quot;left&quot;, &quot;center&quot;, &quot;right&quot;]
+);
+
+println($out);</code></pre>
+<p>Output:</p>
+<pre><code class="text">┌─────────┬───────────┬───────┐
+│ Name    │   Role    │ Score │
+├─────────┼───────────┼───────┤
+│ Alice   │   Admin   │    98 │
+│ Bob     │   User    │     7 │
+│ Charlie │ Moderator │   142 │
+└─────────┴───────────┴───────┘</code></pre>
+<p>Using the fluent <code>Table</code> class:</p>
+<pre><code class="hphp">import &quot;table&quot;;
+
+$t = new Table([&quot;Item&quot;, &quot;Qty&quot;, &quot;Price&quot;]);
+$t-&gt;setStyle(&quot;ascii&quot;)
+  -&gt;setAlign(1, &quot;right&quot;)
+  -&gt;setAlign(2, &quot;right&quot;)
+  -&gt;addRow([&quot;Apple&quot;, 3, &quot;$1.50&quot;])
+  -&gt;addRow([&quot;Banana&quot;, 12, &quot;$4.00&quot;]);
+
+println($t-&gt;render());</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Border Styles</h3>
+<ul>
+  <li><code>&quot;ascii&quot;</code> — Classic <code>+---+</code> and <code>|</code> borders (default)</li>
+  <li><code>&quot;unicode&quot;</code> — Box-drawing <code>┌─┬┐</code>, <code>│</code>, <code>├─┼┤</code>, <code>└─┴┘</code> borders</li>
+  <li><code>&quot;markdown&quot;</code> — GitHub-flavored Markdown pipe tables with alignment markers (<code>---</code>, <code>:---:</code>, <code>---:</code>)</li>
+  <li><code>&quot;compact&quot;</code> — Minimal borderless columns separated by spaces with a dashed header underline</li>
+</ul>
+<h3>Column Alignments</h3>
+<ul>
+  <li><code>&quot;left&quot;</code> (default)</li>
+  <li><code>&quot;right&quot;</code></li>
+  <li><code>&quot;center&quot;</code></li>
+</ul>
+<h3><code>Table</code> Class</h3>
+<ul>
+  <li><code>new Table(array $headers = [], array $rows = [], string $style = &quot;ascii&quot;)</code> — Create a new table instance.</li>
+  <li><code>setHeaders(array $headers)</code> — Set column headers (returns <code>$this</code>).</li>
+  <li><code>addRow(array $row)</code> — Append a single row (returns <code>$this</code>).</li>
+  <li><code>addRows(array $rows)</code> — Append multiple rows (returns <code>$this</code>).</li>
+  <li><code>setStyle(string $style)</code> — Set border style (<code>ascii</code>, <code>unicode</code>, <code>markdown</code>, <code>compact</code>) (returns <code>$this</code>).</li>
+  <li><code>setAlign(int $col, string $align)</code> — Set alignment for a 0-based column index (returns <code>$this</code>).</li>
+  <li><code>setAlignments(array $alignments)</code> — Set alignments for columns starting at index 0 (returns <code>$this</code>).</li>
+  <li><code>setPadding(int $padding)</code> — Set horizontal cell padding in spaces (default <code>1</code>, must be <code>&gt;= 0</code>) (returns <code>$this</code>).</li>
+  <li><code>render(): string</code> — Render the table to a multi-line string. Returns <code>&quot;&quot;</code> if the table has no columns.</li>
+</ul>
+<h3>Helper Functions</h3>
+<ul>
+  <li><code>table_render(array $headers, array $rows, string $style = &quot;ascii&quot;, array $alignments = []): string</code> — One-shot helper to render a table.</li>
+  <li><code>table_create(array $headers = [], array $rows = [], string $style = &quot;ascii&quot;): Table</code> — Factory function returning a <code>Table</code> instance.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid configurations throw an <code>Exception</code> with a clear <code>table: ...</code> message:</p>
+<pre><code class="hphp">try {
+    table_render([&quot;A&quot;], [[&quot;1&quot;]], &quot;invalid&quot;);
+} catch (Exception $e) {
+    // &quot;table: invalid border style 'invalid' (expected one of: ascii, unicode, markdown, compact)&quot;
+    println($e-&gt;getMessage());
+}
+
+try {
+    $t = new Table([&quot;A&quot;]);
+    $t-&gt;setAlign(0, &quot;justify&quot;);
+} catch (Exception $e) {
+    // &quot;table: invalid alignment 'justify' (expected one of: left, right, center)&quot;
+    println($e-&gt;getMessage());
+}</code></pre>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;table&quot;;</code> works offline in any file, or add it to a project with <code>hphp install table</code>.</p>
+<pre><code class="hphp">import &quot;table&quot;;
+
+$out = table_render(
+    [&quot;Name&quot;, &quot;Role&quot;, &quot;Score&quot;],
+    [
+        [&quot;Alice&quot;, &quot;Admin&quot;, 98],
+        [&quot;Bob&quot;, &quot;User&quot;, 7],
+        [&quot;Charlie&quot;, &quot;Moderator&quot;, 142]
+    ],
+    &quot;unicode&quot;,
+    [&quot;left&quot;, &quot;center&quot;, &quot;right&quot;]
+);
+
+println($out);</code></pre>
+<p>Output:</p>
+<pre><code class="text">┌─────────┬───────────┬───────┐
+│ Name    │   Role    │ Score │
+├─────────┼───────────┼───────┤
+│ Alice   │   Admin   │    98 │
+│ Bob     │   User    │     7 │
+│ Charlie │ Moderator │   142 │
+└─────────┴───────────┴───────┘</code></pre>
+<p>Using the fluent <code>Table</code> class:</p>
+<pre><code class="hphp">import &quot;table&quot;;
+
+$t = new Table([&quot;Item&quot;, &quot;Qty&quot;, &quot;Price&quot;]);
+$t-&gt;setStyle(&quot;ascii&quot;)
+  -&gt;setAlign(1, &quot;right&quot;)
+  -&gt;setAlign(2, &quot;right&quot;)
+  -&gt;addRow([&quot;Apple&quot;, 3, &quot;$1.50&quot;])
+  -&gt;addRow([&quot;Banana&quot;, 12, &quot;$4.00&quot;]);
+
+println($t-&gt;render());</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install table
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_table.hphp</code>.</p>
+</section>

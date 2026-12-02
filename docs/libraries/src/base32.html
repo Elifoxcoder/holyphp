@@ -1,0 +1,78 @@
+<!-- docs/libraries/src/base32.html: source of hphp.ch/libraries/base32/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency RFC 4648 Base32, Crockford Base32, and Base58 (Bitcoin alphabet) encoders and decoders for HolyPHP.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">encode</span>
+  <span class="pill">decode</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;base32&quot;;
+
+// RFC 4648 Base32
+$b32 = base32_encode(&quot;foobar&quot;);          // &quot;MZXW6YTBOI======&quot;
+$raw = base32_decode($b32);              // &quot;foobar&quot;
+
+// Crockford Base32 (human-friendly, ignores hyphens, maps I/L-&gt;1 and O-&gt;0)
+$crock = base32_crockford_encode(&quot;Hello&quot;); // &quot;91JPRV3F&quot;
+$raw2  = base32_crockford_decode(&quot;91JP-RV3F&quot;); // &quot;Hello&quot;
+
+// Base58 (Bitcoin alphabet)
+$b58 = base58_encode(&quot;Hello World!&quot;);    // &quot;2NEpo7TZRRrLZSi2U&quot;
+$raw3 = base58_decode($b58);             // &quot;Hello World!&quot;</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>RFC 4648 Base32</h3>
+<ul>
+  <li><code>base32_encode(string $data, bool $pad = true): string</code> Encodes <code>$data</code> using the standard RFC 4648 alphabet (<code>A-Z</code>, <code>2-7</code>). When <code>$pad</code> is <code>true</code> (default), pads output with <code>=</code> to a multiple of 8 characters.</li>
+  <li><code>base32_decode(string $encoded): string</code> Decodes an RFC 4648 Base32 string (case-insensitive, padded or unpadded).</li>
+</ul>
+<h3>Crockford Base32</h3>
+<ul>
+  <li><code>base32_crockford_encode(string $data): string</code> Encodes <code>$data</code> using Douglas Crockford's Base32 alphabet (<code>0-9</code>, <code>A-Z</code> excluding <code>I</code>, <code>L</code>, <code>O</code>, <code>U</code>), without padding.</li>
+  <li><code>base32_crockford_decode(string $encoded): string</code> Decodes a Crockford Base32 string. Case-insensitive; ignores <code>-</code> separators; maps <code>I</code>/<code>L</code> to <code>1</code> and <code>O</code> to <code>0</code>.</li>
+</ul>
+<h3>Base58</h3>
+<ul>
+  <li><code>base58_encode(string $data): string</code> Encodes <code>$data</code> using the Bitcoin Base58 alphabet (<code>123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz</code>), preserving leading zero bytes as <code>'1'</code>.</li>
+  <li><code>base58_decode(string $encoded): string</code> Decodes a Base58 string back to raw bytes.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All decoders validate input strictly and throw <code>Exception</code> with clear, descriptive messages prefixed with <code>base32:</code>:</p>
+<ul>
+  <li>Invalid characters: <code>base32: invalid character '!' at position 3</code></li>
+  <li>Invalid padding placement: <code>base32: unexpected character 'A' after padding at position 4</code></li>
+  <li>Invalid padded length: <code>base32: padded input length must be a multiple of 8, got 5</code></li>
+  <li>Invalid padding count: <code>base32: invalid padding length 2</code></li>
+  <li>Invalid encoded length: <code>base32: invalid encoded length 1</code></li>
+  <li>Invalid Crockford character (e.g. <code>U</code>): <code>base32: invalid Crockford character 'U' at position 0</code></li>
+  <li>Invalid Base58 character (e.g. <code>0</code>, <code>O</code>, <code>I</code>, <code>l</code>): <code>base32: invalid Base58 character '0' at position 0</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;base32&quot;;</code> works offline in any file, or add it to a project with <code>hphp install base32</code>.</p>
+<pre><code class="hphp">import &quot;base32&quot;;
+
+// RFC 4648 Base32
+$b32 = base32_encode(&quot;foobar&quot;);          // &quot;MZXW6YTBOI======&quot;
+$raw = base32_decode($b32);              // &quot;foobar&quot;
+
+// Crockford Base32 (human-friendly, ignores hyphens, maps I/L-&gt;1 and O-&gt;0)
+$crock = base32_crockford_encode(&quot;Hello&quot;); // &quot;91JPRV3F&quot;
+$raw2  = base32_crockford_decode(&quot;91JP-RV3F&quot;); // &quot;Hello&quot;
+
+// Base58 (Bitcoin alphabet)
+$b58 = base58_encode(&quot;Hello World!&quot;);    // &quot;2NEpo7TZRRrLZSi2U&quot;
+$raw3 = base58_decode($b58);             // &quot;Hello World!&quot;</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install base32
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_base32.hphp</code>.</p>
+</section>

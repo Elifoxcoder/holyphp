@@ -1,0 +1,104 @@
+<!-- docs/libraries/src/diff.html: source of hphp.ch/libraries/diff/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency, LCS-based line-by-line text diffing library for HolyPHP.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">patch</span>
+  <span class="pill">lcs</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;diff&quot;;
+
+$old = &quot;line 1\nline 2\nline 3\n&quot;;
+$new = &quot;line 1\nline 2 modified\nline 3\nline 4\n&quot;;
+
+$unified = diff_unified($old, $new, &quot;old.txt&quot;, &quot;new.txt&quot;);
+println($unified);
+
+$stats = diff_stats($old, $new);
+println(&quot;Added: &quot; . $stats[&quot;added&quot;] . &quot;, Removed: &quot; . $stats[&quot;removed&quot;]);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>diff_lines(string $old, string $new): array</code></h3>
+<p>Computes a line-by-line diff using the Longest Common Subsequence (LCS) algorithm.</p>
+<ul>
+  <li><strong>Parameters:</strong>
+    <ul>
+      <li><code>$old</code> (<code>string</code>): Original text.</li>
+      <li><code>$new</code> (<code>string</code>): Modified text.</li>
+    </ul>
+  </li>
+  <li><strong>Returns:</strong> <code>array</code> of diff operation maps, each containing:
+    <ul>
+      <li><code>&quot;type&quot;</code> (<code>string</code>): <code>&quot;equal&quot;</code>, <code>&quot;add&quot;</code>, or <code>&quot;remove&quot;</code>.</li>
+      <li><code>&quot;line&quot;</code> (<code>string</code>): The line content (without trailing newline).</li>
+      <li><code>&quot;old_line&quot;</code> (<code>int|null</code>): 1-based line number in <code>$old</code> (<code>null</code> for <code>&quot;add&quot;</code>).</li>
+      <li><code>&quot;new_line&quot;</code> (<code>int|null</code>): 1-based line number in <code>$new</code> (<code>null</code> for <code>&quot;remove&quot;</code>).</li>
+    </ul>
+  </li>
+</ul>
+<h3><code>diff_unified(string $old, string $new, string $oldLabel = &quot;a&quot;, string $newLabel = &quot;b&quot;, int $context = 3): string</code></h3>
+<p>Generates a standard unified diff string with hunk headers (<code>@@ -oldStart,oldCount +newStart,newCount @@</code>).</p>
+<ul>
+  <li><strong>Parameters:</strong>
+    <ul>
+      <li><code>$old</code> (<code>string</code>): Original text.</li>
+      <li><code>$new</code> (<code>string</code>): Modified text.</li>
+      <li><code>$oldLabel</code> (<code>string</code>, optional): Header label for old text (default <code>&quot;a&quot;</code>).</li>
+      <li><code>$newLabel</code> (<code>string</code>, optional): Header label for new text (default <code>&quot;b&quot;</code>).</li>
+      <li><code>$context</code> (<code>int</code>, optional): Number of unchanged context lines around each change (default <code>3</code>).</li>
+    </ul>
+  </li>
+  <li><strong>Returns:</strong> <code>string</code> — Unified diff output, or <code>&quot;&quot;</code> if there are no differences.</li>
+</ul>
+<h3><code>diff_stats(string $old, string $new): array</code></h3>
+<p>Returns summary counts of line changes between <code>$old</code> and <code>$new</code>.</p>
+<ul>
+  <li><strong>Parameters:</strong>
+    <ul>
+      <li><code>$old</code> (<code>string</code>): Original text.</li>
+      <li><code>$new</code> (<code>string</code>): Modified text.</li>
+    </ul>
+  </li>
+  <li><strong>Returns:</strong> <code>array</code> with keys:
+    <ul>
+      <li><code>&quot;added&quot;</code> (<code>int</code>): Number of added lines.</li>
+      <li><code>&quot;removed&quot;</code> (<code>int</code>): Number of removed lines.</li>
+      <li><code>&quot;unchanged&quot;</code> (<code>int</code>): Number of unchanged lines.</li>
+      <li><code>&quot;total&quot;</code> (<code>int</code>): Total number of diff operations.</li>
+    </ul>
+  </li>
+</ul>
+<h3><code>diff_has_changes(string $old, string $new): bool</code></h3>
+<p>Returns <code>true</code> if <code>$old</code> and <code>$new</code> differ on any line, <code>false</code> otherwise.</p>
+
+<h2>Error Handling</h2>
+<p>All functions validate their inputs and throw an <code>Exception</code> with a clear <code>diff: ...</code> message on invalid arguments:</p>
+<ul>
+  <li><code>diff: context must be a non-negative integer</code> — thrown by <code>diff_unified()</code> when <code>$context &lt; 0</code>.</li>
+  <li><code>diff: old text must be a string</code> / <code>diff: new text must be a string</code> — thrown when non-string inputs are passed.</li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;diff&quot;;</code> works offline in any file, or add it to a project with <code>hphp install diff</code>.</p>
+<pre><code class="hphp">import &quot;diff&quot;;
+
+$old = &quot;line 1\nline 2\nline 3\n&quot;;
+$new = &quot;line 1\nline 2 modified\nline 3\nline 4\n&quot;;
+
+$unified = diff_unified($old, $new, &quot;old.txt&quot;, &quot;new.txt&quot;);
+println($unified);
+
+$stats = diff_stats($old, $new);
+println(&quot;Added: &quot; . $stats[&quot;added&quot;] . &quot;, Removed: &quot; . $stats[&quot;removed&quot;]);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install diff
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_diff.hphp</code>.</p>
+</section>

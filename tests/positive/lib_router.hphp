@@ -1,0 +1,102 @@
+import "router";
+
+function assert_eq($actual, $expected, string $msg): void {
+    if ($actual !== $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected=" . $expected . ", actual=" . $actual . ")");
+    }
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL (" . $label . "): expected exception containing '" . $expectedSubstr . "'");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL (" . $label . "): expected '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+}
+
+$r = router_create("");
+$r->get("/", "home")
+  ->get("/users/:id/posts/:postId", "user_post")
+  ->post("/health", "health_check")
+  ->put("/items/:id", "update_item")
+  ->delete("/items/:id", "delete_item")
+  ->any("/ping", "ping_handler")
+  ->get("/files/static/*", "serve_static")
+  ->get("/files/*", "serve_file");
+
+$m1 = $r->resolve("GET", "/");
+assert_eq($m1["matched"], true, "GET / matched");
+assert_eq($m1["status"], 200, "GET / status");
+assert_eq($m1["handler"], "home", "GET / handler");
+
+$m2 = $r->resolve("GET", "/users/42/posts/99?sort=asc");
+assert_eq($m2["matched"], true, "named params matched");
+assert_eq($m2["handler"], "user_post", "named params handler");
+assert_eq($m2["params"]["id"], "42", "param id");
+assert_eq($m2["params"]["postId"], "99", "param postId");
+
+// Duplicate slashes & trailing slash normalization
+$mNorm = $r->resolve("GET", "//users///42//posts/99/");
+assert_eq($mNorm["matched"], true, "normalized slashes matched");
+assert_eq($mNorm["path"], "/users/42/posts/99", "normalized path");
+assert_eq($mNorm["params"]["id"], "42", "normalized param id");
+
+// PUT, DELETE, ANY methods
+$mPut = $r->resolve("put", "/items/7/");
+assert_eq($mPut["matched"], true, "PUT matched");
+assert_eq($mPut["handler"], "update_item", "PUT handler");
+assert_eq($mPut["params"]["id"], "7", "PUT param id");
+
+$mDel = $r->resolve("DELETE", "/items/7");
+assert_eq($mDel["matched"], true, "DELETE matched");
+assert_eq($mDel["handler"], "delete_item", "DELETE handler");
+
+$mAny1 = $r->resolve("PATCH", "/ping");
+assert_eq($mAny1["matched"], true, "ANY matched PATCH");
+assert_eq($mAny1["handler"], "ping_handler", "ANY handler");
+$mAny2 = $r->resolve("OPTIONS", "/ping");
+assert_eq($mAny2["matched"], true, "ANY matched OPTIONS");
+
+// Wildcard routes: too-short path (pn < rn - 1) does not match /files/static/*
+$mShortWild = $r->resolve("GET", "/files");
+assert_eq($mShortWild["matched"], true, "short wildcard falls through to /files/*");
+assert_eq($mShortWild["handler"], "serve_file", "fell through to /files/*");
+assert_eq($mShortWild["params"]["*"], "", "empty wildcard capture");
+
+$m3 = $r->resolve("GET", "/files/img/logo.png");
+assert_eq($m3["matched"], true, "wildcard matched");
+assert_eq($m3["params"]["*"], "img/logo.png", "wildcard value");
+
+$m4 = $r->resolve("GET", "/health");
+assert_eq($m4["matched"], false, "405 not matched");
+assert_eq($m4["status"], 405, "405 status");
+
+$m5 = $r->resolve("GET", "/nope");
+assert_eq($m5["matched"], false, "404 not matched");
+assert_eq($m5["status"], 404, "404 status");
+
+// Prefixed router
+$api = router_create("/api/v1/");
+$api->get("/status", "api_status");
+$mApi = $api->resolve("GET", "/api/v1/status");
+assert_eq($mApi["matched"], true, "prefixed router matched");
+assert_eq($mApi["handler"], "api_status", "prefixed router handler");
+
+// Validation error handling
+assert_throws(function() use ($r) { $r->get("no-slash", "x"); }, "must start with '/'", "rejects path without leading slash");
+assert_throws(function() use ($r) { $r->get("", "x"); }, "route path cannot be empty", "rejects empty path");
+assert_throws(function() use ($r) { $r->get("   ", "x"); }, "route path cannot be empty", "rejects whitespace path");
+assert_throws(function() use ($r) { $r->add("", "/a", "x"); }, "HTTP method cannot be empty", "rejects empty method");
+assert_throws(function() use ($r) { $r->add("BREW", "/a", "x"); }, "unsupported HTTP method", "rejects unsupported method");
+assert_throws(function() use ($r) { $r->get("/a", "   "); }, "handler cannot be empty", "rejects empty handler");
+
+println("router: all tests passed!");

@@ -1,0 +1,138 @@
+import "bloom";
+
+function assert_true(bool $cond, string $msg): void {
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: expected exception for " . $label);
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL: exception for " . $label . " did not contain '" . $expectedSubstr . "', got: " . $msg);
+    }
+}
+
+// 1. Basic construction, add, mightContain, no false negatives
+$bf = new BloomFilter(1024, 5);
+assert_true($bf->bitSize() == 1024, "bitSize should be 1024");
+assert_true($bf->hashCount() == 5, "hashCount should be 5");
+assert_true($bf->setBitCount() == 0, "initial setBitCount should be 0");
+assert_true($bf->itemCount() == 0, "initial itemCount should be 0");
+assert_true($bf->estimatedFillRatio() == 0.0, "initial fill ratio should be 0.0");
+
+$items = ["apple", "banana", "cherry", "date", "elderberry", "", "with spaces", "1234567890"];
+$i = 0;
+while ($i < count($items)) {
+    $bf->add($items[$i]);
+    $i = $i + 1;
+}
+
+assert_true($bf->itemCount() == count($items), "itemCount should match added items");
+assert_true($bf->setBitCount() > 0, "setBitCount should be > 0 after adds");
+assert_true($bf->estimatedFillRatio() > 0.0 && $bf->estimatedFillRatio() < 1.0, "fill ratio in (0, 1)");
+
+// Verify zero false negatives
+$i = 0;
+while ($i < count($items)) {
+    assert_true($bf->mightContain($items[$i]), "must contain added item: " . $items[$i]);
+    $i = $i + 1;
+}
+
+// Verify absent items are mostly rejected
+$falsePositives = 0;
+$j = 0;
+while ($j < 100) {
+    if ($bf->mightContain("not-in-set-" . $j)) {
+        $falsePositives = $falsePositives + 1;
+    }
+    $j = $j + 1;
+}
+assert_true($falsePositives < 5, "false positives should be very low, got " . $falsePositives);
+
+// 2. Clear resets everything
+$bf->clear();
+assert_true($bf->setBitCount() == 0, "setBitCount after clear should be 0");
+assert_true($bf->itemCount() == 0, "itemCount after clear should be 0");
+assert_true($bf->estimatedFillRatio() == 0.0, "fill ratio after clear should be 0.0");
+assert_true(!$bf->mightContain("apple"), "cleared filter should not contain 'apple'");
+
+// 3. Capacity-based sizing (bloom_from_capacity)
+$capBf = bloom_from_capacity(500, 0.01);
+assert_true($capBf->bitSize() > 4000 && $capBf->bitSize() < 5500, "optimal bitSize for (500, 0.01) should be ~4793, got " . $capBf->bitSize());
+assert_true($capBf->hashCount() >= 6 && $capBf->hashCount() <= 8, "optimal hashCount for (500, 0.01) should be ~7, got " . $capBf->hashCount());
+
+$k = 0;
+while ($k < 200) {
+    $capBf->add("user-" . $k);
+    $k = $k + 1;
+}
+$k = 0;
+while ($k < 200) {
+    assert_true($capBf->mightContain("user-" . $k), "capBf must contain user-" . $k);
+    $k = $k + 1;
+}
+assert_true($capBf->estimatedFalsePositiveRate() >= 0.0 && $capBf->estimatedFalsePositiveRate() < 0.05, "estimated FPR should be reasonable");
+
+// 4. bloom_new helper & minimal 1-bit edge case
+$tiny = bloom_new(1, 1);
+assert_true(!$tiny->mightContain("a"), "empty 1-bit filter returns false");
+assert_true($tiny->estimatedFalsePositiveRate() == 0.0, "empty filter estimated FPR is 0.0");
+$tiny->add("a");
+assert_true($tiny->mightContain("a"), "1-bit filter contains added item");
+assert_true($tiny->estimatedFillRatio() == 1.0, "1-bit filter fill ratio is 1.0");
+assert_true($tiny->estimatedFalsePositiveRate() == 1.0, "full 1-bit filter estimated FPR is 1.0");
+// Re-adding same item increments itemCount without changing setBitCount
+$tiny->add("a");
+assert_true($tiny->setBitCount() == 1, "duplicate add keeps setBitCount at 1");
+assert_true($tiny->itemCount() == 2, "duplicate add increments itemCount to 2");
+
+// 5. bloom_ln accuracy, range reduction (> 1.5 and < 0.75), and domain errors
+$ln1 = bloom_ln(1.0);
+assert_true($ln1 > -0.000001 && $ln1 < 0.000001, "bloom_ln(1.0) ~= 0");
+$ln2 = bloom_ln(2.0);
+assert_true($ln2 > 0.69314 && $ln2 < 0.69316, "bloom_ln(2.0) ~= 0.693147");
+$ln10 = bloom_ln(10.0);
+assert_true($ln10 > 2.30258 && $ln10 < 2.30260, "bloom_ln(10.0) ~= 2.302585");
+$lnHalf = bloom_ln(0.5);
+assert_true($lnHalf > -0.69316 && $lnHalf < -0.69314, "bloom_ln(0.5) ~= -0.693147");
+assert_throws(function() { bloom_ln(0.0); }, "bloom: natural log domain error", "bloom_ln(0.0)");
+assert_throws(function() { bloom_ln(-2.5); }, "bloom: natural log domain error", "bloom_ln(-2.5)");
+
+// 6. bloom_hash_pair edge cases including raw h2 == 0 fallback to 1
+$hEmpty = bloom_hash_pair("");
+assert_true($hEmpty[0] >= 0 && $hEmpty[1] >= 1, "bloom_hash_pair empty string non-negative and h2 >= 1");
+$hZeroH2 = bloom_hash_pair("bHIDFM");
+assert_true($hZeroH2[1] == 1, "bloom_hash_pair clamps raw h2 == 0 to 1");
+$bfEdge = bloom_new(64, 3);
+$bfEdge->add("bHIDFM");
+assert_true($bfEdge->mightContain("bHIDFM"), "filter works properly when raw h2 == 0");
+
+// 7. bloom_from_capacity boundary where rounded hashCount < 1 clamps to 1
+$highFprBf = bloom_from_capacity(10, 0.9);
+assert_true($highFprBf->bitSize() >= 1, "high FPR bitSize >= 1");
+assert_true($highFprBf->hashCount() == 1, "high FPR clamps hashCount to 1");
+
+// 8. Validation errors
+assert_throws(function() { new BloomFilter(0, 3); }, "bloom: bitSize must be >= 1", "bitSize=0");
+assert_throws(function() { new BloomFilter(-5, 3); }, "bloom: bitSize must be >= 1", "bitSize=-5");
+assert_throws(function() { new BloomFilter(64, 0); }, "bloom: hashCount must be >= 1", "hashCount=0");
+assert_throws(function() { new BloomFilter(64, -2); }, "bloom: hashCount must be >= 1", "hashCount=-2");
+assert_throws(function() { bloom_from_capacity(0, 0.01); }, "bloom: expectedItems must be >= 1", "expectedItems=0");
+assert_throws(function() { bloom_from_capacity(-3, 0.01); }, "bloom: expectedItems must be >= 1", "expectedItems=-3");
+assert_throws(function() { bloom_from_capacity(100, 0.0); }, "bloom: falsePositiveRate must be between 0.0 and 1.0", "fpr=0.0");
+assert_throws(function() { bloom_from_capacity(100, 1.0); }, "bloom: falsePositiveRate must be between 0.0 and 1.0", "fpr=1.0");
+assert_throws(function() { bloom_from_capacity(100, 1.5); }, "bloom: falsePositiveRate must be between 0.0 and 1.0", "fpr=1.5");
+assert_throws(function() { bloom_from_capacity(100, -0.5); }, "bloom: falsePositiveRate must be between 0.0 and 1.0", "fpr=-0.5");
+
+println("bloom: all tests passed!");

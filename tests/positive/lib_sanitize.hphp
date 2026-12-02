@@ -1,0 +1,86 @@
+import "sanitize";
+
+$passed = 0;
+
+function assert_eq(string $actual, string $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected '" . $expected . "', got '" . $actual . "'");
+    }
+    $passed++;
+}
+
+function assert_throws(callable $fn, string $expected_substr, string $label): void {
+    global $passed;
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+        if (strpos($msg, $expected_substr) === false) {
+            throw new Exception("FAIL [" . $label . "]: expected error containing '" . $expected_substr . "', got '" . $msg . "'");
+        }
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception to be thrown");
+    }
+    $passed++;
+}
+
+// 1. sanitize_html
+assert_eq(
+    sanitize_html("<script>alert(\"x\" & 'y')</script>"),
+    "&lt;script&gt;alert(&quot;x&quot; &amp; &#039;y&#039;)&lt;/script&gt;",
+    "sanitize_html basic"
+);
+assert_eq(sanitize_html("plain text 123"), "plain text 123", "sanitize_html plain");
+assert_eq(sanitize_html(""), "", "sanitize_html empty");
+
+// 2. sanitize_strip_tags
+assert_eq(sanitize_strip_tags("<p>Hello <b>world</b>!</p>"), "Hello world!", "sanitize_strip_tags basic");
+assert_eq(sanitize_strip_tags("<a title=\"1 > 0\">link</a>"), "link", "sanitize_strip_tags quoted >");
+assert_eq(sanitize_strip_tags("no tags here"), "no tags here", "sanitize_strip_tags plain");
+assert_eq(sanitize_strip_tags("before<unclosed"), "before", "sanitize_strip_tags unclosed");
+
+// 3. sanitize_filename
+assert_eq(sanitize_filename("report_2026.pdf"), "report_2026.pdf", "sanitize_filename clean");
+assert_eq(sanitize_filename("../../etc/passwd"), "passwd", "sanitize_filename traversal");
+assert_eq(sanitize_filename("C:\\Users\\bob\\my file (1).txt"), "my_file__1_.txt", "sanitize_filename windows & spaces");
+assert_eq(sanitize_filename("...hidden..file.txt"), "hidden.file.txt", "sanitize_filename leading dots");
+assert_throws(function() { sanitize_filename(""); }, "sanitize: filename cannot be empty", "sanitize_filename empty");
+assert_throws(function() { sanitize_filename("foo" . chr(0) . "bar"); }, "sanitize: filename contains null byte", "sanitize_filename null byte");
+assert_throws(function() { sanitize_filename(".."); }, "sanitize: filename is invalid", "sanitize_filename dotdot");
+assert_throws(function() { sanitize_filename("..."); }, "sanitize: filename contains no valid characters", "sanitize_filename only dots");
+
+// 4. sanitize_path
+assert_eq(sanitize_path("a/b/c"), "a/b/c", "sanitize_path simple");
+assert_eq(sanitize_path("a/b/../c/./d"), "a/c/d", "sanitize_path normalize");
+assert_eq(sanitize_path("/var/www/../log//app.log"), "/var/log/app.log", "sanitize_path absolute");
+assert_eq(sanitize_path("dir\\sub\\file.txt"), "dir/sub/file.txt", "sanitize_path backslashes");
+assert_eq(sanitize_path("./."), ".", "sanitize_path dot");
+assert_throws(function() { sanitize_path(""); }, "sanitize: path cannot be empty", "sanitize_path empty");
+assert_throws(function() { sanitize_path("a" . chr(0) . "b"); }, "sanitize: path contains null byte", "sanitize_path null byte");
+assert_throws(function() { sanitize_path("../secret"); }, "sanitize: path traversal detected", "sanitize_path escape relative");
+assert_throws(function() { sanitize_path("a/../../secret"); }, "sanitize: path traversal detected", "sanitize_path escape nested");
+assert_throws(function() { sanitize_path("/../etc/passwd"); }, "sanitize: path traversal detected", "sanitize_path escape absolute");
+
+// 5. sanitize_sql_ident
+assert_eq(sanitize_sql_ident("users"), "users", "sanitize_sql_ident simple");
+assert_eq(sanitize_sql_ident("_user_id_2"), "_user_id_2", "sanitize_sql_ident underscore & digits");
+assert_throws(function() { sanitize_sql_ident(""); }, "sanitize: SQL identifier cannot be empty", "sanitize_sql_ident empty");
+assert_throws(function() { sanitize_sql_ident("1table"); }, "sanitize: SQL identifier must start with", "sanitize_sql_ident leading digit");
+assert_throws(function() { sanitize_sql_ident("users; DROP TABLE users"); }, "sanitize: SQL identifier contains invalid character", "sanitize_sql_ident injection");
+
+// 6. sanitize_alnum
+assert_eq(sanitize_alnum("Hello, World! 123"), "HelloWorld123", "sanitize_alnum basic");
+assert_eq(sanitize_alnum("my-slug_01!@#", "-_"), "my-slug_01", "sanitize_alnum extra");
+assert_eq(sanitize_alnum("!!!"), "", "sanitize_alnum none");
+
+// 7. sanitize_whitespace
+assert_eq(sanitize_whitespace("   hello   world   "), "hello world", "sanitize_whitespace spaces");
+assert_eq(sanitize_whitespace("\t\nhello\r\n  \t world\n"), "hello world", "sanitize_whitespace mixed");
+assert_eq(sanitize_whitespace("   \t\n  "), "", "sanitize_whitespace only ws");
+assert_eq(sanitize_whitespace("single"), "single", "sanitize_whitespace single");
+
+println("sanitize: all " . $passed . " tests passed!");

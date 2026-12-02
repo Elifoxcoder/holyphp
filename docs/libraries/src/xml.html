@@ -1,0 +1,131 @@
+<!-- docs/libraries/src/xml.html: source of hphp.ch/libraries/xml/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Lightweight, zero-dependency XML parser, DOM node builder, serializer, and query helper for HolyPHP with entity escaping/unescaping and clear mismatched-tag errors.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">dom</span>
+  <span class="pill">markup</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;xml&quot;;
+
+$doc = xml_parse('
+&lt;?xml version=&quot;1.0&quot; encoding=&quot;UTF-8&quot;?&gt;
+&lt;catalog&gt;
+  &lt;book id=&quot;101&quot;&gt;
+    &lt;title&gt;HolyPHP &amp;amp; Friends&lt;/title&gt;
+    &lt;author&gt;Ada&lt;/author&gt;
+  &lt;/book&gt;
+&lt;/catalog&gt;
+');
+
+$title = $doc-&gt;query(&quot;book/title&quot;);
+println($title-&gt;getText()); // HolyPHP &amp; Friends
+
+$book = new XmlNode(&quot;book&quot;, [&quot;id&quot; =&gt; &quot;102&quot;]);
+$book-&gt;addChild(new XmlNode(&quot;title&quot;, [], &quot;Systems Programming&quot;));
+$doc-&gt;addChild($book);
+
+println(xml_stringify($doc, true, 2, true));</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Functions</h3>
+<h4><code>xml_parse(string $xml): XmlNode</code></h4>
+<p>Parses an XML string into a root <code>XmlNode</code>.</p>
+<ul>
+  <li>Supports XML declarations (<code>&lt;?xml ... ?&gt;</code>), processing instructions, comments (<code>&lt;!-- ... --&gt;</code>), <code>&lt;!DOCTYPE ...&gt;</code>, CDATA sections (<code>&lt;![CDATA[ ... ]]&gt;</code>), self-closing tags, attributes (single or double quoted), and nested elements.</li>
+  <li>Automatically unescapes XML entities in attribute values and text content.</li>
+</ul>
+<h4><code>xml_stringify(XmlNode $node, bool $pretty = false, int $indent = 2, bool $declaration = false): string</code></h4>
+<p>Serializes an <code>XmlNode</code> tree to an XML string.</p>
+<ul>
+  <li><code>$pretty</code>: When <code>true</code>, formats output with newlines and indentation.</li>
+  <li><code>$indent</code>: Spaces per indentation level (must be <code>&gt;= 0</code>).</li>
+  <li><code>$declaration</code>: When <code>true</code>, prepends <code>&lt;?xml version=&quot;1.0&quot; encoding=&quot;UTF-8&quot;?&gt;</code>.</li>
+</ul>
+<h4><code>xml_escape(string $str): string</code></h4>
+<p>Escapes <code>&amp;</code>, <code>&lt;</code>, <code>&gt;</code>, <code>&quot;</code>, and <code>'</code> into XML entities (<code>&amp;amp;</code>, <code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;quot;</code>, <code>&amp;apos;</code>).</p>
+<h4><code>xml_unescape(string $str): string</code></h4>
+<p>Unescapes <code>&amp;amp;</code>, <code>&amp;lt;</code>, <code>&amp;gt;</code>, <code>&amp;quot;</code>, <code>&amp;apos;</code>, decimal character references (<code>&amp;#65;</code>), and hexadecimal character references (<code>&amp;#x41;</code>).</p>
+<p>---</p>
+<h3>Class <code>XmlNode</code></h3>
+<h4>Properties</h4>
+<ul>
+  <li><code>public string $tag</code> — Element tag name.</li>
+  <li><code>public array $attributes</code> — Map of attribute name (<code>string</code>) to value (<code>string</code>).</li>
+  <li><code>public array $children</code> — List of child <code>XmlNode</code> instances.</li>
+  <li><code>public string $text</code> — Element text content.</li>
+</ul>
+<h4>Constructor</h4>
+<ul>
+  <li><code>new XmlNode(string $tag, array $attributes = [], string $text = &quot;&quot;, array $children = [])</code></li>
+</ul>
+<h4>Builder &amp; Attribute Methods</h4>
+<ul>
+  <li><code>setAttr(string $name, string $value): XmlNode</code> — Sets an attribute and returns <code>$this</code>.</li>
+  <li><code>getAttr(string $name, $default = null)</code> — Returns the attribute value or <code>$default</code>.</li>
+  <li><code>hasAttr(string $name): bool</code> — Returns <code>true</code> if the attribute exists.</li>
+  <li><code>removeAttr(string $name): XmlNode</code> — Removes an attribute if present and returns <code>$this</code>.</li>
+  <li><code>setText(string $text): XmlNode</code> — Sets text content and returns <code>$this</code>.</li>
+  <li><code>getText(): string</code> — Returns text content.</li>
+  <li><code>addChild(XmlNode $child): XmlNode</code> — Appends a child <code>XmlNode</code> and returns <code>$this</code>.</li>
+</ul>
+<h4>Query Methods</h4>
+<ul>
+  <li><code>find(string $tag)</code> — Returns the first direct child with matching <code>$tag</code>, or <code>null</code>.</li>
+  <li><code>findAll(string $tag): array</code> — Returns all direct children with matching <code>$tag</code>.</li>
+  <li><code>query(string $path)</code> — Resolves a <code>/</code>-separated descendant path (supports <code>*</code> wildcard) and returns the first matching <code>XmlNode</code> or <code>null</code>.</li>
+  <li><code>queryAll(string $path): array</code> — Resolves a <code>/</code>-separated descendant path and returns all matching <code>XmlNode</code>s.</li>
+</ul>
+<h4>Serialization</h4>
+<ul>
+  <li><code>toString(bool $pretty = false, int $indent = 2): string</code> — Shorthand for <code>xml_stringify($this, $pretty, $indent, false)</code>.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation and parsing failures throw <code>Exception</code> with a descriptive <code>xml: ...</code> message including line and column numbers where applicable:</p>
+<ul>
+  <li><code>xml: empty XML input</code></li>
+  <li><code>xml: mismatched closing tag &lt;/bar&gt;, expected &lt;/foo&gt; at line 1, col 10</code></li>
+  <li><code>xml: unclosed tag &lt;foo&gt; starting at line 1, col 1</code></li>
+  <li><code>xml: unclosed comment starting at line 1, col 1</code></li>
+  <li><code>xml: unclosed CDATA section starting at line 1, col 7</code></li>
+  <li><code>xml: unclosed attribute value starting at line 1, col 10</code></li>
+  <li><code>xml: unexpected content after root element at line 1, col 12</code></li>
+  <li><code>xml: invalid tag name '123'</code></li>
+  <li><code>xml: query path cannot be empty</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;xml&quot;;</code> works offline in any file, or add it to a project with <code>hphp install xml</code>.</p>
+<pre><code class="hphp">import &quot;xml&quot;;
+
+$doc = xml_parse('
+&lt;?xml version=&quot;1.0&quot; encoding=&quot;UTF-8&quot;?&gt;
+&lt;catalog&gt;
+  &lt;book id=&quot;101&quot;&gt;
+    &lt;title&gt;HolyPHP &amp;amp; Friends&lt;/title&gt;
+    &lt;author&gt;Ada&lt;/author&gt;
+  &lt;/book&gt;
+&lt;/catalog&gt;
+');
+
+$title = $doc-&gt;query(&quot;book/title&quot;);
+println($title-&gt;getText()); // HolyPHP &amp; Friends
+
+$book = new XmlNode(&quot;book&quot;, [&quot;id&quot; =&gt; &quot;102&quot;]);
+$book-&gt;addChild(new XmlNode(&quot;title&quot;, [], &quot;Systems Programming&quot;));
+$doc-&gt;addChild($book);
+
+println(xml_stringify($doc, true, 2, true));</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install xml
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_xml.hphp</code>.</p>
+</section>

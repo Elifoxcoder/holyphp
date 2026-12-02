@@ -1,0 +1,112 @@
+<!-- docs/libraries/src/semver.html: source of hphp.ch/libraries/semver/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency Semantic Versioning (SemVer 2.0.0) library for HolyPHP. Provides strict version parsing, precedence comparison, version bumping (<code>major</code>, <code>minor</code>, <code>patch</code>), and range matching (<code>^</code>, <code>~</code>, <code>&gt;=</code>, <code>&lt;=</code>, <code>&gt;</code>, <code>&lt;</code>, <code>=</code>, and <code>||</code>).</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">version</span>
+  <span class="pill">range</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;semver&quot;;
+
+$v = semver_parse(&quot;1.2.3-beta.1+build.42&quot;);
+println($v-&gt;major);      // 1
+println($v-&gt;minor);      // 2
+println($v-&gt;patch);      // 3
+println($v-&gt;prerelease); // beta.1
+println($v-&gt;build);      // build.42
+
+$next = $v-&gt;bumpMinor();
+println($next-&gt;toString()); // 1.3.0
+
+println(semver_compare(&quot;1.0.0-alpha&quot;, &quot;1.0.0&quot;)); // -1
+println(semver_satisfies(&quot;1.4.2&quot;, &quot;^1.2.0&quot;));    // true
+println(semver_valid(&quot;2.0.0&quot;));                  // true</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>class SemVer</code></h3>
+<p>Represents a parsed SemVer 2.0.0 version.</p>
+<h4>Properties</h4>
+<ul>
+  <li><code>public int $major</code></li>
+  <li><code>public int $minor</code></li>
+  <li><code>public int $patch</code></li>
+  <li><code>public string $prerelease</code> (empty string <code>&quot;&quot;</code> if none)</li>
+  <li><code>public string $build</code> (empty string <code>&quot;&quot;</code> if none)</li>
+</ul>
+<h4>Constructor</h4>
+<ul>
+  <li><code>new SemVer(int $major, int $minor, int $patch, string $prerelease = &quot;&quot;, string $build = &quot;&quot;)</code> Creates a <code>SemVer</code> instance and validates all components.</li>
+</ul>
+<h4>Methods</h4>
+<ul>
+  <li><code>toString(): string</code> — Formats the version as <code>MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]</code>.</li>
+  <li><code>compare(SemVer $other): int</code> — Returns <code>-1</code> if <code>$this &lt; $other</code>, <code>0</code> if equal (ignoring build metadata per SemVer 2.0.0), or <code>1</code> if <code>$this &gt; $other</code>.</li>
+  <li><code>equals(SemVer $other): bool</code> — True if <code>compare($other) == 0</code>.</li>
+  <li><code>gt(SemVer $other): bool</code> — True if <code>$this &gt; $other</code>.</li>
+  <li><code>gte(SemVer $other): bool</code> — True if <code>$this &gt;= $other</code>.</li>
+  <li><code>lt(SemVer $other): bool</code> — True if <code>$this &lt; $other</code>.</li>
+  <li><code>lte(SemVer $other): bool</code> — True if <code>$this &lt;= $other</code>.</li>
+  <li><code>bumpMajor(): SemVer</code> — Increments <code>major</code>, resets <code>minor</code> and <code>patch</code> to <code>0</code>, clears prerelease and build.</li>
+  <li><code>bumpMinor(): SemVer</code> — Increments <code>minor</code>, resets <code>patch</code> to <code>0</code>, clears prerelease and build.</li>
+  <li><code>bumpPatch(): SemVer</code> — Increments <code>patch</code>, clears prerelease and build.</li>
+  <li><code>bump(string $part): SemVer</code> — Bumps <code>&quot;major&quot;</code>, <code>&quot;minor&quot;</code>, or <code>&quot;patch&quot;</code>.</li>
+  <li><code>satisfies(string $range): bool</code> — Checks if this version satisfies a range expression.</li>
+</ul>
+<h3>Functions</h3>
+<ul>
+  <li><code>semver_parse(string $version): SemVer</code> Parses a SemVer 2.0.0 string into a <code>SemVer</code> object. Throws <code>Exception</code> on invalid input.</li>
+  <li><code>semver_valid(string $version): bool</code> Returns <code>true</code> if <code>$version</code> is a valid SemVer 2.0.0 string, <code>false</code> otherwise.</li>
+  <li><code>semver_compare(string $a, string $b): int</code> Parses and compares two version strings. Returns <code>-1</code>, <code>0</code>, or <code>1</code>.</li>
+  <li><code>semver_satisfies(string $version, string $range): bool</code> Returns <code>true</code> if <code>$version</code> satisfies <code>$range</code>.</li>
+</ul>
+<h3>Supported Range Syntax</h3>
+<ul>
+  <li>Exact: <code>1.2.3</code> or <code>=1.2.3</code></li>
+  <li>Comparisons: <code>&gt;1.0.0</code>, <code>&gt;=1.0.0</code>, <code>&lt;2.0.0</code>, <code>&lt;=2.0.0</code></li>
+  <li>Caret (<code>^</code>): allows changes that do not modify the left-most non-zero digit (<code>^1.2.3</code> =&gt; <code>&gt;=1.2.3 &lt;2.0.0</code>, <code>^0.2.3</code> =&gt; <code>&gt;=0.2.3 &lt;0.3.0</code>, <code>^0.0.3</code> =&gt; <code>&gt;=0.0.3 &lt;0.0.4</code>)</li>
+  <li>Tilde (<code>~</code>): allows patch-level changes (<code>~1.2.3</code> =&gt; <code>&gt;=1.2.3 &lt;1.3.0</code>)</li>
+  <li>AND (space-separated): <code>&gt;=1.0.0 &lt;2.0.0</code></li>
+  <li>OR (<code>||</code>): <code>^1.0.0 || ^2.0.0</code></li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid inputs throw <code>Exception</code> with a clear, actionable message prefixed with <code>semver:</code>:</p>
+<ul>
+  <li><code>semver: empty version string</code></li>
+  <li><code>semver: invalid version '1.2' (expected MAJOR.MINOR.PATCH)</code></li>
+  <li><code>semver: invalid major version '01' (leading zeros are not allowed)</code></li>
+  <li><code>semver: invalid prerelease '01' (numeric identifier '01' must not have leading zeros)</code></li>
+  <li><code>semver: invalid bump part 'foo' (expected 'major', 'minor', or 'patch')</code></li>
+  <li><code>semver: empty version range</code></li>
+  <li><code>semver: missing version in comparator '&gt;='</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;semver&quot;;</code> works offline in any file, or add it to a project with <code>hphp install semver</code>.</p>
+<pre><code class="hphp">import &quot;semver&quot;;
+
+$v = semver_parse(&quot;1.2.3-beta.1+build.42&quot;);
+println($v-&gt;major);      // 1
+println($v-&gt;minor);      // 2
+println($v-&gt;patch);      // 3
+println($v-&gt;prerelease); // beta.1
+println($v-&gt;build);      // build.42
+
+$next = $v-&gt;bumpMinor();
+println($next-&gt;toString()); // 1.3.0
+
+println(semver_compare(&quot;1.0.0-alpha&quot;, &quot;1.0.0&quot;)); // -1
+println(semver_satisfies(&quot;1.4.2&quot;, &quot;^1.2.0&quot;));    // true
+println(semver_valid(&quot;2.0.0&quot;));                  // true</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install semver
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_semver.hphp</code>.</p>
+</section>

@@ -1,0 +1,216 @@
+import "validate";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg) {
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+}
+
+function assert_throws($fn, string $expectedSubstr, string $msg) {
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: expected exception for " . $msg);
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("FAIL: " . $msg . " — got '" . $errMsg . "', expected substring '" . $expectedSubstr . "'");
+    }
+}
+
+// 1. Valid full schema
+$rules = [
+    "name"     => "required|string|alpha|min:2|max:30",
+    "username" => ["required", "string", "alnum", "min:3", "max:16"],
+    "age"      => "required|int|min:18|max:120",
+    "score"    => "required|float|min:0.5|max:100.0",
+    "active"   => "required|bool",
+    "tags"     => "required|array|min:1|max:5",
+    "email"    => "required|email",
+    "website"  => "url",
+    "role"     => "required|in:admin,editor,viewer"
+];
+
+$validData = [
+    "name"     => "Alice",
+    "username" => "alice99",
+    "age"      => 28,
+    "score"    => 95.5,
+    "active"   => true,
+    "tags"     => ["php", "holy"],
+    "email"    => "alice@example.com",
+    "website"  => "https://alice.dev/blog",
+    "role"     => "editor"
+];
+
+$res = validate_data($validData, $rules);
+assert_true($res["valid"] === true, "validData should pass");
+assert_true(count($res["errors"]) === 0, "validData should have 0 errors");
+$passed = $passed + 1;
+
+// 2. Optional field omitted or null passes
+$optionalData = [
+    "name"     => "Bob",
+    "username" => "bob1",
+    "age"      => 20,
+    "score"    => 1.5,
+    "active"   => false,
+    "tags"     => ["one"],
+    "email"    => "bob@test.org",
+    "role"     => "viewer"
+];
+$v = new Validator($rules);
+assert_true($v->passes($optionalData) === true, "omitted optional url should pass");
+assert_true($v->fails($optionalData) === false, "fails() should be false");
+$passed = $passed + 1;
+
+// 3. Invalid types and rule failures
+$badData = [
+    "name"     => "A1",
+    "username" => "no spaces!",
+    "age"      => 15,
+    "score"    => 150.5,
+    "active"   => "yes",
+    "tags"     => [],
+    "email"    => "not-an-email",
+    "website"  => "ftp://example.com",
+    "role"     => "superuser"
+];
+$resBad = $v->validate($badData);
+assert_true($resBad["valid"] === false, "badData should fail");
+assert_true(isset($resBad["errors"]["name"]), "name should have error");
+assert_true(isset($resBad["errors"]["username"]), "username should have error");
+assert_true(isset($resBad["errors"]["age"]), "age should have error");
+assert_true(isset($resBad["errors"]["score"]), "score should have error");
+assert_true(isset($resBad["errors"]["active"]), "active should have error");
+assert_true(isset($resBad["errors"]["tags"]), "tags should have error");
+assert_true(isset($resBad["errors"]["email"]), "email should have error");
+assert_true(isset($resBad["errors"]["website"]), "website should have error");
+assert_true(isset($resBad["errors"]["role"]), "role should have error");
+assert_true(count($v->errors()) === 9, "errors() should return 9 failing fields");
+$passed = $passed + 1;
+
+// 4. Required missing / empty string
+$resReq = validate_data(["name" => "   "], ["name" => "required|string", "email" => "required|email"]);
+assert_true($resReq["valid"] === false, "missing/blank required fields should fail");
+assert_true(isset($resReq["errors"]["name"]), "blank name should fail required");
+assert_true(isset($resReq["errors"]["email"]), "missing email should fail required");
+$passed = $passed + 1;
+
+// 5. validateOrThrow success & failure
+$out = $v->validateOrThrow($validData);
+assert_true($out["name"] === "Alice", "validateOrThrow should return data on success");
+assert_throws(function() use ($v, $badData) {
+    $v->validateOrThrow($badData);
+}, "validate: validation failed", "validateOrThrow should throw on invalid data");
+$passed = $passed + 1;
+
+// 6. Invalid schema / input exceptions
+assert_throws(function() {
+    new Validator("not-an-array");
+}, "validate: rules must be an associative array", "non-array rules");
+
+assert_throws(function() {
+    validate_data("not-an-array", ["a" => "required"]);
+}, "validate: data must be an array", "non-array data");
+
+assert_throws(function() {
+    validate_data(["a" => "x"], ["a" => 123]);
+}, "validate: rules for field 'a' must be a string or array", "invalid rule spec type");
+
+assert_throws(function() {
+    validate_data(["a" => "x"], ["a" => "unknown_rule"]);
+}, "validate: unknown rule 'unknown_rule'", "unknown rule");
+
+assert_throws(function() {
+    validate_data(["a" => "x"], ["a" => "min:abc"]);
+}, "requires a numeric parameter", "non-numeric min param");
+
+assert_throws(function() {
+    validate_data(["a" => "x"], ["a" => "in:"]);
+}, "requires a comma-separated list", "empty in param");
+$passed = $passed + 1;
+
+// 7. Additional coverage: negative numeric bounds, email/url edge cases, type errors, min/max errors, validate_or_throw
+$negRules = [
+    "temp" => "int|min:-10|max:50",
+    "delta" => "float|min:-2.5|max:2.5",
+    "emptyRule" => "   "
+];
+$negOk = validate_or_throw(["temp" => -5, "delta" => -1.25, "emptyRule" => "anything"], $negRules);
+assert_true($negOk["temp"] === -5, "validate_or_throw negative int passes");
+$negFail = validate_data(["temp" => -20, "delta" => -3.5], $negRules);
+assert_true($negFail["valid"] === false, "below negative min fails");
+assert_true(isset($negFail["errors"]["temp"]), "negative int min error");
+assert_true(isset($negFail["errors"]["delta"]), "negative float min error");
+
+assert_throws(function() {
+    validate_data(["a" => 1], ["a" => "min:"]);
+}, "requires a numeric parameter", "empty min param");
+
+assert_throws(function() {
+    validate_data(["a" => 1], ["a" => "min:-"]);
+}, "requires a numeric parameter", "lone minus min param");
+
+assert_throws(function() {
+    validate_data(["a" => 1], ["a" => [123]]);
+}, "must be a string", "non-string element in rule array");
+
+// Direct helper & edge-case checks for alpha, alnum, email, url
+assert_true(validate_is_alpha("") === false, "empty string not alpha");
+assert_true(validate_is_alnum("") === false, "empty string not alnum");
+
+assert_true(validate_is_email("a@") === false, "short email invalid");
+assert_true(validate_is_email("a b@example.com") === false, "email with space invalid");
+assert_true(validate_is_email("@example.com") === false, "email with empty local invalid");
+assert_true(validate_is_email("a@b.") === false, "email with short domain invalid");
+assert_true(validate_is_email(".a@example.com") === false, "email leading dot local invalid");
+assert_true(validate_is_email("a@.example.com") === false, "email leading dot domain invalid");
+assert_true(validate_is_email("a@localhost") === false, "email without dot in domain invalid");
+assert_true(validate_is_email("a..b@example.com") === false, "email double dot invalid");
+
+assert_true(validate_is_url("http://a") === false, "short url invalid");
+assert_true(validate_is_url("https://exa mple.com") === false, "url with space invalid");
+assert_true(validate_is_url("http://example.com/path") === true, "http url valid");
+assert_true(validate_is_url("http://localhost:8080/api") === true, "localhost url valid");
+assert_true(validate_is_url("http:///some/long/path") === false, "url with empty host invalid");
+assert_true(validate_is_url("http://.example.com") === false, "url leading dot host invalid");
+assert_true(validate_is_url("http://invalidhost/path") === false, "url without dot in host invalid");
+
+// Type & min/max error branches
+$typeFails = validate_data(
+    [
+        "s" => 123,
+        "i" => "nope",
+        "f" => "nope",
+        "arr" => "nope",
+        "shortStr" => "a",
+        "longStr" => "abcdef",
+        "bigArr" => [1, 2, 3],
+        "boolMin" => true,
+        "boolMax" => false
+    ],
+    [
+        "s" => "string",
+        "i" => "int",
+        "f" => "float",
+        "arr" => "array",
+        "shortStr" => "min:3",
+        "longStr" => "max:3",
+        "bigArr" => "max:2",
+        "boolMin" => "min:1",
+        "boolMax" => "max:1"
+    ]
+);
+assert_true($typeFails["valid"] === false, "all type/min/max failures detected");
+assert_true(count($typeFails["errors"]) === 9, "all 9 fields reported errors");
+$passed = $passed + 1;
+
+println("validate: all " . $passed . " test groups passed!");

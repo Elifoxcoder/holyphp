@@ -1,0 +1,102 @@
+<!-- docs/libraries/src/lexer.html: source of hphp.ch/libraries/lexer/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Generic rule-based tokenizer and lexer builder for HolyPHP with line/column tracking and clear syntax errors.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">tokenizer</span>
+  <span class="pill">parser</span>
+  <span class="pill">compiler</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;lexer&quot;;
+
+$lex = lexer_create()
+    -&gt;addSkipWhitespace()
+    -&gt;addLineComment(&quot;//&quot;)
+    -&gt;addKeyword(&quot;LET&quot;, &quot;let&quot;)
+    -&gt;addLiteral(&quot;EQ&quot;, &quot;==&quot;)
+    -&gt;addLiteral(&quot;ASSIGN&quot;, &quot;=&quot;)
+    -&gt;addLiteral(&quot;PLUS&quot;, &quot;+&quot;)
+    -&gt;addLiteral(&quot;SEMI&quot;, &quot;;&quot;)
+    -&gt;addString(&quot;STRING&quot;)
+    -&gt;addNumber(&quot;NUMBER&quot;, true, true)
+    -&gt;addIdentifier(&quot;IDENT&quot;);
+
+$tokens = $lex-&gt;tokenize(&quot;let x = 42.5 + 1e3;&quot;);
+println(lexer_format_tokens($tokens));</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>Token</code></h3>
+<p>Represents a single lexical token.</p>
+<ul>
+  <li><code>public string $type</code> — Token type name (e.g. <code>&quot;IDENT&quot;</code>, <code>&quot;NUMBER&quot;</code>, <code>&quot;EOF&quot;</code>).</li>
+  <li><code>public string $value</code> — Matched token text (for strings, escape sequences are decoded).</li>
+  <li><code>public int $line</code> — 1-based starting line number.</li>
+  <li><code>public int $column</code> — 1-based starting column number.</li>
+  <li><code>public int $offset</code> — 0-based byte offset in the input string.</li>
+  <li><code>is(string $type): bool</code> — Returns <code>true</code> if <code>$this-&gt;type === $type</code>.</li>
+  <li><code>isAny(array $types): bool</code> — Returns <code>true</code> if <code>$this-&gt;type</code> matches any type in <code>$types</code>.</li>
+  <li><code>toString(): string</code> — Formats the token as <code>TYPE(value) at line:column</code>.</li>
+</ul>
+<h3><code>Lexer</code></h3>
+<p>Fluent rule-based tokenizer. Rules are evaluated in the order they are added (first match wins), so place longer literals (e.g. <code>==</code>) before shorter prefixes (e.g. <code>=</code>) and keywords before identifiers.</p>
+<ul>
+  <li><code>new Lexer()</code> / <code>lexer_create(): Lexer</code></li>
+  <li><code>addLiteral(string $type, string $literal, bool $skip = false): Lexer</code> — Matches an exact string literal.</li>
+  <li><code>addKeyword(string $type, string $keyword, string $identExtra = &quot;_&quot;): Lexer</code> — Matches an exact keyword only when not followed by an identifier character.</li>
+  <li><code>addIdentifier(string $type = &quot;IDENT&quot;, string $extraStart = &quot;_&quot;, string $extraContinue = &quot;_&quot;): Lexer</code> — Matches <code>[a-zA-Z&lt;extraStart&gt;][a-zA-Z0-9&lt;extraContinue&gt;]*</code>.</li>
+  <li><code>addNumber(string $type = &quot;NUMBER&quot;, bool $allowFloat = true, bool $allowExponent = false): Lexer</code> — Matches integer, floating-point, and optional scientific-notation numbers.</li>
+  <li><code>addString(string $type = &quot;STRING&quot;, string $quote = &quot;\&quot;&quot;, string $escape = &quot;\\&quot;, bool $allowMultiline = false): Lexer</code> — Matches quoted strings with escape sequence decoding (<code>\n</code>, <code>\t</code>, <code>\r</code>, <code>\\</code>, quote).</li>
+  <li><code>addCharClass(string $type, string $chars, bool $skip = false): Lexer</code> — Matches one or more characters from <code>$chars</code>.</li>
+  <li><code>addLineComment(string $prefix, string $type = &quot;COMMENT&quot;, bool $skip = true): Lexer</code> — Matches from <code>$prefix</code> to end of line.</li>
+  <li><code>addBlockComment(string $open, string $close, string $type = &quot;COMMENT&quot;, bool $skip = true): Lexer</code> — Matches delimited block comments across lines.</li>
+  <li><code>addSkipWhitespace(): Lexer</code> — Skips spaces, tabs, and newlines (<code>&quot; \t\r\n&quot;</code>).</li>
+  <li><code>addWhitespace(string $type = &quot;WHITESPACE&quot;): Lexer</code> — Emits whitespace tokens.</li>
+  <li><code>tokenize(string $input, bool $includeEof = true): array</code> — Tokenizes <code>$input</code> into an array of <code>Token</code> objects (appending an <code>&quot;EOF&quot;</code> token when <code>$includeEof</code> is <code>true</code>).</li>
+</ul>
+<h3>Helper Functions</h3>
+<ul>
+  <li><code>lexer_create(): Lexer</code> — Creates and returns a new <code>Lexer</code> instance.</li>
+  <li><code>lexer_token_at(array $tokens, int $index): Token</code> — Returns the typed <code>Token</code> at <code>$index</code> (throws if out of bounds).</li>
+  <li><code>lexer_format_tokens(array $tokens): string</code> — Formats an array of <code>Token</code> objects into a newline-separated string.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All errors throw <code>Exception</code> with a <code>lexer:</code> prefix and exact <code>line:column</code> location where applicable:</p>
+<ul>
+  <li><code>lexer: unexpected character '@' at 2:9</code></li>
+  <li><code>lexer: unterminated string literal at 1:9</code></li>
+  <li><code>lexer: unterminated escape sequence in string at 1:15</code></li>
+  <li><code>lexer: unterminated block comment at 1:12</code></li>
+  <li><code>lexer: literal pattern must be non-empty</code></li>
+  <li><code>lexer: string quote must be a single character</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;lexer&quot;;</code> works offline in any file, or add it to a project with <code>hphp install lexer</code>.</p>
+<pre><code class="hphp">import &quot;lexer&quot;;
+
+$lex = lexer_create()
+    -&gt;addSkipWhitespace()
+    -&gt;addLineComment(&quot;//&quot;)
+    -&gt;addKeyword(&quot;LET&quot;, &quot;let&quot;)
+    -&gt;addLiteral(&quot;EQ&quot;, &quot;==&quot;)
+    -&gt;addLiteral(&quot;ASSIGN&quot;, &quot;=&quot;)
+    -&gt;addLiteral(&quot;PLUS&quot;, &quot;+&quot;)
+    -&gt;addLiteral(&quot;SEMI&quot;, &quot;;&quot;)
+    -&gt;addString(&quot;STRING&quot;)
+    -&gt;addNumber(&quot;NUMBER&quot;, true, true)
+    -&gt;addIdentifier(&quot;IDENT&quot;);
+
+$tokens = $lex-&gt;tokenize(&quot;let x = 42.5 + 1e3;&quot;);
+println(lexer_format_tokens($tokens));</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install lexer
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_lexer.hphp</code>.</p>
+</section>

@@ -1,0 +1,198 @@
+// di.hphp - Lightweight Dependency Injection / Service Container for HolyPHP
+
+class Container {
+    public array $bindings;
+    public array $singletons;
+    public array $instances;
+    public array $resolving;
+    public array $resolveStack;
+
+    public function __construct() {
+        $this->bindings = [];
+        $this->singletons = [];
+        $this->instances = [];
+        $this->resolving = [];
+        $this->resolveStack = [];
+    }
+
+    private function validateId(string $id): string {
+        $trimmed = trim($id);
+        if ($trimmed === "") {
+            throw new Exception("di: service id must be a non-empty string");
+        }
+        return $trimmed;
+    }
+
+    private function removeId(string $id): void {
+        if (isset($this->bindings[$id])) {
+            unset($this->bindings[$id]);
+        }
+        if (isset($this->singletons[$id])) {
+            unset($this->singletons[$id]);
+        }
+        if (isset($this->instances[$id])) {
+            unset($this->instances[$id]);
+        }
+    }
+
+    public function bind(string $id, $factory): Container {
+        $key = $this->validateId($id);
+        $this->removeId($key);
+        $this->bindings[$key] = $factory;
+        return $this;
+    }
+
+    public function singleton(string $id, $factory): Container {
+        $key = $this->validateId($id);
+        $this->removeId($key);
+        $this->singletons[$key] = $factory;
+        return $this;
+    }
+
+    public function instance(string $id, $value): Container {
+        $key = $this->validateId($id);
+        $this->removeId($key);
+        $this->instances[$key] = $value;
+        return $this;
+    }
+
+    public function has(string $id): bool {
+        $key = trim($id);
+        if ($key === "") {
+            return false;
+        }
+        return isset($this->instances[$key])
+            || isset($this->singletons[$key])
+            || isset($this->bindings[$key]);
+    }
+
+    public function keys(): array {
+        $result = [];
+        $seen = [];
+
+        $instKeys = array_keys($this->instances);
+        for ($i = 0; $i < count($instKeys); $i = $i + 1) {
+            $k = $instKeys[$i];
+            if (!isset($seen[$k])) {
+                $seen[$k] = true;
+                array_push($result, $k);
+            }
+        }
+
+        $singKeys = array_keys($this->singletons);
+        for ($i = 0; $i < count($singKeys); $i = $i + 1) {
+            $k = $singKeys[$i];
+            if (!isset($seen[$k])) {
+                $seen[$k] = true;
+                array_push($result, $k);
+            }
+        }
+
+        $bindKeys = array_keys($this->bindings);
+        for ($i = 0; $i < count($bindKeys); $i = $i + 1) {
+            $k = $bindKeys[$i];
+            if (!isset($seen[$k])) {
+                $seen[$k] = true;
+                array_push($result, $k);
+            }
+        }
+
+        return $result;
+    }
+
+    public function forget(string $id): bool {
+        $key = $this->validateId($id);
+        if (!$this->has($key)) {
+            return false;
+        }
+        $this->removeId($key);
+        return true;
+    }
+
+    public function clear(): void {
+        $this->bindings = [];
+        $this->singletons = [];
+        $this->instances = [];
+        $this->resolving = [];
+        $this->resolveStack = [];
+    }
+
+    public function make(string $id) {
+        $key = $this->validateId($id);
+
+        if (isset($this->instances[$key])) {
+            return $this->instances[$key];
+        }
+
+        $isSingleton = isset($this->singletons[$key]);
+        $isBinding = isset($this->bindings[$key]);
+
+        if (!$isSingleton && !$isBinding) {
+            throw new Exception("di: service '" . $key . "' is not registered");
+        }
+
+        if (isset($this->resolving[$key])) {
+            throw new Exception($this->buildCycleMessage($key));
+        }
+
+        $this->resolving[$key] = true;
+        array_push($this->resolveStack, $key);
+
+        $value = di_invoke_factory($this, $key, $isSingleton);
+        if ($isSingleton) {
+            $this->instances[$key] = $value;
+        }
+
+        unset($this->resolving[$key]);
+        $this->popResolveStack();
+        return $value;
+    }
+
+    public function cleanupResolve(string $key): void {
+        unset($this->resolving[$key]);
+        $this->popResolveStack();
+    }
+
+    public function get(string $id) {
+        return $this->make($id);
+    }
+
+    private function buildCycleMessage(string $key): string {
+        $chain = "";
+        for ($i = 0; $i < count($this->resolveStack); $i = $i + 1) {
+            if ($i > 0) {
+                $chain = $chain . " -> ";
+            }
+            $chain = $chain . $this->resolveStack[$i];
+        }
+        $chain = $chain . " -> " . $key;
+        return "di: circular dependency detected: " . $chain;
+    }
+
+    private function popResolveStack(): void {
+        $len = count($this->resolveStack);
+        if ($len > 0) {
+            $next = [];
+            for ($i = 0; $i < $len - 1; $i = $i + 1) {
+                array_push($next, $this->resolveStack[$i]);
+            }
+            $this->resolveStack = $next;
+        }
+    }
+}
+
+function di_invoke_factory(Container $c, string $key, bool $isSingleton) {
+    $factory = $isSingleton ? $c->singletons[$key] : $c->bindings[$key];
+    $value = null;
+    try {
+        $value = $factory();
+    } catch (Exception $e) {
+        $c->cleanupResolve($key);
+        throw $e;
+    }
+    return $value;
+}
+
+function di_container(): Container {
+    return new Container();
+}

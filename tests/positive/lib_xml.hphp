@@ -1,0 +1,253 @@
+import "xml";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $msg): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $msg . "]: expected '" . $expected . "', got '" . $actual . "'");
+    }
+    $passed++;
+}
+
+function assert_true(bool $cond, string $msg): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("FAIL [" . $msg . "]: condition was false");
+    }
+    $passed++;
+}
+
+function assert_throws(string $expectedSubstr, string $msg, $fn): void {
+    global $passed;
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $msg . "]: expected Exception containing '" . $expectedSubstr . "', but none was thrown");
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $msg . "]: expected error containing '" . $expectedSubstr . "', got '" . $errMsg . "'");
+    }
+    $passed++;
+}
+
+// 1. Entity escaping & unescaping
+$raw = "5 < 10 & 10 > 5 \"quoted\" 'single'";
+$escaped = xml_escape($raw);
+assert_eq($escaped, "5 &lt; 10 &amp; 10 &gt; 5 &quot;quoted&quot; &apos;single&apos;", "xml_escape");
+assert_eq(xml_unescape($escaped), $raw, "xml_unescape roundtrip");
+assert_eq(xml_unescape("&#65;&#x42;&#x21;"), "AB!", "xml_unescape numeric entities");
+
+// 2. Parsing basic & complex XML
+$sample = '<?xml version="1.0" encoding="UTF-8"?>
+<!-- root comment -->
+<!DOCTYPE catalog>
+<catalog version="2.0">
+  <book id="1" lang=\'en\'>
+    <title>HolyPHP &amp; XML</title>
+    <summary><![CDATA[Raw <tags> & symbols]]></summary>
+    <empty/>
+  </book>
+  <book id="2">
+    <title>Second Book</title>
+  </book>
+</catalog>';
+
+$root = xml_parse($sample);
+assert_eq($root->tag, "catalog", "root tag");
+assert_eq($root->getAttr("version"), "2.0", "root attr");
+assert_true($root->hasAttr("version"), "hasAttr true");
+assert_true(!$root->hasAttr("missing"), "hasAttr false");
+assert_eq($root->getAttr("missing", "fallback"), "fallback", "getAttr default");
+
+$books = $root->findAll("book");
+assert_eq(count($books), 2, "findAll count");
+assert_eq($books[0]->getAttr("id"), "1", "book 1 id");
+assert_eq($books[0]->getAttr("lang"), "en", "book 1 single-quoted attr");
+
+$firstBook = $root->find("book");
+assert_true($firstBook !== null, "firstBook not null");
+if ($firstBook !== null) {
+    $t = $firstBook->find("title");
+    assert_true($t !== null, "title not null");
+    if ($t !== null) {
+        assert_eq($t->getText(), "HolyPHP & XML", "unescaped text");
+    }
+    $s = $firstBook->find("summary");
+    assert_true($s !== null, "summary not null");
+    if ($s !== null) {
+        assert_eq($s->getText(), "Raw <tags> & symbols", "CDATA text");
+    }
+    $e = $firstBook->find("empty");
+    assert_true($e !== null, "empty not null");
+    if ($e !== null) {
+        assert_eq($e->getText(), "", "self-closing empty text");
+    }
+    assert_true($firstBook->find("nonexistent") === null, "find missing returns null");
+}
+
+// 3. Query helpers
+$firstTitle = $root->query("book/title");
+assert_true($firstTitle !== null, "firstTitle not null");
+if ($firstTitle !== null) {
+    assert_eq($firstTitle->getText(), "HolyPHP & XML", "query first title");
+}
+$allTitles = $root->queryAll("book/title");
+assert_eq(count($allTitles), 2, "queryAll titles count");
+assert_eq($allTitles[1]->getText(), "Second Book", "queryAll second title");
+$wildcard = $root->queryAll("*/title");
+assert_eq(count($wildcard), 2, "queryAll wildcard");
+assert_true($root->query("book/missing") === null, "query missing returns null");
+
+// 4. DOM builder & serialization
+$built = new XmlNode("feed", ["xmlns" => "http://example.com"]);
+$built->setAttr("lang", "en")->removeAttr("xmlns");
+assert_true(!$built->hasAttr("xmlns"), "removeAttr");
+$item = new XmlNode("item");
+$item->setAttr("id", "a&b")->setText("Hello <world>");
+$built->addChild($item);
+$built->addChild(new XmlNode("empty"));
+
+$compact = xml_stringify($built);
+assert_eq($compact, "<feed lang=\"en\"><item id=\"a&amp;b\">Hello &lt;world&gt;</item><empty/></feed>", "compact stringify");
+
+$pretty = xml_stringify($built, true, 2, true);
+assert_true(strpos($pretty, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed lang=\"en\">\n  <item id=\"a&amp;b\">Hello &lt;world&gt;</item>\n  <empty/>\n</feed>") === 0, "pretty stringify with declaration");
+
+// Roundtrip parse of serialized XML
+$reparsed = xml_parse($pretty);
+$ritem = $reparsed->query("item");
+assert_true($ritem !== null, "reparsed item not null");
+if ($ritem !== null) {
+    assert_eq($ritem->getAttr("id"), "a&b", "roundtrip attr");
+    assert_eq($ritem->getText(), "Hello <world>", "roundtrip text");
+}
+
+// 5. Error handling tests
+assert_throws("xml: empty XML input", "empty input", function() {
+    xml_parse("   \n\t  ");
+});
+
+assert_throws("xml: mismatched closing tag </bar>, expected </foo>", "mismatched tag", function() {
+    xml_parse("<foo><inner/></bar>");
+});
+
+assert_throws("xml: unclosed tag <foo>", "unclosed tag", function() {
+    xml_parse("<foo><bar/>");
+});
+
+assert_throws("xml: unclosed comment", "unclosed comment", function() {
+    xml_parse("<!-- oops <root/>");
+});
+
+assert_throws("xml: unclosed CDATA", "unclosed CDATA", function() {
+    xml_parse("<root><![CDATA[oops</root>");
+});
+
+assert_throws("xml: unclosed attribute value", "unclosed attr", function() {
+    xml_parse("<root a=\"unclosed></root>");
+});
+
+assert_throws("xml: unexpected content after root element", "multiple roots", function() {
+    xml_parse("<a/><b/>");
+});
+
+assert_throws("xml: invalid tag name", "invalid XmlNode tag", function() {
+    new XmlNode("123bad");
+});
+
+assert_throws("xml: query path cannot be empty", "empty query path", function() {
+    $n = new XmlNode("root");
+    $n->query("   ");
+});
+
+// 6. Extended coverage: Unicode char refs, entity edge cases, name validation, mixed content, parser errors
+assert_eq(
+    xml_unescape("&#x00E9;&#x20AC;&#x1f600;"),
+    chr(195) . chr(169) . chr(226) . chr(130) . chr(172) . chr(240) . chr(159) . chr(152) . chr(128),
+    "2/3/4-byte UTF-8 hex char refs"
+);
+assert_eq(xml_unescape("a & b &unknown; c"), "a & b &unknown; c", "dangling ampersand and unknown entity");
+assert_eq(xml_unescape("a & b"), "a & b", "ampersand without any semicolon");
+assert_throws("xml: invalid hexadecimal character reference", "invalid hex ref", function() {
+    xml_unescape("&#xZZ;");
+});
+assert_throws("xml: invalid decimal character reference", "invalid dec ref", function() {
+    xml_unescape("&#12a;");
+});
+assert_throws("xml: character reference out of Unicode range", "codepoint out of range", function() {
+    xml_unescape("&#x110000;");
+});
+
+assert_true(!xml_is_name_start_char(""), "empty name start char");
+assert_true(xml_is_name_start_char("_"), "underscore name start char");
+assert_true(xml_is_name_start_char(":"), "colon name start char");
+assert_true(!xml_is_name_char(""), "empty name char");
+assert_true(xml_is_name_char("5"), "digit name char");
+assert_true(!xml_is_valid_name(""), "empty name invalid");
+assert_true(!xml_is_valid_name("a!b"), "bang in name invalid");
+
+// Constructor with children, toString, queryAll empty segments, invalid attr names
+$child1 = new XmlNode("_ns:item1", ["k1" => "v1"], "text");
+$parent = new XmlNode("wrap", ["role" => "root"], "mixed text", [$child1]);
+assert_eq($parent->toString(false), "<wrap role=\"root\">mixed text<_ns:item1 k1=\"v1\">text</_ns:item1></wrap>", "XmlNode::toString compact mixed");
+assert_eq($parent->toString(true, 2), "<wrap role=\"root\">\n  mixed text\n  <_ns:item1 k1=\"v1\">text</_ns:item1>\n</wrap>", "XmlNode::toString pretty mixed");
+$qSlash = $parent->queryAll("//_ns:item1/");
+assert_eq(count($qSlash), 1, "queryAll skips empty segments");
+
+assert_throws("xml: invalid attribute name", "invalid attr in ctor", function() {
+    new XmlNode("ok", ["1bad" => "v"]);
+});
+assert_throws("xml: invalid attribute name", "invalid attr in setAttr", function() {
+    $n = new XmlNode("ok");
+    $n->setAttr("1bad", "v");
+});
+assert_throws("xml: indent must be >= 0", "negative indent", function() {
+    xml_stringify(new XmlNode("ok"), true, -1);
+});
+
+// Parser: nested DOCTYPE, inner comment & PI, mixed text + child
+$complex = xml_parse("<!DOCTYPE note [<!ELEMENT note (#PCDATA)>]><note><!-- c --><?pi ok?>hello <b/> world</note>");
+assert_eq($complex->tag, "note", "nested doctype parsed");
+assert_eq($complex->getText(), "hello  world", "mixed content text preserved");
+assert_eq(count($complex->children), 1, "mixed content child preserved");
+
+// Additional parser error branches
+assert_throws("xml: unclosed processing instruction", "unclosed PI", function() {
+    xml_parse("<?xml version=\"1.0\"");
+});
+assert_throws("xml: unclosed DOCTYPE declaration", "unclosed DOCTYPE", function() {
+    xml_parse("<!DOCTYPE note <root/>");
+});
+assert_throws("xml: expected valid name", "invalid element tag name", function() {
+    xml_parse("<123/>");
+});
+assert_throws("xml: expected '\"' or \"'\" for attribute value", "unquoted attr value", function() {
+    xml_parse("<root a=unquoted/>");
+});
+assert_throws("xml: expected '<'", "text before root", function() {
+    xml_parse("notxml");
+});
+assert_throws("xml: unexpected closing tag", "stray closing tag", function() {
+    xml_parse("</root>");
+});
+assert_throws("xml: unclosed opening tag", "unclosed opening tag at EOF", function() {
+    xml_parse("<root a=\"1\"");
+});
+assert_throws("xml: expected '=' after attribute", "missing equals in attr", function() {
+    xml_parse("<root attr/>");
+});
+assert_throws("xml: expected '>' in closing tag", "malformed closing tag", function() {
+    xml_parse("<root></root bad>");
+});
+assert_throws("xml: expected '\"' or \"'\" for attribute value", "EOF at attr value", function() {
+    xml_parse("<root a=");
+});
+
+println("xml tests passed: " . $passed . " assertions");

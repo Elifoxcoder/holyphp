@@ -1,0 +1,104 @@
+<!-- docs/libraries/src/cron.html: source of hphp.ch/libraries/cron/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency 5-field cron expression parser, validator, matcher, human-readable describer, and next-match finder for HolyPHP.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">schedule</span>
+  <span class="pill">timer</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;cron&quot;;
+
+$expr = cron_parse(&quot;*/15 9-17 * * MON-FRI&quot;);
+
+println($expr-&gt;describe());
+// Every 15 minutes, past hour 9, 10, 11, 12, 13, 14, 15, 16, 17, on Monday, Tuesday, Wednesday, Thursday, Friday
+
+// Check if 09:30 on Wednesday, March 12 matches
+$ok = $expr-&gt;matches(30, 9, 12, 3, 3); // true
+
+// Find next occurrence after 2025-03-12 09:30
+$next = $expr-&gt;nextMatch(2025, 3, 12, 9, 30);
+// [&quot;year&quot; =&gt; 2025, &quot;month&quot; =&gt; 3, &quot;day&quot; =&gt; 12, &quot;hour&quot; =&gt; 9, &quot;minute&quot; =&gt; 45, &quot;weekday&quot; =&gt; 3]</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>Supported Syntax</h2>
+<p>Standard 5-field format: <code>minute hour day-of-month month day-of-week</code></p>
+<table>
+  <tr><th>Field</th><th>Allowed Values</th><th>Special Names</th></tr>
+  <tr><td>Minute</td><td><code>0-59</code></td><td>—</td></tr>
+  <tr><td>Hour</td><td><code>0-23</code></td><td>—</td></tr>
+  <tr><td>Day of Month</td><td><code>1-31</code></td><td>—</td></tr>
+  <tr><td>Month</td><td><code>1-12</code></td><td><code>JAN</code>–<code>DEC</code> (case-insensitive)</td></tr>
+  <tr><td>Day of Week</td><td><code>0-7</code> (<code>0</code> and <code>7</code> are Sunday)</td><td><code>SUN</code>–<code>SAT</code> (case-insensitive)</td></tr>
+</table>
+<p>Supported operators:</p>
+<ul>
+  <li><code>*</code> — any value</li>
+  <li><code>*/n</code> — every <code>n</code> units</li>
+  <li><code>a-b</code> — inclusive range</li>
+  <li><code>a-b/n</code> — range with step <code>n</code></li>
+  <li><code>a/n</code> — starting at <code>a</code> with step <code>n</code> up to field max</li>
+  <li><code>a,b,c</code> — comma-separated list of values/ranges/steps</li>
+  <li>Aliases: <code>@yearly</code>, <code>@annually</code>, <code>@monthly</code>, <code>@weekly</code>, <code>@daily</code>, <code>@midnight</code>, <code>@hourly</code></li>
+</ul>
+
+<h2>API Reference</h2>
+<h3>Class <code>CronExpr</code></h3>
+<ul>
+  <li><code>new CronExpr(string $expr)</code> — Parses and validates a 5-field cron expression (or alias).</li>
+  <li><code>$expr-&gt;toString(): string</code> — Returns the normalized 5-field expression string.</li>
+  <li><code>$expr-&gt;matches(int $minute, int $hour, int $day, int $month, int $weekday): bool</code> — Returns <code>true</code> if the given time matches the expression. Uses standard cron OR semantics when both day-of-month and day-of-week are restricted.</li>
+  <li><code>$expr-&gt;describe(): string</code> — Returns a human-readable description of the schedule.</li>
+  <li><code>$expr-&gt;nextMatch(int $year, int $month, int $day, int $hour, int $minute): array</code> — Returns the next matching date/time strictly after the given timestamp as an associative array with keys <code>year</code>, <code>month</code>, <code>day</code>, <code>hour</code>, <code>minute</code>, <code>weekday</code>.</li>
+</ul>
+<p>Properties on <code>CronExpr</code>:</p>
+<ul>
+  <li><code>string $expr</code> — Normalized expression string</li>
+  <li><code>array $minutes</code>, <code>$hours</code>, <code>$days</code>, <code>$months</code>, <code>$weekdays</code> — Sorted unique arrays of matching integers</li>
+</ul>
+<h3>Functions</h3>
+<ul>
+  <li><code>cron_parse(string $expr): CronExpr</code> — Parses a cron expression and returns a <code>CronExpr</code> instance.</li>
+  <li><code>cron_validate(string $expr): bool</code> — Returns <code>true</code> if the expression is valid, <code>false</code> otherwise.</li>
+  <li><code>cron_matches(string $expr, int $minute, int $hour, int $day, int $month, int $weekday): bool</code> — Convenience wrapper for parsing and matching.</li>
+  <li><code>cron_describe(string $expr): string</code> — Convenience wrapper for parsing and describing.</li>
+  <li><code>cron_next(string $expr, int $year, int $month, int $day, int $hour, int $minute): array</code> — Convenience wrapper for parsing and finding the next match.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid expressions and out-of-range arguments throw <code>Exception</code> with clear, field-level messages prefixed with <code>cron:</code>:</p>
+<ul>
+  <li>Wrong field count: <code>cron: expected 5 fields (minute hour day month weekday), got 3 in '* * *'</code></li>
+  <li>Out-of-range value: <code>cron: minute value 60 out of range (0-59)</code></li>
+  <li>Invalid step: <code>cron: step must be greater than 0 in hour field '*/0'</code></li>
+  <li>Reversed range: <code>cron: range start 10 is greater than end 5 in day field '10-5'</code></li>
+  <li>Invalid token: <code>cron: invalid month value 'FOO' (expected integer between 1 and 12)</code></li>
+  <li>Impossible schedule: <code>cron: no matching date found within 4 years for expression '0 0 31 2 *'</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;cron&quot;;</code> works offline in any file, or add it to a project with <code>hphp install cron</code>.</p>
+<pre><code class="hphp">import &quot;cron&quot;;
+
+$expr = cron_parse(&quot;*/15 9-17 * * MON-FRI&quot;);
+
+println($expr-&gt;describe());
+// Every 15 minutes, past hour 9, 10, 11, 12, 13, 14, 15, 16, 17, on Monday, Tuesday, Wednesday, Thursday, Friday
+
+// Check if 09:30 on Wednesday, March 12 matches
+$ok = $expr-&gt;matches(30, 9, 12, 3, 3); // true
+
+// Find next occurrence after 2025-03-12 09:30
+$next = $expr-&gt;nextMatch(2025, 3, 12, 9, 30);
+// [&quot;year&quot; =&gt; 2025, &quot;month&quot; =&gt; 3, &quot;day&quot; =&gt; 12, &quot;hour&quot; =&gt; 9, &quot;minute&quot; =&gt; 45, &quot;weekday&quot; =&gt; 3]</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install cron
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_cron.hphp</code>.</p>
+</section>

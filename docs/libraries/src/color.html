@@ -1,0 +1,82 @@
+<!-- docs/libraries/src/color.html: source of hphp.ch/libraries/color/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency HolyPHP library for color parsing, conversion, manipulation, and WCAG 2.1 contrast calculations.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">rgb</span>
+  <span class="pill">hsl</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;color&quot;;
+
+$brand = color_from_hex(&quot;#3b82f6&quot;);
+println($brand-&gt;toRgbString());      // rgb(59, 130, 246)
+println($brand-&gt;lighten(15.0)-&gt;toHex());
+println($brand-&gt;darken(15.0)-&gt;toHex());
+
+$white = color_from_hex(&quot;#ffffff&quot;);
+$ratio = $brand-&gt;contrastRatio($white);
+println(&quot;Contrast ratio: &quot; . $ratio);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Factory Functions</h3>
+<ul>
+  <li><code>color_from_hex(string $hex): Color</code> Parses <code>#RGB</code>, <code>RGB</code>, <code>#RGBA</code>, <code>RGBA</code>, <code>#RRGGBB</code>, <code>RRGGBB</code>, <code>#RRGGBBAA</code>, or <code>RRGGBBAA</code> (case-insensitive).</li>
+  <li><code>color_from_rgb(int $r, int $g, int $b, float $a = 1.0): Color</code> Creates a <code>Color</code> from RGB channels (<code>0..255</code>) and optional alpha (<code>0.0..1.0</code>).</li>
+  <li><code>color_from_hsl(float $h, float $s, float $l, float $a = 1.0): Color</code> Creates a <code>Color</code> from hue (<code>0.0..360.0</code>), saturation (<code>0.0..100.0</code>), lightness (<code>0.0..100.0</code>), and optional alpha (<code>0.0..1.0</code>).</li>
+</ul>
+<h3><code>Color</code> Class</h3>
+<h4>Properties</h4>
+<ul>
+  <li><code>public int $r</code> (<code>0..255</code>)</li>
+  <li><code>public int $g</code> (<code>0..255</code>)</li>
+  <li><code>public int $b</code> (<code>0..255</code>)</li>
+  <li><code>public float $a</code> (<code>0.0..1.0</code>)</li>
+</ul>
+<h4>Methods</h4>
+<ul>
+  <li><code>new Color(int $r, int $g, int $b, float $a = 1.0)</code> Constructs a validated <code>Color</code> instance.</li>
+  <li><code>toHex(bool $includeAlpha = false): string</code> Returns lowercase <code>#rrggbb</code>, or <code>#rrggbbaa</code> when <code>$includeAlpha</code> is <code>true</code>.</li>
+  <li><code>toRgb(): array</code> Returns <code>[&quot;r&quot; =&gt; int, &quot;g&quot; =&gt; int, &quot;b&quot; =&gt; int, &quot;a&quot; =&gt; float]</code>.</li>
+  <li><code>toRgbString(): string</code> Returns <code>&quot;rgb(r, g, b)&quot;</code> when alpha is <code>1.0</code>, or <code>&quot;rgba(r, g, b, a)&quot;</code> otherwise.</li>
+  <li><code>toHsl(): array</code> Returns <code>[&quot;h&quot; =&gt; float, &quot;s&quot; =&gt; float, &quot;l&quot; =&gt; float, &quot;a&quot; =&gt; float]</code>.</li>
+  <li><code>lighten(float $amount): Color</code> Increases lightness by <code>$amount</code> (<code>0.0..100.0</code>), clamped to <code>100.0</code>.</li>
+  <li><code>darken(float $amount): Color</code> Decreases lightness by <code>$amount</code> (<code>0.0..100.0</code>), clamped to <code>0.0</code>.</li>
+  <li><code>mix(Color $other, float $weight = 0.5): Color</code> Linearly blends this color with <code>$other</code> (<code>$weight = 0.0</code> returns this color; <code>$weight = 1.0</code> returns <code>$other</code>).</li>
+  <li><code>luminance(): float</code> Computes WCAG 2.1 relative luminance in <code>[0.0, 1.0]</code>.</li>
+  <li><code>contrastRatio(Color $other): float</code> Computes WCAG 2.1 contrast ratio in <code>[1.0, 21.0]</code>.</li>
+  <li><code>equals(Color $other): bool</code> Compares RGB channels and alpha (within <code>0.001</code> tolerance).</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid inputs throw <code>Exception</code> with descriptive <code>color:</code> prefixed messages:</p>
+<ul>
+  <li>Invalid hex length or non-hex characters: <code>color: invalid hex color '#12345' (expected 3, 4, 6, or 8 hex digits)</code> <code>color: invalid hex character in '#zzzzzz'</code></li>
+  <li>Out-of-range RGB or alpha channels: <code>color: red channel must be between 0 and 255, got 300</code> <code>color: alpha channel must be between 0.0 and 1.0, got 1.5</code></li>
+  <li>Out-of-range HSL channels: <code>color: hue must be between 0.0 and 360.0, got 400</code> <code>color: saturation must be between 0.0 and 100.0, got -5</code></li>
+  <li>Out-of-range manipulation parameters: <code>color: lighten amount must be between 0.0 and 100.0, got 120</code> <code>color: mix weight must be between 0.0 and 1.0, got 2</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;color&quot;;</code> works offline in any file, or add it to a project with <code>hphp install color</code>.</p>
+<pre><code class="hphp">import &quot;color&quot;;
+
+$brand = color_from_hex(&quot;#3b82f6&quot;);
+println($brand-&gt;toRgbString());      // rgb(59, 130, 246)
+println($brand-&gt;lighten(15.0)-&gt;toHex());
+println($brand-&gt;darken(15.0)-&gt;toHex());
+
+$white = color_from_hex(&quot;#ffffff&quot;);
+$ratio = $brand-&gt;contrastRatio($white);
+println(&quot;Contrast ratio: &quot; . $ratio);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install color
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_color.hphp</code>.</p>
+</section>

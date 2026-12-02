@@ -1,0 +1,223 @@
+class Trie {
+    private array $children;
+    private array $isEnd;
+    private int $nextId;
+    private int $wordCount;
+
+    public function __construct() {
+        $this->children = [[]];
+        $this->isEnd = [false];
+        $this->nextId = 1;
+        $this->wordCount = 0;
+    }
+
+    public function insert(string $word): void {
+        if (strlen($word) === 0) {
+            throw new Exception("trie: word must not be empty");
+        }
+        $nodeId = 0;
+        $len = strlen($word);
+        for ($i = 0; $i < $len; $i = $i + 1) {
+            $ch = substr($word, $i, 1);
+            $childMap = $this->children[$nodeId];
+            if (!isset($childMap[$ch])) {
+                $newId = $this->nextId;
+                $this->nextId = $this->nextId + 1;
+                $childMap[$ch] = $newId;
+                $this->children[$nodeId] = $childMap;
+                array_push($this->children, []);
+                array_push($this->isEnd, false);
+                $nodeId = $newId;
+            } else {
+                $nodeId = $childMap[$ch];
+            }
+        }
+        if (!$this->isEnd[$nodeId]) {
+            $this->isEnd[$nodeId] = true;
+            $this->wordCount = $this->wordCount + 1;
+        }
+    }
+
+    public function search(string $word): bool {
+        if (strlen($word) === 0) {
+            return false;
+        }
+        $nodeId = $this->findNode($word);
+        if ($nodeId < 0) {
+            return false;
+        }
+        if ($this->isEnd[$nodeId]) {
+            return true;
+        }
+        return false;
+    }
+
+    public function has(string $word): bool {
+        return $this->search($word);
+    }
+
+    public function startsWith(string $prefix): bool {
+        if (strlen($prefix) === 0) {
+            return $this->wordCount > 0;
+        }
+        return $this->findNode($prefix) >= 0;
+    }
+
+    public function delete(string $word): bool {
+        if (strlen($word) === 0) {
+            throw new Exception("trie: word must not be empty");
+        }
+        $deleted = $this->deleteHelper(0, $word, 0);
+        if ($deleted) {
+            $this->wordCount = $this->wordCount - 1;
+        }
+        return $deleted;
+    }
+
+    private function deleteHelper(int $nodeId, string $word, int $depth): bool {
+        if ($depth === strlen($word)) {
+            if (!$this->isEnd[$nodeId]) {
+                return false;
+            }
+            $this->isEnd[$nodeId] = false;
+            return true;
+        }
+
+        $ch = substr($word, $depth, 1);
+        $childMap = $this->children[$nodeId];
+        if (!isset($childMap[$ch])) {
+            return false;
+        }
+
+        $childId = $childMap[$ch];
+        $deleted = $this->deleteHelper($childId, $word, $depth + 1);
+        if (!$deleted) {
+            return false;
+        }
+
+        if (!$this->isEnd[$childId] && count($this->children[$childId]) === 0) {
+            $newMap = [];
+            $keys = array_keys($childMap);
+            $kn = count($keys);
+            for ($i = 0; $i < $kn; $i = $i + 1) {
+                $k = $keys[$i];
+                if ($k !== $ch) {
+                    $newMap[$k] = $childMap[$k];
+                }
+            }
+            $this->children[$nodeId] = $newMap;
+        }
+
+        return true;
+    }
+
+    public function autocomplete(string $prefix, int $limit = 10): array {
+        if ($limit < 0) {
+            throw new Exception("trie: limit must be non-negative, got " . $limit);
+        }
+        if ($limit === 0) {
+            return [];
+        }
+
+        $startId = 0;
+        if (strlen($prefix) > 0) {
+            $found = $this->findNode($prefix);
+            if ($found < 0) {
+                return [];
+            }
+            $startId = $found;
+        }
+
+        return $this->collectWords($startId, $prefix, [], $limit);
+    }
+
+    public function words(): array {
+        return $this->collectWords(0, "", [], -1);
+    }
+
+    public function count(): int {
+        return $this->wordCount;
+    }
+
+    public function isEmpty(): bool {
+        return $this->wordCount === 0;
+    }
+
+    public function clear(): void {
+        $this->children = [[]];
+        $this->isEnd = [false];
+        $this->nextId = 1;
+        $this->wordCount = 0;
+    }
+
+    private function findNode(string $str): int {
+        $nodeId = 0;
+        $len = strlen($str);
+        for ($i = 0; $i < $len; $i = $i + 1) {
+            $ch = substr($str, $i, 1);
+            $childMap = $this->children[$nodeId];
+            if (!isset($childMap[$ch])) {
+                return -1;
+            }
+            $nodeId = $childMap[$ch];
+        }
+        return $nodeId;
+    }
+
+    private function collectWords(int $nodeId, string $current, array $results, int $limit): array {
+        $res = $results;
+        if ($limit >= 0 && count($res) >= $limit) {
+            return $res;
+        }
+        if ($this->isEnd[$nodeId]) {
+            array_push($res, $current);
+            if ($limit >= 0 && count($res) >= $limit) {
+                return $res;
+            }
+        }
+
+        $childMap = $this->children[$nodeId];
+        $keys = array_keys($childMap);
+        $sortedKeys = trie_sort_strings($keys);
+        $n = count($sortedKeys);
+        for ($i = 0; $i < $n; $i = $i + 1) {
+            if ($limit >= 0 && count($res) >= $limit) {
+                return $res;
+            }
+            $ch = $sortedKeys[$i];
+            $childId = $childMap[$ch];
+            $res = $this->collectWords($childId, $current . $ch, $res, $limit);
+        }
+        return $res;
+    }
+}
+
+function trie_sort_strings(array $arr): array {
+    $n = count($arr);
+    for ($i = 1; $i < $n; $i = $i + 1) {
+        $key = $arr[$i];
+        $j = $i - 1;
+        while ($j >= 0 && $arr[$j] > $key) {
+            $arr[$j + 1] = $arr[$j];
+            $j = $j - 1;
+        }
+        $arr[$j + 1] = $key;
+    }
+    return $arr;
+}
+
+function trie_create(): Trie {
+    return new Trie();
+}
+
+function trie_from_array(array $words): Trie {
+    $t = new Trie();
+    $n = count($words);
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        if (!is_string($words[$i])) {
+            throw new Exception("trie: all elements in words array must be strings");
+        }
+        $t->insert($words[$i]);
+    }
+    return $t;
+}

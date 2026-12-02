@@ -1,0 +1,184 @@
+// HolyPHP Generic Rule-Based Lexer / Tokenizer (clean, zero-dependency)
+
+class Token {
+    public string $type;
+    public string $value;
+    public int $line;
+    public int $column;
+
+    public function __construct(string $type, string $value, int $line, int $column) {
+        $this->type = $type;
+        $this->value = $value;
+        $this->line = $line;
+        $this->column = $column;
+    }
+
+    public function toString(): string {
+        return $this->type . "(" . $this->value . ")@" . $this->line . ":" . $this->column;
+    }
+}
+
+function lexer_is_alpha(string $c): bool {
+    $o = ord($c);
+    return ($o >= 65 && $o <= 90) || ($o >= 97 && $o <= 122) || $c === "_";
+}
+
+function lexer_is_digit(string $c): bool {
+    $o = ord($c);
+    return ($o >= 48 && $o <= 57);
+}
+
+class Lexer {
+    public array $rules;
+
+    public function __construct() {
+        $this->rules = [];
+    }
+
+    public function addWhitespace(): Lexer {
+        array_push($this->rules, ["kind" => "ws", "type" => "WS", "skip" => true]);
+        return $this;
+    }
+
+    public function addIdentifier(string $type = "IDENT"): Lexer {
+        array_push($this->rules, ["kind" => "ident", "type" => $type, "skip" => false]);
+        return $this;
+    }
+
+    public function addNumber(string $type = "NUMBER"): Lexer {
+        array_push($this->rules, ["kind" => "number", "type" => $type, "skip" => false]);
+        return $this;
+    }
+
+    public function addString(string $type = "STRING", string $quote = "\""): Lexer {
+        array_push($this->rules, ["kind" => "string", "type" => $type, "quote" => $quote, "skip" => false]);
+        return $this;
+    }
+
+    public function addLiteral(string $type, string $lit): Lexer {
+        if ($lit === "") { throw new Exception("lexer: literal cannot be empty"); }
+        array_push($this->rules, ["kind" => "literal", "type" => $type, "lit" => $lit, "skip" => false]);
+        return $this;
+    }
+
+    public function tokenize(string $input): array {
+        $tokens = [];
+        $pos = 0;
+        $len = strlen($input);
+        $line = 1;
+        $col = 1;
+        $rc = count($this->rules);
+
+        while ($pos < $len) {
+            $matched = false;
+            $ch = substr($input, $pos, 1);
+
+            for ($r = 0; $r < $rc; $r++) {
+                $rule = $this->rules[$r];
+                $kind = $rule["kind"];
+
+                if ($kind === "ws") {
+                    if ($ch === " " || $ch === "\t" || $ch === "\r" || $ch === "\n") {
+                        while ($pos < $len) {
+                            $c2 = substr($input, $pos, 1);
+                            if ($c2 === " " || $c2 === "\t" || $c2 === "\r") {
+                                $pos = $pos + 1;
+                                $col = $col + 1;
+                            } elseif ($c2 === "\n") {
+                                $pos = $pos + 1;
+                                $line = $line + 1;
+                                $col = 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        $matched = true;
+                        break;
+                    }
+                } elseif ($kind === "literal") {
+                    $lit = $rule["lit"];
+                    $llen = strlen($lit);
+                    if ($pos + $llen <= $len && substr($input, $pos, $llen) === $lit) {
+                        array_push($tokens, ["type" => $rule["type"], "value" => $lit, "line" => $line, "column" => $col]);
+                        $pos = $pos + $llen;
+                        $col = $col + $llen;
+                        $matched = true;
+                        break;
+                    }
+                } elseif ($kind === "ident") {
+                    if (lexer_is_alpha($ch)) {
+                        $start = $pos;
+                        $startCol = $col;
+                        while ($pos < $len) {
+                            $c2 = substr($input, $pos, 1);
+                            if (lexer_is_alpha($c2) || lexer_is_digit($c2)) {
+                                $pos = $pos + 1;
+                                $col = $col + 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        array_push($tokens, ["type" => $rule["type"], "value" => substr($input, $start, $pos - $start), "line" => $line, "column" => $startCol]);
+                        $matched = true;
+                        break;
+                    }
+                } elseif ($kind === "number") {
+                    if (lexer_is_digit($ch)) {
+                        $start = $pos;
+                        $startCol = $col;
+                        while ($pos < $len && lexer_is_digit(substr($input, $pos, 1))) {
+                            $pos = $pos + 1;
+                            $col = $col + 1;
+                        }
+                        if ($pos + 1 < $len && substr($input, $pos, 1) === "." && lexer_is_digit(substr($input, $pos + 1, 1))) {
+                            $pos = $pos + 1;
+                            $col = $col + 1;
+                            while ($pos < $len && lexer_is_digit(substr($input, $pos, 1))) {
+                                $pos = $pos + 1;
+                                $col = $col + 1;
+                            }
+                        }
+                        array_push($tokens, ["type" => $rule["type"], "value" => substr($input, $start, $pos - $start), "line" => $line, "column" => $startCol]);
+                        $matched = true;
+                        break;
+                    }
+                } elseif ($kind === "string") {
+                    $q = $rule["quote"];
+                    if ($ch === $q) {
+                        $startLine = $line;
+                        $startCol = $col;
+                        $pos = $pos + 1;
+                        $col = $col + 1;
+                        $buf = "";
+                        $closed = false;
+                        while ($pos < $len) {
+                            $c2 = substr($input, $pos, 1);
+                            if ($c2 === $q) {
+                                $pos = $pos + 1;
+                                $col = $col + 1;
+                                $closed = true;
+                                break;
+                            }
+                            $buf = $buf . $c2;
+                            $pos = $pos + 1;
+                            $col = $col + 1;
+                        }
+                        if (!$closed) {
+                            throw new Exception("lexer: unterminated string at " . $startLine . ":" . $startCol);
+                        }
+                        array_push($tokens, ["type" => $rule["type"], "value" => $buf, "line" => $startLine, "column" => $startCol]);
+                        $matched = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!$matched) {
+                throw new Exception("lexer: unexpected character '" . $ch . "' at " . $line . ":" . $col);
+            }
+        }
+        return $tokens;
+    }
+}
+
+function lexer_create(): Lexer { return new Lexer(); }

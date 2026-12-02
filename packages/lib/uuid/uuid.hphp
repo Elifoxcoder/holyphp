@@ -1,0 +1,338 @@
+// HolyPHP UUID & ULID Library
+// Zero-dependency implementation of UUID v4, UUID v7, NIL/MAX UUID, ULID,
+// validation, version/variant extraction, timestamp extraction, and formatting.
+
+$__uuid_prng_state = 0;
+$__uuid_prng_counter = 0;
+
+function __uuid_next_byte(): int {
+    global $__uuid_prng_state, $__uuid_prng_counter;
+    $state = intval($__uuid_prng_state);
+    $counter = intval($__uuid_prng_counter);
+    if ($state == 0) {
+        $t = intval(microtime(true) * 1000000);
+        $state = ($t ^ 1140071481932319848) & 9223372036854775807;
+        if ($state == 0) {
+            $state = 88172645463325252;
+        }
+    }
+    $counter = $counter + 1;
+    $x = $state ^ ($counter * 6364136223846793005);
+    $x = $x & 9223372036854775807;
+    $x = $x ^ ($x >> 12);
+    $x = $x ^ (($x << 25) & 9223372036854775807);
+    $x = $x ^ ($x >> 27);
+    $state = $x & 9223372036854775807;
+    if ($state == 0) {
+        $state = 2685821657736338717;
+    }
+    $__uuid_prng_state = $state;
+    $__uuid_prng_counter = $counter;
+    return ($state >> 16) & 255;
+}
+
+function __uuid_random_bytes(int $count): array {
+    $bytes = [];
+    for ($i = 0; $i < $count; $i++) {
+        array_push($bytes, __uuid_next_byte());
+    }
+    return $bytes;
+}
+
+function __uuid_byte_to_hex(int $b): string {
+    $hex = "0123456789abcdef";
+    $hi = ($b >> 4) & 15;
+    $lo = $b & 15;
+    return substr($hex, $hi, 1) . substr($hex, $lo, 1);
+}
+
+function __uuid_bytes_to_string(array $bytes): string {
+    $out = "";
+    for ($i = 0; $i < 16; $i++) {
+        if ($i == 4 || $i == 6 || $i == 8 || $i == 10) {
+            $out = $out . "-";
+        }
+        $b = intval($bytes[$i]);
+        $out = $out . __uuid_byte_to_hex($b);
+    }
+    return $out;
+}
+
+function __uuid_is_hex_char(string $ch): bool {
+    $code = ord($ch);
+    if ($code >= 48 && $code <= 57) {
+        return true; // 0-9
+    }
+    if ($code >= 65 && $code <= 70) {
+        return true; // A-F
+    }
+    if ($code >= 97 && $code <= 102) {
+        return true; // a-f
+    }
+    return false;
+}
+
+function __uuid_hex_val(string $ch): int {
+    $code = ord($ch);
+    if ($code >= 48 && $code <= 57) {
+        return $code - 48;
+    }
+    if ($code >= 65 && $code <= 70) {
+        return $code - 55;
+    }
+    if ($code >= 97 && $code <= 102) {
+        return $code - 87;
+    }
+    throw new Exception("uuid: invalid hex character '" . $ch . "'");
+}
+
+function __uuid_now_ms(): int {
+    $sec = time();
+    $mt = microtime(true);
+    $frac = intval(($mt - floor($mt)) * 1000);
+    return ($sec * 1000) + $frac;
+}
+
+function __uuid_validate_timestamp_ms(int $ts): void {
+    // 48-bit unsigned max: 2^48 - 1 = 281474976710655
+    if ($ts < 0 || $ts > 281474976710655) {
+        throw new Exception("uuid: timestamp_ms must be between 0 and 281474976710655 (48-bit unsigned), got " . $ts);
+    }
+}
+
+// Returns the NIL UUID (all zeros).
+function uuid_nil(): string {
+    return "00000000-0000-0000-0000-000000000000";
+}
+
+// Returns the MAX UUID (all ones).
+function uuid_max(): string {
+    return "ffffffff-ffff-ffff-ffff-ffffffffffff";
+}
+
+// Generates a random RFC 4122 / RFC 9562 UUID v4.
+function uuid_v4(): string {
+    $bytes = __uuid_random_bytes(16);
+    // Set version to 4 (0100xxxx)
+    $b6 = intval($bytes[6]);
+    $bytes[6] = ($b6 & 15) | 64;
+    // Set variant to RFC 4122 (10xxxxxx)
+    $b8 = intval($bytes[8]);
+    $bytes[8] = ($b8 & 63) | 128;
+    return __uuid_bytes_to_string($bytes);
+}
+
+// Generates a time-ordered RFC 9562 UUID v7 using a specific Unix timestamp in milliseconds.
+function uuid_v7_from_ms(int $timestamp_ms): string {
+    __uuid_validate_timestamp_ms($timestamp_ms);
+    $ts = $timestamp_ms;
+
+    $bytes = __uuid_random_bytes(16);
+    // 48-bit big-endian Unix timestamp in milliseconds
+    $bytes[0] = ($ts >> 40) & 255;
+    $bytes[1] = ($ts >> 32) & 255;
+    $bytes[2] = ($ts >> 24) & 255;
+    $bytes[3] = ($ts >> 16) & 255;
+    $bytes[4] = ($ts >> 8) & 255;
+    $bytes[5] = $ts & 255;
+
+    // Set version to 7 (0111xxxx)
+    $b6 = intval($bytes[6]);
+    $bytes[6] = ($b6 & 15) | 112;
+    // Set variant to RFC 4122 (10xxxxxx)
+    $b8 = intval($bytes[8]);
+    $bytes[8] = ($b8 & 63) | 128;
+
+    return __uuid_bytes_to_string($bytes);
+}
+
+// Generates a time-ordered RFC 9562 UUID v7 using the current Unix timestamp in milliseconds.
+function uuid_v7(): string {
+    return uuid_v7_from_ms(__uuid_now_ms());
+}
+
+// Generates a 26-character Crockford Base32 ULID using a specific Unix timestamp in milliseconds.
+function uuid_ulid_from_ms(int $timestamp_ms): string {
+    __uuid_validate_timestamp_ms($timestamp_ms);
+    $ts = $timestamp_ms;
+
+    $alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+    // Encode 48-bit timestamp into 10 Crockford Base32 characters (big-endian)
+    $time_chars = [];
+    $rem = $ts;
+    for ($i = 9; $i >= 0; $i--) {
+        $idx = $rem & 31;
+        $time_chars[$i] = substr($alphabet, $idx, 1);
+        $rem = $rem >> 5;
+    }
+
+    $out = "";
+    for ($i = 0; $i < 10; $i++) {
+        $out = $out . $time_chars[$i];
+    }
+
+    // Encode 80 bits of randomness into 16 Crockford Base32 characters
+    // 10 random bytes = 80 bits = 16 * 5 bits
+    $rand = __uuid_random_bytes(10);
+    $bit_buf = 0;
+    $bit_count = 0;
+    for ($i = 0; $i < 10; $i++) {
+        $rb = intval($rand[$i]);
+        $bit_buf = ($bit_buf << 8) | $rb;
+        $bit_count = $bit_count + 8;
+        while ($bit_count >= 5) {
+            $bit_count = $bit_count - 5;
+            $idx = ($bit_buf >> $bit_count) & 31;
+            $out = $out . substr($alphabet, $idx, 1);
+        }
+    }
+
+    return $out;
+}
+
+// Generates a 26-character Crockford Base32 ULID using the current Unix timestamp in milliseconds.
+function uuid_ulid(): string {
+    return uuid_ulid_from_ms(__uuid_now_ms());
+}
+
+// Returns true if $uuid is a valid canonical 36-character hyphenated UUID (8-4-4-4-12).
+function uuid_is_valid(string $uuid): bool {
+    if (strlen($uuid) != 36) {
+        return false;
+    }
+    for ($i = 0; $i < 36; $i++) {
+        $ch = substr($uuid, $i, 1);
+        if ($i == 8 || $i == 13 || $i == 18 || $i == 23) {
+            if ($ch != "-") {
+                return false;
+            }
+        } else {
+            if (!__uuid_is_hex_char($ch)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Normalizes a UUID string (canonical, compact 32-hex, {braces}, or urn:uuid:...)
+// into canonical 36-character hyphenated format.
+// Throws Exception on invalid UUID input.
+function uuid_normalize(string $uuid, bool $uppercase = false): string {
+    $s = trim($uuid);
+    if (strlen($s) == 0) {
+        throw new Exception("uuid: cannot normalize empty string");
+    }
+
+    $lower = strtolower($s);
+    // Strip urn:uuid: prefix
+    if (strlen($lower) >= 9 && substr($lower, 0, 9) == "urn:uuid:") {
+        $s = substr($s, 9);
+    }
+    // Strip surrounding braces { ... }
+    if (strlen($s) >= 2 && substr($s, 0, 1) == "{" && substr($s, strlen($s) - 1, 1) == "}") {
+        $s = substr($s, 1, strlen($s) - 2);
+    }
+
+    $hex = "";
+    if (strlen($s) == 36) {
+        if (!uuid_is_valid($s)) {
+            throw new Exception("uuid: invalid UUID string '" . $uuid . "'");
+        }
+        $hex = str_replace("-", "", $s);
+    } else if (strlen($s) == 32) {
+        for ($i = 0; $i < 32; $i++) {
+            if (!__uuid_is_hex_char(substr($s, $i, 1))) {
+                throw new Exception("uuid: invalid hex character in UUID '" . $uuid . "'");
+            }
+        }
+        $hex = $s;
+    } else {
+        throw new Exception("uuid: invalid UUID length in '" . $uuid . "' (expected 32 hex chars or 36-char canonical UUID)");
+    }
+
+    $hex = $uppercase ? strtoupper($hex) : strtolower($hex);
+    return substr($hex, 0, 8) . "-" .
+           substr($hex, 8, 4) . "-" .
+           substr($hex, 12, 4) . "-" .
+           substr($hex, 16, 4) . "-" .
+           substr($hex, 20, 12);
+}
+
+// Formats a UUID into one of: "canonical", "upper", "compact", "urn", "braces".
+// Throws Exception on invalid UUID or unknown format.
+function uuid_format(string $uuid, string $format = "canonical"): string {
+    $norm = uuid_normalize($uuid, false);
+    if ($format == "canonical") {
+        return $norm;
+    }
+    if ($format == "upper") {
+        return strtoupper($norm);
+    }
+    if ($format == "compact") {
+        return str_replace("-", "", $norm);
+    }
+    if ($format == "urn") {
+        return "urn:uuid:" . $norm;
+    }
+    if ($format == "braces") {
+        return "{" . $norm . "}";
+    }
+    throw new Exception("uuid: unknown format '" . $format . "' (expected 'canonical', 'upper', 'compact', 'urn', or 'braces')");
+}
+
+// Extracts the UUID version nibble (0-15). Throws Exception if invalid UUID.
+function uuid_version(string $uuid): int {
+    $norm = uuid_normalize($uuid, false);
+    $ver_char = substr($norm, 14, 1);
+    return __uuid_hex_val($ver_char);
+}
+
+// Extracts the UUID variant ("NIL", "NCS", "RFC4122", "Microsoft", or "Future").
+// Throws Exception if invalid UUID.
+function uuid_variant(string $uuid): string {
+    $norm = uuid_normalize($uuid, false);
+    if ($norm == uuid_nil()) {
+        return "NIL";
+    }
+    $v = __uuid_hex_val(substr($norm, 19, 1));
+    if (($v & 8) == 0) {
+        return "NCS";
+    }
+    if (($v & 12) == 8) {
+        return "RFC4122";
+    }
+    if (($v & 14) == 12) {
+        return "Microsoft";
+    }
+    return "Future";
+}
+
+// Returns true if both UUID strings represent the same UUID.
+// Throws Exception if either string is invalid.
+function uuid_equals(string $a, string $b): bool {
+    return uuid_normalize($a, false) == uuid_normalize($b, false);
+}
+
+// Returns true if the UUID is the NIL UUID. Throws Exception if invalid.
+function uuid_is_nil(string $uuid): bool {
+    return uuid_normalize($uuid, false) == uuid_nil();
+}
+
+// Extracts the 48-bit Unix millisecond timestamp from a UUID v7.
+// Throws Exception if invalid UUID or not version 7.
+function uuid_timestamp_ms(string $uuid): int {
+    $norm = uuid_normalize($uuid, false);
+    $ver = uuid_version($norm);
+    if ($ver != 7) {
+        throw new Exception("uuid: uuid_timestamp_ms requires a UUID v7, got version " . $ver);
+    }
+    // First 12 hex chars (bytes 0..5) encode the 48-bit timestamp
+    $hex = substr($norm, 0, 8) . substr($norm, 9, 4);
+    $ts = 0;
+    for ($i = 0; $i < 12; $i++) {
+        $ts = ($ts << 4) | __uuid_hex_val(substr($hex, $i, 1));
+    }
+    return $ts;
+}

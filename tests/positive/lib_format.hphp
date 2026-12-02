@@ -1,0 +1,97 @@
+import "format";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected '" . $expected . "', got '" . $actual . "'");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws($fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected exception containing '" . $expectedSubstr . "', but none was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: exception message '" . $msg . "' did not contain '" . $expectedSubstr . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// format_number tests
+assert_eq(format_number(0), "0", "number zero");
+assert_eq(format_number(1234567), "1,234,567", "number int thousands");
+assert_eq(format_number(1234567.891, 2), "1,234,567.89", "number float precision 2");
+assert_eq(format_number(-9876543.21, 2), "-9,876,543.21", "number negative");
+assert_eq(format_number(-0.001, 2), "0.00", "number negative zero");
+assert_eq(format_number(1234567.5, 2, ".", ","), "1.234.567,50", "number custom separators");
+assert_eq(format_number(99.999, 2), "100.00", "number rounding carry");
+
+// format_bytes tests
+assert_eq(format_bytes(0), "0 B", "bytes zero");
+assert_eq(format_bytes(512), "512 B", "bytes under 1KB");
+assert_eq(format_bytes(1000), "1.00 KB", "bytes 1KB SI");
+assert_eq(format_bytes(1500000, 1), "1.5 MB", "bytes 1.5MB SI");
+assert_eq(format_bytes(1024, 2, true), "1.00 KiB", "bytes 1KiB binary");
+assert_eq(format_bytes(1048576, 0, true), "1 MiB", "bytes 1MiB binary precision 0");
+
+// format_duration tests
+assert_eq(format_duration(0), "0s", "duration 0 short");
+assert_eq(format_duration(0, false), "0 seconds", "duration 0 long");
+assert_eq(format_duration(0.25), "250ms", "duration ms short");
+assert_eq(format_duration(0.001, false), "1 millisecond", "duration 1ms long");
+assert_eq(format_duration(65), "1m 5s", "duration 65s short");
+assert_eq(format_duration(3661), "1h 1m 1s", "duration 3661s short");
+assert_eq(format_duration(3661, false), "1 hour, 1 minute, 1 second", "duration 3661s long");
+assert_eq(format_duration(90061), "1d 1h 1m 1s", "duration 1d 1h 1m 1s short");
+assert_eq(format_duration(172800, false), "2 days", "duration 2 days long");
+
+// format_percent tests
+assert_eq(format_percent(0.755), "75.5%", "percent ratio default");
+assert_eq(format_percent(0.5, 0), "50%", "percent ratio precision 0");
+assert_eq(format_percent(12.345, 2, false), "12.35%", "percent non-ratio");
+assert_eq(format_percent(-0.125, 1), "-12.5%", "percent negative");
+
+// format_currency tests
+assert_eq(format_currency(1234.5), "$1,234.50", "currency default");
+assert_eq(format_currency(-1234.56), "-$1,234.56", "currency negative");
+assert_eq(format_currency(-0.001), "$0.00", "currency negative zero");
+assert_eq(format_currency(9999.9, "€", 2, ".", ","), "€9.999,90", "currency euro");
+assert_eq(format_currency(1000, "¥", 0), "¥1,000", "currency yen");
+
+// Error handling tests
+assert_throws(function() { format_number(10, -1); }, "precision must be non-negative", "number negative precision");
+assert_throws(function() { format_number(10, 21); }, "precision must be at most 20", "number precision > 20");
+assert_throws(function() { format_number("abc"); }, "value must be a number", "number invalid type");
+assert_throws(function() { format_bytes("abc"); }, "bytes must be a number", "bytes invalid type");
+assert_throws(function() { format_bytes(-5); }, "bytes must be non-negative", "bytes negative");
+assert_throws(function() { format_bytes(1024, -2); }, "precision must be non-negative", "bytes negative precision");
+assert_throws(function() { format_duration("abc"); }, "duration must be a number", "duration invalid type");
+assert_throws(function() { format_duration(-1); }, "duration must be non-negative", "duration negative");
+assert_throws(function() { format_percent("abc"); }, "value must be a number", "percent invalid type");
+assert_throws(function() { format_percent(0.5, -1); }, "precision must be non-negative", "percent negative precision");
+assert_throws(function() { format_currency("abc"); }, "amount must be a number", "currency invalid type");
+assert_throws(function() { format_currency(10, ""); }, "currency symbol must not be empty", "currency empty symbol");
+assert_throws(function() { format_currency(10, "$", -1); }, "precision must be non-negative", "currency negative precision");
+
+// Additional boundary tests
+assert_eq(format_duration(0.0001), "0ms", "duration sub-millisecond short");
+assert_eq(format_duration(0.0001, false), "0 milliseconds", "duration sub-millisecond long");
+assert_eq(format_duration(0.002, false), "2 milliseconds", "duration plural milliseconds");
+assert_eq(format_duration(7322, false), "2 hours, 2 minutes, 2 seconds", "duration plural long units");
+assert_eq(format_number(3785, 19), "3,785.0000000000000000000", "number high precision carry guard");
+assert_eq(format_number(42, 0, ""), "42", "number empty thousands sep");
+assert_eq(format_number(42, 0, ","), "42", "number short int no thousands sep needed");
+
+println("format: all " . $passed . " tests passed!");

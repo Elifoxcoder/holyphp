@@ -1,0 +1,120 @@
+<!-- docs/libraries/src/retry.html: source of hphp.ch/libraries/retry/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Retry and circuit breaker utilities for HolyPHP with exponential backoff, retry predicates, and closed/open/half-open circuit state management.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">backoff</span>
+  <span class="pill">circuit breaker</span>
+  <span class="pill">resilience</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;retry&quot;;
+
+// Retry an unreliable operation up to 3 times
+$result = retry_run(function(int $attempt) {
+    if ($attempt &lt; 3) {
+        throw new Exception(&quot;transient network error&quot;);
+    }
+    return &quot;success&quot;;
+}, 3);
+
+// Compute exponential backoff delays (in milliseconds)
+$delay1 = retry_backoff_delay(1, 100, 2.0, 5000); // 100
+$delay2 = retry_backoff_delay(2, 100, 2.0, 5000); // 200
+$delay3 = retry_backoff_delay(3, 100, 2.0, 5000); // 400
+
+// Protect a downstream call with a CircuitBreaker
+$cb = new CircuitBreaker(3, 30, 1);
+$data = $cb-&gt;call(function() {
+    return &quot;service response&quot;;
+});</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>retry_backoff_delay(int $attempt, int $baseMs = 100, float $multiplier = 2.0, int $maxMs = 30000): int</code></h3>
+<p>Calculates the exponential backoff delay in milliseconds for a given 1-based attempt number, clamped to <code>$maxMs</code>.</p>
+<ul>
+  <li><code>$attempt</code>: 1-based attempt number (<code>&gt;= 1</code>).</li>
+  <li><code>$baseMs</code>: Initial delay in milliseconds (<code>&gt;= 0</code>).</li>
+  <li><code>$multiplier</code>: Growth factor per attempt (<code>&gt;= 1.0</code>).</li>
+  <li><code>$maxMs</code>: Maximum delay cap in milliseconds (<code>&gt;= 0</code>).</li>
+  <li><strong>Returns</strong>: Delay in milliseconds as <code>int</code>.</li>
+</ul>
+<h3><code>retry_run($fn, int $maxAttempts = 3, $shouldRetry = null, $onRetry = null)</code></h3>
+<p>Executes <code>$fn($attempt)</code> up to <code>$maxAttempts</code> times until it succeeds.</p>
+<ul>
+  <li><code>$fn</code>: Callback <code>function(int $attempt)</code> to execute.</li>
+  <li><code>$maxAttempts</code>: Maximum number of attempts (<code>&gt;= 1</code>).</li>
+  <li><code>$shouldRetry</code>: Optional predicate <code>function(string $errorMessage, int $attempt): bool</code>. Return <code>false</code> to abort immediately without further retries.</li>
+  <li><code>$onRetry</code>: Optional hook <code>function(string $errorMessage, int $attempt): void</code> called after a failed attempt before the next retry.</li>
+  <li><strong>Returns</strong>: The return value of <code>$fn</code> on success.</li>
+</ul>
+<h3><code>class CircuitBreaker</code></h3>
+<p>Implements a three-state (<code>&quot;closed&quot;</code>, <code>&quot;open&quot;</code>, <code>&quot;half-open&quot;</code>) circuit breaker.</p>
+<h4>Constructor</h4>
+<p><code>new CircuitBreaker(int $failureThreshold = 5, int $resetTimeoutSec = 30, int $halfOpenMaxSuccesses = 1, $clock = null)</code></p>
+<ul>
+  <li><code>$failureThreshold</code>: Consecutive failures required to open the circuit (<code>&gt;= 1</code>).</li>
+  <li><code>$resetTimeoutSec</code>: Seconds to wait in <code>&quot;open&quot;</code> state before transitioning to <code>&quot;half-open&quot;</code> (<code>&gt;= 0</code>).</li>
+  <li><code>$halfOpenMaxSuccesses</code>: Consecutive successes in <code>&quot;half-open&quot;</code> state required to close the circuit (<code>&gt;= 1</code>).</li>
+  <li><code>$clock</code>: Optional <code>function(): int</code> returning current unix timestamp in seconds (defaults to <code>time()</code>).</li>
+</ul>
+<h4>Methods</h4>
+<ul>
+  <li><code>call($fn)</code>: Executes <code>$fn()</code> if the circuit is <code>&quot;closed&quot;</code> or <code>&quot;half-open&quot;</code>, recording success/failure automatically. Throws when <code>&quot;open&quot;</code>.</li>
+  <li><code>getState(): string</code>: Returns <code>&quot;closed&quot;</code>, <code>&quot;open&quot;</code>, or <code>&quot;half-open&quot;</code> (auto-transitions <code>&quot;open&quot;</code> to <code>&quot;half-open&quot;</code> once <code>$resetTimeoutSec</code> has elapsed).</li>
+  <li><code>getFailureCount(): int</code>: Returns the current failure count.</li>
+  <li><code>getSuccessCount(): int</code>: Returns the current half-open success count.</li>
+  <li><code>recordSuccess(): void</code>: Manually records a successful operation.</li>
+  <li><code>recordFailure(): void</code>: Manually records a failed operation.</li>
+  <li><code>reset(): void</code>: Resets the breaker to <code>&quot;closed&quot;</code> with zeroed counts.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation and runtime errors throw <code>Exception</code> with clear, prefixed messages:</p>
+<ul>
+  <li><code>retry: attempt must be &gt;= 1, got ...</code></li>
+  <li><code>retry: baseMs must be &gt;= 0, got ...</code></li>
+  <li><code>retry: multiplier must be &gt;= 1.0, got ...</code></li>
+  <li><code>retry: maxMs must be &gt;= 0, got ...</code></li>
+  <li><code>retry: maxAttempts must be &gt;= 1, got ...</code></li>
+  <li><code>retry: operation callback must not be null</code></li>
+  <li><code>retry: failed after &lt;N&gt; attempts: &lt;last error&gt;</code></li>
+  <li><code>retry: aborted on attempt &lt;N&gt;: &lt;error&gt;</code></li>
+  <li><code>retry: circuit breaker is open</code></li>
+  <li><code>retry: failureThreshold must be &gt;= 1, got ...</code></li>
+  <li><code>retry: resetTimeoutSec must be &gt;= 0, got ...</code></li>
+  <li><code>retry: halfOpenMaxSuccesses must be &gt;= 1, got ...</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;retry&quot;;</code> works offline in any file, or add it to a project with <code>hphp install retry</code>.</p>
+<pre><code class="hphp">import &quot;retry&quot;;
+
+// Retry an unreliable operation up to 3 times
+$result = retry_run(function(int $attempt) {
+    if ($attempt &lt; 3) {
+        throw new Exception(&quot;transient network error&quot;);
+    }
+    return &quot;success&quot;;
+}, 3);
+
+// Compute exponential backoff delays (in milliseconds)
+$delay1 = retry_backoff_delay(1, 100, 2.0, 5000); // 100
+$delay2 = retry_backoff_delay(2, 100, 2.0, 5000); // 200
+$delay3 = retry_backoff_delay(3, 100, 2.0, 5000); // 400
+
+// Protect a downstream call with a CircuitBreaker
+$cb = new CircuitBreaker(3, 30, 1);
+$data = $cb-&gt;call(function() {
+    return &quot;service response&quot;;
+});</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install retry
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_retry.hphp</code>.</p>
+</section>

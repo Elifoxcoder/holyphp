@@ -1,0 +1,80 @@
+<!-- docs/libraries/src/cipher.html: source of hphp.ch/libraries/cipher/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency classical and utility cipher toolkit for HolyPHP.</p>
+<p>Includes ROT13, Caesar, Vigenere, repeating-key XOR, Atbash, and constant-time string equality.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">rot13</span>
+  <span class="pill">caesar</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;cipher&quot;;
+
+$rot = cipher_rot13(&quot;Hello, World!&quot;); // &quot;Uryyb, Jbeyq!&quot;
+$enc = cipher_caesar_encrypt(&quot;Attack at dawn!&quot;, 5);
+$dec = cipher_caesar_decrypt($enc, 5); // &quot;Attack at dawn!&quot;
+
+$vig = cipher_vigenere_encrypt(&quot;Hello, World!&quot;, &quot;KEY&quot;);
+$vigDec = cipher_vigenere_decrypt($vig, &quot;KEY&quot;); // &quot;Hello, World!&quot;
+
+$xored = cipher_xor(&quot;secret message&quot;, &quot;mykey&quot;);
+$restored = cipher_xor($xored, &quot;mykey&quot;); // &quot;secret message&quot;
+
+$atb = cipher_atbash(&quot;Abc Xyz!&quot;); // &quot;Zyx Cba!&quot;
+
+$same = cipher_constant_time_equals(&quot;token123&quot;, &quot;token123&quot;); // true</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>cipher_rot13(string $text): string</code></h3>
+<p>Applies the ROT13 substitution cipher to ASCII letters (<code>A-Z</code>, <code>a-z</code>). Non-letter characters are preserved unchanged. Applying <code>cipher_rot13</code> twice returns the original string.</p>
+<h3><code>cipher_caesar_encrypt(string $text, int $shift): string</code></h3>
+<p>Encrypts <code>$text</code> using a Caesar shift of <code>$shift</code> positions (supports negative and large shifts modulo 26). Preserves case and leaves non-ASCII-letter characters unchanged.</p>
+<h3><code>cipher_caesar_decrypt(string $text, int $shift): string</code></h3>
+<p>Decrypts <code>$text</code> encrypted with <code>cipher_caesar_encrypt($text, $shift)</code>.</p>
+<h3><code>cipher_vigenere_encrypt(string $text, string $key): string</code></h3>
+<p>Encrypts <code>$text</code> using the Vigenere cipher with alphabetic key <code>$key</code>. Case is preserved and non-letter characters in <code>$text</code> are passed through without advancing the key index.</p>
+<h3><code>cipher_vigenere_decrypt(string $text, string $key): string</code></h3>
+<p>Decrypts <code>$text</code> encrypted with <code>cipher_vigenere_encrypt($text, $key)</code>.</p>
+<h3><code>cipher_xor(string $data, string $key): string</code></h3>
+<p>Applies a repeating-key bitwise XOR between <code>$data</code> and <code>$key</code>. Applying <code>cipher_xor</code> twice with the same key restores the original data.</p>
+<h3><code>cipher_atbash(string $text): string</code></h3>
+<p>Applies the Atbash cipher (<code>A</code> &lt;-&gt; <code>Z</code>, <code>a</code> &lt;-&gt; <code>z</code>). Non-letter characters are preserved unchanged. Applying <code>cipher_atbash</code> twice returns the original string.</p>
+<h3><code>cipher_constant_time_equals(string $a, string $b): bool</code></h3>
+<p>Compares two strings without early exit on byte mismatch, returning <code>true</code> if and only if they have the same length and identical bytes.</p>
+
+<h2>Error Handling</h2>
+<p>All validation errors throw <code>Exception</code> with clear, prefixed messages:</p>
+<ul>
+  <li>Empty Vigenere key: <code>&quot;cipher: Vigenere key must not be empty&quot;</code></li>
+  <li>Non-alphabetic Vigenere key: <code>&quot;cipher: Vigenere key must contain only ASCII letters A-Z or a-z&quot;</code></li>
+  <li>Empty XOR key: <code>&quot;cipher: XOR key must not be empty&quot;</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;cipher&quot;;</code> works offline in any file, or add it to a project with <code>hphp install cipher</code>.</p>
+<pre><code class="hphp">import &quot;cipher&quot;;
+
+$rot = cipher_rot13(&quot;Hello, World!&quot;); // &quot;Uryyb, Jbeyq!&quot;
+$enc = cipher_caesar_encrypt(&quot;Attack at dawn!&quot;, 5);
+$dec = cipher_caesar_decrypt($enc, 5); // &quot;Attack at dawn!&quot;
+
+$vig = cipher_vigenere_encrypt(&quot;Hello, World!&quot;, &quot;KEY&quot;);
+$vigDec = cipher_vigenere_decrypt($vig, &quot;KEY&quot;); // &quot;Hello, World!&quot;
+
+$xored = cipher_xor(&quot;secret message&quot;, &quot;mykey&quot;);
+$restored = cipher_xor($xored, &quot;mykey&quot;); // &quot;secret message&quot;
+
+$atb = cipher_atbash(&quot;Abc Xyz!&quot;); // &quot;Zyx Cba!&quot;
+
+$same = cipher_constant_time_equals(&quot;token123&quot;, &quot;token123&quot;); // true</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install cipher
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_cipher.hphp</code>.</p>
+</section>

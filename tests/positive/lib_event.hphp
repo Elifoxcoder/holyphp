@@ -1,0 +1,178 @@
+import "event";
+
+$passed = 0;
+$failed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed, $failed;
+    if ($actual === $expected) {
+        $passed++;
+    } else {
+        $failed++;
+        println("FAIL: " . $label . " (expected " . json_encode($expected) . ", got " . json_encode($actual) . ")");
+    }
+}
+
+function assert_throws($fn, string $expectedSubstr, string $label): void {
+    global $passed, $failed;
+    try {
+        $fn();
+        $failed++;
+        println("FAIL: " . $label . " (expected exception containing '" . $expectedSubstr . "', none thrown)");
+    } catch (Exception $e) {
+        $msg = $e->getMessage();
+        if (strpos($msg, $expectedSubstr) !== false) {
+            $passed++;
+        } else {
+            $failed++;
+            println("FAIL: " . $label . " (expected '" . $expectedSubstr . "' in '" . $msg . "')");
+        }
+    }
+}
+
+// 1. Helper & basic on/emit
+$bus = event_emitter();
+$log = [];
+$bus->on("greet", function ($name) use (&$log) {
+    array_push($log, "hello " . $name);
+});
+$bus->on("greet", function ($name) use (&$log) {
+    array_push($log, "hi " . $name);
+});
+
+assert_eq($bus->listenerCount("greet"), 2, "listenerCount after two on() calls");
+assert_eq(count($bus->listeners("greet")), 2, "listeners() returns 2 callbacks");
+
+$handled = $bus->emit("greet", "Alice");
+assert_eq($handled, true, "emit returns true when listeners exist");
+assert_eq(count($log), 2, "both listeners invoked");
+assert_eq($log[0], "hello Alice", "first listener received payload");
+assert_eq($log[1], "hi Alice", "second listener received payload");
+
+// Emit event with no listeners & listeners() on unknown event
+assert_eq($bus->emit("unknown", 123), false, "emit returns false when no listeners exist");
+assert_eq(count($bus->listeners("unknown")), 0, "listeners() returns empty array for unknown event");
+
+// 2. once() fires only once
+$onceCount = 0;
+$bus->once("boot", function ($payload) use (&$onceCount) {
+    $onceCount++;
+});
+assert_eq($bus->listenerCount("boot"), 1, "once listener counted before emit");
+assert_eq($bus->emit("boot"), true, "first emit of once event returns true");
+assert_eq($onceCount, 1, "once listener fired once");
+assert_eq($bus->listenerCount("boot"), 0, "once listener removed after emit");
+assert_eq($bus->emit("boot"), false, "second emit of once event returns false");
+assert_eq($onceCount, 1, "once listener not fired second time");
+
+// 3. off() removes a specific listener (including last listener and unknown event)
+$offLog = [];
+$cbA = function ($v) use (&$offLog) {
+    array_push($offLog, "A:" . $v);
+};
+$cbB = function ($v) use (&$offLog) {
+    array_push($offLog, "B:" . $v);
+};
+assert_eq($bus->off("never_registered", $cbA), $bus, "off() on unregistered event is a safe no-op");
+$bus->on("ping", $cbA)->on("ping", $cbB);
+assert_eq($bus->listenerCount("ping"), 2, "two listeners on ping");
+$bus->off("ping", $cbA);
+assert_eq($bus->listenerCount("ping"), 1, "one listener left after off");
+$bus->emit("ping", "1");
+assert_eq(count($offLog), 1, "only remaining listener invoked");
+assert_eq($offLog[0], "B:1", "remaining listener is B");
+$bus->off("ping", $cbB);
+assert_eq($bus->listenerCount("ping"), 0, "removing last listener deletes event entry");
+assert_eq($bus->emit("ping", "2"), false, "emitting after removing last listener returns false");
+$bus->on("ping", $cbB);
+
+// 4. Wildcard '*' listeners (persistent + once, and standalone once '*')
+$wildOnlyBus = event_emitter();
+$soloWildOnce = 0;
+$wildOnlyBus->once("*", function ($event, $payload) use (&$soloWildOnce) {
+    $soloWildOnce++;
+});
+assert_eq($wildOnlyBus->emit("x", 1), true, "standalone wildcard once fires");
+assert_eq($soloWildOnce, 1, "standalone wildcard once count is 1");
+assert_eq($wildOnlyBus->listenerCount("*"), 0, "standalone wildcard once removes '*' key");
+assert_eq($wildOnlyBus->emit("y", 2), false, "standalone wildcard once does not fire again");
+
+$wildLog = [];
+$bus->on("*", function ($event, $payload) use (&$wildLog) {
+    array_push($wildLog, $event . "=" . $payload);
+});
+assert_eq($bus->emit("user.login", "bob"), true, "emit with only wildcard listener returns true");
+assert_eq(count($wildLog), 1, "wildcard listener invoked");
+assert_eq($wildLog[0], "user.login=bob", "wildcard listener received event name and payload");
+
+// Wildcard once() alongside persistent wildcard listener
+$wildOnce = 0;
+$bus->once("*", function ($event, $payload) use (&$wildOnce) {
+    $wildOnce++;
+});
+$bus->emit("a", 1);
+$bus->emit("b", 2);
+assert_eq($wildOnce, 1, "wildcard once listener fired only once");
+
+// 5. removeAllListeners() for specific event, unknown event, and all events
+$bus->removeAllListeners("nonexistent");
+$bus->removeAllListeners("greet");
+assert_eq($bus->listenerCount("greet"), 0, "removeAllListeners(event) clears that event");
+assert_eq($bus->listenerCount("ping"), 1, "other events untouched");
+assert_eq(count($bus->eventNames()), 2, "eventNames() lists ping and *");
+
+$bus->removeAllListeners();
+assert_eq($bus->listenerCount("ping"), 0, "removeAllListeners() clears ping");
+assert_eq($bus->listenerCount("*"), 0, "removeAllListeners() clears wildcard");
+assert_eq(count($bus->eventNames()), 0, "eventNames() empty after removeAllListeners()");
+
+// 6. Error handling on invalid inputs
+assert_throws(function () use ($bus) {
+    $bus->on("", function ($x) {});
+}, "event: event name must be a non-empty string", "on() empty event name throws");
+
+assert_throws(function () use ($bus) {
+    $bus->once("   ", function ($x) {});
+}, "event: event name must be a non-empty string", "once() whitespace event name throws");
+
+assert_throws(function () use ($bus) {
+    $bus->off("", function ($x) {});
+}, "event: event name must be a non-empty string", "off() empty event name throws");
+
+assert_throws(function () use ($bus) {
+    $bus->off("ping", null);
+}, "event: listener must not be null", "off() null listener throws");
+
+assert_throws(function () use ($bus) {
+    $bus->once("ping", null);
+}, "event: listener must not be null", "once() null listener throws");
+
+assert_throws(function () use ($bus) {
+    $bus->removeAllListeners("   ");
+}, "event: event name must be a non-empty string", "removeAllListeners() whitespace event name throws");
+
+assert_throws(function () use ($bus) {
+    $bus->emit("");
+}, "event: event name must be a non-empty string", "emit() empty event name throws");
+
+assert_throws(function () use ($bus) {
+    $bus->emit("*");
+}, "event: cannot emit wildcard '*' directly", "emit('*') throws");
+
+assert_throws(function () use ($bus) {
+    $bus->listeners("");
+}, "event: event name must be a non-empty string", "listeners() empty event name throws");
+
+assert_throws(function () use ($bus) {
+    $bus->listenerCount("");
+}, "event: event name must be a non-empty string", "listenerCount() empty event name throws");
+
+assert_throws(function () use ($bus) {
+    $bus->on("test", null);
+}, "event: listener must not be null", "on() null listener throws");
+
+if ($failed > 0) {
+    throw new Exception("event tests failed: " . $failed . " failed, " . $passed . " passed");
+}
+
+println("event: all " . $passed . " tests passed!");

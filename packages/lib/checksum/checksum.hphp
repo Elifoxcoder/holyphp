@@ -1,0 +1,135 @@
+// checksum.hphp - Checksum and non-cryptographic hash utilities for HolyPHP
+
+function _checksum_validate_digits(string $input, string $fn): void {
+    $len = strlen($input);
+    if ($len === 0) {
+        throw new Exception("checksum: " . $fn . " requires a non-empty string of ASCII digits (0-9)");
+    }
+    for ($i = 0; $i < $len; $i++) {
+        $c = ord(substr($input, $i, 1));
+        if ($c < 48 || $c > 57) {
+            throw new Exception("checksum: " . $fn . " received non-digit character '" . substr($input, $i, 1) . "' at index " . $i);
+        }
+    }
+}
+
+function checksum_crc32(string $data): int {
+    $crc = 0xFFFFFFFF;
+    $len = strlen($data);
+    for ($i = 0; $i < $len; $i++) {
+        $byte = ord(substr($data, $i, 1)) & 0xFF;
+        $crc = ($crc ^ $byte) & 0xFFFFFFFF;
+        for ($j = 0; $j < 8; $j++) {
+            if (($crc & 1) !== 0) {
+                $crc = (($crc >> 1) ^ 0xEDB88320) & 0xFFFFFFFF;
+            } else {
+                $crc = ($crc >> 1) & 0xFFFFFFFF;
+            }
+        }
+    }
+    return ($crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+}
+
+function checksum_adler32(string $data): int {
+    $a = 1;
+    $b = 0;
+    $mod = 65521;
+    $len = strlen($data);
+    for ($i = 0; $i < $len; $i++) {
+        $byte = ord(substr($data, $i, 1)) & 0xFF;
+        $a = ($a + $byte) % $mod;
+        $b = ($b + $a) % $mod;
+    }
+    return ((($b << 16) | $a) & 0xFFFFFFFF);
+}
+
+function checksum_fnv1a32(string $data): int {
+    $hash = 2166136261; // 0x811C9DC5
+    $prime = 16777619;  // 0x01000193
+    $len = strlen($data);
+    for ($i = 0; $i < $len; $i++) {
+        $byte = ord(substr($data, $i, 1)) & 0xFF;
+        $hash = ($hash ^ $byte) & 0xFFFFFFFF;
+        $hash = ($hash * $prime) & 0xFFFFFFFF;
+    }
+    return $hash & 0xFFFFFFFF;
+}
+
+function checksum_djb2(string $data): int {
+    $hash = 5381;
+    $len = strlen($data);
+    for ($i = 0; $i < $len; $i++) {
+        $byte = ord(substr($data, $i, 1)) & 0xFF;
+        $hash = (($hash * 33) + $byte) & 0xFFFFFFFF;
+    }
+    return $hash & 0xFFFFFFFF;
+}
+
+function checksum_luhn_digit(string $payload): int {
+    _checksum_validate_digits($payload, "checksum_luhn_digit");
+    $len = strlen($payload);
+    $sum = 0;
+    $double = true;
+    for ($i = $len - 1; $i >= 0; $i--) {
+        $digit = ord(substr($payload, $i, 1)) - 48;
+        if ($double) {
+            $digit = $digit * 2;
+            if ($digit > 9) {
+                $digit = $digit - 9;
+            }
+        }
+        $sum = $sum + $digit;
+        $double = !$double;
+    }
+    return (10 - ($sum % 10)) % 10;
+}
+
+function checksum_luhn_valid(string $number): bool {
+    _checksum_validate_digits($number, "checksum_luhn_valid");
+    $len = strlen($number);
+    if ($len < 2) {
+        throw new Exception("checksum: checksum_luhn_valid requires at least 2 digits");
+    }
+    $sum = 0;
+    $double = false;
+    for ($i = $len - 1; $i >= 0; $i--) {
+        $digit = ord(substr($number, $i, 1)) - 48;
+        if ($double) {
+            $digit = $digit * 2;
+            if ($digit > 9) {
+                $digit = $digit - 9;
+            }
+        }
+        $sum = $sum + $digit;
+        $double = !$double;
+    }
+    return ($sum % 10) === 0;
+}
+
+function checksum_hex(int $value): string {
+    $v = $value & 0xFFFFFFFF;
+    $hex = "0123456789abcdef";
+    $out = "";
+    for ($shift = 28; $shift >= 0; $shift -= 4) {
+        $nibble = ($v >> $shift) & 0xF;
+        $out = $out . substr($hex, $nibble, 1);
+    }
+    return $out;
+}
+
+function checksum_verify(string $algo, string $data, int $expected): bool {
+    $norm = strtolower(trim($algo));
+    if ($norm === "crc32") {
+        return checksum_crc32($data) === ($expected & 0xFFFFFFFF);
+    }
+    if ($norm === "adler32") {
+        return checksum_adler32($data) === ($expected & 0xFFFFFFFF);
+    }
+    if ($norm === "fnv1a32") {
+        return checksum_fnv1a32($data) === ($expected & 0xFFFFFFFF);
+    }
+    if ($norm === "djb2") {
+        return checksum_djb2($data) === ($expected & 0xFFFFFFFF);
+    }
+    throw new Exception("checksum: unsupported algorithm '" . $algo . "' (expected one of: crc32, adler32, fnv1a32, djb2)");
+}

@@ -1,0 +1,638 @@
+// Lightweight XML parser, DOM node builder, serializer, and query helper.
+
+function xml_escape(string $str): string {
+    $out = str_replace("&", "&amp;", $str);
+    $out = str_replace("<", "&lt;", $out);
+    $out = str_replace(">", "&gt;", $out);
+    $out = str_replace("\"", "&quot;", $out);
+    $out = str_replace("'", "&apos;", $out);
+    return $out;
+}
+
+function xml_hex_to_int(string $hex): int {
+    $val = 0;
+    $len = strlen($hex);
+    for ($i = 0; $i < $len; $i++) {
+        $c = ord(substr($hex, $i, 1));
+        $digit = 0;
+        if ($c >= 48 && $c <= 57) {
+            $digit = $c - 48;
+        } else if ($c >= 65 && $c <= 70) {
+            $digit = $c - 55;
+        } else if ($c >= 97 && $c <= 102) {
+            $digit = $c - 87;
+        } else {
+            throw new Exception("xml: invalid hexadecimal character reference '&#x" . $hex . ";'");
+        }
+        $val = $val * 16 + $digit;
+    }
+    return $val;
+}
+
+function xml_dec_to_int(string $dec): int {
+    $val = 0;
+    $len = strlen($dec);
+    for ($i = 0; $i < $len; $i++) {
+        $c = ord(substr($dec, $i, 1));
+        if ($c < 48 || $c > 57) {
+            throw new Exception("xml: invalid decimal character reference '&#" . $dec . ";'");
+        }
+        $val = $val * 10 + ($c - 48);
+    }
+    return $val;
+}
+
+function xml_codepoint_to_utf8(int $cp): string {
+    if ($cp < 0 || $cp > 1114111) {
+        throw new Exception("xml: character reference out of Unicode range: " . $cp);
+    }
+    if ($cp < 128) {
+        return chr($cp);
+    }
+    if ($cp < 2048) {
+        return chr(192 + intdiv($cp, 64)) . chr(128 + ($cp % 64));
+    }
+    if ($cp < 65536) {
+        return chr(224 + intdiv($cp, 4096))
+            . chr(128 + (intdiv($cp, 64) % 64))
+            . chr(128 + ($cp % 64));
+    }
+    return chr(240 + intdiv($cp, 262144))
+        . chr(128 + (intdiv($cp, 4096) % 64))
+        . chr(128 + (intdiv($cp, 64) % 64))
+        . chr(128 + ($cp % 64));
+}
+
+function xml_unescape(string $str): string {
+    $len = strlen($str);
+    $out = "";
+    $i = 0;
+    while ($i < $len) {
+        $ch = substr($str, $i, 1);
+        if ($ch == "&") {
+            $semi = strpos($str, ";", $i + 1);
+            if ($semi === false) {
+                $out = $out . $ch;
+                $i++;
+                continue;
+            }
+            $entity = substr($str, $i + 1, $semi - $i - 1);
+            if ($entity == "amp") {
+                $out = $out . "&";
+                $i = $semi + 1;
+            } else if ($entity == "lt") {
+                $out = $out . "<";
+                $i = $semi + 1;
+            } else if ($entity == "gt") {
+                $out = $out . ">";
+                $i = $semi + 1;
+            } else if ($entity == "quot") {
+                $out = $out . "\"";
+                $i = $semi + 1;
+            } else if ($entity == "apos") {
+                $out = $out . "'";
+                $i = $semi + 1;
+            } else if (strlen($entity) > 2 && substr($entity, 0, 2) == "#x") {
+                $cp = xml_hex_to_int(substr($entity, 2));
+                $out = $out . xml_codepoint_to_utf8($cp);
+                $i = $semi + 1;
+            } else if (strlen($entity) > 1 && substr($entity, 0, 1) == "#") {
+                $cp = xml_dec_to_int(substr($entity, 1));
+                $out = $out . xml_codepoint_to_utf8($cp);
+                $i = $semi + 1;
+            } else {
+                $out = $out . $ch;
+                $i++;
+            }
+        } else {
+            $out = $out . $ch;
+            $i++;
+        }
+    }
+    return $out;
+}
+
+function xml_is_name_start_char(string $ch): bool {
+    if (strlen($ch) == 0) {
+        return false;
+    }
+    $c = ord($ch);
+    if (($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122)) {
+        return true;
+    }
+    if ($ch == "_" || $ch == ":") {
+        return true;
+    }
+    return $c >= 128;
+}
+
+function xml_is_name_char(string $ch): bool {
+    if (xml_is_name_start_char($ch)) {
+        return true;
+    }
+    if (strlen($ch) == 0) {
+        return false;
+    }
+    $c = ord($ch);
+    if ($c >= 48 && $c <= 57) {
+        return true;
+    }
+    return $ch == "-" || $ch == ".";
+}
+
+function xml_is_valid_name(string $name): bool {
+    $len = strlen($name);
+    if ($len == 0) {
+        return false;
+    }
+    if (!xml_is_name_start_char(substr($name, 0, 1))) {
+        return false;
+    }
+    for ($i = 1; $i < $len; $i++) {
+        if (!xml_is_name_char(substr($name, $i, 1))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function xml_is_whitespace(string $ch): bool {
+    return $ch == " " || $ch == "\t" || $ch == "\n" || $ch == "\r";
+}
+
+function xml_repeat_str(string $s, int $count): string {
+    $out = "";
+    for ($i = 0; $i < $count; $i++) {
+        $out = $out . $s;
+    }
+    return $out;
+}
+
+class XmlNode {
+    public string $tag;
+    public Map<string, string> $attributes;
+    public [XmlNode] $children;
+    public string $text;
+
+    public function __construct(string $tag, Map<string, string> $attributes = [], string $text = "", [XmlNode] $children = []) {
+        if (!xml_is_valid_name($tag)) {
+            throw new Exception("xml: invalid tag name '" . $tag . "'");
+        }
+        $this->tag = $tag;
+        $this->attributes = [];
+        $keys = array_keys($attributes);
+        for ($i = 0; $i < count($keys); $i++) {
+            $k = $keys[$i];
+            if (!xml_is_valid_name($k)) {
+                throw new Exception("xml: invalid attribute name '" . $k . "'");
+            }
+            $this->attributes[$k] = "" . $attributes[$k];
+        }
+        $this->text = $text;
+        $this->children = [];
+        for ($i = 0; $i < count($children); $i++) {
+            $this->addChild($children[$i]);
+        }
+    }
+
+    public function setAttr(string $name, string $value): XmlNode {
+        if (!xml_is_valid_name($name)) {
+            throw new Exception("xml: invalid attribute name '" . $name . "'");
+        }
+        $this->attributes[$name] = $value;
+        return $this;
+    }
+
+    public function hasAttr(string $name): bool {
+        $keys = array_keys($this->attributes);
+        for ($i = 0; $i < count($keys); $i++) {
+            if ($keys[$i] == $name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function getAttr(string $name, ?string $default = null): ?string {
+        if ($this->hasAttr($name)) {
+            return $this->attributes[$name];
+        }
+        return $default;
+    }
+
+    public function removeAttr(string $name): XmlNode {
+        if ($this->hasAttr($name)) {
+            unset($this->attributes[$name]);
+        }
+        return $this;
+    }
+
+    public function setText(string $text): XmlNode {
+        $this->text = $text;
+        return $this;
+    }
+
+    public function getText(): string {
+        return $this->text;
+    }
+
+    public function addChild(XmlNode $child): XmlNode {
+        array_push($this->children, $child);
+        return $this;
+    }
+
+    public function find(string $tag): ?XmlNode {
+        for ($i = 0; $i < count($this->children); $i++) {
+            $child = $this->children[$i];
+            if ($child->tag == $tag) {
+                return $child;
+            }
+        }
+        return null;
+    }
+
+    public function findAll(string $tag): [XmlNode] {
+        $matches = [$this];
+        array_pop($matches);
+        for ($i = 0; $i < count($this->children); $i++) {
+            $child = $this->children[$i];
+            if ($child->tag == $tag) {
+                array_push($matches, $child);
+            }
+        }
+        return $matches;
+    }
+
+    public function queryAll(string $path): [XmlNode] {
+        $trimmed = trim($path);
+        if ($trimmed == "") {
+            throw new Exception("xml: query path cannot be empty");
+        }
+        $parts = explode("/", $trimmed);
+        $current = [$this];
+        for ($p = 0; $p < count($parts); $p++) {
+            $segment = trim($parts[$p]);
+            if ($segment == "") {
+                continue;
+            }
+            $next = [$this];
+            array_pop($next);
+            for ($i = 0; $i < count($current); $i++) {
+                $node = $current[$i];
+                for ($c = 0; $c < count($node->children); $c++) {
+                    $child = $node->children[$c];
+                    if ($segment == "*" || $child->tag == $segment) {
+                        array_push($next, $child);
+                    }
+                }
+            }
+            $current = $next;
+            if (count($current) == 0) {
+                return $current;
+            }
+        }
+        return $current;
+    }
+
+    public function query(string $path): ?XmlNode {
+        $results = $this->queryAll($path);
+        if (count($results) == 0) {
+            return null;
+        }
+        return $results[0];
+    }
+
+    public function toString(bool $pretty = false, int $indent = 2): string {
+        return xml_stringify($this, $pretty, $indent, false);
+    }
+}
+
+class XmlParser {
+    private string $src;
+    private int $len;
+    private int $pos;
+    private int $line;
+    private int $col;
+
+    public function __construct(string $src) {
+        $this->src = $src;
+        $this->len = strlen($src);
+        $this->pos = 0;
+        $this->line = 1;
+        $this->col = 1;
+    }
+
+    private function eof(): bool {
+        return $this->pos >= $this->len;
+    }
+
+    private function peek(int $offset = 0): string {
+        $idx = $this->pos + $offset;
+        if ($idx >= $this->len) {
+            return "";
+        }
+        return substr($this->src, $idx, 1);
+    }
+
+    private function startsWith(string $prefix): bool {
+        $plen = strlen($prefix);
+        if ($this->pos + $plen > $this->len) {
+            return false;
+        }
+        return substr($this->src, $this->pos, $plen) == $prefix;
+    }
+
+    private function advance(int $count = 1): void {
+        for ($i = 0; $i < $count; $i++) {
+            if ($this->pos >= $this->len) {
+                return;
+            }
+            $ch = substr($this->src, $this->pos, 1);
+            $this->pos++;
+            if ($ch == "\n") {
+                $this->line++;
+                $this->col = 1;
+            } else {
+                $this->col++;
+            }
+        }
+    }
+
+    private function loc(): string {
+        return "line " . $this->line . ", col " . $this->col;
+    }
+
+    private function skipWhitespace(): void {
+        while (!$this->eof() && xml_is_whitespace($this->peek())) {
+            $this->advance();
+        }
+    }
+
+    private function skipMisc(): void {
+        while (!$this->eof()) {
+            $this->skipWhitespace();
+            if ($this->startsWith("<!--")) {
+                $this->skipComment();
+            } else if ($this->startsWith("<?")) {
+                $this->skipProcessingInstruction();
+            } else if ($this->startsWith("<!DOCTYPE")) {
+                $this->skipDoctype();
+            } else {
+                break;
+            }
+        }
+    }
+
+    private function skipComment(): void {
+        $startLoc = $this->loc();
+        $this->advance(4); // <!--
+        while (!$this->eof() && !$this->startsWith("-->")) {
+            $this->advance();
+        }
+        if ($this->eof()) {
+            throw new Exception("xml: unclosed comment starting at " . $startLoc);
+        }
+        $this->advance(3); // -->
+    }
+
+    private function skipProcessingInstruction(): void {
+        $startLoc = $this->loc();
+        $this->advance(2); // <?
+        while (!$this->eof() && !$this->startsWith("?>")) {
+            $this->advance();
+        }
+        if ($this->eof()) {
+            throw new Exception("xml: unclosed processing instruction starting at " . $startLoc);
+        }
+        $this->advance(2); // ?>
+    }
+
+    private function skipDoctype(): void {
+        $startLoc = $this->loc();
+        $this->advance(9); // <!DOCTYPE
+        $depth = 1;
+        while (!$this->eof() && $depth > 0) {
+            $ch = $this->peek();
+            if ($ch == "<") {
+                $depth++;
+            } else if ($ch == ">") {
+                $depth--;
+            }
+            $this->advance();
+        }
+        if ($depth > 0) {
+            throw new Exception("xml: unclosed DOCTYPE declaration starting at " . $startLoc);
+        }
+    }
+
+    private function parseName(): string {
+        $start = $this->pos;
+        if ($this->eof() || !xml_is_name_start_char($this->peek())) {
+            throw new Exception("xml: expected valid name at " . $this->loc());
+        }
+        $this->advance();
+        while (!$this->eof() && xml_is_name_char($this->peek())) {
+            $this->advance();
+        }
+        return substr($this->src, $start, $this->pos - $start);
+    }
+
+    private function parseAttributeValue(): string {
+        $quote = $this->peek();
+        if ($quote != "\"" && $quote != "'") {
+            throw new Exception("xml: expected '\"' or \"'\" for attribute value at " . $this->loc());
+        }
+        $startLoc = $this->loc();
+        $this->advance(); // opening quote
+        $start = $this->pos;
+        while (!$this->eof() && $this->peek() != $quote) {
+            $this->advance();
+        }
+        if ($this->eof()) {
+            throw new Exception("xml: unclosed attribute value starting at " . $startLoc);
+        }
+        $raw = substr($this->src, $start, $this->pos - $start);
+        $this->advance(); // closing quote
+        return xml_unescape($raw);
+    }
+
+    private function parseCdata(): string {
+        $startLoc = $this->loc();
+        $this->advance(9); // <![CDATA[
+        $start = $this->pos;
+        while (!$this->eof() && !$this->startsWith("]]>")) {
+            $this->advance();
+        }
+        if ($this->eof()) {
+            throw new Exception("xml: unclosed CDATA section starting at " . $startLoc);
+        }
+        $content = substr($this->src, $start, $this->pos - $start);
+        $this->advance(3); // ]]>
+        return $content;
+    }
+
+    private function parseElement(): XmlNode {
+        if ($this->peek() != "<") {
+            throw new Exception("xml: expected '<' at " . $this->loc());
+        }
+        $openLoc = $this->loc();
+        $this->advance(); // <
+        if ($this->peek() == "/") {
+            throw new Exception("xml: unexpected closing tag at " . $openLoc);
+        }
+        $tag = $this->parseName();
+        $node = new XmlNode($tag);
+
+        while (true) {
+            $this->skipWhitespace();
+            if ($this->eof()) {
+                throw new Exception("xml: unclosed opening tag <" . $tag . "> starting at " . $openLoc);
+            }
+            if ($this->startsWith("/>")) {
+                $this->advance(2);
+                return $node;
+            }
+            if ($this->peek() == ">") {
+                $this->advance();
+                break;
+            }
+            $attrName = $this->parseName();
+            $this->skipWhitespace();
+            if ($this->peek() != "=") {
+                throw new Exception("xml: expected '=' after attribute '" . $attrName . "' at " . $this->loc());
+            }
+            $this->advance();
+            $this->skipWhitespace();
+            $attrVal = $this->parseAttributeValue();
+            $node->setAttr($attrName, $attrVal);
+        }
+
+        $textBuf = "";
+
+        while (true) {
+            if ($this->eof()) {
+                throw new Exception("xml: unclosed tag <" . $tag . "> starting at " . $openLoc);
+            }
+            if ($this->startsWith("</")) {
+                $closeLoc = $this->loc();
+                $this->advance(2);
+                $closeTag = $this->parseName();
+                $this->skipWhitespace();
+                if ($this->peek() != ">") {
+                    throw new Exception("xml: expected '>' in closing tag </" . $closeTag . "> at " . $this->loc());
+                }
+                $this->advance();
+                if ($closeTag != $tag) {
+                    throw new Exception(
+                        "xml: mismatched closing tag </" . $closeTag . ">, expected </" . $tag . "> at " . $closeLoc
+                    );
+                }
+                break;
+            } else if ($this->startsWith("<!--")) {
+                $this->skipComment();
+            } else if ($this->startsWith("<![CDATA[")) {
+                $textBuf = $textBuf . $this->parseCdata();
+            } else if ($this->startsWith("<?")) {
+                $this->skipProcessingInstruction();
+            } else if ($this->peek() == "<") {
+                $child = $this->parseElement();
+                $node->addChild($child);
+            } else {
+                $start = $this->pos;
+                while (!$this->eof() && $this->peek() != "<") {
+                    $this->advance();
+                }
+                $rawText = substr($this->src, $start, $this->pos - $start);
+                $textBuf = $textBuf . xml_unescape($rawText);
+            }
+        }
+
+        if (count($node->children) > 0) {
+            $trimmedText = trim($textBuf);
+            if ($trimmedText != "") {
+                $node->text = $trimmedText;
+            }
+        } else {
+            $node->text = $textBuf;
+        }
+
+        return $node;
+    }
+
+    public function parse(): XmlNode {
+        $this->skipMisc();
+        if ($this->eof()) {
+            throw new Exception("xml: empty XML input");
+        }
+        $root = $this->parseElement();
+        $this->skipMisc();
+        if (!$this->eof()) {
+            throw new Exception("xml: unexpected content after root element at " . $this->loc());
+        }
+        return $root;
+    }
+}
+
+function xml_parse(string $xml): XmlNode {
+    $parser = new XmlParser($xml);
+    return $parser->parse();
+}
+
+function xml_stringify_node(XmlNode $node, bool $pretty, int $indent, int $depth): string {
+    $pad = $pretty ? xml_repeat_str(" ", $indent * $depth) : "";
+    $out = $pad . "<" . $node->tag;
+
+    $keys = array_keys($node->attributes);
+    for ($i = 0; $i < count($keys); $i++) {
+        $k = $keys[$i];
+        $out = $out . " " . $k . "=\"" . xml_escape($node->attributes[$k]) . "\"";
+    }
+
+    $hasChildren = count($node->children) > 0;
+    $hasText = strlen($node->text) > 0;
+
+    if (!$hasChildren && !$hasText) {
+        return $out . "/>";
+    }
+
+    $out = $out . ">";
+
+    if (!$hasChildren) {
+        return $out . xml_escape($node->text) . "</" . $node->tag . ">";
+    }
+
+    if ($pretty) {
+        $out = $out . "\n";
+        if ($hasText) {
+            $out = $out . xml_repeat_str(" ", $indent * ($depth + 1)) . xml_escape($node->text) . "\n";
+        }
+        for ($i = 0; $i < count($node->children); $i++) {
+            $out = $out . xml_stringify_node($node->children[$i], true, $indent, $depth + 1) . "\n";
+        }
+        $out = $out . $pad . "</" . $node->tag . ">";
+    } else {
+        if ($hasText) {
+            $out = $out . xml_escape($node->text);
+        }
+        for ($i = 0; $i < count($node->children); $i++) {
+            $out = $out . xml_stringify_node($node->children[$i], false, $indent, $depth + 1);
+        }
+        $out = $out . "</" . $node->tag . ">";
+    }
+
+    return $out;
+}
+
+function xml_stringify(XmlNode $node, bool $pretty = false, int $indent = 2, bool $declaration = false): string {
+    if ($indent < 0) {
+        throw new Exception("xml: indent must be >= 0");
+    }
+    $prefix = "";
+    if ($declaration) {
+        $prefix = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+        if ($pretty) {
+            $prefix = $prefix . "\n";
+        }
+    }
+    return $prefix . xml_stringify_node($node, $pretty, $indent, 0);
+}

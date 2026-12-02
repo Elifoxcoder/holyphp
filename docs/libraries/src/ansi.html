@@ -1,0 +1,112 @@
+<!-- docs/libraries/src/ansi.html: source of hphp.ch/libraries/ansi/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency terminal ANSI color, text styling, 256-color &amp; truecolor RGB, ANSI escape stripping, visible length calculation, and progress bar rendering for HolyPHP.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">terminal</span>
+  <span class="pill">color</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;ansi&quot;;
+
+println(ansi_bold(ansi_green(&quot;Build succeeded!&quot;)));
+println(ansi_rgb(&quot;Custom truecolor text&quot;, 255, 127, 80));
+println(ansi_fg256(&quot;256-color orange&quot;, 208));
+
+$style = new AnsiStyle();
+println($style-&gt;bold()-&gt;underline()-&gt;rgb(100, 200, 255)-&gt;apply(&quot;Styled header&quot;));
+
+$colored = ansi_red(&quot;Error: &quot;) . ansi_bold(&quot;file not found&quot;);
+println(&quot;Plain text: &quot; . ansi_strip($colored));
+println(&quot;Visible length: &quot; . ansi_visible_len($colored));
+
+println(ansi_progress_bar(7, 10, 20));</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Text Styling</h3>
+<ul>
+  <li><code>ansi_bold(string $text): string</code></li>
+  <li><code>ansi_dim(string $text): string</code></li>
+  <li><code>ansi_italic(string $text): string</code></li>
+  <li><code>ansi_underline(string $text): string</code></li>
+  <li><code>ansi_blink(string $text): string</code></li>
+  <li><code>ansi_inverse(string $text): string</code></li>
+  <li><code>ansi_hidden(string $text): string</code></li>
+  <li><code>ansi_strikethrough(string $text): string</code></li>
+  <li><code>ansi_reset(): string</code> — returns the ANSI SGR reset sequence (<code>\x1b[0m</code>).</li>
+  <li><code>ansi_style(string $text, array $codes): string</code> — wraps <code>$text</code> with multiple SGR integer codes (<code>0..107</code>).</li>
+</ul>
+<h3>Standard &amp; Bright Colors</h3>
+<ul>
+  <li>Foreground: <code>ansi_black</code>, <code>ansi_red</code>, <code>ansi_green</code>, <code>ansi_yellow</code>, <code>ansi_blue</code>, <code>ansi_magenta</code>, <code>ansi_cyan</code>, <code>ansi_white</code></li>
+  <li>Bright Foreground: <code>ansi_bright_black</code>, <code>ansi_bright_red</code>, <code>ansi_bright_green</code>, <code>ansi_bright_yellow</code>, <code>ansi_bright_blue</code>, <code>ansi_bright_magenta</code>, <code>ansi_bright_cyan</code>, <code>ansi_bright_white</code></li>
+  <li>Background: <code>ansi_bg_black</code>, <code>ansi_bg_red</code>, <code>ansi_bg_green</code>, <code>ansi_bg_yellow</code>, <code>ansi_bg_blue</code>, <code>ansi_bg_magenta</code>, <code>ansi_bg_cyan</code>, <code>ansi_bg_white</code></li>
+  <li>Bright Background: <code>ansi_bg_bright_black</code>, <code>ansi_bg_bright_red</code>, <code>ansi_bg_bright_green</code>, <code>ansi_bg_bright_yellow</code>, <code>ansi_bg_bright_blue</code>, <code>ansi_bg_bright_magenta</code>, <code>ansi_bg_bright_cyan</code>, <code>ansi_bg_bright_white</code></li>
+</ul>
+<h3>256-Color, RGB &amp; Hex</h3>
+<ul>
+  <li><code>ansi_fg256(string $text, int $code): string</code> — 256-color foreground (<code>$code</code> in <code>0..255</code>).</li>
+  <li><code>ansi_bg256(string $text, int $code): string</code> — 256-color background (<code>$code</code> in <code>0..255</code>).</li>
+  <li><code>ansi_rgb(string $text, int $r, int $g, int $b): string</code> — 24-bit truecolor foreground (<code>0..255</code> per channel).</li>
+  <li><code>ansi_bg_rgb(string $text, int $r, int $g, int $b): string</code> — 24-bit truecolor background (<code>0..255</code> per channel).</li>
+  <li><code>ansi_hex(string $text, string $hex): string</code> — truecolor foreground from <code>#RRGGBB</code> or <code>RRGGBB</code>.</li>
+  <li><code>ansi_bg_hex(string $text, string $hex): string</code> — truecolor background from <code>#RRGGBB</code> or <code>RRGGBB</code>.</li>
+</ul>
+<h3>Fluent Builder (<code>AnsiStyle</code>)</h3>
+<ul>
+  <li><code>new AnsiStyle()</code></li>
+  <li>Chainable methods: <code>-&gt;bold()</code>, <code>-&gt;dim()</code>, <code>-&gt;italic()</code>, <code>-&gt;underline()</code>, <code>-&gt;inverse()</code>, <code>-&gt;strikethrough()</code>, <code>-&gt;fg256(int $code)</code>, <code>-&gt;bg256(int $code)</code>, <code>-&gt;rgb(int $r, int $g, int $b)</code>, <code>-&gt;bgRgb(int $r, int $g, int $b)</code></li>
+  <li><code>-&gt;apply(string $text): string</code></li>
+</ul>
+<h3>Stripping &amp; Visible Length</h3>
+<ul>
+  <li><code>ansi_strip(string $text): string</code> — removes ANSI CSI, OSC, and 2-byte escape sequences.</li>
+  <li><code>ansi_visible_len(string $text): int</code> — returns the character length of <code>$text</code> with ANSI escape sequences stripped.</li>
+</ul>
+<h3>Progress Bar</h3>
+<ul>
+  <li><code>ansi_progress_bar(int $current, int $total, int $width = 30, string $fill = &quot;#&quot;, string $empty = &quot;-&quot;, bool $colored = true): string</code>
+    <ul>
+      <li>Renders a progress bar such as <code>[#####-----]  50%</code>.</li>
+      <li><code>$current</code> values greater than <code>$total</code> are clamped to <code>$total</code>.</li>
+    </ul>
+  </li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All functions validate their inputs and throw <code>Exception</code> with descriptive <code>ansi: ...</code> messages:</p>
+<ul>
+  <li>Out-of-range 256-color code (<code>&lt; 0</code> or <code>&gt; 255</code>): <code>ansi: 256-color foreground code must be between 0 and 255, got 300</code></li>
+  <li>Out-of-range RGB channel (<code>&lt; 0</code> or <code>&gt; 255</code>): <code>ansi: RGB red channel must be between 0 and 255, got 256</code></li>
+  <li>Invalid hex color string: <code>ansi: hex color must be 6 hex digits (e.g. &quot;#ff8800&quot;), got &quot;#fff&quot;</code></li>
+  <li>Invalid SGR code in <code>ansi_style</code>: <code>ansi: SGR code must be an integer between 0 and 107, got 999</code></li>
+  <li>Invalid progress bar parameters (<code>$total &lt;= 0</code>, <code>$current &lt; 0</code>, or <code>$width &lt; 1</code>): <code>ansi: progress bar total must be greater than 0, got 0</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;ansi&quot;;</code> works offline in any file, or add it to a project with <code>hphp install ansi</code>.</p>
+<pre><code class="hphp">import &quot;ansi&quot;;
+
+println(ansi_bold(ansi_green(&quot;Build succeeded!&quot;)));
+println(ansi_rgb(&quot;Custom truecolor text&quot;, 255, 127, 80));
+println(ansi_fg256(&quot;256-color orange&quot;, 208));
+
+$style = new AnsiStyle();
+println($style-&gt;bold()-&gt;underline()-&gt;rgb(100, 200, 255)-&gt;apply(&quot;Styled header&quot;));
+
+$colored = ansi_red(&quot;Error: &quot;) . ansi_bold(&quot;file not found&quot;);
+println(&quot;Plain text: &quot; . ansi_strip($colored));
+println(&quot;Visible length: &quot; . ansi_visible_len($colored));
+
+println(ansi_progress_bar(7, 10, 20));</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install ansi
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_ansi.hphp</code>.</p>
+</section>

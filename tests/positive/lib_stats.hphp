@@ -1,0 +1,95 @@
+import "stats";
+
+$passed = 0;
+
+function assert_close(float $actual, float $expected, float $eps, string $label): void {
+    global $passed;
+    if (abs($actual - $expected) > $eps) {
+        throw new Exception("FAIL [" . $label . "]: expected " . $expected . ", got " . $actual);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected exception containing '" . $expectedSubstr . "', but nothing was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected '" . $expectedSubstr . "' in '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// Basic descriptive stats
+$data = [2, 4, 4, 4, 5, 5, 7, 9];
+assert_close(stats_sum($data), 40.0, 1e-9, "sum");
+assert_close(stats_mean($data), 5.0, 1e-9, "mean");
+assert_close(stats_median($data), 4.5, 1e-9, "median even");
+assert_close(stats_median([10, 2, 8]), 8.0, 1e-9, "median odd unsorted");
+assert_close(stats_mode($data), 4.0, 1e-9, "mode");
+assert_close(stats_mode([3, 1, 2, 1, 3]), 1.0, 1e-9, "mode tie smallest");
+assert_close(stats_mode([1, 2, 5, 5, 5]), 5.0, 1e-9, "mode at end of sorted array");
+assert_close(stats_min($data), 2.0, 1e-9, "min");
+assert_close(stats_min([7, 3, 1, 9]), 1.0, 1e-9, "min unsorted updates");
+assert_close(stats_max($data), 9.0, 1e-9, "max");
+
+// Variance & StdDev
+assert_close(stats_variance($data), 4.0, 1e-9, "population variance");
+assert_close(stats_stddev($data), 2.0, 1e-9, "population stddev");
+assert_close(stats_variance($data, true), 32.0 / 7.0, 1e-9, "sample variance");
+assert_close(stats_stddev($data, true), sqrt(32.0 / 7.0), 1e-9, "sample stddev");
+
+// Percentiles
+$pData = [15, 20, 35, 40, 50];
+assert_close(stats_percentile($pData, 0.0), 15.0, 1e-9, "percentile 0");
+assert_close(stats_percentile($pData, 50.0), 35.0, 1e-9, "percentile 50");
+assert_close(stats_percentile($pData, 100.0), 50.0, 1e-9, "percentile 100");
+assert_close(stats_percentile($pData, 25.0), 20.0, 1e-9, "percentile 25");
+assert_close(stats_percentile([10, 20, 30, 40], 50.0), 25.0, 1e-9, "percentile interpolated 50");
+assert_close(stats_percentile($pData, 40.0), 29.0, 1e-9, "percentile interpolated 40");
+assert_close(stats_percentile([42], 50.0), 42.0, 1e-9, "percentile single");
+
+// Correlation
+assert_close(stats_correlation([1, 2, 3, 4], [2, 4, 6, 8]), 1.0, 1e-9, "correlation +1");
+assert_close(stats_correlation([1, 2, 3, 4], [8, 6, 4, 2]), -1.0, 1e-9, "correlation -1");
+
+// Linear regression
+$reg = stats_linear_regression([1, 2, 3, 4], [3, 5, 7, 9]);
+assert_close($reg["slope"], 2.0, 1e-9, "regression slope");
+assert_close($reg["intercept"], 1.0, 1e-9, "regression intercept");
+assert_close($reg["r2"], 1.0, 1e-9, "regression r2");
+
+$flatReg = stats_linear_regression([1, 2, 3], [5, 5, 5]);
+assert_close($flatReg["slope"], 0.0, 1e-9, "flat regression slope");
+assert_close($flatReg["intercept"], 5.0, 1e-9, "flat regression intercept");
+assert_close($flatReg["r2"], 1.0, 1e-9, "flat regression r2");
+
+// Error handling
+assert_throws(function() { stats_sum([]); }, "non-empty array", "sum empty");
+assert_throws(function() { stats_mean([]); }, "non-empty array", "mean empty");
+assert_throws(function() { stats_median([]); }, "non-empty array", "median empty");
+assert_throws(function() { stats_mode([]); }, "non-empty array", "mode empty");
+assert_throws(function() { stats_min([]); }, "non-empty array", "min empty");
+assert_throws(function() { stats_max([]); }, "non-empty array", "max empty");
+assert_throws(function() { stats_variance([5], true); }, "at least 2", "sample variance < 2");
+assert_throws(function() { stats_stddev([5], true); }, "at least 2", "sample stddev < 2");
+assert_throws(function() { stats_percentile([1, 2, 3], -1.0); }, "between 0 and 100", "percentile < 0");
+assert_throws(function() { stats_percentile([1, 2, 3], 101.0); }, "between 0 and 100", "percentile > 100");
+assert_throws(function() { stats_correlation([1, 2], [1, 2, 3]); }, "equal length", "correlation mismatch");
+assert_throws(function() { stats_correlation([1], [2]); }, "at least 2", "correlation < 2");
+assert_throws(function() { stats_correlation([1, 1, 1], [1, 2, 3]); }, "zero variance", "correlation zero var");
+assert_throws(function() { stats_linear_regression([1, 2], [1, 2, 3]); }, "equal length", "regression mismatch");
+assert_throws(function() { stats_linear_regression([1], [2]); }, "at least 2", "regression < 2");
+assert_throws(function() { stats_linear_regression([2, 2], [1, 3]); }, "zero variance", "regression zero var");
+assert_throws(function() { stats_sum([1, "bad"]); }, "numeric", "non-numeric element");
+
+println("stats: all " . $passed . " tests passed!");

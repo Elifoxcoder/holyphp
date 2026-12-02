@@ -1,0 +1,574 @@
+// cron - 5-field cron expression parser, validator, matcher, describer, and next-match finder.
+
+function _cron_is_digits(string $s): bool {
+    $len = strlen($s);
+    if ($len === 0) {
+        return false;
+    }
+    for ($i = 0; $i < $len; $i++) {
+        $c = ord(substr($s, $i, 1));
+        if ($c < 48 || $c > 57) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function _cron_parse_int(string $s): int {
+    $len = strlen($s);
+    $val = 0;
+    for ($i = 0; $i < $len; $i++) {
+        $val = $val * 10 + (ord(substr($s, $i, 1)) - 48);
+    }
+    return $val;
+}
+
+function _cron_split_whitespace(string $s): array {
+    $trimmed = trim($s);
+    $len = strlen($trimmed);
+    $parts = [];
+    $cur = "";
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($trimmed, $i, 1);
+        if ($ch === " " || $ch === "\t" || $ch === "\n" || $ch === "\r") {
+            if (strlen($cur) > 0) {
+                array_push($parts, $cur);
+                $cur = "";
+            }
+        } else {
+            $cur = $cur . $ch;
+        }
+    }
+    if (strlen($cur) > 0) {
+        array_push($parts, $cur);
+    }
+    return $parts;
+}
+
+function _cron_array_contains(array $arr, int $target): bool {
+    $n = count($arr);
+    for ($i = 0; $i < $n; $i++) {
+        if ($arr[$i] === $target) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function _cron_sort_unique(array $arr): array {
+    $n = count($arr);
+    // Simple insertion sort
+    for ($i = 1; $i < $n; $i++) {
+        $key = $arr[$i];
+        $j = $i - 1;
+        while ($j >= 0 && $arr[$j] > $key) {
+            $arr[$j + 1] = $arr[$j];
+            $j = $j - 1;
+        }
+        $arr[$j + 1] = $key;
+    }
+    $out = [];
+    for ($i = 0; $i < $n; $i++) {
+        if ($i === 0 || $arr[$i] !== $arr[$i - 1]) {
+            array_push($out, $arr[$i]);
+        }
+    }
+    return $out;
+}
+
+function _cron_resolve_atom(string $token, string $fieldName, int $min, int $max, bool $allowNames): int {
+    $upper = strtoupper($token);
+    if ($allowNames && $fieldName === "month") {
+        if ($upper === "JAN") { return 1; }
+        if ($upper === "FEB") { return 2; }
+        if ($upper === "MAR") { return 3; }
+        if ($upper === "APR") { return 4; }
+        if ($upper === "MAY") { return 5; }
+        if ($upper === "JUN") { return 6; }
+        if ($upper === "JUL") { return 7; }
+        if ($upper === "AUG") { return 8; }
+        if ($upper === "SEP") { return 9; }
+        if ($upper === "OCT") { return 10; }
+        if ($upper === "NOV") { return 11; }
+        if ($upper === "DEC") { return 12; }
+    }
+    if ($allowNames && $fieldName === "weekday") {
+        if ($upper === "SUN") { return 0; }
+        if ($upper === "MON") { return 1; }
+        if ($upper === "TUE") { return 2; }
+        if ($upper === "WED") { return 3; }
+        if ($upper === "THU") { return 4; }
+        if ($upper === "FRI") { return 5; }
+        if ($upper === "SAT") { return 6; }
+    }
+    if (!_cron_is_digits($token)) {
+        throw new Exception("cron: invalid " . $fieldName . " value '" . $token . "' (expected integer between " . $min . " and " . $max . ")");
+    }
+    $val = _cron_parse_int($token);
+    if ($fieldName === "weekday" && $val === 7) {
+        return 7;
+    }
+    if ($val < $min || $val > $max) {
+        throw new Exception("cron: " . $fieldName . " value " . $val . " out of range (" . $min . "-" . $max . ")");
+    }
+    return $val;
+}
+
+function _cron_parse_field(string $raw, string $fieldName, int $min, int $max, bool $allowNames): array {
+    if (strlen($raw) === 0) {
+        throw new Exception("cron: empty " . $fieldName . " field");
+    }
+    $segments = explode(",", $raw);
+    $values = [];
+    $segCount = count($segments);
+    for ($s = 0; $s < $segCount; $s++) {
+        $seg = $segments[$s];
+        if (strlen($seg) === 0) {
+            throw new Exception("cron: empty list item in " . $fieldName . " field '" . $raw . "'");
+        }
+        $stepParts = explode("/", $seg);
+        if (count($stepParts) > 2) {
+            throw new Exception("cron: invalid step syntax in " . $fieldName . " field '" . $seg . "'");
+        }
+        $rangePart = $stepParts[0];
+        $step = 1;
+        $hasStep = false;
+        if (count($stepParts) === 2) {
+            $stepStr = $stepParts[1];
+            if (!_cron_is_digits($stepStr)) {
+                throw new Exception("cron: invalid step '" . $stepStr . "' in " . $fieldName . " field (must be a positive integer)");
+            }
+            $step = _cron_parse_int($stepStr);
+            if ($step <= 0) {
+                throw new Exception("cron: step must be greater than 0 in " . $fieldName . " field '" . $seg . "'");
+            }
+            $hasStep = true;
+        }
+
+        if ($rangePart === "*") {
+            for ($v = $min; $v <= $max; $v = $v + $step) {
+                array_push($values, $v);
+            }
+        } else {
+            $dashParts = explode("-", $rangePart);
+            if (count($dashParts) > 2) {
+                throw new Exception("cron: invalid range syntax in " . $fieldName . " field '" . $seg . "'");
+            }
+            if (count($dashParts) === 2) {
+                if (strlen($dashParts[0]) === 0 || strlen($dashParts[1]) === 0) {
+                    throw new Exception("cron: incomplete range in " . $fieldName . " field '" . $seg . "'");
+                }
+                $start = _cron_resolve_atom($dashParts[0], $fieldName, $min, $max, $allowNames);
+                $end = _cron_resolve_atom($dashParts[1], $fieldName, $min, $max, $allowNames);
+                if ($fieldName === "weekday" && $start === 7) {
+                    $start = 0;
+                }
+                if ($start > $end) {
+                    throw new Exception("cron: range start " . $start . " is greater than end " . $end . " in " . $fieldName . " field '" . $seg . "'");
+                }
+                for ($v = $start; $v <= $end; $v = $v + $step) {
+                    if ($fieldName === "weekday" && $v === 7) {
+                        array_push($values, 0);
+                    } else {
+                        array_push($values, $v);
+                    }
+                }
+            } else {
+                $val = _cron_resolve_atom($rangePart, $fieldName, $min, $max, $allowNames);
+                if ($fieldName === "weekday" && $val === 7) {
+                    $val = 0;
+                }
+                if ($hasStep) {
+                    for ($v = $val; $v <= $max; $v = $v + $step) {
+                        array_push($values, $v);
+                    }
+                } else {
+                    array_push($values, $val);
+                }
+            }
+        }
+    }
+    return _cron_sort_unique($values);
+}
+
+function _cron_is_leap_year(int $year): bool {
+    if ($year % 400 === 0) {
+        return true;
+    }
+    if ($year % 100 === 0) {
+        return false;
+    }
+    return $year % 4 === 0;
+}
+
+function _cron_days_in_month(int $year, int $month): int {
+    if ($month === 2) {
+        if (_cron_is_leap_year($year)) {
+            return 29;
+        }
+        return 28;
+    }
+    if ($month === 4 || $month === 6 || $month === 9 || $month === 11) {
+        return 30;
+    }
+    return 31;
+}
+
+// Sakamoto's algorithm: returns 0=Sunday .. 6=Saturday
+function _cron_day_of_week(int $year, int $month, int $day): int {
+    $t = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    $y = $year;
+    if ($month < 3) {
+        $y = $y - 1;
+    }
+    $dow = ($y + intdiv($y, 4) - intdiv($y, 100) + intdiv($y, 400) + $t[$month - 1] + $day) % 7;
+    if ($dow < 0) {
+        $dow = $dow + 7;
+    }
+    return $dow;
+}
+
+function _cron_pad2(int $n): string {
+    if ($n < 10) {
+        return "0" . $n;
+    }
+    return "" . $n;
+}
+
+function _cron_month_name(int $m): string {
+    $names = ["", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    return $names[$m];
+}
+
+function _cron_weekday_name(int $w): string {
+    $names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    return $names[$w];
+}
+
+function _cron_join_ints(array $vals): string {
+    $parts = [];
+    $n = count($vals);
+    for ($i = 0; $i < $n; $i++) {
+        array_push($parts, "" . $vals[$i]);
+    }
+    return implode(", ", $parts);
+}
+
+function _cron_join_months(array $vals): string {
+    $parts = [];
+    $n = count($vals);
+    for ($i = 0; $i < $n; $i++) {
+        array_push($parts, _cron_month_name($vals[$i]));
+    }
+    return implode(", ", $parts);
+}
+
+function _cron_join_weekdays(array $vals): string {
+    $parts = [];
+    $n = count($vals);
+    for ($i = 0; $i < $n; $i++) {
+        array_push($parts, _cron_weekday_name($vals[$i]));
+    }
+    return implode(", ", $parts);
+}
+
+function _cron_expand_alias(string $expr): string {
+    $trimmed = trim($expr);
+    $lower = strtolower($trimmed);
+    if ($lower === "@yearly" || $lower === "@annually") {
+        return "0 0 1 1 *";
+    }
+    if ($lower === "@monthly") {
+        return "0 0 1 * *";
+    }
+    if ($lower === "@weekly") {
+        return "0 0 * * 0";
+    }
+    if ($lower === "@daily" || $lower === "@midnight") {
+        return "0 0 * * *";
+    }
+    if ($lower === "@hourly") {
+        return "0 * * * *";
+    }
+    return $trimmed;
+}
+
+class CronExpr {
+    public string $expr;
+    public array $minutes;
+    public array $hours;
+    public array $days;
+    public array $months;
+    public array $weekdays;
+    public array $rawFields;
+    public bool $dayIsWildcard;
+    public bool $weekdayIsWildcard;
+
+    public function __construct(string $expr) {
+        $expanded = _cron_expand_alias($expr);
+        $fields = _cron_split_whitespace($expanded);
+        if (count($fields) !== 5) {
+            throw new Exception("cron: expected 5 fields (minute hour day month weekday), got " . count($fields) . " in '" . $expr . "'");
+        }
+        $this->expr = implode(" ", $fields);
+        $this->rawFields = $fields;
+        $this->minutes = _cron_parse_field($fields[0], "minute", 0, 59, false);
+        $this->hours = _cron_parse_field($fields[1], "hour", 0, 23, false);
+        $this->days = _cron_parse_field($fields[2], "day", 1, 31, false);
+        $this->months = _cron_parse_field($fields[3], "month", 1, 12, true);
+        $this->weekdays = _cron_parse_field($fields[4], "weekday", 0, 6, true);
+        $this->dayIsWildcard = ($fields[2] === "*");
+        $this->weekdayIsWildcard = ($fields[4] === "*");
+    }
+
+    public function toString(): string {
+        return $this->expr;
+    }
+
+    public function matches(int $minute, int $hour, int $day, int $month, int $weekday): bool {
+        if ($minute < 0 || $minute > 59) {
+            throw new Exception("cron: minute " . $minute . " out of range (0-59)");
+        }
+        if ($hour < 0 || $hour > 23) {
+            throw new Exception("cron: hour " . $hour . " out of range (0-23)");
+        }
+        if ($day < 1 || $day > 31) {
+            throw new Exception("cron: day " . $day . " out of range (1-31)");
+        }
+        if ($month < 1 || $month > 12) {
+            throw new Exception("cron: month " . $month . " out of range (1-12)");
+        }
+        if ($weekday < 0 || $weekday > 7) {
+            throw new Exception("cron: weekday " . $weekday . " out of range (0-7)");
+        }
+        $dow = ($weekday === 7) ? 0 : $weekday;
+
+        if (!_cron_array_contains($this->minutes, $minute)) {
+            return false;
+        }
+        if (!_cron_array_contains($this->hours, $hour)) {
+            return false;
+        }
+        if (!_cron_array_contains($this->months, $month)) {
+            return false;
+        }
+
+        $dayMatch = _cron_array_contains($this->days, $day);
+        $dowMatch = _cron_array_contains($this->weekdays, $dow);
+
+        // Standard cron behavior: if both day-of-month and day-of-week are restricted,
+        // a date matches if EITHER matches.
+        if (!$this->dayIsWildcard && !$this->weekdayIsWildcard) {
+            return $dayMatch || $dowMatch;
+        }
+        return $dayMatch && $dowMatch;
+    }
+
+    public function describe(): string {
+        $fMin = $this->rawFields[0];
+        $fHour = $this->rawFields[1];
+        $fDay = $this->rawFields[2];
+        $fMonth = $this->rawFields[3];
+        $fDow = $this->rawFields[4];
+
+        $parts = [];
+
+        // Time description
+        if ($fMin === "*" && $fHour === "*") {
+            array_push($parts, "Every minute");
+        } else if (substr($fMin, 0, 2) === "*/" && $fHour === "*") {
+            array_push($parts, "Every " . substr($fMin, 2, strlen($fMin) - 2) . " minutes");
+        } else if (count($this->minutes) === 1 && $fHour === "*") {
+            $m = $this->minutes[0];
+            if ($m === 0) {
+                array_push($parts, "Every hour");
+            } else {
+                array_push($parts, "At minute " . $m . " past every hour");
+            }
+        } else if (count($this->minutes) === 1 && count($this->hours) === 1) {
+            array_push($parts, "At " . _cron_pad2($this->hours[0]) . ":" . _cron_pad2($this->minutes[0]));
+        } else {
+            if ($fMin === "*") {
+                array_push($parts, "Every minute");
+            } else if (substr($fMin, 0, 2) === "*/") {
+                array_push($parts, "Every " . substr($fMin, 2, strlen($fMin) - 2) . " minutes");
+            } else {
+                array_push($parts, "At minute " . _cron_join_ints($this->minutes));
+            }
+            if ($fHour !== "*") {
+                if (substr($fHour, 0, 2) === "*/") {
+                    array_push($parts, "every " . substr($fHour, 2, strlen($fHour) - 2) . " hours");
+                } else {
+                    array_push($parts, "past hour " . _cron_join_ints($this->hours));
+                }
+            }
+        }
+
+        // Day of month
+        if ($fDay !== "*") {
+            if (substr($fDay, 0, 2) === "*/") {
+                array_push($parts, "every " . substr($fDay, 2, strlen($fDay) - 2) . " days");
+            } else {
+                array_push($parts, "on day " . _cron_join_ints($this->days) . " of the month");
+            }
+        }
+
+        // Month
+        if ($fMonth !== "*") {
+            array_push($parts, "in " . _cron_join_months($this->months));
+        }
+
+        // Day of week
+        if ($fDow !== "*") {
+            array_push($parts, "on " . _cron_join_weekdays($this->weekdays));
+        }
+
+        return implode(", ", $parts);
+    }
+
+    public function nextMatch(int $year, int $month, int $day, int $hour, int $minute) {
+        if ($year < 1970 || $year > 2999) {
+            throw new Exception("cron: year " . $year . " out of range (1970-2999)");
+        }
+        if ($month < 1 || $month > 12) {
+            throw new Exception("cron: month " . $month . " out of range (1-12)");
+        }
+        $maxDay = _cron_days_in_month($year, $month);
+        if ($day < 1 || $day > $maxDay) {
+            throw new Exception("cron: day " . $day . " out of range for " . $year . "-" . _cron_pad2($month) . " (1-" . $maxDay . ")");
+        }
+        if ($hour < 0 || $hour > 23) {
+            throw new Exception("cron: hour " . $hour . " out of range (0-23)");
+        }
+        if ($minute < 0 || $minute > 59) {
+            throw new Exception("cron: minute " . $minute . " out of range (0-59)");
+        }
+
+        // Advance by 1 minute from the starting timestamp
+        $y = $year;
+        $mo = $month;
+        $d = $day;
+        $h = $hour;
+        $mi = $minute + 1;
+        if ($mi >= 60) {
+            $mi = 0;
+            $h = $h + 1;
+            if ($h >= 24) {
+                $h = 0;
+                $d = $d + 1;
+                if ($d > _cron_days_in_month($y, $mo)) {
+                    $d = 1;
+                    $mo = $mo + 1;
+                    if ($mo > 12) {
+                        $mo = 1;
+                        $y = $y + 1;
+                    }
+                }
+            }
+        }
+
+        $maxYear = $year + 4;
+        while ($y <= $maxYear) {
+            if (!_cron_array_contains($this->months, $mo)) {
+                $mo = $mo + 1;
+                if ($mo > 12) {
+                    $mo = 1;
+                    $y = $y + 1;
+                }
+                $d = 1;
+                $h = 0;
+                $mi = 0;
+                continue;
+            }
+
+            $dim = _cron_days_in_month($y, $mo);
+            if ($d > $dim) {
+                $d = 1;
+                $h = 0;
+                $mi = 0;
+                $mo = $mo + 1;
+                if ($mo > 12) {
+                    $mo = 1;
+                    $y = $y + 1;
+                }
+                continue;
+            }
+
+            $dow = _cron_day_of_week($y, $mo, $d);
+            $dayMatch = _cron_array_contains($this->days, $d);
+            $dowMatch = _cron_array_contains($this->weekdays, $dow);
+            $dateMatches = (!$this->dayIsWildcard && !$this->weekdayIsWildcard)
+                ? ($dayMatch || $dowMatch)
+                : ($dayMatch && $dowMatch);
+
+            if (!$dateMatches) {
+                $d = $d + 1;
+                $h = 0;
+                $mi = 0;
+                continue;
+            }
+
+            if (!_cron_array_contains($this->hours, $h)) {
+                $h = $h + 1;
+                $mi = 0;
+                if ($h >= 24) {
+                    $h = 0;
+                    $d = $d + 1;
+                }
+                continue;
+            }
+
+            if (!_cron_array_contains($this->minutes, $mi)) {
+                $mi = $mi + 1;
+                if ($mi >= 60) {
+                    $mi = 0;
+                    $h = $h + 1;
+                    if ($h >= 24) {
+                        $h = 0;
+                        $d = $d + 1;
+                    }
+                }
+                continue;
+            }
+
+            return [
+                "year" => $y,
+                "month" => $mo,
+                "day" => $d,
+                "hour" => $h,
+                "minute" => $mi,
+                "weekday" => $dow
+            ];
+        }
+
+        throw new Exception("cron: no matching date found within 4 years for expression '" . $this->expr . "'");
+    }
+}
+
+function cron_parse(string $expr): CronExpr {
+    return new CronExpr($expr);
+}
+
+function cron_validate(string $expr): bool {
+    try {
+        new CronExpr($expr);
+        return true;
+    } catch (Exception $e) {
+        return false;
+    }
+}
+
+function cron_matches(string $expr, int $minute, int $hour, int $day, int $month, int $weekday): bool {
+    $c = new CronExpr($expr);
+    return $c->matches($minute, $hour, $day, $month, $weekday);
+}
+
+function cron_describe(string $expr): string {
+    $c = new CronExpr($expr);
+    return $c->describe();
+}
+
+function cron_next(string $expr, int $year, int $month, int $day, int $hour, int $minute) {
+    $c = new CronExpr($expr);
+    return $c->nextMatch($year, $month, $day, $hour, $minute);
+}

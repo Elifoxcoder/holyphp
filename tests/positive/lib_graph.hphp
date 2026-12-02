@@ -1,0 +1,89 @@
+import "graph";
+
+function assert_eq($a, $b, string $m): void {
+    if ($a !== $b) { throw new Exception("FAIL: " . $m); }
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL (" . $label . "): expected exception containing '" . $expectedSubstr . "'");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL (" . $label . "): expected '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+}
+
+$g = graph_directed();
+assert_eq($g->isDirected(), true, "directed graph isDirected");
+$g->addEdge("A", "B", 2.0)->addEdge("A", "C", 5.0)->addEdge("B", "C", 1.0)->addEdge("C", "D", 1.0);
+assert_eq(count($g->nodes()), 4, "4 nodes");
+assert_eq($g->hasNode("A"), true, "hasNode A");
+assert_eq($g->hasNode("Z"), false, "hasNode Z false");
+$nbrsA = $g->neighbors("A");
+assert_eq($nbrsA["B"], 2.0, "neighbor A->B weight");
+assert_eq($nbrsA["C"], 5.0, "neighbor A->C weight");
+assert_eq($g->bfs("A")[0], "A", "bfs starts at A");
+assert_eq($g->dfs("A")[0], "A", "dfs starts at A");
+
+$d = $g->dijkstra("A", "D");
+assert_eq($d["reachable"], true, "D reachable");
+assert_eq($d["distance"], 4.0, "shortest A->D is 4.0");
+assert_eq(count($d["path"]), 4, "path A->B->C->D");
+
+// Single-source dijkstra (no target)
+$allDist = $g->dijkstra("A");
+assert_eq($allDist["distances"]["A"], 0.0, "allDist A");
+assert_eq($allDist["distances"]["B"], 2.0, "allDist B");
+assert_eq($allDist["distances"]["C"], 3.0, "allDist C");
+assert_eq($allDist["distances"]["D"], 4.0, "allDist D");
+assert_eq($allDist["previous"]["D"], "C", "allDist prev D");
+
+// Unreachable node in dijkstra
+$g->addNode("ISO");
+$unreach = $g->dijkstra("A", "ISO");
+assert_eq($unreach["reachable"], false, "ISO unreachable");
+assert_eq($unreach["distance"], -1.0, "ISO distance -1.0");
+assert_eq(count($unreach["path"]), 0, "ISO path empty");
+
+assert_eq($g->hasCycle(), false, "DAG has no cycle");
+$topo = $g->toposort();
+assert_eq(count($topo), 5, "toposort length 5");
+
+$g->addEdge("D", "A", 1.0);
+assert_eq($g->hasCycle(), true, "cycle detected");
+
+assert_throws(function () use ($g) { $g->toposort(); }, "containing a cycle", "toposort throws on cycle");
+
+// Error handling on directed graph
+assert_throws(function () use ($g) { $g->addNode(""); }, "node name cannot be empty", "addNode empty");
+assert_throws(function () use ($g) { $g->addNode("   "); }, "node name cannot be empty", "addNode whitespace");
+assert_throws(function () use ($g) { $g->neighbors("MISSING"); }, "does not exist", "neighbors missing");
+assert_throws(function () use ($g) { $g->bfs("MISSING"); }, "does not exist", "bfs missing");
+assert_throws(function () use ($g) { $g->dfs("MISSING"); }, "does not exist", "dfs missing");
+assert_throws(function () use ($g) { $g->dijkstra("MISSING", "A"); }, "start node", "dijkstra missing start");
+assert_throws(function () use ($g) { $g->dijkstra("A", "MISSING"); }, "target node", "dijkstra missing target");
+
+// Negative weight rejected by dijkstra
+$neg = graph_directed();
+$neg->addEdge("A", "B", -2.5);
+assert_throws(function () use ($neg) { $neg->dijkstra("A", "B"); }, "negative edge weights", "dijkstra negative weight");
+
+// Undirected graph
+$u = graph_undirected();
+assert_eq($u->isDirected(), false, "undirected graph isDirected false");
+$u->addEdge("X", "Y", 1.0)->addEdge("Y", "Z", 1.0);
+assert_eq($u->hasCycle(), false, "tree has no cycle");
+assert_eq($u->neighbors("Y")["X"], 1.0, "undirected back edge");
+assert_throws(function () use ($u) { $u->toposort(); }, "requires a directed graph", "toposort on undirected");
+$u->addEdge("Z", "X", 1.0);
+assert_eq($u->hasCycle(), true, "triangle has cycle");
+
+println("graph: all tests passed!");

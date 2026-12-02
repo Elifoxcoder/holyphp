@@ -1,0 +1,122 @@
+<!-- docs/libraries/src/datetime.html: source of hphp.ch/libraries/datetime/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency UTC date &amp; time library for HolyPHP featuring the <code>HDateTime</code> class, ISO-8601 parsing and formatting, calendar arithmetic, and human-readable relative time.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">date</span>
+  <span class="pill">time</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;datetime&quot;;
+
+$dt = dt_parse(&quot;2024-02-29T14:30:00Z&quot;);
+println(dt_format($dt, &quot;l, F j, Y g:i A&quot;));
+// Thursday, February 29, 2024 2:30 PM
+
+$nextWeek = dt_add_days($dt, 7);
+println($nextWeek-&gt;toIso8601());
+// 2024-03-07T14:30:00Z
+
+println(dt_relative($dt, $nextWeek));
+// 7 days ago</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Class <code>HDateTime</code></h3>
+<p>Represents an immutable UTC date and time.</p>
+<h4>Properties</h4>
+<ul>
+  <li><code>public int $year</code></li>
+  <li><code>public int $month</code> (<code>1</code>–<code>12</code>)</li>
+  <li><code>public int $day</code> (<code>1</code>–<code>31</code>, validated against month &amp; leap year)</li>
+  <li><code>public int $hour</code> (<code>0</code>–<code>23</code>)</li>
+  <li><code>public int $minute</code> (<code>0</code>–<code>59</code>)</li>
+  <li><code>public int $second</code> (<code>0</code>–<code>59</code>)</li>
+</ul>
+<h4>Constructor</h4>
+<ul>
+  <li><code>new HDateTime(int $year, int $month, int $day, int $hour = 0, int $minute = 0, int $second = 0)</code> — Validates all components and throws <code>Exception</code> on invalid dates or times.</li>
+</ul>
+<h4>Methods</h4>
+<ul>
+  <li><code>toTimestamp(): int</code> — Returns the Unix timestamp in seconds (supports pre-1970 negative timestamps).</li>
+  <li><code>format(string $pattern = &quot;Y-m-d\\TH:i:s\\Z&quot;): string</code> — Formats the date/time using <code>dt_format</code>.</li>
+  <li><code>toIso8601(): string</code> — Returns <code>YYYY-MM-DDTHH:MM:SSZ</code>.</li>
+  <li><code>addDays(int $days): HDateTime</code> — Returns a new <code>HDateTime</code> shifted by <code>$days</code> (positive or negative).</li>
+  <li><code>addSeconds(int $seconds): HDateTime</code> — Returns a new <code>HDateTime</code> shifted by <code>$seconds</code>.</li>
+  <li><code>diffSeconds(HDateTime $other): int</code> — Returns <code>$this-&gt;toTimestamp() - $other-&gt;toTimestamp()</code>.</li>
+  <li><code>dayOfWeek(): int</code> — Returns <code>0</code> (Sunday) through <code>6</code> (Saturday).</li>
+  <li><code>dayOfYear(): int</code> — Returns <code>1</code> through <code>365</code> (or <code>366</code> in leap years).</li>
+  <li><code>isLeapYear(): bool</code> — Returns <code>true</code> if <code>$this-&gt;year</code> is a leap year.</li>
+  <li><code>equals(HDateTime $other): bool</code></li>
+  <li><code>isBefore(HDateTime $other): bool</code></li>
+  <li><code>isAfter(HDateTime $other): bool</code></li>
+</ul>
+<h3>Functions</h3>
+<ul>
+  <li><code>dt_parse(string $iso): HDateTime</code> Parses an ISO-8601 string into a UTC <code>HDateTime</code>. Supports:
+    <ul>
+      <li><code>YYYY-MM-DD</code> (time defaults to <code>00:00:00</code>)</li>
+      <li><code>YYYY-MM-DDTHH:MM:SS</code> or <code>YYYY-MM-DD HH:MM:SS</code></li>
+      <li><code>YYYY-MM-DDTHH:MM:SSZ</code></li>
+      <li>Optional fractional seconds (e.g. <code>.123Z</code>)</li>
+      <li>Timezone offsets (<code>+HH:MM</code>, <code>-HH:MM</code>, <code>+HHMM</code>, <code>-HHMM</code>), automatically converted to UTC.</li>
+    </ul>
+  </li>
+  <li><code>dt_from_timestamp(int $timestamp): HDateTime</code> Creates an <code>HDateTime</code> from a Unix timestamp (positive, zero, or negative).</li>
+  <li><code>dt_now(): HDateTime</code> Returns the current UTC <code>HDateTime</code>.</li>
+  <li><code>dt_format(HDateTime $dt, string $pattern = &quot;Y-m-d\\TH:i:s\\Z&quot;): string</code> Formats an <code>HDateTime</code>. Supported tokens:
+    <ul>
+      <li><code>Y</code> (4-digit year), <code>y</code> (2-digit year)</li>
+      <li><code>m</code> (01–12), <code>n</code> (1–12), <code>M</code> (Jan–Dec), <code>F</code> (January–December)</li>
+      <li><code>d</code> (01–31), <code>j</code> (1–31)</li>
+      <li><code>H</code> (00–23), <code>G</code> (0–23), <code>h</code> (01–12), <code>g</code> (1–12)</li>
+      <li><code>i</code> (00–59), <code>s</code> (00–59)</li>
+      <li><code>A</code> (<code>AM</code>/<code>PM</code>), <code>a</code> (<code>am</code>/<code>pm</code>)</li>
+      <li><code>D</code> (<code>Sun</code>–<code>Sat</code>), <code>l</code> (<code>Sunday</code>–<code>Saturday</code>), <code>w</code> (<code>0</code>–<code>6</code>)</li>
+      <li><code>U</code> (Unix timestamp)</li>
+      <li><code>\</code> escapes the following character as a literal.</li>
+    </ul>
+  </li>
+  <li><code>dt_add_days(HDateTime $dt, int $days): HDateTime</code> Returns a new <code>HDateTime</code> shifted by <code>$days</code>.</li>
+  <li><code>dt_add_seconds(HDateTime $dt, int $seconds): HDateTime</code> Returns a new <code>HDateTime</code> shifted by <code>$seconds</code>.</li>
+  <li><code>dt_diff_seconds(HDateTime $a, HDateTime $b): int</code> Returns the signed difference in seconds (<code>$a - $b</code>).</li>
+  <li><code>dt_is_leap_year(int $year): bool</code> Returns <code>true</code> if <code>$year</code> is a Gregorian leap year.</li>
+  <li><code>dt_days_in_month(int $year, int $month): int</code> Returns the number of days in <code>$month</code> (<code>1</code>–<code>12</code>) for <code>$year</code>.</li>
+  <li><code>dt_relative(HDateTime $dt, $now = null): string</code> Returns a human-readable relative time string compared to <code>$now</code> (defaults to <code>dt_now()</code>), such as <code>&quot;just now&quot;</code>, <code>&quot;5 seconds ago&quot;</code>, <code>&quot;in 3 minutes&quot;</code>, <code>&quot;yesterday&quot;</code>, <code>&quot;tomorrow&quot;</code>, <code>&quot;2 hours ago&quot;</code>, <code>&quot;4 days ago&quot;</code>, <code>&quot;2 months ago&quot;</code>, or <code>&quot;1 year ago&quot;</code>.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation errors throw an <code>Exception</code> prefixed with <code>datetime:</code>:</p>
+<ul>
+  <li><code>dt_parse(&quot;2024-02-30&quot;)</code> -&gt; <code>datetime: invalid day 30 for 2024-02 (expected 1-29)</code></li>
+  <li><code>dt_parse(&quot;2023-02-29&quot;)</code> -&gt; <code>datetime: invalid day 29 for 2023-02 (expected 1-28)</code></li>
+  <li><code>dt_days_in_month(2024, 13)</code> -&gt; <code>datetime: invalid month 13 (expected 1-12)</code></li>
+  <li><code>new HDateTime(2024, 1, 1, 25, 0, 0)</code> -&gt; <code>datetime: invalid hour 25 (expected 0-23)</code></li>
+  <li><code>dt_parse(&quot;not-a-date&quot;)</code> -&gt; <code>datetime: invalid ISO-8601 date format 'not-a-date' (expected YYYY-MM-DD)</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;datetime&quot;;</code> works offline in any file, or add it to a project with <code>hphp install datetime</code>.</p>
+<pre><code class="hphp">import &quot;datetime&quot;;
+
+$dt = dt_parse(&quot;2024-02-29T14:30:00Z&quot;);
+println(dt_format($dt, &quot;l, F j, Y g:i A&quot;));
+// Thursday, February 29, 2024 2:30 PM
+
+$nextWeek = dt_add_days($dt, 7);
+println($nextWeek-&gt;toIso8601());
+// 2024-03-07T14:30:00Z
+
+println(dt_relative($dt, $nextWeek));
+// 7 days ago</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install datetime
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_datetime.hphp</code>.</p>
+</section>

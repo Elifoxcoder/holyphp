@@ -1,0 +1,245 @@
+// fuzzy - Fuzzy string matching, Levenshtein distance, similarity scoring,
+// subsequence matching, and ranked search for HolyPHP.
+
+function fuzzy_levenshtein(string $a, string $b, bool $caseSensitive = true): int {
+    $sa = $a;
+    $sb = $b;
+    if (!$caseSensitive) {
+        $sa = strtolower($sa);
+        $sb = strtolower($sb);
+    }
+
+    $lenA = strlen($sa);
+    $lenB = strlen($sb);
+
+    if ($lenA === 0) {
+        return $lenB;
+    }
+    if ($lenB === 0) {
+        return $lenA;
+    }
+    if ($sa === $sb) {
+        return 0;
+    }
+
+    $prev = [];
+    $curr = [];
+    for ($j = 0; $j <= $lenB; $j = $j + 1) {
+        $prev[$j] = $j;
+        $curr[$j] = 0;
+    }
+
+    for ($i = 1; $i <= $lenA; $i = $i + 1) {
+        $curr[0] = $i;
+        $charA = substr($sa, $i - 1, 1);
+
+        for ($j = 1; $j <= $lenB; $j = $j + 1) {
+            $charB = substr($sb, $j - 1, 1);
+            $cost = 1;
+            if ($charA === $charB) {
+                $cost = 0;
+            }
+
+            $del = $prev[$j] + 1;
+            $ins = $curr[$j - 1] + 1;
+            $sub = $prev[$j - 1] + $cost;
+
+            $best = $del;
+            if ($ins < $best) {
+                $best = $ins;
+            }
+            if ($sub < $best) {
+                $best = $sub;
+            }
+            $curr[$j] = $best;
+        }
+
+        for ($j = 0; $j <= $lenB; $j = $j + 1) {
+            $prev[$j] = $curr[$j];
+        }
+    }
+
+    return $prev[$lenB];
+}
+
+function fuzzy_similarity(string $a, string $b, bool $caseSensitive = true): float {
+    $sa = $a;
+    $sb = $b;
+    if (!$caseSensitive) {
+        $sa = strtolower($sa);
+        $sb = strtolower($sb);
+    }
+
+    $lenA = strlen($sa);
+    $lenB = strlen($sb);
+
+    if ($lenA === 0 && $lenB === 0) {
+        return 1.0;
+    }
+
+    $maxLen = $lenA;
+    if ($lenB > $maxLen) {
+        $maxLen = $lenB;
+    }
+
+    $dist = fuzzy_levenshtein($sa, $sb, true);
+    $sim = 1.0 - ($dist / $maxLen);
+    if ($sim < 0.0) {
+        return 0.0;
+    }
+    if ($sim > 1.0) {
+        return 1.0;
+    }
+    return $sim;
+}
+
+function fuzzy_match(string $pattern, string $text, bool $caseSensitive = false): bool {
+    $pat = $pattern;
+    $txt = $text;
+    if (!$caseSensitive) {
+        $pat = strtolower($pat);
+        $txt = strtolower($txt);
+    }
+
+    $pLen = strlen($pat);
+    $tLen = strlen($txt);
+
+    if ($pLen === 0) {
+        return true;
+    }
+    if ($pLen > $tLen) {
+        return false;
+    }
+
+    $pi = 0;
+    for ($ti = 0; $ti < $tLen; $ti = $ti + 1) {
+        if (substr($txt, $ti, 1) === substr($pat, $pi, 1)) {
+            $pi = $pi + 1;
+            if ($pi === $pLen) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+function fuzzy_score(string $query, string $candidate, bool $caseSensitive = false): float {
+    $q = $query;
+    $c = $candidate;
+    if (!$caseSensitive) {
+        $q = strtolower($q);
+        $c = strtolower($c);
+    }
+
+    if ($q === $c) {
+        return 1.0;
+    }
+
+    $qLen = strlen($q);
+    $cLen = strlen($c);
+
+    if ($qLen === 0) {
+        return 1.0;
+    }
+    if ($cLen === 0) {
+        return 0.0;
+    }
+
+    $sim = fuzzy_similarity($q, $c, true);
+
+    // Prefix match gets highest boost
+    if ($cLen >= $qLen && substr($c, 0, $qLen) === $q) {
+        return 0.85 + (0.15 * $sim);
+    }
+
+    // Contiguous substring match
+    $pos = strpos($c, $q);
+    if ($pos !== false && $pos >= 0) {
+        return 0.70 + (0.30 * $sim);
+    }
+
+    // Subsequence match
+    if (fuzzy_match($q, $c, true)) {
+        return 0.50 + (0.50 * $sim);
+    }
+
+    // Fallback to scaled Levenshtein similarity
+    return 0.50 * $sim;
+}
+
+function fuzzy_search(string $query, array $candidates, int $limit = 10, float $minScore = 0.0, bool $caseSensitive = false): array {
+    if ($limit < 0) {
+        throw new Exception("fuzzy: limit must be a non-negative integer, got " . $limit);
+    }
+    if ($minScore < 0.0 || $minScore > 1.0) {
+        throw new Exception("fuzzy: minScore must be between 0.0 and 1.0, got " . $minScore);
+    }
+
+    $total = count($candidates);
+    if ($limit === 0 || $total === 0) {
+        return [];
+    }
+
+    $scored = [];
+    for ($i = 0; $i < $total; $i = $i + 1) {
+        $item = $candidates[$i];
+        if (!is_string($item)) {
+            throw new Exception("fuzzy: all candidates must be strings, got non-string at index " . $i);
+        }
+
+        $score = fuzzy_score($query, $item, $caseSensitive);
+        if ($score >= $minScore) {
+            array_push($scored, [
+                "value" => $item,
+                "score" => $score,
+                "index" => $i
+            ]);
+        }
+    }
+
+    // Sort descending by score, then ascending by string length, then ascending by original index
+    $n = count($scored);
+    for ($i = 0; $i < $n; $i = $i + 1) {
+        $bestIdx = $i;
+        for ($j = $i + 1; $j < $n; $j = $j + 1) {
+            $a = $scored[$j];
+            $b = $scored[$bestIdx];
+
+            $better = false;
+            if ($a["score"] > $b["score"]) {
+                $better = true;
+            } else if ($a["score"] === $b["score"]) {
+                $lenA = strlen($a["value"]);
+                $lenB = strlen($b["value"]);
+                if ($lenA < $lenB) {
+                    $better = true;
+                } else if ($lenA === $lenB && $a["index"] < $b["index"]) {
+                    $better = true;
+                }
+            }
+
+            if ($better) {
+                $bestIdx = $j;
+            }
+        }
+
+        if ($bestIdx !== $i) {
+            $tmp = $scored[$i];
+            $scored[$i] = $scored[$bestIdx];
+            $scored[$bestIdx] = $tmp;
+        }
+    }
+
+    $resultCount = $n;
+    if ($limit < $resultCount) {
+        $resultCount = $limit;
+    }
+
+    $results = [];
+    for ($i = 0; $i < $resultCount; $i = $i + 1) {
+        array_push($results, $scored[$i]);
+    }
+
+    return $results;
+}

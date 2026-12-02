@@ -1,0 +1,164 @@
+import "color";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("TEST FAILED: " . $msg);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_near(float $actual, float $expected, float $tol, string $msg): void {
+    assert_true(abs($actual - $expected) <= $tol, $msg . " (expected " . $expected . ", got " . $actual . ")");
+}
+
+function assert_throws(string $label, $fn): void {
+    global $passed;
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $m = $e->getMessage();
+        if (strpos($m, "color:") === false) {
+            throw new Exception("TEST FAILED: " . $label . " threw without 'color:' prefix: " . $m);
+        }
+    }
+    if (!$threw) {
+        throw new Exception("TEST FAILED: expected exception for " . $label);
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Hex parsing
+$c1 = color_from_hex("#ff8000");
+assert_true($c1->r == 255 && $c1->g == 128 && $c1->b == 0 && $c1->a == 1.0, "parse #ff8000");
+assert_true($c1->toHex() == "#ff8000", "toHex #ff8000");
+assert_true($c1->toHex(true) == "#ff8000ff", "toHex with alpha");
+
+$cShort = color_from_hex("#0f8");
+assert_true($cShort->r == 0 && $cShort->g == 255 && $cShort->b == 136, "parse #0f8");
+
+$cNoHash = color_from_hex("1a2b3c");
+assert_true($cNoHash->toHex() == "#1a2b3c", "parse without #");
+
+$cAlpha = color_from_hex("#ff000080");
+assert_true($cAlpha->r == 255 && $cAlpha->g == 0 && $cAlpha->b == 0, "parse #rrggbbaa rgb");
+assert_near($cAlpha->a, 128.0 / 255.0, 0.001, "parse #rrggbbaa alpha");
+
+$cShortAlpha = color_from_hex("#f00f");
+assert_true($cShortAlpha->equals(color_from_rgb(255, 0, 0, 1.0)), "parse #rgba");
+
+// 2. RGB & toRgbString
+$rgb = $c1->toRgb();
+assert_true($rgb["r"] == 255 && $rgb["g"] == 128 && $rgb["b"] == 0, "toRgb");
+assert_true($c1->toRgbString() == "rgb(255, 128, 0)", "toRgbString opaque");
+
+// 3. HSL conversion round-trip
+$red = color_from_hsl(0.0, 100.0, 50.0);
+assert_true($red->toHex() == "#ff0000", "hsl red");
+$green = color_from_hsl(120.0, 100.0, 50.0);
+assert_true($green->toHex() == "#00ff00", "hsl green");
+$blue = color_from_hsl(240.0, 100.0, 50.0);
+assert_true($blue->toHex() == "#0000ff", "hsl blue");
+
+$hsl = $blue->toHsl();
+assert_near($hsl["h"], 240.0, 0.01, "toHsl hue");
+assert_near($hsl["s"], 100.0, 0.01, "toHsl sat");
+assert_near($hsl["l"], 50.0, 0.01, "toHsl light");
+
+// 4. Lighten & darken
+$lighter = $blue->lighten(25.0);
+assert_near($lighter->toHsl()["l"], 75.0, 1.0, "lighten increases lightness");
+$darker = $blue->darken(25.0);
+assert_near($darker->toHsl()["l"], 25.0, 1.0, "darken decreases lightness");
+
+// 5. Mix
+$black = color_from_hex("#000000");
+$white = color_from_hex("#ffffff");
+$mid = $black->mix($white, 0.5);
+assert_true($mid->r == 128 && $mid->g == 128 && $mid->b == 128, "mix black+white 0.5");
+
+// 6. Luminance & contrast ratio
+assert_near($black->luminance(), 0.0, 0.0001, "black luminance");
+assert_near($white->luminance(), 1.0, 0.0001, "white luminance");
+assert_near($black->contrastRatio($white), 21.0, 0.01, "black/white contrast ratio");
+assert_near($white->contrastRatio($white), 1.0, 0.01, "same color contrast ratio");
+
+// 7. Validation errors
+assert_throws("empty hex", function() { color_from_hex(""); });
+assert_throws("bad hex length", function() { color_from_hex("#12345"); });
+assert_throws("bad hex chars", function() { color_from_hex("#zzzzzz"); });
+assert_throws("rgb out of range", function() { color_from_rgb(256, 0, 0); });
+assert_throws("rgb negative", function() { color_from_rgb(0, -1, 0); });
+assert_throws("blue out of range", function() { color_from_rgb(0, 0, 256); });
+assert_throws("blue negative", function() { color_from_rgb(0, 0, -1); });
+assert_throws("alpha out of range", function() { color_from_rgb(0, 0, 0, 1.5); });
+assert_throws("alpha negative", function() { color_from_rgb(0, 0, 0, -0.1); });
+assert_throws("hue out of range", function() { color_from_hsl(361.0, 50.0, 50.0); });
+assert_throws("sat out of range", function() { color_from_hsl(100.0, 105.0, 50.0); });
+assert_throws("light out of range", function() { color_from_hsl(100.0, 50.0, -5.0); });
+assert_throws("hsl alpha out of range", function() { color_from_hsl(100.0, 50.0, 50.0, 1.5); });
+assert_throws("hsl alpha negative", function() { color_from_hsl(100.0, 50.0, 50.0, -0.1); });
+assert_throws("lighten out of range", function() use ($blue) { $blue->lighten(120.0); });
+assert_throws("darken out of range", function() use ($blue) { $blue->darken(-10.0); });
+assert_throws("mix weight out of range", function() use ($black, $white) { $black->mix($white, 1.5); });
+
+// 8. Uppercase hex, rgba string, all HSL hue sectors, clamping, and contrast symmetry
+$upper = color_from_hex("#ABCDEF");
+assert_true($upper->r == 171 && $upper->g == 205 && $upper->b == 239, "parse uppercase #ABCDEF");
+assert_true($upper->toHex() == "#abcdef", "uppercase normalizes to lowercase hex");
+
+$semi = color_from_rgb(10, 20, 30, 0.5);
+assert_true($semi->toRgbString() == "rgba(10, 20, 30, 0.5)", "toRgbString with alpha");
+assert_true(!$semi->equals(color_from_rgb(10, 20, 30, 1.0)), "equals false on alpha diff");
+assert_true(!$semi->equals(color_from_rgb(11, 20, 30, 0.5)), "equals false on r diff");
+
+// toHsl branches: r max (g >= b and g < b), g max, b max, achromatic (gray), l > 0.5 and l <= 0.5
+$redHsl = color_from_rgb(255, 128, 0)->toHsl();
+assert_near($redHsl["h"], 30.12, 0.2, "toHsl r-max g>b");
+
+$roseHsl = color_from_rgb(255, 0, 128)->toHsl();
+assert_near($roseHsl["h"], 329.88, 0.2, "toHsl r-max g<b");
+
+$greenHsl = color_from_rgb(50, 200, 100)->toHsl();
+assert_near($greenHsl["h"], 140.0, 0.2, "toHsl g-max");
+
+$lightGreenHsl = color_from_rgb(150, 250, 200)->toHsl();
+assert_true($lightGreenHsl["l"] > 50.0, "toHsl light > 50%");
+
+$grayHsl = color_from_rgb(128, 128, 128)->toHsl();
+assert_near($grayHsl["h"], 0.0, 0.01, "toHsl gray hue 0");
+assert_near($grayHsl["s"], 0.0, 0.01, "toHsl gray sat 0");
+
+// color_from_hsl across all 6 hue sectors + h == 360.0 wrap
+$h360 = color_from_hsl(360.0, 100.0, 50.0);
+assert_true($h360->toHex() == "#ff0000", "hsl h=360 wraps to red");
+
+$h90 = color_from_hsl(90.0, 100.0, 50.0);
+assert_true($h90->r == 128 && $h90->g == 255 && $h90->b == 0, "hsl sector [60,120)");
+
+$h150 = color_from_hsl(150.0, 100.0, 50.0);
+assert_true($h150->r == 0 && $h150->g == 255 && $h150->b == 128, "hsl sector [120,180)");
+
+$h210 = color_from_hsl(210.0, 100.0, 50.0);
+assert_true($h210->r == 0 && $h210->g == 128 && $h210->b == 255, "hsl sector [180,240)");
+
+$h270 = color_from_hsl(270.0, 100.0, 50.0);
+assert_true($h270->r == 128 && $h270->g == 0 && $h270->b == 255, "hsl sector [240,300)");
+
+$h330 = color_from_hsl(330.0, 100.0, 50.0);
+assert_true($h330->r == 255 && $h330->g == 0 && $h330->b == 128, "hsl sector [300,360)");
+
+// Clamping in lighten and darken
+$clampedLight = $white->lighten(20.0);
+assert_true($clampedLight->toHex() == "#ffffff", "lighten clamps at 100%");
+$clampedDark = $black->darken(20.0);
+assert_true($clampedDark->toHex() == "#000000", "darken clamps at 0%");
+
+// Contrast ratio symmetry (l1 > l2 branch)
+assert_near($white->contrastRatio($black), 21.0, 0.01, "white/black contrast ratio");
+
+println("color tests passed: " . $passed);

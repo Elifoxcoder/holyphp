@@ -1,0 +1,171 @@
+class StateMachine {
+    public string $currentState;
+    public string $initialState;
+    public array $states;
+    public array $transitions;
+    public array $onEnterHooks;
+    public array $onExitHooks;
+    public array $historyLog;
+
+    public function __construct(string $initialState) {
+        if (strlen(trim($initialState)) === 0) {
+            throw new Exception("fsm: initial state must be a non-empty string");
+        }
+        $this->initialState = $initialState;
+        $this->currentState = $initialState;
+        $this->states = [];
+        $this->states[$initialState] = true;
+        $this->transitions = [];
+        $this->onEnterHooks = [];
+        $this->onExitHooks = [];
+        $this->historyLog = [];
+    }
+
+    public function addState(string $name): StateMachine {
+        if (strlen(trim($name)) === 0) {
+            throw new Exception("fsm: state name must be a non-empty string");
+        }
+        $this->states[$name] = true;
+        return $this;
+    }
+
+    public function addStates(array $names): StateMachine {
+        foreach ($names as $name) {
+            $this->addState($name);
+        }
+        return $this;
+    }
+
+    public function hasState(string $name): bool {
+        return isset($this->states[$name]);
+    }
+
+    public function states(): array {
+        return array_keys($this->states);
+    }
+
+    public function addTransition(string $from, string $event, string $to): StateMachine {
+        if (strlen(trim($from)) === 0) {
+            throw new Exception("fsm: source state must be a non-empty string");
+        }
+        if (strlen(trim($event)) === 0) {
+            throw new Exception("fsm: event name must be a non-empty string");
+        }
+        if (strlen(trim($to)) === 0) {
+            throw new Exception("fsm: target state must be a non-empty string");
+        }
+
+        $this->states[$from] = true;
+        $this->states[$to] = true;
+
+        if (!isset($this->transitions[$from])) {
+            $this->transitions[$from] = [];
+        }
+        $this->transitions[$from][$event] = $to;
+        return $this;
+    }
+
+    public function onEnter(string $state, $callback): StateMachine {
+        if (!isset($this->states[$state])) {
+            throw new Exception("fsm: unknown state '" . $state . "'");
+        }
+        if (!isset($this->onEnterHooks[$state])) {
+            $this->onEnterHooks[$state] = [];
+        }
+        array_push($this->onEnterHooks[$state], $callback);
+        return $this;
+    }
+
+    public function onExit(string $state, $callback): StateMachine {
+        if (!isset($this->states[$state])) {
+            throw new Exception("fsm: unknown state '" . $state . "'");
+        }
+        if (!isset($this->onExitHooks[$state])) {
+            $this->onExitHooks[$state] = [];
+        }
+        array_push($this->onExitHooks[$state], $callback);
+        return $this;
+    }
+
+    public function can(string $event): bool {
+        if (!isset($this->transitions[$this->currentState])) {
+            return false;
+        }
+        return isset($this->transitions[$this->currentState][$event]);
+    }
+
+    public function availableEvents(): array {
+        if (!isset($this->transitions[$this->currentState])) {
+            return [];
+        }
+        return array_keys($this->transitions[$this->currentState]);
+    }
+
+    public function transitionsFrom(string $state): array {
+        if (!isset($this->states[$state])) {
+            throw new Exception("fsm: unknown state '" . $state . "'");
+        }
+        if (!isset($this->transitions[$state])) {
+            return [];
+        }
+        return $this->transitions[$state];
+    }
+
+    public function trigger(string $event, $payload = null): string {
+        if (strlen(trim($event)) === 0) {
+            throw new Exception("fsm: event name must be a non-empty string");
+        }
+        if (!$this->can($event)) {
+            throw new Exception("fsm: invalid transition on event '" . $event . "' from state '" . $this->currentState . "'");
+        }
+
+        $from = $this->currentState;
+        $to = $this->transitions[$from][$event];
+
+        if (isset($this->onExitHooks[$from])) {
+            foreach ($this->onExitHooks[$from] as $hook) {
+                $hook($from, $to, $event, $payload);
+            }
+        }
+
+        $this->currentState = $to;
+
+        $record = [
+            "from" => $from,
+            "to" => $to,
+            "event" => $event,
+            "payload" => $payload
+        ];
+        array_push($this->historyLog, $record);
+
+        if (isset($this->onEnterHooks[$to])) {
+            foreach ($this->onEnterHooks[$to] as $hook) {
+                $hook($from, $to, $event, $payload);
+            }
+        }
+
+        return $to;
+    }
+
+    public function state(): string {
+        return $this->currentState;
+    }
+
+    public function is(string $state): bool {
+        return $this->currentState === $state;
+    }
+
+    public function history(): array {
+        return $this->historyLog;
+    }
+
+    public function reset(): StateMachine {
+        $this->currentState = $this->initialState;
+        $this->historyLog = [];
+        return $this;
+    }
+}
+
+function fsm_create(string $initialState): StateMachine {
+    return new StateMachine($initialState);
+}

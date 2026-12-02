@@ -1,0 +1,135 @@
+import "trie";
+
+function assert_eq($actual, $expected, string $msg): void {
+    if ($actual !== $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected=" . json_encode($expected) . ", actual=" . json_encode($actual) . ")");
+    }
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $msg): void {
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        if (strpos($e->getMessage(), $expectedSubstr) === false) {
+            throw new Exception("FAIL: " . $msg . " (unexpected message: " . $e->getMessage() . ")");
+        }
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: " . $msg . " (expected exception was not thrown)");
+    }
+}
+
+// 1. Basic insert, search, has, count, isEmpty
+$t = trie_create();
+assert_eq($t->isEmpty(), true, "new trie is empty");
+assert_eq($t->count(), 0, "new trie count is 0");
+assert_eq($t->startsWith(""), false, "empty trie startsWith empty prefix is false");
+assert_eq($t->search(""), false, "search empty string returns false");
+
+$t->insert("apple");
+$t->insert("app");
+$t->insert("application");
+$t->insert("apricot");
+$t->insert("banana");
+$t->insert("apple"); // duplicate
+
+assert_eq($t->isEmpty(), false, "trie is not empty");
+assert_eq($t->count(), 5, "duplicate insert does not increment count");
+assert_eq($t->search("apple"), true, "search existing word");
+assert_eq($t->has("app"), true, "has existing prefix word");
+assert_eq($t->search("ap"), false, "search non-word prefix");
+assert_eq($t->search("orange"), false, "search missing word");
+
+// 2. startsWith
+assert_eq($t->startsWith("app"), true, "startsWith app");
+assert_eq($t->startsWith("apr"), true, "startsWith apr");
+assert_eq($t->startsWith("ban"), true, "startsWith ban");
+assert_eq($t->startsWith("cat"), false, "startsWith cat");
+assert_eq($t->startsWith(""), true, "non-empty trie startsWith empty prefix");
+
+// 3. autocomplete
+$ac1 = $t->autocomplete("app", 10);
+assert_eq(count($ac1), 3, "autocomplete app count");
+assert_eq($ac1[0], "app", "autocomplete[0]");
+assert_eq($ac1[1], "apple", "autocomplete[1]");
+assert_eq($ac1[2], "application", "autocomplete[2]");
+
+$ac2 = $t->autocomplete("app", 2);
+assert_eq(count($ac2), 2, "autocomplete respects limit");
+assert_eq($ac2[0], "app", "autocomplete limited[0]");
+assert_eq($ac2[1], "apple", "autocomplete limited[1]");
+
+$acZero = $t->autocomplete("app", 0);
+assert_eq(count($acZero), 0, "autocomplete limit 0 returns empty");
+
+$acNone = $t->autocomplete("xyz", 5);
+assert_eq(count($acNone), 0, "autocomplete missing prefix returns empty");
+
+$acAll = $t->autocomplete("", 10);
+assert_eq(count($acAll), 5, "autocomplete empty prefix returns all up to limit");
+
+// 4. words()
+$all = $t->words();
+assert_eq(count($all), 5, "words() count");
+assert_eq($all[0], "app", "words[0]");
+assert_eq($all[1], "apple", "words[1]");
+assert_eq($all[2], "application", "words[2]");
+assert_eq($all[3], "apricot", "words[3]");
+assert_eq($all[4], "banana", "words[4]");
+
+// 5. delete and pruning
+assert_eq($t->delete("missing"), false, "delete missing word returns false");
+assert_eq($t->delete("ap"), false, "delete non-word prefix returns false");
+assert_eq($t->delete("appl"), false, "delete deep non-word prefix returns false");
+assert_eq($t->count(), 5, "count unchanged after missing delete");
+
+assert_eq($t->delete("app"), true, "delete prefix word");
+assert_eq($t->delete("app"), false, "delete already-deleted word returns false");
+assert_eq($t->search("app"), false, "deleted word no longer found");
+assert_eq($t->search("apple"), true, "longer word still intact");
+assert_eq($t->count(), 4, "count decremented");
+
+assert_eq($t->delete("apricot"), true, "delete sibling branch keeps other siblings");
+assert_eq($t->search("apricot"), false, "apricot removed");
+assert_eq($t->search("apple"), true, "apple still present after sibling delete");
+assert_eq($t->search("application"), true, "application still present after sibling delete");
+assert_eq($t->count(), 3, "count is 3");
+
+assert_eq($t->delete("banana"), true, "delete leaf branch");
+assert_eq($t->startsWith("b"), false, "pruned branch no longer matches startsWith");
+assert_eq($t->count(), 2, "count is 2");
+
+// 6. clear
+$t->clear();
+assert_eq($t->isEmpty(), true, "cleared trie is empty");
+assert_eq($t->count(), 0, "cleared trie count is 0");
+assert_eq($t->search("apple"), false, "cleared trie does not contain old words");
+
+// 7. trie_from_array
+$t2 = trie_from_array(["zebra", "ant", "apple"]);
+assert_eq($t2->count(), 3, "trie_from_array count");
+$w2 = $t2->words();
+assert_eq($w2[0], "ant", "sorted[0]");
+assert_eq($w2[1], "apple", "sorted[1]");
+assert_eq($w2[2], "zebra", "sorted[2]");
+
+// 8. Error handling
+assert_throws(function() use ($t) {
+    $t->insert("");
+}, "trie: word must not be empty", "insert empty throws");
+
+assert_throws(function() use ($t) {
+    $t->delete("");
+}, "trie: word must not be empty", "delete empty throws");
+
+assert_throws(function() use ($t) {
+    $t->autocomplete("a", -1);
+}, "trie: limit must be non-negative", "negative limit throws");
+
+assert_throws(function() {
+    trie_from_array(["ok", 123]);
+}, "trie: all elements in words array must be strings", "non-string in trie_from_array throws");
+
+println("trie: all tests passed!");

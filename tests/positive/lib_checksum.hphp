@@ -1,0 +1,86 @@
+import "checksum";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . $expected . ", got " . $actual);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(string $label, string $expectedSubstr, $fn): void {
+    global $passed;
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+        if (strpos($msg, $expectedSubstr) === false) {
+            throw new Exception("FAIL [" . $label . "]: unexpected error message: " . $msg);
+        }
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception was not thrown");
+    }
+    $passed = $passed + 1;
+}
+
+// CRC-32 standard test vectors
+assert_eq(checksum_crc32(""), 0, "crc32 empty");
+assert_eq(checksum_crc32("123456789"), 3421780262, "crc32 123456789");
+assert_eq(checksum_hex(checksum_crc32("123456789")), "cbf43926", "crc32 hex");
+
+// Adler-32 standard test vectors
+assert_eq(checksum_adler32(""), 1, "adler32 empty");
+assert_eq(checksum_adler32("Wikipedia"), 300286872, "adler32 Wikipedia");
+assert_eq(checksum_hex(checksum_adler32("Wikipedia")), "11e60398", "adler32 hex");
+
+// FNV-1a 32-bit standard test vectors
+assert_eq(checksum_fnv1a32(""), 2166136261, "fnv1a32 empty");
+assert_eq(checksum_fnv1a32("a"), 3826002220, "fnv1a32 a");
+assert_eq(checksum_fnv1a32("foobar"), 3214735720, "fnv1a32 foobar");
+assert_eq(checksum_hex(checksum_fnv1a32("foobar")), "bf9cf968", "fnv1a32 hex");
+
+// DJB2 test vectors
+assert_eq(checksum_djb2(""), 5381, "djb2 empty");
+assert_eq(checksum_djb2("a"), 177670, "djb2 a");
+assert_eq(checksum_djb2("hello"), 261238937, "djb2 hello");
+
+// Luhn check digit & validation
+assert_eq(checksum_luhn_digit("7992739871"), 3, "luhn digit 7992739871");
+assert_eq(checksum_luhn_valid("79927398713"), true, "luhn valid 79927398713");
+assert_eq(checksum_luhn_valid("79927398714"), false, "luhn invalid 79927398714");
+assert_eq(checksum_luhn_digit("0"), 0, "luhn digit 0");
+assert_eq(checksum_luhn_valid("00"), true, "luhn valid 00");
+
+// checksum_verify
+assert_eq(checksum_verify("crc32", "123456789", 3421780262), true, "verify crc32 match");
+assert_eq(checksum_verify("CRC32", "123456789", 12345), false, "verify crc32 mismatch");
+assert_eq(checksum_verify("adler32", "Wikipedia", 300286872), true, "verify adler32 match");
+assert_eq(checksum_verify("fnv1a32", "foobar", 3214735720), true, "verify fnv1a32 match");
+assert_eq(checksum_verify("djb2", "hello", 261238937), true, "verify djb2 match");
+
+// Error handling tests
+assert_throws("luhn_digit empty", "non-empty string of ASCII digits", function() {
+    checksum_luhn_digit("");
+});
+assert_throws("luhn_digit non-digit", "non-digit character 'a'", function() {
+    checksum_luhn_digit("123a5");
+});
+assert_throws("luhn_valid empty", "non-empty string of ASCII digits", function() {
+    checksum_luhn_valid("");
+});
+assert_throws("luhn_valid single digit", "at least 2 digits", function() {
+    checksum_luhn_valid("7");
+});
+assert_throws("luhn_valid spaces", "non-digit character ' '", function() {
+    checksum_luhn_valid("7992 7398");
+});
+assert_throws("verify unknown algo", "unsupported algorithm 'md5'", function() {
+    checksum_verify("md5", "abc", 0);
+});
+
+println("checksum: all " . $passed . " tests passed!");

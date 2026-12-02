@@ -1,0 +1,114 @@
+<!-- docs/libraries/src/sanitize.html: source of hphp.ch/libraries/sanitize/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency input sanitization utilities for HolyPHP.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">xss</span>
+  <span class="pill">escape</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;sanitize&quot;;
+
+$safe_html = sanitize_html(&quot;&lt;script&gt;alert('xss')&lt;/script&gt;&quot;);
+// &quot;&amp;lt;script&amp;gt;alert(&amp;#039;xss&amp;#039;)&amp;lt;/script&amp;gt;&quot;
+
+$plain = sanitize_strip_tags(&quot;&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;!&lt;/p&gt;&quot;);
+// &quot;Hello world!&quot;
+
+$file = sanitize_filename(&quot;../../etc/passwd&quot;);
+// &quot;passwd&quot;
+
+$path = sanitize_path(&quot;uploads/2026/../images/photo.png&quot;);
+// &quot;uploads/images/photo.png&quot;
+
+$col = sanitize_sql_ident(&quot;user_email&quot;);
+// &quot;user_email&quot;
+
+$slug = sanitize_alnum(&quot;Hello, World! 123&quot;, &quot;-&quot;);
+// &quot;HelloWorld123&quot;
+
+$text = sanitize_whitespace(&quot;  hello   \t\n  world  &quot;);
+// &quot;hello world&quot;</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>sanitize_html(string $input): string</code></h3>
+<p>Escapes HTML special characters to prevent XSS:</p>
+<ul>
+  <li><code>&amp;</code> -&gt; <code>&amp;amp;</code></li>
+  <li><code>&lt;</code> -&gt; <code>&amp;lt;</code></li>
+  <li><code>&gt;</code> -&gt; <code>&amp;gt;</code></li>
+  <li><code>&quot;</code> -&gt; <code>&amp;quot;</code></li>
+  <li><code>'</code> -&gt; <code>&amp;#039;</code></li>
+</ul>
+<h3><code>sanitize_strip_tags(string $input): string</code></h3>
+<p>Removes HTML/XML tags from <code>$input</code>, respecting quoted attribute values containing <code>&gt;</code>.</p>
+<h3><code>sanitize_filename(string $filename): string</code></h3>
+<p>Sanitizes a filename by:</p>
+<ul>
+  <li>Rejecting empty strings and null bytes</li>
+  <li>Extracting the basename (stripping directory components and <code>\</code>/<code>/</code> separators)</li>
+  <li>Replacing unsafe characters outside <code>[A-Za-z0-9._-]</code> with <code>_</code></li>
+  <li>Stripping leading dots and collapsing <code>..</code> sequences</li>
+</ul>
+<p>Throws <code>Exception</code> if the filename is empty, contains a null byte, or has no valid characters.</p>
+<h3><code>sanitize_path(string $path): string</code></h3>
+<p>Normalizes path separators (<code>\</code> -&gt; <code>/</code>), collapses repeated slashes, resolves <code>.</code> and <code>..</code> segments, and rejects any <code>..</code> traversal that escapes above the root.</p>
+<p>Throws <code>Exception</code> if the path is empty, contains a null byte, or attempts to escape above root.</p>
+<h3><code>sanitize_sql_ident(string $ident): string</code></h3>
+<p>Validates a SQL identifier (table or column name). Must be non-empty, start with <code>[A-Za-z_]</code>, and contain only <code>[A-Za-z0-9_]</code>.</p>
+<p>Throws <code>Exception</code> if the identifier is empty or contains invalid characters.</p>
+<h3><code>sanitize_alnum(string $input, string $extra = &quot;&quot;): string</code></h3>
+<p>Strips all characters except ASCII alphanumerics (<code>A-Z</code>, <code>a-z</code>, <code>0-9</code>) and any characters explicitly included in <code>$extra</code>.</p>
+<h3><code>sanitize_whitespace(string $input): string</code></h3>
+<p>Trims leading and trailing whitespace and collapses all internal whitespace runs (spaces, tabs, newlines, carriage returns) into a single space.</p>
+
+<h2>Error Handling</h2>
+<p>All validation errors throw an <code>Exception</code> prefixed with <code>sanitize: </code>:</p>
+<ul>
+  <li><code>sanitize: filename cannot be empty</code></li>
+  <li><code>sanitize: filename contains null byte</code></li>
+  <li><code>sanitize: filename is invalid or contains path traversal</code></li>
+  <li><code>sanitize: filename contains no valid characters</code></li>
+  <li><code>sanitize: path cannot be empty</code></li>
+  <li><code>sanitize: path contains null byte</code></li>
+  <li><code>sanitize: path traversal detected (escapes root)</code></li>
+  <li><code>sanitize: SQL identifier cannot be empty</code></li>
+  <li><code>sanitize: SQL identifier must start with a letter or underscore</code></li>
+  <li><code>sanitize: SQL identifier contains invalid character '&lt;ch&gt;'</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;sanitize&quot;;</code> works offline in any file, or add it to a project with <code>hphp install sanitize</code>.</p>
+<pre><code class="hphp">import &quot;sanitize&quot;;
+
+$safe_html = sanitize_html(&quot;&lt;script&gt;alert('xss')&lt;/script&gt;&quot;);
+// &quot;&amp;lt;script&amp;gt;alert(&amp;#039;xss&amp;#039;)&amp;lt;/script&amp;gt;&quot;
+
+$plain = sanitize_strip_tags(&quot;&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;!&lt;/p&gt;&quot;);
+// &quot;Hello world!&quot;
+
+$file = sanitize_filename(&quot;../../etc/passwd&quot;);
+// &quot;passwd&quot;
+
+$path = sanitize_path(&quot;uploads/2026/../images/photo.png&quot;);
+// &quot;uploads/images/photo.png&quot;
+
+$col = sanitize_sql_ident(&quot;user_email&quot;);
+// &quot;user_email&quot;
+
+$slug = sanitize_alnum(&quot;Hello, World! 123&quot;, &quot;-&quot;);
+// &quot;HelloWorld123&quot;
+
+$text = sanitize_whitespace(&quot;  hello   \t\n  world  &quot;);
+// &quot;hello world&quot;</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install sanitize
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_sanitize.hphp</code>.</p>
+</section>

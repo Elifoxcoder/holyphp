@@ -1,0 +1,174 @@
+import "ini";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but nothing was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected message containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Parse global keys, sections, comments, quotes, escapes, CRLF
+$sample = "; Leading comment\r\n# Hash comment\r\nglobal_key = hello world ; inline\r\n\r\n[database] # section comment\r\nhost = 127.0.0.1\r\nport = 5432\r\nssl = true\r\ndebug = off\r\npassword = \"p@ss;w#rd\\nline2\"\r\nsingle = 'keep \\n literal'\r\nempty_val =\r\n\r\n[empty_section]\r\n";
+
+$parsed = ini_parse($sample);
+assert_eq($parsed["global_key"], "hello world", "global key with inline comment");
+assert_eq($parsed["database"]["host"], "127.0.0.1", "section string value");
+assert_eq($parsed["database"]["port"], "5432", "section numeric string");
+assert_eq($parsed["database"]["password"], "p@ss;w#rd\nline2", "double quoted with escapes and comment chars");
+assert_eq($parsed["database"]["single"], "keep \\n literal", "single quoted literal");
+assert_eq($parsed["database"]["empty_val"], "", "empty value");
+assert_eq(count($parsed["empty_section"]), 0, "empty section");
+
+// 2. IniConfig typed getters, has, getSection, set
+$cfg = IniConfig::parse($sample);
+assert_eq($cfg->has("", "global_key"), true, "has global key");
+assert_eq($cfg->has("", "missing"), false, "has missing global key");
+assert_eq($cfg->has("database", "host"), true, "has section key");
+assert_eq($cfg->has("database", "missing"), false, "has missing section key");
+assert_eq($cfg->hasSection("database"), true, "hasSection existing");
+assert_eq($cfg->hasSection("nope"), false, "hasSection missing");
+
+assert_eq($cfg->get("", "global_key"), "hello world", "get global");
+assert_eq($cfg->get("", "missing", "fallback"), "fallback", "get global default");
+assert_eq($cfg->get("database", "host"), "127.0.0.1", "get section key");
+assert_eq($cfg->get("database", "missing", "def"), "def", "get section default");
+
+assert_eq($cfg->getInt("database", "port"), 5432, "getInt valid");
+assert_eq($cfg->getInt("database", "missing_int", 99), 99, "getInt default");
+assert_eq($cfg->getBool("database", "ssl"), true, "getBool true");
+assert_eq($cfg->getBool("database", "debug"), false, "getBool off");
+assert_eq($cfg->getBool("database", "missing_bool", true), true, "getBool default");
+
+$dbSec = $cfg->getSection("database");
+assert_eq($dbSec["host"], "127.0.0.1", "getSection host");
+assert_eq(count($cfg->getSection("nonexistent")), 0, "getSection nonexistent");
+$globals = $cfg->getSection("");
+assert_eq($globals["global_key"], "hello world", "getSection global");
+
+// 3. set and stringify round-trip
+$cfg->set("database", "pool_size", 16);
+$cfg->set("database", "enabled", true);
+$cfg->set("cache", "prefix", " app;cache ");
+$cfg->set("", "env", "prod");
+
+assert_eq($cfg->getInt("database", "pool_size"), 16, "set int");
+assert_eq($cfg->getBool("database", "enabled"), true, "set bool");
+assert_eq($cfg->get("cache", "prefix"), " app;cache ", "set new section");
+assert_eq($cfg->get("", "env"), "prod", "set global");
+
+$out = $cfg->stringify();
+$reparsed = IniConfig::parse($out);
+assert_eq($reparsed->get("", "env"), "prod", "round-trip global");
+assert_eq($reparsed->getInt("database", "pool_size"), 16, "round-trip int");
+assert_eq($reparsed->getBool("database", "enabled"), true, "round-trip bool");
+assert_eq($reparsed->get("cache", "prefix"), " app;cache ", "round-trip quoted spaces and semicolon");
+assert_eq($reparsed->get("database", "password"), "p@ss;w#rd\nline2", "round-trip escaped newline");
+
+// 4. Syntax & validation errors with line numbers
+assert_throws(function() { ini_parse("a = 1\n[unclosed"); }, "line 2", "unclosed section");
+assert_throws(function() { ini_parse("[]"); }, "empty section name on line 1", "empty section name");
+assert_throws(function() { ini_parse("[sec] extra"); }, "unexpected characters after section header on line 1", "trailing after section");
+assert_throws(function() { ini_parse("a = 1\nno_equals_here"); }, "missing '=' in assignment on line 2", "missing equals");
+assert_throws(function() { ini_parse("= value"); }, "empty key in assignment on line 1", "empty key");
+assert_throws(function() { ini_parse("k = \"unclosed"); }, "unclosed quoted value on line 1", "unclosed quote");
+assert_throws(function() { ini_parse("k = \"ok\" garbage"); }, "unexpected characters after closing quote on line 1", "trailing after quote");
+
+assert_throws(function() use ($cfg) { $cfg->getInt("database", "host"); }, "not a valid integer", "invalid int");
+assert_throws(function() use ($cfg) { $cfg->getBool("database", "host"); }, "not a valid boolean", "invalid bool");
+assert_throws(function() use ($cfg) { $cfg->set("database", "", "x"); }, "key cannot be empty", "empty set key");
+
+// 5. Additional escape/stringify/getter/error coverage
+$escParsed = ini_parse("esc = \"a\\rb\\tc\\\"d\\xe\\\\f\"");
+assert_eq($escParsed["esc"], "a\rb\tc\"dxe\\f", "parse \\r \\t \\\" unknown escape and \\\\");
+
+$escData = [];
+$escData["null_val"] = null;
+$escData["special"] = "a\"b\rc\td\\e\nf";
+$escData["num"] = 3.5;
+$escData["flag_f"] = false;
+$escOut = ini_stringify($escData);
+$escReparsed = ini_parse($escOut);
+assert_eq($escReparsed["null_val"], "", "null serializes to empty string");
+assert_eq($escReparsed["special"], "a\"b\rc\td\\e\nf", "stringify round-trip escapes \\\" \\r \\t \\\\ \\n");
+assert_eq($escReparsed["num"], "3.5", "float serialization");
+assert_eq($escReparsed["flag_f"], "false", "false bool serialization");
+assert_eq(ini_stringify([]), "", "stringify empty array returns empty string");
+
+assert_throws(function() { ini_parse("k = \"dangling\\"); }, "unclosed escape sequence on line 1", "unclosed escape sequence");
+assert_throws(function() {
+    $bad = [];
+    $bad["   "] = "v";
+    ini_stringify($bad);
+}, "empty key or section name", "stringify empty top-level key");
+assert_throws(function() {
+    $sec = [];
+    $sec["   "] = "v";
+    $bad = [];
+    $bad["sec"] = $sec;
+    ini_stringify($bad);
+}, "empty key in section 'sec'", "stringify empty section key");
+assert_throws(function() {
+    $sec = [];
+    $sec["nested"] = [1, 2];
+    $bad = [];
+    $bad["sec"] = $sec;
+    ini_stringify($bad);
+}, "nested arrays inside section 'sec' are not supported", "stringify nested array in section");
+assert_throws(function() {
+    $bad = [];
+    $bad["obj"] = new IniConfig();
+    ini_stringify($bad);
+}, "unsupported value type for serialization", "stringify unsupported object value");
+
+$cfg2 = new IniConfig();
+assert_eq($cfg2->hasSection(""), true, "hasSection empty string is always true");
+$cfg2->set("types", "neg", "-42");
+$cfg2->set("types", "pos", "+17");
+$cfg2->set("types", "empty_str", "   ");
+$cfg2->set("types", "sign_only", "-");
+$cfg2->set("types", "bool_val", true);
+$cfg2->set("types", "int_one", 1);
+$cfg2->set("types", "int_zero", 0);
+$cfg2->set("types", "int_two", 2);
+$cfg2->set("types", "float_val", 3.14);
+$cfg2->set("", "bad_global_int", "nope");
+
+assert_eq($cfg2->getInt("types", "neg"), -42, "getInt negative string");
+assert_eq($cfg2->getInt("types", "pos"), 17, "getInt plus-prefixed string");
+assert_eq($cfg2->getBool("types", "int_one"), true, "getBool int 1");
+assert_eq($cfg2->getBool("types", "int_zero"), false, "getBool int 0");
+
+$arr = $cfg2->toArray();
+assert_eq($arr["types"]["neg"], "-42", "toArray returns underlying data");
+
+assert_throws(function() use ($cfg2) { $cfg2->getInt("types", "empty_str"); }, "is not a valid integer: ''", "getInt empty trimmed string");
+assert_throws(function() use ($cfg2) { $cfg2->getInt("types", "sign_only"); }, "is not a valid integer: '-'", "getInt sign-only string");
+assert_throws(function() use ($cfg2) { $cfg2->getInt("types", "bool_val"); }, "is not a valid integer", "getInt non-string non-int");
+assert_throws(function() use ($cfg2) { $cfg2->getInt("", "bad_global_int"); }, "value for 'bad_global_int' is not a valid integer", "formatKey for global key");
+assert_throws(function() use ($cfg2) { $cfg2->getBool("types", "int_two"); }, "is not a valid boolean: 2", "getBool invalid int");
+assert_throws(function() use ($cfg2) { $cfg2->getBool("types", "float_val"); }, "is not a valid boolean", "getBool invalid non-bool/int/string");
+assert_throws(function() use ($cfg2) { $cfg2->set("types", "arr", [1, 2]); }, "cannot be an array", "set rejects array value");
+
+println("ini tests passed: " . $passed . " assertions");

@@ -1,0 +1,107 @@
+<!-- docs/libraries/src/yaml.html: source of hphp.ch/libraries/yaml/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Practical YAML subset parser and emitter for HolyPHP with zero dependencies. Supports nested mappings, block sequences, inline arrays and mappings, quoted and unquoted scalars, booleans, numbers, nulls, comments, and clear line-numbered syntax and indentation errors.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">config</span>
+  <span class="pill">parse</span>
+  <span class="pill">emit</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;yaml&quot;;
+
+$config = yaml_parse(&quot;
+# Application config
+name: holy-api
+port: 8080
+debug: false
+tags: [web, api, \&quot;v1\&quot;]
+database:
+  host: localhost
+  port: 5432
+&quot;);
+
+println($config[&quot;name&quot;]);            // holy-api
+println($config[&quot;database&quot;][&quot;port&quot;]); // 5432
+
+$yaml = yaml_stringify($config);
+println($yaml);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>yaml_parse(string $input)</code></h3>
+<p>Parses a YAML string into HolyPHP values (<code>array</code>, <code>string</code>, <code>int</code>, <code>float</code>, <code>bool</code>, or <code>null</code>).</p>
+<p><strong>Supported YAML features:</strong></p>
+<ul>
+  <li><strong>Mappings:</strong> <code>key: value</code> and nested indented mappings</li>
+  <li><strong>Sequences:</strong> block sequences (<code>- item</code>), nested sequences, and sequences of mappings (<code>- name: Alice</code>)</li>
+  <li><strong>Inline collections:</strong> <code>[1, &quot;two&quot;, true]</code> and <code>{x: 10, y: 20}</code></li>
+  <li><strong>Scalars:</strong>
+    <ul>
+      <li>Double-quoted strings (<code>&quot;...&quot;</code> with <code>\n</code>, <code>\r</code>, <code>\t</code>, <code>\&quot;</code>, <code>\\</code>, <code>\/</code> escapes)</li>
+      <li>Single-quoted strings (<code>'...'</code> with <code>''</code> escape)</li>
+      <li>Unquoted strings</li>
+      <li>Integers (<code>42</code>, <code>-17</code>) and floats (<code>3.14</code>)</li>
+      <li>Booleans (<code>true</code>, <code>false</code>)</li>
+      <li>Nulls (<code>null</code>, <code>~</code>, or empty mapping value)</li>
+    </ul>
+  </li>
+  <li><strong>Comments:</strong> <code># ...</code> on full lines or inline after whitespace</li>
+  <li><strong>Document markers:</strong> optional leading <code>---</code> and trailing <code>...</code></li>
+</ul>
+<p><strong>Parameters:</strong></p>
+<ul>
+  <li><code>$input</code> (<code>string</code>): YAML text to parse.</li>
+</ul>
+<p><strong>Returns:</strong> Parsed HolyPHP value (<code>array</code>, <code>string</code>, <code>int</code>, <code>float</code>, <code>bool</code>, or <code>null</code>).</p>
+<p>---</p>
+<h3><code>yaml_stringify($value, int $indent = 2): string</code></h3>
+<p>Serializes a HolyPHP value (<code>array</code>, <code>string</code>, <code>int</code>, <code>float</code>, <code>bool</code>, or <code>null</code>) into a formatted YAML string. Automatically quotes strings that contain special characters or look like booleans, numbers, or <code>null</code>.</p>
+<p><strong>Parameters:</strong></p>
+<ul>
+  <li><code>$value</code>: Value to serialize.</li>
+  <li><code>$indent</code> (<code>int</code>, optional, default <code>2</code>): Number of spaces per indentation level. Must be greater than <code>0</code>.</li>
+</ul>
+<p><strong>Returns:</strong> YAML-formatted <code>string</code>.</p>
+
+<h2>Error Handling</h2>
+<p>Invalid YAML or invalid options throw an <code>Exception</code> prefixed with <code>yaml:</code> and a line number when parsing:</p>
+<ul>
+  <li><code>yaml: line 2: tabs are not allowed for indentation</code></li>
+  <li><code>yaml: line 1: unterminated double-quoted string</code></li>
+  <li><code>yaml: line 1: unterminated single-quoted string</code></li>
+  <li><code>yaml: line 1: unterminated inline array</code></li>
+  <li><code>yaml: line 2: unexpected indentation in mapping (expected 0, got 2)</code></li>
+  <li><code>yaml: line 1: trailing comma in inline collection</code></li>
+  <li><code>yaml: indent must be a positive integer</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;yaml&quot;;</code> works offline in any file, or add it to a project with <code>hphp install yaml</code>.</p>
+<pre><code class="hphp">import &quot;yaml&quot;;
+
+$config = yaml_parse(&quot;
+# Application config
+name: holy-api
+port: 8080
+debug: false
+tags: [web, api, \&quot;v1\&quot;]
+database:
+  host: localhost
+  port: 5432
+&quot;);
+
+println($config[&quot;name&quot;]);            // holy-api
+println($config[&quot;database&quot;][&quot;port&quot;]); // 5432
+
+$yaml = yaml_stringify($config);
+println($yaml);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install yaml
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_yaml.hphp</code>.</p>
+</section>

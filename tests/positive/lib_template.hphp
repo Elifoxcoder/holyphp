@@ -1,0 +1,271 @@
+import "template";
+
+$passed = 0;
+$failed = 0;
+
+function assert_eq($actual, $expected, string $label) {
+    global $passed, $failed;
+    if ($actual === $expected) {
+        $passed = $passed + 1;
+    } else {
+        $failed = $failed + 1;
+        println("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+}
+
+function assert_throws($fn, string $expectedSubstr, string $label) {
+    global $passed, $failed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        $failed = $failed + 1;
+        println("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but nothing was thrown");
+        return;
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        $failed = $failed + 1;
+        println("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', got '" . $msg . "'");
+        return;
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Basic interpolation & HTML escaping
+assert_eq(
+    template_render("Hello, {{name}}!", ["name" => "World"]),
+    "Hello, World!",
+    "basic variable"
+);
+
+assert_eq(
+    template_render("{{html}}", ["html" => "<script>alert(\"x\" & 'y')</script>"]),
+    "&lt;script&gt;alert(&quot;x&quot; &amp; &#39;y&#39;)&lt;/script&gt;",
+    "html escaping"
+);
+
+// 2. Raw unescaped output
+assert_eq(
+    template_render("{{{html}}}", ["html" => "<b>Bold</b>"]),
+    "<b>Bold</b>",
+    "raw unescaped output"
+);
+
+// 3. Missing variable & nested dot paths
+assert_eq(
+    template_render("Hi {{missing}}!", []),
+    "Hi !",
+    "missing variable renders empty"
+);
+
+assert_eq(
+    template_render("{{user.profile.name}} ({{user.age}})", [
+        "user" => ["profile" => ["name" => "Ada"], "age" => 36]
+    ]),
+    "Ada (36)",
+    "nested dot path"
+);
+
+// 4. Conditionals (#if / else / /if)
+assert_eq(
+    template_render("{{#if loggedIn}}Welcome {{user}}{{else}}Please sign in{{/if}}", [
+        "loggedIn" => true,
+        "user" => "Alice"
+    ]),
+    "Welcome Alice",
+    "if truthy branch"
+);
+
+assert_eq(
+    template_render("{{#if loggedIn}}Welcome{{else}}Guest{{/if}}", [
+        "loggedIn" => false
+    ]),
+    "Guest",
+    "if falsy else branch"
+);
+
+assert_eq(
+    template_render("{{#if items}}Has items{{/if}}", ["items" => []]),
+    "",
+    "if empty array is falsy"
+);
+
+// 5. Loops (#each / else / /each)
+assert_eq(
+    template_render("{{#each nums}}[{{@index}}:{{.}}]{{/each}}", [
+        "nums" => [10, 20, 30]
+    ]),
+    "[0:10][1:20][2:30]",
+    "each over primitives with @index and ."
+);
+
+assert_eq(
+    template_render("{{#each users}}{{name}}{{#if @last}}.{{else}}, {{/if}}{{/each}}", [
+        "users" => [
+            ["name" => "Alice"],
+            ["name" => "Bob"],
+            ["name" => "Carol"]
+        ]
+    ]),
+    "Alice, Bob, Carol.",
+    "each over objects with @last and nested if"
+);
+
+assert_eq(
+    template_render("{{#each items}}{{.}}{{else}}None{{/each}}", [
+        "items" => []
+    ]),
+    "None",
+    "each empty else branch"
+);
+
+// 6. Parent scope access inside #each
+assert_eq(
+    template_render("{{#each items}}{{prefix}}-{{.}} {{/each}}", [
+        "prefix" => "ID",
+        "items" => [1, 2]
+    ]),
+    "ID-1 ID-2 ",
+    "parent scope lookup inside each"
+);
+
+// 7. Comments
+assert_eq(
+    template_render("A{{! this is a comment }}B", []),
+    "AB",
+    "comments are stripped"
+);
+
+// 8. Template class reuse
+$tpl = Template::compile("Hello {{name}}!");
+assert_eq($tpl->getSource(), "Hello {{name}}!", "Template::getSource");
+assert_eq($tpl->render(["name" => "A"]), "Hello A!", "Template reuse 1");
+assert_eq($tpl->render(["name" => "B"]), "Hello B!", "Template reuse 2");
+
+// 9. Syntax and runtime error handling
+assert_throws(function() {
+    template_render("Hello {{name", []);
+}, "unclosed tag '{{'", "unclosed double mustache");
+
+assert_throws(function() {
+    template_render("Hello {{{raw", []);
+}, "unclosed raw tag '{{{'", "unclosed triple mustache");
+
+assert_throws(function() {
+    template_render("{{}}", []);
+}, "empty tag", "empty variable tag");
+
+assert_throws(function() {
+    template_render("{{#if ok}}hello", []);
+}, "unclosed '{{#if}}' block", "unclosed if block");
+
+assert_throws(function() {
+    template_render("{{#each items}}x", []);
+}, "unclosed '{{#each}}' block", "unclosed each block");
+
+assert_throws(function() {
+    template_render("{{#if ok}}{{/each}}", []);
+}, "mismatched closing tag '{{/each}}'", "mismatched closing tag");
+
+assert_throws(function() {
+    template_render("{{/if}}", []);
+}, "unexpected '{{/if}}'", "unexpected closing tag");
+
+assert_throws(function() {
+    template_render("{{else}}", []);
+}, "unexpected '{{else}}'", "unexpected else");
+
+assert_throws(function() {
+    template_render("{{#each items}}{{.}}{{/each}}", ["items" => "not-an-array"]);
+}, "expects an array", "each on non-array throws");
+
+// 10. Type conversion, truthiness, nested blocks in else, and additional errors
+assert_eq(
+    template_render("{{t}},{{f}},{{{arr}}}", ["t" => true, "f" => false, "arr" => [1, 2]]),
+    "true,false,[1,2]",
+    "bool and array to string"
+);
+assert_eq(
+    template_render("{{#if missing}}Y{{else}}N{{/if}}", []),
+    "N",
+    "null is falsy"
+);
+assert_eq(
+    template_render("{{#if z}}Y{{else}}N{{/if}}|{{#if nz}}Y{{else}}N{{/if}}", ["z" => 0.0, "nz" => 1.5]),
+    "N|Y",
+    "float truthiness"
+);
+assert_eq(
+    template_render("{{#if e}}Y{{else}}N{{/if}}|{{#if ne}}Y{{else}}N{{/if}}", ["e" => "", "ne" => "ok"]),
+    "N|Y",
+    "string truthiness"
+);
+assert_eq(
+    template_render("{{#if obj}}Y{{else}}N{{/if}}", ["obj" => Template::compile("hi")]),
+    "Y",
+    "object is truthy"
+);
+assert_eq(
+    template_render("{{.}}", ["a" => 1]),
+    "",
+    "dot outside each resolves to empty"
+);
+assert_eq(
+    template_render("{{#each missing}}{{.}}{{else}}EmptyNull{{/each}}", []),
+    "EmptyNull",
+    "each on null runs else branch"
+);
+assert_eq(
+    template_render("{{#each missing}}{{.}}{{/each}}", []),
+    "",
+    "each on null without else renders empty"
+);
+assert_eq(
+    template_render("{{#if a}}A{{else}}{{#if b}}B{{else}}C{{/if}}{{/if}}", ["a" => false, "b" => true]),
+    "B",
+    "nested if inside else"
+);
+assert_eq(
+    template_render("{{#if a}}A{{else}}{{#each items}}{{.}}{{/each}}{{/if}}", ["a" => false, "items" => ["x", "y"]]),
+    "xy",
+    "nested each inside else"
+);
+
+assert_throws(function() {
+    template_render("{{{   }}}", []);
+}, "empty raw tag", "empty raw tag throws");
+
+assert_throws(function() {
+    template_render("{{#if}}", []);
+}, "missing expression", "if without expression throws");
+
+assert_throws(function() {
+    template_render("{{#each}}", []);
+}, "missing expression", "each without expression throws");
+
+assert_throws(function() {
+    template_render("{{#with}}", []);
+}, "unknown block helper", "unknown block helper without arg throws");
+
+assert_throws(function() {
+    template_render("{{#with user}}{{/with}}", []);
+}, "unknown block helper", "unknown block helper with arg throws");
+
+assert_throws(function() {
+    template_render("{{/with}}", []);
+}, "unknown closing tag", "unknown closing tag throws");
+
+assert_throws(function() {
+    template_render("{{#if a}}1{{else}}2{{else}}3{{/if}}", ["a" => true]);
+}, "duplicate '{{else}}'", "duplicate else throws");
+
+if ($failed > 0) {
+    throw new Exception("template tests failed: " . $failed . " failed, " . $passed . " passed");
+}
+
+println("template: all " . $passed . " tests passed!");

@@ -1,0 +1,115 @@
+<!-- docs/libraries/src/jwt.html: source of hphp.ch/libraries/jwt/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency JSON Web Token (JWT) HS256 library for HolyPHP, featuring pure-HolyPHP Base64URL, SHA-256, and HMAC-SHA256 implementations, constant-time signature comparison, and <code>exp</code> / <code>nbf</code> claim validation.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">auth</span>
+  <span class="pill">token</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;jwt&quot;;
+
+$secret = &quot;my-super-secret-key&quot;;
+
+// Encode a token with an expiration claim
+$token = jwt_encode([
+    &quot;sub&quot; =&gt; &quot;user-123&quot;,
+    &quot;role&quot; =&gt; &quot;admin&quot;,
+    &quot;exp&quot; =&gt; time() + 3600
+], $secret);
+
+println(&quot;Token: &quot; . $token);
+
+// Verify and decode
+$payload = jwt_decode($token, $secret);
+println(&quot;Subject: &quot; . $payload[&quot;sub&quot;]);
+
+// Boolean verification
+if (jwt_verify($token, $secret)) {
+    println(&quot;Token is valid!&quot;);
+}</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>jwt_encode($payload, string $secret, $header = []): string</code></h3>
+<p>Encodes a payload map into a signed HS256 JWT string (<code>header.payload.signature</code>).</p>
+<ul>
+  <li><code>$payload</code>: Associative map of JWT claims (e.g., <code>sub</code>, <code>iat</code>, <code>exp</code>, <code>nbf</code>, custom claims).</li>
+  <li><code>$secret</code>: Non-empty HMAC-SHA256 secret key.</li>
+  <li><code>$header</code>: Optional associative map of additional header fields (e.g., <code>[&quot;kid&quot; =&gt; &quot;key-1&quot;]</code>). Defaults to <code>[&quot;alg&quot; =&gt; &quot;HS256&quot;, &quot;typ&quot; =&gt; &quot;JWT&quot;]</code>.</li>
+  <li><strong>Returns:</strong> Compact JWT string.</li>
+</ul>
+<h3><code>jwt_decode(string $token, string $secret, int $leeway = 0, int $now = -1)</code></h3>
+<p>Verifies a JWT's format, header algorithm (<code>HS256</code>), HMAC-SHA256 signature (in constant time), and <code>nbf</code> / <code>exp</code> claims, then returns the decoded payload map.</p>
+<ul>
+  <li><code>$token</code>: Compact JWT string.</li>
+  <li><code>$secret</code>: Non-empty HMAC-SHA256 secret key.</li>
+  <li><code>$leeway</code>: Optional clock-skew tolerance in seconds (must be <code>&gt;= 0</code>, default <code>0</code>).</li>
+  <li><code>$now</code>: Optional Unix timestamp override for testing (default <code>-1</code>, which uses <code>time()</code>).</li>
+  <li><strong>Returns:</strong> Decoded payload map.</li>
+</ul>
+<h3><code>jwt_verify(string $token, string $secret, int $leeway = 0, int $now = -1): bool</code></h3>
+<p>Returns <code>true</code> if <code>jwt_decode(...)</code> succeeds, or <code>false</code> if any validation or signature check fails.</p>
+<h3><code>jwt_decode_unverified(string $token)</code></h3>
+<p>Decodes the header and payload of a JWT <strong>without</strong> verifying its signature or time claims.</p>
+<ul>
+  <li><strong>Returns:</strong> Map with <code>&quot;header&quot;</code> and <code>&quot;payload&quot;</code> keys.</li>
+</ul>
+<h3>Base64URL &amp; Crypto Helpers</h3>
+<ul>
+  <li><code>jwt_base64url_encode(string $data): string</code> — URL-safe Base64 encoding without <code>=</code> padding.</li>
+  <li><code>jwt_base64url_decode(string $data): string</code> — Strict URL-safe Base64 decoding (throws on invalid characters or length).</li>
+  <li><code>jwt_sha256_raw(string $data): string</code> — Pure-HolyPHP SHA-256 returning 32 raw bytes.</li>
+  <li><code>jwt_sha256_hex(string $data): string</code> — Pure-HolyPHP SHA-256 returning a 64-character lowercase hex string.</li>
+  <li><code>jwt_hmac_sha256_raw(string $data, string $key): string</code> — Pure-HolyPHP HMAC-SHA256 returning 32 raw bytes.</li>
+  <li><code>jwt_hmac_sha256_hex(string $data, string $key): string</code> — Pure-HolyPHP HMAC-SHA256 returning a 64-character lowercase hex string.</li>
+  <li><code>jwt_hash_equals(string $a, string $b): bool</code> — Constant-time string comparison.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation and verification failures throw <code>Exception</code> with clear <code>jwt: ...</code> messages:</p>
+<ul>
+  <li><code>&quot;jwt: secret key must not be empty&quot;</code> — Empty secret passed to <code>jwt_encode</code> or <code>jwt_decode</code>.</li>
+  <li><code>&quot;jwt: invalid token format (expected 3 dot-separated segments)&quot;</code> — Malformed token structure.</li>
+  <li><code>&quot;jwt: invalid token format (empty segment)&quot;</code> — One or more dot-separated segments are empty.</li>
+  <li><code>&quot;jwt: unsupported or missing algorithm (expected HS256)&quot;</code> — Header <code>alg</code> is missing or not <code>&quot;HS256&quot;</code> (prevents <code>alg=none</code> attacks).</li>
+  <li><code>&quot;jwt: invalid signature&quot;</code> — Signature mismatch (wrong secret or tampered token).</li>
+  <li><code>&quot;jwt: token has expired&quot;</code> — Current time is at or past <code>exp + leeway</code>.</li>
+  <li><code>&quot;jwt: token is not valid yet (nbf)&quot;</code> — Current time is before <code>nbf - leeway</code>.</li>
+  <li><code>&quot;jwt: invalid base64url character at index ...&quot;</code> / <code>&quot;jwt: invalid base64url length&quot;</code> — Invalid Base64URL input.</li>
+  <li><code>&quot;jwt: leeway must be non-negative&quot;</code> — Negative <code>$leeway</code> passed to <code>jwt_decode</code>.</li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;jwt&quot;;</code> works offline in any file, or add it to a project with <code>hphp install jwt</code>.</p>
+<pre><code class="hphp">import &quot;jwt&quot;;
+
+$secret = &quot;my-super-secret-key&quot;;
+
+// Encode a token with an expiration claim
+$token = jwt_encode([
+    &quot;sub&quot; =&gt; &quot;user-123&quot;,
+    &quot;role&quot; =&gt; &quot;admin&quot;,
+    &quot;exp&quot; =&gt; time() + 3600
+], $secret);
+
+println(&quot;Token: &quot; . $token);
+
+// Verify and decode
+$payload = jwt_decode($token, $secret);
+println(&quot;Subject: &quot; . $payload[&quot;sub&quot;]);
+
+// Boolean verification
+if (jwt_verify($token, $secret)) {
+    println(&quot;Token is valid!&quot;);
+}</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install jwt
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_jwt.hphp</code>.</p>
+</section>

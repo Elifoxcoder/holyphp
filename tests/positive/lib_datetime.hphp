@@ -1,0 +1,155 @@
+import "datetime";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $msg) {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected " . $expected . ", got " . $actual . ")");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(string $label, $fn, string $expectedSubstr) {
+    global $passed;
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: " . $label . " did not throw");
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("FAIL: " . $label . " unexpected error: " . $errMsg);
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Leap year & days in month
+assert_eq(dt_is_leap_year(2000), true, "2000 is leap year");
+assert_eq(dt_is_leap_year(1900), false, "1900 is not leap year");
+assert_eq(dt_is_leap_year(2024), true, "2024 is leap year");
+assert_eq(dt_is_leap_year(2023), false, "2023 is not leap year");
+
+assert_eq(dt_days_in_month(2024, 2), 29, "Feb 2024 has 29 days");
+assert_eq(dt_days_in_month(2023, 2), 28, "Feb 2023 has 28 days");
+assert_eq(dt_days_in_month(2024, 4), 30, "Apr has 30 days");
+assert_eq(dt_days_in_month(2024, 12), 31, "Dec has 31 days");
+
+// 2. Unix epoch & timestamps (positive, zero, negative)
+$epoch = dt_from_timestamp(0);
+assert_eq($epoch->toIso8601(), "1970-01-01T00:00:00Z", "epoch ISO");
+assert_eq($epoch->toTimestamp(), 0, "epoch timestamp");
+assert_eq($epoch->dayOfWeek(), 4, "epoch was Thursday");
+
+$preEpoch = dt_from_timestamp(-86400);
+assert_eq($preEpoch->toIso8601(), "1969-12-31T00:00:00Z", "day before epoch");
+assert_eq($preEpoch->toTimestamp(), -86400, "pre-epoch roundtrip");
+
+$oneSecBeforeEpoch = dt_from_timestamp(-1);
+assert_eq($oneSecBeforeEpoch->toIso8601(), "1969-12-31T23:59:59Z", "1 second before epoch");
+assert_eq($oneSecBeforeEpoch->toTimestamp(), -1, "-1 timestamp roundtrip");
+
+$preEpochSat = new HDateTime(1969, 12, 27);
+assert_eq($preEpochSat->dayOfWeek(), 6, "1969-12-27 was Saturday (negative dow mod wrap)");
+
+$nowDt = dt_now();
+assert_eq($nowDt->year >= 2020, true, "dt_now returns valid current year");
+assert_eq($nowDt->toTimestamp() > 0, true, "dt_now returns positive timestamp");
+
+$y2k = dt_parse("2000-01-01T00:00:00Z");
+assert_eq($y2k->toTimestamp(), 946684800, "Y2K timestamp");
+assert_eq(dt_from_timestamp(946684800)->toIso8601(), "2000-01-01T00:00:00Z", "Y2K from timestamp");
+
+// 3. ISO-8601 parsing variants
+$d1 = dt_parse("2024-02-29");
+assert_eq($d1->toIso8601(), "2024-02-29T00:00:00Z", "date-only parse");
+assert_eq($d1->dayOfYear(), 60, "Feb 29 is day 60");
+assert_eq($d1->isLeapYear(), true, "2024 leap year method");
+
+$d2 = dt_parse("2024-07-04 15:45:30");
+assert_eq($d2->toIso8601(), "2024-07-04T15:45:30Z", "space separator parse");
+
+$d3 = dt_parse("2024-07-04T15:45:30.987Z");
+assert_eq($d3->toIso8601(), "2024-07-04T15:45:30Z", "fractional seconds parse");
+
+$d4 = dt_parse("2024-07-04T18:00:00+02:00");
+assert_eq($d4->toIso8601(), "2024-07-04T16:00:00Z", "positive tz offset");
+
+$d5 = dt_parse("2024-07-04T10:30:00-05:30");
+assert_eq($d5->toIso8601(), "2024-07-04T16:00:00Z", "negative tz offset");
+assert_eq($d4->equals($d5), true, "equal timestamps across offsets");
+
+$d6 = dt_parse("2024-07-04T21:30:00+0530");
+assert_eq($d6->toIso8601(), "2024-07-04T16:00:00Z", "compact 5-char tz offset");
+
+// 4. Formatting (including all format specifiers & year padding edge cases)
+$fmtDt = dt_parse("2024-02-29T14:05:09Z");
+assert_eq(dt_format($fmtDt, "Y-m-d H:i:s"), "2024-02-29 14:05:09", "standard format");
+assert_eq(dt_format($fmtDt, "l, F j, Y g:i A"), "Thursday, February 29, 2024 2:05 PM", "long format");
+assert_eq(dt_format($fmtDt, "D M d y h:i:s a"), "Thu Feb 29 24 02:05:09 pm", "short format");
+assert_eq($fmtDt->format("Y\\-m\\-d"), "2024-02-29", "escaped literals");
+assert_eq($fmtDt->format("n/j G:i w U"), "2/29 14:05 4 " . $fmtDt->toTimestamp(), "n G w U specifiers");
+
+$midnight = dt_parse("2024-01-01T00:00:00Z");
+assert_eq($midnight->format("h g A a"), "12 12 AM am", "midnight 12-hour format");
+
+$y5 = new HDateTime(5, 1, 1);
+assert_eq($y5->format("Y"), "0005", "pad4 < 10");
+$y42 = new HDateTime(42, 1, 1);
+assert_eq($y42->format("Y"), "0042", "pad4 < 100");
+$y750 = new HDateTime(750, 1, 1);
+assert_eq($y750->format("Y"), "0750", "pad4 < 1000");
+$yNeg42 = new HDateTime(-42, 3, 5);
+assert_eq($yNeg42->format("Y y"), "-0042 42", "negative year pad4 and 2-digit y");
+
+// 5. Arithmetic & comparisons (functions and instance methods)
+$nextDay = dt_add_days($fmtDt, 1);
+assert_eq($nextDay->toIso8601(), "2024-03-01T14:05:09Z", "add 1 day across leap day");
+assert_eq(dt_diff_seconds($nextDay, $fmtDt), 86400, "diff 1 day in seconds");
+assert_eq($fmtDt->addDays(1)->toIso8601(), "2024-03-01T14:05:09Z", "instance addDays");
+assert_eq($fmtDt->addSeconds(3600)->toIso8601(), "2024-02-29T15:05:09Z", "instance addSeconds");
+assert_eq($nextDay->diffSeconds($fmtDt), 86400, "instance diffSeconds");
+assert_eq($fmtDt->isBefore($nextDay), true, "isBefore");
+assert_eq($nextDay->isAfter($fmtDt), true, "isAfter");
+
+$prevSec = dt_add_seconds(dt_parse("2024-01-01T00:00:00Z"), -1);
+assert_eq($prevSec->toIso8601(), "2023-12-31T23:59:59Z", "subtract 1 second across year boundary");
+
+// 6. Relative time
+$base = dt_parse("2024-06-15T12:00:00Z");
+assert_eq(dt_relative(dt_add_seconds($base, -2), $base), "just now", "relative just now");
+assert_eq(dt_relative(dt_add_seconds($base, -30), $base), "30 seconds ago", "relative seconds ago");
+assert_eq(dt_relative(dt_add_seconds($base, 120), $base), "in 2 minutes", "relative in 2 minutes");
+assert_eq(dt_relative(dt_add_seconds($base, -7200), $base), "2 hours ago", "relative 2 hours ago");
+assert_eq(dt_relative(dt_add_days($base, -1), $base), "yesterday", "relative yesterday");
+assert_eq(dt_relative(dt_add_days($base, 1), $base), "tomorrow", "relative tomorrow");
+assert_eq(dt_relative(dt_add_days($base, -5), $base), "5 days ago", "relative 5 days ago");
+assert_eq(dt_relative(dt_add_days($base, 65), $base), "in 2 months", "relative in 2 months");
+assert_eq(dt_relative(dt_add_days($base, -400), $base), "1 year ago", "relative 1 year ago");
+assert_eq(dt_relative(dt_add_days(dt_now(), -5)), "5 days ago", "relative with default now");
+
+// 7. Error handling on invalid dates/inputs
+assert_throws("Feb 30", function() { dt_parse("2024-02-30"); }, "datetime: invalid day 30");
+assert_throws("Feb 29 non-leap", function() { dt_parse("2023-02-29"); }, "datetime: invalid day 29");
+assert_throws("month 13", function() { dt_days_in_month(2024, 13); }, "datetime: invalid month 13");
+assert_throws("ctor month 0", function() { new HDateTime(2024, 0, 1); }, "datetime: invalid month 0");
+assert_throws("hour 24", function() { new HDateTime(2024, 1, 1, 24, 0, 0); }, "datetime: invalid hour 24");
+assert_throws("minute 60", function() { new HDateTime(2024, 1, 1, 0, 60, 0); }, "datetime: invalid minute 60");
+assert_throws("second 60", function() { new HDateTime(2024, 1, 1, 0, 0, 60); }, "datetime: invalid second 60");
+assert_throws("short ISO", function() { dt_parse("2024-01"); }, "expected at least YYYY-MM-DD");
+assert_throws("malformed ISO", function() { dt_parse("not-a-date"); }, "datetime: invalid ISO-8601");
+assert_throws("non-digit year", function() { dt_parse("202a-01-01"); }, "datetime: invalid year '202a'");
+assert_throws("bad separator", function() { dt_parse("2024-01-01X00:00:00"); }, "datetime: invalid date/time separator");
+assert_throws("incomplete time", function() { dt_parse("2024-01-01T12:00"); }, "incomplete ISO-8601 time");
+assert_throws("bad time colons", function() { dt_parse("2024-01-01T12-00-00"); }, "invalid ISO-8601 time format");
+assert_throws("empty fractional seconds", function() { dt_parse("2024-01-01T12:00:00.Z"); }, "invalid fractional seconds");
+assert_throws("bad timezone name", function() { dt_parse("2024-01-01T12:00:00UTC"); }, "invalid timezone 'UTC'");
+assert_throws("short timezone offset", function() { dt_parse("2024-01-01T12:00:00+05"); }, "invalid timezone offset '+05'");
+assert_throws("bad timezone", function() { dt_parse("2024-01-01T00:00:00+25:00"); }, "datetime: timezone offset out of range");
+
+println("datetime tests passed: " . $passed . "/" . $passed);

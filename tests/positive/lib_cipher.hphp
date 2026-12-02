@@ -1,0 +1,81 @@
+import "cipher";
+
+function assert_eq($actual, $expected, string $label): void {
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but none thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected message containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+}
+
+// ROT13
+assert_eq(cipher_rot13("Hello, World!"), "Uryyb, Jbeyq!", "rot13 basic");
+assert_eq(cipher_rot13(cipher_rot13("HolyPHP 123!")), "HolyPHP 123!", "rot13 roundtrip");
+assert_eq(cipher_rot13(""), "", "rot13 empty");
+
+// Caesar
+assert_eq(cipher_caesar_encrypt("abc XYZ 123!", 3), "def ABC 123!", "caesar encrypt +3");
+assert_eq(cipher_caesar_decrypt("def ABC 123!", 3), "abc XYZ 123!", "caesar decrypt +3");
+assert_eq(cipher_caesar_encrypt("abc", -1), "zab", "caesar negative shift");
+assert_eq(cipher_caesar_decrypt("zab", -1), "abc", "caesar decrypt negative shift");
+assert_eq(cipher_caesar_encrypt("Hello", 29), "Khoor", "caesar large shift > 26");
+assert_eq(cipher_caesar_encrypt("Hello", 0), "Hello", "caesar shift 0");
+
+// Vigenere
+assert_eq(cipher_vigenere_encrypt("ATTACKATDAWN", "LEMON"), "LXFOPVEFRNHR", "vigenere classic");
+assert_eq(cipher_vigenere_decrypt("LXFOPVEFRNHR", "LEMON"), "ATTACKATDAWN", "vigenere classic decrypt");
+assert_eq(cipher_vigenere_encrypt("Hello, World! 42", "key"), "Rijvs, Uyvjn! 42", "vigenere mixed case & punctuation");
+assert_eq(cipher_vigenere_decrypt("Rijvs, Uyvjn! 42", "key"), "Hello, World! 42", "vigenere mixed case decrypt");
+assert_eq(cipher_vigenere_encrypt("", "KEY"), "", "vigenere empty text");
+
+// XOR
+$xored = cipher_xor("Hello, HolyPHP!", "s3cr3t");
+assert_eq(cipher_xor($xored, "s3cr3t"), "Hello, HolyPHP!", "xor roundtrip");
+assert_eq(cipher_xor("", "key"), "", "xor empty data");
+assert_eq(cipher_xor("A", "A"), chr(0), "xor identical byte is 0");
+
+// Atbash
+assert_eq(cipher_atbash("ABC xyz 123!"), "ZYX cba 123!", "atbash basic");
+assert_eq(cipher_atbash(cipher_atbash("HolyPHP!")), "HolyPHP!", "atbash roundtrip");
+assert_eq(cipher_atbash(""), "", "atbash empty");
+
+// Constant-time equals
+assert_eq(cipher_constant_time_equals("secret", "secret"), true, "ct_equals match");
+assert_eq(cipher_constant_time_equals("secret", "secreT"), false, "ct_equals diff char");
+assert_eq(cipher_constant_time_equals("secret", "sec"), false, "ct_equals diff len");
+assert_eq(cipher_constant_time_equals("", ""), true, "ct_equals empty");
+assert_eq(cipher_constant_time_equals("", "a"), false, "ct_equals empty vs non-empty");
+
+// Error handling
+assert_throws(function () {
+    cipher_vigenere_encrypt("hello", "");
+}, "Vigenere key must not be empty", "vigenere encrypt empty key");
+
+assert_throws(function () {
+    cipher_vigenere_decrypt("hello", "");
+}, "Vigenere key must not be empty", "vigenere decrypt empty key");
+
+assert_throws(function () {
+    cipher_vigenere_encrypt("hello", "key123");
+}, "ASCII letters", "vigenere non-alpha key");
+
+assert_throws(function () {
+    cipher_xor("hello", "");
+}, "XOR key must not be empty", "xor empty key");
+
+println("cipher: all tests passed!");

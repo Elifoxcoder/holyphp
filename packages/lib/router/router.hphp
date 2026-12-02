@@ -1,0 +1,156 @@
+// HolyPHP HTTP/Path URL Router (clean, zero-dependency)
+
+function router_validate_method(string $method): string {
+    $u = strtoupper(trim($method));
+    if ($u === "") {
+        throw new Exception("router: HTTP method cannot be empty");
+    }
+    $allowed = ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "ANY"];
+    for ($i = 0; $i < count($allowed); $i++) {
+        if ($allowed[$i] === $u) {
+            return $u;
+        }
+    }
+    throw new Exception("router: unsupported HTTP method '" . $method . "'");
+}
+
+function router_normalize_path(string $path): string {
+    $t = trim($path);
+    if ($t === "") {
+        throw new Exception("router: route path cannot be empty");
+    }
+    if (substr($t, 0, 1) !== "/") {
+        throw new Exception("router: route path must start with '/', got '" . $path . "'");
+    }
+    $q = strpos($t, "?");
+    if ($q !== false && $q >= 0) {
+        $t = substr($t, 0, $q);
+    }
+    while (strpos($t, "//") !== false && strpos($t, "//") >= 0) {
+        $t = str_replace("//", "/", $t);
+    }
+    if (strlen($t) > 1 && substr($t, strlen($t) - 1, 1) === "/") {
+        $t = substr($t, 0, strlen($t) - 1);
+    }
+    return $t;
+}
+
+function router_split_segments(string $path): array {
+    if ($path === "/") { return []; }
+    return explode("/", substr($path, 1, strlen($path) - 1));
+}
+
+class Router {
+    public string $prefix;
+    public array $routes;
+
+    public function __construct(string $prefix = "") {
+        $this->prefix = ($prefix !== "") ? router_normalize_path($prefix) : "";
+        $this->routes = [];
+    }
+
+    public function add(string $method, string $pattern, string $handler): Router {
+        $m = router_validate_method($method);
+        if (trim($handler) === "") {
+            throw new Exception("router: handler cannot be empty");
+        }
+        $full = router_normalize_path($this->prefix . router_normalize_path($pattern));
+        $segs = router_split_segments($full);
+        array_push($this->routes, [
+            "method" => $m,
+            "pattern" => $full,
+            "handler" => $handler,
+            "segments" => $segs
+        ]);
+        return $this;
+    }
+
+    public function get(string $pattern, string $handler): Router { return $this->add("GET", $pattern, $handler); }
+    public function post(string $pattern, string $handler): Router { return $this->add("POST", $pattern, $handler); }
+    public function put(string $pattern, string $handler): Router { return $this->add("PUT", $pattern, $handler); }
+    public function delete(string $pattern, string $handler): Router { return $this->add("DELETE", $pattern, $handler); }
+    public function any(string $pattern, string $handler): Router { return $this->add("ANY", $pattern, $handler); }
+
+    public function resolve(string $method, string $path) {
+        $m = router_validate_method($method);
+        $norm = router_normalize_path($path);
+        $pSegs = router_split_segments($norm);
+        $allowed = [];
+
+        for ($i = 0; $i < count($this->routes); $i++) {
+            $r = $this->routes[$i];
+            $rSegs = $r["segments"];
+            $params = [];
+            $ok = true;
+            $rn = count($rSegs);
+            $pn = count($pSegs);
+            $hasWild = ($rn > 0 && $rSegs[$rn - 1] === "*");
+            if (!$hasWild && $rn !== $pn) {
+                $ok = false;
+            } elseif ($hasWild && $pn < $rn - 1) {
+                $ok = false;
+            } else {
+                for ($j = 0; $j < $rn; $j++) {
+                    $rs = $rSegs[$j];
+                    if ($rs === "*") {
+                        $rest = [];
+                        for ($k = $j; $k < $pn; $k++) { array_push($rest, $pSegs[$k]); }
+                        $params["*"] = implode("/", $rest);
+                        break;
+                    } elseif (substr($rs, 0, 1) === ":") {
+                        $params[substr($rs, 1, strlen($rs) - 1)] = $pSegs[$j];
+                    } elseif ($rs !== $pSegs[$j]) {
+                        $ok = false;
+                        break;
+                    }
+                }
+            }
+            if ($ok) {
+                if ($r["method"] === $m || $r["method"] === "ANY") {
+                    return [
+                        "matched" => true,
+                        "status" => 200,
+                        "method" => $m,
+                        "path" => $norm,
+                        "pattern" => $r["pattern"],
+                        "handler" => $r["handler"],
+                        "params" => $params,
+                        "allowedMethods" => [],
+                        "error" => ""
+                    ];
+                }
+                array_push($allowed, $r["method"]);
+            }
+        }
+
+        if (count($allowed) > 0) {
+            return [
+                "matched" => false,
+                "status" => 405,
+                "method" => $m,
+                "path" => $norm,
+                "pattern" => "",
+                "handler" => "",
+                "params" => [],
+                "allowedMethods" => $allowed,
+                "error" => "router: method " . $m . " not allowed for " . $norm
+            ];
+        }
+
+        return [
+            "matched" => false,
+            "status" => 404,
+            "method" => $m,
+            "path" => $norm,
+            "pattern" => "",
+            "handler" => "",
+            "params" => [],
+            "allowedMethods" => [],
+            "error" => "router: no route matched " . $m . " " . $norm
+        ];
+    }
+}
+
+function router_create(string $prefix = ""): Router {
+    return new Router($prefix);
+}

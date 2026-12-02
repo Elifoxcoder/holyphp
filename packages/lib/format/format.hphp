@@ -1,0 +1,234 @@
+// HolyPHP format library
+// Human-readable formatters for byte sizes, durations, numbers, percentages, and currency.
+
+function _format_validate_precision(int $precision): void {
+    if ($precision < 0) {
+        throw new Exception("format: precision must be non-negative, got " . $precision);
+    }
+    if ($precision > 20) {
+        throw new Exception("format: precision must be at most 20, got " . $precision);
+    }
+}
+
+function _format_fixed($value, int $precision, string $decimalSep): string {
+    $factor = pow(10.0, $precision);
+    $rounded = round($value * $factor);
+    if ($rounded == 0) {
+        $rounded = 0;
+    }
+
+    if ($precision == 0) {
+        return "" . $rounded;
+    }
+
+    $intPart = floor($rounded / $factor);
+    $fracPart = round($rounded - ($intPart * $factor));
+    if ($fracPart >= $factor) {
+        $intPart = $intPart + 1;
+        $fracPart = 0;
+    }
+
+    $fracStr = "" . $fracPart;
+    while (strlen($fracStr) < $precision) {
+        $fracStr = "0" . $fracStr;
+    }
+
+    return $intPart . $decimalSep . $fracStr;
+}
+
+function _format_add_thousands(string $intStr, string $thousandsSep): string {
+    if ($thousandsSep == "") {
+        return $intStr;
+    }
+    $len = strlen($intStr);
+    if ($len <= 3) {
+        return $intStr;
+    }
+    $result = "";
+    $count = 0;
+    for ($i = $len - 1; $i >= 0; $i--) {
+        if ($count > 0 && $count % 3 == 0) {
+            $result = $thousandsSep . $result;
+        }
+        $result = substr($intStr, $i, 1) . $result;
+        $count = $count + 1;
+    }
+    return $result;
+}
+
+function format_number($value, int $precision = 0, string $thousandsSep = ",", string $decimalSep = "."): string {
+    if (!is_int($value) && !is_float($value)) {
+        throw new Exception("format: value must be a number");
+    }
+    _format_validate_precision($precision);
+
+    $negative = $value < 0;
+    $absVal = abs($value);
+
+    $fixed = _format_fixed($absVal, $precision, ".");
+    $dotPos = strpos($fixed, ".");
+
+    $intStr = $fixed;
+    $fracStr = "";
+    if ($dotPos !== false) {
+        $intStr = substr($fixed, 0, $dotPos);
+        $fracStr = substr($fixed, $dotPos + 1);
+    }
+
+    $grouped = _format_add_thousands($intStr, $thousandsSep);
+
+    $out = $grouped;
+    if ($precision > 0) {
+        $out = $out . $decimalSep . $fracStr;
+    }
+
+    // Avoid "-0" or "-0.00"
+    $isZero = true;
+    for ($i = 0; $i < strlen($out); $i++) {
+        $ch = substr($out, $i, 1);
+        if ($ch >= "1" && $ch <= "9") {
+            $isZero = false;
+            break;
+        }
+    }
+
+    if ($negative && !$isZero) {
+        return "-" . $out;
+    }
+    return $out;
+}
+
+function format_bytes($bytes, int $precision = 2, bool $binary = false): string {
+    if (!is_int($bytes) && !is_float($bytes)) {
+        throw new Exception("format: bytes must be a number");
+    }
+    if ($bytes < 0) {
+        throw new Exception("format: bytes must be non-negative");
+    }
+    _format_validate_precision($precision);
+
+    $base = $binary ? 1024.0 : 1000.0;
+    $units = $binary
+        ? ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"]
+        : ["B", "KB", "MB", "GB", "TB", "PB", "EB"];
+
+    $val = $bytes * 1.0;
+    $unitIdx = 0;
+    $maxIdx = count($units) - 1;
+
+    while ($val >= $base && $unitIdx < $maxIdx) {
+        $val = $val / $base;
+        $unitIdx = $unitIdx + 1;
+    }
+
+    if ($unitIdx == 0) {
+        return format_number(round($val), 0, "", ".") . " B";
+    }
+
+    return format_number($val, $precision, "", ".") . " " . $units[$unitIdx];
+}
+
+function format_duration($seconds, bool $short = true): string {
+    if (!is_int($seconds) && !is_float($seconds)) {
+        throw new Exception("format: duration must be a number");
+    }
+    if ($seconds < 0) {
+        throw new Exception("format: duration must be non-negative");
+    }
+
+    if ($seconds == 0) {
+        return $short ? "0s" : "0 seconds";
+    }
+
+    if ($seconds < 1) {
+        $ms = round($seconds * 1000);
+        if ($ms == 0) {
+            return $short ? "0ms" : "0 milliseconds";
+        }
+        if ($short) {
+            return $ms . "ms";
+        }
+        return $ms . ($ms == 1 ? " millisecond" : " milliseconds");
+    }
+
+    $total = round($seconds);
+    $days = floor($total / 86400);
+    $rem = $total - ($days * 86400);
+    $hours = floor($rem / 3600);
+    $rem = $rem - ($hours * 3600);
+    $minutes = floor($rem / 60);
+    $secs = $rem - ($minutes * 60);
+
+    $parts = [];
+    if ($days > 0) {
+        if ($short) {
+            array_push($parts, $days . "d");
+        } else {
+            array_push($parts, $days . ($days == 1 ? " day" : " days"));
+        }
+    }
+    if ($hours > 0) {
+        if ($short) {
+            array_push($parts, $hours . "h");
+        } else {
+            array_push($parts, $hours . ($hours == 1 ? " hour" : " hours"));
+        }
+    }
+    if ($minutes > 0) {
+        if ($short) {
+            array_push($parts, $minutes . "m");
+        } else {
+            array_push($parts, $minutes . ($minutes == 1 ? " minute" : " minutes"));
+        }
+    }
+    if ($secs > 0) {
+        if ($short) {
+            array_push($parts, $secs . "s");
+        } else {
+            array_push($parts, $secs . ($secs == 1 ? " second" : " seconds"));
+        }
+    }
+
+    if (count($parts) == 0) {
+        return $short ? "0s" : "0 seconds";
+    }
+
+    return implode($short ? " " : ", ", $parts);
+}
+
+function format_percent($value, int $precision = 1, bool $isRatio = true): string {
+    if (!is_int($value) && !is_float($value)) {
+        throw new Exception("format: value must be a number");
+    }
+    _format_validate_precision($precision);
+
+    $pct = $isRatio ? ($value * 100.0) : ($value * 1.0);
+    return format_number($pct, $precision, "", ".") . "%";
+}
+
+function format_currency($amount, string $symbol = "$", int $precision = 2, string $thousandsSep = ",", string $decimalSep = "."): string {
+    if (!is_int($amount) && !is_float($amount)) {
+        throw new Exception("format: amount must be a number");
+    }
+    if (strlen($symbol) == 0) {
+        throw new Exception("format: currency symbol must not be empty");
+    }
+    _format_validate_precision($precision);
+
+    $negative = $amount < 0;
+    $formatted = format_number(abs($amount), $precision, $thousandsSep, $decimalSep);
+
+    $isZero = true;
+    for ($i = 0; $i < strlen($formatted); $i++) {
+        $ch = substr($formatted, $i, 1);
+        if ($ch >= "1" && $ch <= "9") {
+            $isZero = false;
+            break;
+        }
+    }
+
+    if ($negative && !$isZero) {
+        return "-" . $symbol . $formatted;
+    }
+    return $symbol . $formatted;
+}

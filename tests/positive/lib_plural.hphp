@@ -1,0 +1,167 @@
+import "plural";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected '" . $expected . "', got '" . $actual . "'");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_true(bool $cond, string $label): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("FAIL [" . $label . "]: expected true");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+        if (strpos($msg, $expectedSubstr) === false) {
+            throw new Exception("FAIL [" . $label . "]: error '" . $msg . "' did not contain '" . $expectedSubstr . "'");
+        }
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception to be thrown");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Regular pluralize
+assert_eq(plural_pluralize("cat"), "cats", "regular -s");
+assert_eq(plural_pluralize("box"), "boxes", "regular -x -> -xes");
+assert_eq(plural_pluralize("bus"), "buses", "irregular/regular bus -> buses");
+assert_eq(plural_pluralize("church"), "churches", "regular -ch -> -ches");
+assert_eq(plural_pluralize("brush"), "brushes", "regular -sh -> -shes");
+assert_eq(plural_pluralize("city"), "cities", "consonant+y -> ies");
+assert_eq(plural_pluralize("day"), "days", "vowel+y -> ys");
+assert_eq(plural_pluralize("leaf"), "leaves", "-f -> -ves");
+assert_eq(plural_pluralize("knife"), "knives", "-fe -> -ves");
+assert_eq(plural_pluralize("roof"), "roofs", "exception roof -> roofs");
+assert_eq(plural_pluralize("strife"), "strives", "regular -fe -> -ves");
+assert_eq(plural_pluralize("dwarf"), "dwarves", "regular -f -> -ves");
+assert_eq(plural_pluralize("people"), "people", "already irregular plural unchanged");
+
+// 2. Regular singularize
+assert_eq(plural_singularize("cats"), "cat", "singular cats -> cat");
+assert_eq(plural_singularize("boxes"), "box", "singular boxes -> box");
+assert_eq(plural_singularize("churches"), "church", "singular churches -> church");
+assert_eq(plural_singularize("brushes"), "brush", "singular brushes -> brush");
+assert_eq(plural_singularize("cities"), "city", "singular cities -> city");
+assert_eq(plural_singularize("days"), "day", "singular days -> day");
+assert_eq(plural_singularize("leaves"), "leaf", "singular leaves -> leaf");
+assert_eq(plural_singularize("knives"), "knife", "singular knives -> knife");
+assert_eq(plural_singularize("dwarves"), "dwarf", "regular -ves -> -f");
+assert_eq(plural_singularize("person"), "person", "already irregular singular unchanged");
+assert_eq(plural_singularize("class"), "class", "singular -ss unchanged");
+
+// 3. Irregulars
+assert_eq(plural_pluralize("person"), "people", "irregular person -> people");
+assert_eq(plural_singularize("people"), "person", "irregular people -> person");
+assert_eq(plural_pluralize("child"), "children", "irregular child -> children");
+assert_eq(plural_singularize("children"), "child", "irregular children -> child");
+assert_eq(plural_pluralize("mouse"), "mice", "irregular mouse -> mice");
+assert_eq(plural_singularize("mice"), "mouse", "irregular mice -> mouse");
+assert_eq(plural_pluralize("criterion"), "criteria", "irregular criterion -> criteria");
+assert_eq(plural_singularize("criteria"), "criterion", "irregular criteria -> criterion");
+assert_eq(plural_pluralize("index"), "indices", "irregular index -> indices");
+assert_eq(plural_singularize("indices"), "index", "irregular indices -> index");
+
+// 4. Uncountables
+assert_eq(plural_pluralize("sheep"), "sheep", "uncountable plural sheep");
+assert_eq(plural_singularize("sheep"), "sheep", "uncountable singular sheep");
+assert_eq(plural_pluralize("information"), "information", "uncountable plural information");
+assert_eq(plural_singularize("information"), "information", "uncountable singular information");
+assert_eq(plural_pluralize("software"), "software", "uncountable software");
+
+// 5. Case preservation
+assert_eq(plural_pluralize("Box"), "Boxes", "Title Case plural");
+assert_eq(plural_pluralize("BOX"), "BOXES", "UPPERCASE plural");
+assert_eq(plural_pluralize("Person"), "People", "Title Case irregular");
+assert_eq(plural_pluralize("PERSON"), "PEOPLE", "UPPERCASE irregular");
+assert_eq(plural_singularize("Cities"), "City", "Title Case singular");
+assert_eq(plural_singularize("CITIES"), "CITY", "UPPERCASE singular");
+
+// 6. isPlural / isSingular
+assert_true(plural_is_plural("boxes"), "isPlural boxes");
+assert_true(!plural_is_plural("box"), "isPlural box false");
+assert_true(plural_is_singular("box"), "isSingular box");
+assert_true(!plural_is_singular("boxes"), "isSingular boxes false");
+assert_true(plural_is_plural("people"), "isPlural people");
+assert_true(!plural_is_plural("person"), "isPlural irregular singular false");
+assert_true(plural_is_singular("person"), "isSingular person");
+assert_true(!plural_is_singular("people"), "isSingular irregular plural false");
+assert_true(plural_is_plural("sheep"), "isPlural uncountable");
+assert_true(plural_is_singular("sheep"), "isSingular uncountable");
+
+// 7. Count formatting
+assert_eq(plural_count(0, "box"), "0 boxes", "count 0");
+assert_eq(plural_count(1, "box"), "1 box", "count 1");
+assert_eq(plural_count(1, "boxes"), "1 box", "count 1 from plural input");
+assert_eq(plural_count(3, "box"), "3 boxes", "count 3");
+assert_eq(plural_count(-1, "item"), "-1 item", "count -1");
+assert_eq(plural_count(-5, "item"), "-5 items", "count -5");
+assert_eq(plural_count(3, "box", false), "boxes", "count non-inclusive");
+assert_eq(plural_count(1, "boxes", false), "box", "count 1 non-inclusive");
+
+// 8. Ordinals
+assert_eq(plural_ordinal(0), "0th", "ordinal 0");
+assert_eq(plural_ordinal(1), "1st", "ordinal 1");
+assert_eq(plural_ordinal(2), "2nd", "ordinal 2");
+assert_eq(plural_ordinal(3), "3rd", "ordinal 3");
+assert_eq(plural_ordinal(4), "4th", "ordinal 4");
+assert_eq(plural_ordinal(11), "11th", "ordinal 11");
+assert_eq(plural_ordinal(12), "12th", "ordinal 12");
+assert_eq(plural_ordinal(13), "13th", "ordinal 13");
+assert_eq(plural_ordinal(21), "21st", "ordinal 21");
+assert_eq(plural_ordinal(22), "22nd", "ordinal 22");
+assert_eq(plural_ordinal(23), "23rd", "ordinal 23");
+assert_eq(plural_ordinal(111), "111th", "ordinal 111");
+assert_eq(plural_ordinal(121), "121st", "ordinal 121");
+assert_eq(plural_ordinal(-3), "-3rd", "ordinal -3");
+assert_eq(plural_ordinal_suffix(42), "nd", "ordinal suffix 42");
+
+// 9. Custom rules & isolated engine
+plural_add_irregular("widget", "widgeti");
+assert_eq(plural_pluralize("widget"), "widgeti", "custom irregular plural");
+assert_eq(plural_singularize("widgeti"), "widget", "custom irregular singular");
+
+plural_add_uncountable("holydust");
+assert_eq(plural_pluralize("holydust"), "holydust", "custom uncountable");
+
+plural_add_plural_rule("ix", "ices");
+assert_eq(plural_pluralize("radix"), "radices", "custom plural rule");
+plural_add_singular_rule("ices", "ix");
+assert_eq(plural_singularize("radices"), "radix", "custom singular rule");
+
+plural_reset();
+assert_eq(plural_pluralize("widget"), "widgets", "after reset");
+
+$eng = new PluralEngine();
+$eng->addIrregular("foo", "fooz");
+assert_eq($eng->pluralize("foo"), "fooz", "isolated engine");
+assert_eq(plural_pluralize("foo"), "foos", "default engine unaffected");
+$eng->addPluralRule("emptyme", "");
+assert_eq($eng->pluralize("emptyme"), "", "rule producing empty string returns empty");
+
+// 10. Error handling
+assert_throws(function() { plural_pluralize(""); }, "plural:", "empty pluralize");
+assert_throws(function() { plural_singularize("   "); }, "plural:", "whitespace singularize");
+assert_throws(function() { plural_is_plural(""); }, "plural:", "empty is_plural");
+assert_throws(function() { plural_is_singular("   "); }, "plural:", "whitespace is_singular");
+assert_throws(function() { plural_count(2, ""); }, "plural:", "empty count word");
+assert_throws(function() { plural_add_irregular("", "x"); }, "plural:", "empty irregular");
+assert_throws(function() { plural_add_uncountable(""); }, "plural:", "empty uncountable");
+assert_throws(function() { plural_add_plural_rule("", "s"); }, "plural:", "empty plural rule");
+assert_throws(function() { plural_add_singular_rule("", "s"); }, "plural:", "empty singular rule");
+
+println("plural: all " . $passed . " tests passed!");

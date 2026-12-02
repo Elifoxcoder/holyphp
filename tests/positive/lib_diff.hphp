@@ -1,0 +1,116 @@
+import "diff";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Identical texts
+$ops = diff_lines("a\nb\nc", "a\nb\nc");
+assert_eq(count($ops), 3, "identical line count");
+assert_eq($ops[0]["type"], "equal", "identical op 0 type");
+assert_eq($ops[0]["old_line"], 1, "identical op 0 old_line");
+assert_eq($ops[0]["new_line"], 1, "identical op 0 new_line");
+assert_eq(diff_unified("a\nb\nc", "a\nb\nc"), "", "identical unified is empty");
+assert_eq(diff_has_changes("a\nb\nc", "a\nb\nc"), false, "identical has no changes");
+
+// 2. Empty inputs
+assert_eq(count(diff_lines("", "")), 0, "both empty");
+$addOnly = diff_lines("", "hello\nworld");
+assert_eq(count($addOnly), 2, "add from empty count");
+assert_eq($addOnly[0]["type"], "add", "add from empty type");
+assert_eq($addOnly[0]["line"], "hello", "add from empty line 0");
+assert_eq($addOnly[1]["new_line"], 2, "add from empty line 1 new_line");
+
+$remOnly = diff_lines("hello\nworld", "");
+assert_eq(count($remOnly), 2, "remove to empty count");
+assert_eq($remOnly[0]["type"], "remove", "remove to empty type");
+assert_eq($remOnly[1]["old_line"], 2, "remove to empty line 1 old_line");
+
+// 3. Mixed add, remove, equal
+$old = "alpha\nbeta\ngamma\ndelta\n";
+$new = "alpha\nbeta2\ngamma\nepsilon\n";
+$stats = diff_stats($old, $new);
+assert_eq($stats["unchanged"], 2, "mixed unchanged");
+assert_eq($stats["removed"], 2, "mixed removed");
+assert_eq($stats["added"], 2, "mixed added");
+assert_eq($stats["total"], 6, "mixed total");
+assert_eq(diff_has_changes($old, $new), true, "mixed has changes");
+
+// 4. Unified diff formatting
+$u = diff_unified($old, $new, "old.txt", "new.txt", 1);
+$expectedU = "--- old.txt\n+++ new.txt\n@@ -1,4 +1,4 @@\n alpha\n-beta\n+beta2\n gamma\n-delta\n+epsilon";
+assert_eq($u, $expectedU, "unified diff single hunk");
+
+// 5. Multiple hunks with small context
+$oldLong = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10";
+$newLong = "1\nTWO\n3\n4\n5\n6\n7\n8\nNINE\n10";
+$uMulti = diff_unified($oldLong, $newLong, "a", "b", 1);
+$expectedMulti = "--- a\n+++ b\n@@ -1,3 +1,3 @@\n 1\n-2\n+TWO\n 3\n@@ -8,3 +8,3 @@\n 8\n-9\n+NINE\n 10";
+assert_eq($uMulti, $expectedMulti, "unified diff multiple hunks");
+
+// 6. CRLF normalization & single-newline input
+$statsCrlf = diff_stats("a\r\nb\r\n", "a\nb\n");
+assert_eq($statsCrlf["added"], 0, "crlf added 0");
+assert_eq($statsCrlf["removed"], 0, "crlf removed 0");
+assert_eq($statsCrlf["unchanged"], 2, "crlf unchanged 2");
+
+$singleNl = diff_lines("\n", "a");
+assert_eq(count($singleNl), 2, "single newline vs 'a' has 2 ops");
+assert_eq($singleNl[0]["type"], "remove", "single newline produces empty line remove");
+assert_eq($singleNl[0]["line"], "", "single newline removed line is empty string");
+assert_eq($singleNl[1]["type"], "add", "single newline vs 'a' add op");
+
+// 7. Unified diff boundary clamping (hunkStart < 0, hunkEnd >= total, nextStart < 0, context = 0, default labels)
+$uStartClamp = diff_unified("FIRST\n2\n3\n4\n5", "first\n2\n3\n4\n5", "old", "new", 3);
+assert_eq($uStartClamp, "--- old\n+++ new\n@@ -1,4 +1,4 @@\n-FIRST\n+first\n 2\n 3\n 4", "hunkStart and nextStart clamp to 0");
+
+$uEndClamp = diff_unified("1\n2\n3\n4\nFIVE", "1\n2\n3\n4\nfive", "old", "new", 3);
+assert_eq($uEndClamp, "--- old\n+++ new\n@@ -2,4 +2,4 @@\n 2\n 3\n 4\n-FIVE\n+five", "hunkEnd clamps to total-1");
+
+$uSingleShort = diff_unified("x", "y");
+assert_eq($uSingleShort, "--- a\n+++ b\n@@ -1,1 +1,1 @@\n-x\n+y", "default labels & both bounds clamped");
+
+$uZeroCtx = diff_unified("1\n2\n3", "1\nTWO\n3", "a", "b", 0);
+assert_eq($uZeroCtx, "--- a\n+++ b\n@@ -2,1 +2,1 @@\n-2\n+TWO", "zero context unified diff");
+
+// 8. Error handling: negative context & input validation
+$threw = false;
+$errMsg = "";
+try {
+    diff_unified("a", "b", "a", "b", -1);
+} catch (Exception $e) {
+    $threw = true;
+    $errMsg = $e->getMessage();
+}
+assert_eq($threw, true, "negative context throws");
+assert_eq($errMsg, "diff: context must be a non-negative integer", "negative context error message");
+
+$threwOld = false;
+$errOld = "";
+try {
+    _diff_validate_inputs(123, "b");
+} catch (Exception $e) {
+    $threwOld = true;
+    $errOld = $e->getMessage();
+}
+assert_eq($threwOld, true, "non-string old text throws");
+assert_eq($errOld, "diff: old text must be a string", "non-string old text error message");
+
+$threwNew = false;
+$errNew = "";
+try {
+    _diff_validate_inputs("a", 456);
+} catch (Exception $e) {
+    $threwNew = true;
+    $errNew = $e->getMessage();
+}
+assert_eq($threwNew, true, "non-string new text throws");
+assert_eq($errNew, "diff: new text must be a string", "non-string new text error message");
+
+println("diff: all " . $passed . " assertions passed!");

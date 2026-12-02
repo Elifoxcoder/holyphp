@@ -1,0 +1,397 @@
+// Binary MinHeap, MaxHeap, and PriorityQueue data structures for HolyPHP.
+
+function _heap_validate_comparable($value, string $context): void {
+    if (!is_int($value) && !is_float($value) && !is_string($value)) {
+        throw new Exception("heap: " . $context . " expects int, float, or string");
+    }
+}
+
+function _heap_validate_priority($priority, string $context): void {
+    if (!is_int($priority) && !is_float($priority)) {
+        throw new Exception("heap: " . $context . " expects numeric priority (int or float)");
+    }
+}
+
+class MinHeap {
+    private array $data;
+
+    public function __construct() {
+        $this->data = [];
+    }
+
+    public function pushAll(array $items): void {
+        $n = count($items);
+        for ($i = 0; $i < $n; $i++) {
+            $this->push($items[$i]);
+        }
+    }
+
+    public function push($value): void {
+        _heap_validate_comparable($value, "MinHeap::push");
+        array_push($this->data, $value);
+        $this->siftUp(count($this->data) - 1);
+    }
+
+    public function pop() {
+        $n = count($this->data);
+        if ($n === 0) {
+            throw new Exception("heap: cannot pop from an empty MinHeap");
+        }
+        $top = $this->data[0];
+        $last = $this->data[$n - 1];
+        $newData = [];
+        for ($i = 0; $i < $n - 1; $i++) {
+            array_push($newData, $this->data[$i]);
+        }
+        $this->data = $newData;
+        if (count($this->data) > 0) {
+            $this->data[0] = $last;
+            $this->siftDown(0);
+        }
+        return $top;
+    }
+
+    public function peek() {
+        if (count($this->data) === 0) {
+            throw new Exception("heap: cannot peek into an empty MinHeap");
+        }
+        return $this->data[0];
+    }
+
+    public function size(): int {
+        return count($this->data);
+    }
+
+    public function isEmpty(): bool {
+        return count($this->data) === 0;
+    }
+
+    public function clear(): void {
+        $this->data = [];
+    }
+
+    public function toArray(): array {
+        $copy = new MinHeap();
+        $copy->pushAll($this->data);
+        $result = [];
+        while (!$copy->isEmpty()) {
+            array_push($result, $copy->pop());
+        }
+        return $result;
+    }
+
+    private function siftUp(int $idx): void {
+        $cur = $idx;
+        while ($cur > 0) {
+            $parent = intdiv($cur - 1, 2);
+            if ($this->data[$cur] < $this->data[$parent]) {
+                $tmp = $this->data[$cur];
+                $this->data[$cur] = $this->data[$parent];
+                $this->data[$parent] = $tmp;
+                $cur = $parent;
+            } else {
+                break;
+            }
+        }
+    }
+
+    private function siftDown(int $idx): void {
+        $n = count($this->data);
+        $cur = $idx;
+        while (true) {
+            $left = 2 * $cur + 1;
+            $right = 2 * $cur + 2;
+            $smallest = $cur;
+
+            if ($left < $n && $this->data[$left] < $this->data[$smallest]) {
+                $smallest = $left;
+            }
+            if ($right < $n && $this->data[$right] < $this->data[$smallest]) {
+                $smallest = $right;
+            }
+            if ($smallest !== $cur) {
+                $tmp = $this->data[$cur];
+                $this->data[$cur] = $this->data[$smallest];
+                $this->data[$smallest] = $tmp;
+                $cur = $smallest;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+class MaxHeap {
+    private array $data;
+
+    public function __construct() {
+        $this->data = [];
+    }
+
+    public function pushAll(array $items): void {
+        $n = count($items);
+        for ($i = 0; $i < $n; $i++) {
+            $this->push($items[$i]);
+        }
+    }
+
+    public function push($value): void {
+        _heap_validate_comparable($value, "MaxHeap::push");
+        array_push($this->data, $value);
+        $this->siftUp(count($this->data) - 1);
+    }
+
+    public function pop() {
+        $n = count($this->data);
+        if ($n === 0) {
+            throw new Exception("heap: cannot pop from an empty MaxHeap");
+        }
+        $top = $this->data[0];
+        $last = $this->data[$n - 1];
+        $newData = [];
+        for ($i = 0; $i < $n - 1; $i++) {
+            array_push($newData, $this->data[$i]);
+        }
+        $this->data = $newData;
+        if (count($this->data) > 0) {
+            $this->data[0] = $last;
+            $this->siftDown(0);
+        }
+        return $top;
+    }
+
+    public function peek() {
+        if (count($this->data) === 0) {
+            throw new Exception("heap: cannot peek into an empty MaxHeap");
+        }
+        return $this->data[0];
+    }
+
+    public function size(): int {
+        return count($this->data);
+    }
+
+    public function isEmpty(): bool {
+        return count($this->data) === 0;
+    }
+
+    public function clear(): void {
+        $this->data = [];
+    }
+
+    public function toArray(): array {
+        $copy = new MaxHeap();
+        $copy->pushAll($this->data);
+        $result = [];
+        while (!$copy->isEmpty()) {
+            array_push($result, $copy->pop());
+        }
+        return $result;
+    }
+
+    private function siftUp(int $idx): void {
+        $cur = $idx;
+        while ($cur > 0) {
+            $parent = intdiv($cur - 1, 2);
+            if ($this->data[$cur] > $this->data[$parent]) {
+                $tmp = $this->data[$cur];
+                $this->data[$cur] = $this->data[$parent];
+                $this->data[$parent] = $tmp;
+                $cur = $parent;
+            } else {
+                break;
+            }
+        }
+    }
+
+    private function siftDown(int $idx): void {
+        $n = count($this->data);
+        $cur = $idx;
+        while (true) {
+            $left = 2 * $cur + 1;
+            $right = 2 * $cur + 2;
+            $largest = $cur;
+
+            if ($left < $n && $this->data[$left] > $this->data[$largest]) {
+                $largest = $left;
+            }
+            if ($right < $n && $this->data[$right] > $this->data[$largest]) {
+                $largest = $right;
+            }
+            if ($largest !== $cur) {
+                $tmp = $this->data[$cur];
+                $this->data[$cur] = $this->data[$largest];
+                $this->data[$largest] = $tmp;
+                $cur = $largest;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+class PriorityQueue {
+    private array $data;
+    private bool $maxFirst;
+    private int $seq;
+
+    public function __construct(bool $maxFirst) {
+        $this->data = [];
+        $this->maxFirst = $maxFirst;
+        $this->seq = 0;
+    }
+
+    public function push($item, $priority): void {
+        _heap_validate_priority($priority, "PriorityQueue::push");
+        $entry = [
+            "item" => $item,
+            "priority" => $priority,
+            "seq" => $this->seq
+        ];
+        $this->seq = $this->seq + 1;
+        array_push($this->data, $entry);
+        $this->siftUp(count($this->data) - 1);
+    }
+
+    public function pop() {
+        $n = count($this->data);
+        if ($n === 0) {
+            throw new Exception("heap: cannot pop from an empty PriorityQueue");
+        }
+        $top = $this->data[0];
+        $last = $this->data[$n - 1];
+        $newData = [];
+        for ($i = 0; $i < $n - 1; $i++) {
+            array_push($newData, $this->data[$i]);
+        }
+        $this->data = $newData;
+        if (count($this->data) > 0) {
+            $this->data[0] = $last;
+            $this->siftDown(0);
+        }
+        return $top["item"];
+    }
+
+    public function peek() {
+        if (count($this->data) === 0) {
+            throw new Exception("heap: cannot peek into an empty PriorityQueue");
+        }
+        return $this->data[0]["item"];
+    }
+
+    public function peekPriority() {
+        if (count($this->data) === 0) {
+            throw new Exception("heap: cannot peekPriority into an empty PriorityQueue");
+        }
+        return $this->data[0]["priority"];
+    }
+
+    public function size(): int {
+        return count($this->data);
+    }
+
+    public function isEmpty(): bool {
+        return count($this->data) === 0;
+    }
+
+    public function clear(): void {
+        $this->data = [];
+        $this->seq = 0;
+    }
+
+    public function toArray(): array {
+        $copy = new PriorityQueue($this->maxFirst);
+        $copy->loadEntries($this->data);
+        $result = [];
+        while (!$copy->isEmpty()) {
+            array_push($result, $copy->pop());
+        }
+        return $result;
+    }
+
+    public function loadEntries(array $entries): void {
+        $this->data = [];
+        $n = count($entries);
+        for ($i = 0; $i < $n; $i++) {
+            array_push($this->data, $entries[$i]);
+        }
+    }
+
+    private function hasHigherPriority(array $a, array $b): bool {
+        if ($a["priority"] === $b["priority"]) {
+            return $a["seq"] < $b["seq"];
+        }
+        if ($this->maxFirst) {
+            return $a["priority"] > $b["priority"];
+        }
+        return $a["priority"] < $b["priority"];
+    }
+
+    private function siftUp(int $idx): void {
+        $cur = $idx;
+        while ($cur > 0) {
+            $parent = intdiv($cur - 1, 2);
+            if ($this->hasHigherPriority($this->data[$cur], $this->data[$parent])) {
+                $tmp = $this->data[$cur];
+                $this->data[$cur] = $this->data[$parent];
+                $this->data[$parent] = $tmp;
+                $cur = $parent;
+            } else {
+                break;
+            }
+        }
+    }
+
+    private function siftDown(int $idx): void {
+        $n = count($this->data);
+        $cur = $idx;
+        while (true) {
+            $left = 2 * $cur + 1;
+            $right = 2 * $cur + 2;
+            $best = $cur;
+
+            if ($left < $n && $this->hasHigherPriority($this->data[$left], $this->data[$best])) {
+                $best = $left;
+            }
+            if ($right < $n && $this->hasHigherPriority($this->data[$right], $this->data[$best])) {
+                $best = $right;
+            }
+            if ($best !== $cur) {
+                $tmp = $this->data[$cur];
+                $this->data[$cur] = $this->data[$best];
+                $this->data[$best] = $tmp;
+                $cur = $best;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+function heap_min(): MinHeap {
+    return new MinHeap();
+}
+
+function heap_min_from(array $items): MinHeap {
+    $h = new MinHeap();
+    $h->pushAll($items);
+    return $h;
+}
+
+function heap_max(): MaxHeap {
+    return new MaxHeap();
+}
+
+function heap_max_from(array $items): MaxHeap {
+    $h = new MaxHeap();
+    $h->pushAll($items);
+    return $h;
+}
+
+function heap_priority_queue(): PriorityQueue {
+    return new PriorityQueue(false);
+}
+
+function heap_max_priority_queue(): PriorityQueue {
+    return new PriorityQueue(true);
+}

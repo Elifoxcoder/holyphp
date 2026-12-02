@@ -1917,7 +1917,8 @@ static void emit_static(Codegen *g, Expr *e, Buf *dst) {
             if (pm && pm->by_ref)
                 emit_byref_arg(g, (Expr *)e->u.staticcall.args.items[i], pm, dst);
             else
-                emit_arg(g, e->u.staticcall.args.items[i], pm ? pm->resolved : NULL, dst);
+                emit_owned_call_arg(g, e->u.staticcall.args.items[i],
+                                    pm ? pm->resolved : NULL, dst);
         }
         if (m) emit_missing_defaults(g, m, e->u.staticcall.args.len, false, dst);
         buf_puts(dst, ")");
@@ -5173,10 +5174,10 @@ static void emit_cleanup_setup(Codegen *g, AstFn *fn) {
         line(g, "hp_region_begin(&_hp_region);");
         line(g, "hp_cleanup_register_region(&_hp_region);");
     }
-    /* Each concurrent invocation gets an owned local array/string handle.
-     * A write detaches through COW, while the closure environment remains an
-     * immutable shared owner. Heap counts are atomic at thread boundaries. */
-    if (g->in_closure && fn->thread_worker) {
+    /* Each closure invocation gets an owned local handle for by-value heap
+     * captures so reassigning the local never drops _env's reference, while
+     * the closure environment keeps its own ref until env_drop. */
+    if (g->in_closure) {
         for (size_t i = 0; i < fn->captures.len; i++) {
             VarSym *v = fn->captures.items[i];
             if (!v || v->captured_byref || !type_can_own_heap(v->type)) continue;

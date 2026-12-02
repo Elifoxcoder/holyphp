@@ -1,0 +1,157 @@
+import "glob";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(string $pattern, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $actual = "";
+    try {
+        glob_match($pattern, "test");
+    } catch (Exception $e) {
+        $threw = true;
+        $actual = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL (" . $label . "): expected Exception for pattern '" . $pattern . "'");
+    }
+    if (strpos($actual, $expectedSubstr) === false) {
+        throw new Exception("FAIL (" . $label . "): expected message containing '" . $expectedSubstr . "', got: " . $actual);
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Literal matching
+assert_true(glob_match("hello.txt", "hello.txt"), "exact literal match");
+assert_true(!glob_match("hello.txt", "hello.tx"), "literal mismatch short");
+assert_true(!glob_match("hello.txt", "hello.txtx"), "literal mismatch long");
+assert_true(glob_match("", ""), "empty pattern matches empty string");
+assert_true(!glob_match("", "a"), "empty pattern does not match non-empty");
+
+// 2. Single-segment wildcard *
+assert_true(glob_match("*.hphp", "main.hphp"), "* matches filename");
+assert_true(glob_match("*.hphp", ".hphp"), "* matches empty prefix");
+assert_true(!glob_match("*.hphp", "src/main.hphp"), "* does not cross /");
+assert_true(glob_match("src/*.hphp", "src/main.hphp"), "src/*.hphp matches");
+assert_true(!glob_match("src/*.hphp", "src/a/main.hphp"), "src/*.hphp does not match nested");
+assert_true(glob_match("a*b*c", "axxxbyyyc"), "multiple * in one segment");
+
+// 3. Single-char wildcard ?
+assert_true(glob_match("file?.txt", "file1.txt"), "? matches single char");
+assert_true(!glob_match("file?.txt", "file12.txt"), "? does not match two chars");
+assert_true(!glob_match("file?.txt", "file.txt"), "? does not match zero chars");
+assert_true(!glob_match("a?b", "a/b"), "? does not match /");
+
+// 4. Globstar **
+assert_true(glob_match("**", ""), "** matches empty");
+assert_true(glob_match("**", "a/b/c.txt"), "** matches nested path");
+assert_true(glob_match("**/*.hphp", "main.hphp"), "**/ matches zero directories");
+assert_true(glob_match("**/*.hphp", "src/main.hphp"), "**/ matches one directory");
+assert_true(glob_match("**/*.hphp", "a/b/c/main.hphp"), "**/ matches deep directories");
+assert_true(!glob_match("**/*.hphp", "a/b/c/main.txt"), "**/*.hphp rejects wrong ext");
+assert_true(glob_match("a/**/b", "a/b"), "a/**/b matches a/b");
+assert_true(glob_match("a/**/b", "a/x/b"), "a/**/b matches a/x/b");
+assert_true(glob_match("a/**/b", "a/x/y/z/b"), "a/**/b matches a/x/y/z/b");
+assert_true(!glob_match("a/**/b", "a/xb"), "a/**/b rejects a/xb");
+assert_true(glob_match("src/**", "src/a/b/c"), "src/** matches nested");
+
+// 5. Character classes [abc], [!abc], [^abc], [a-z]
+assert_true(glob_match("file[123].txt", "file2.txt"), "[123] matches 2");
+assert_true(!glob_match("file[123].txt", "file4.txt"), "[123] rejects 4");
+assert_true(glob_match("file[a-z].txt", "filem.txt"), "[a-z] matches m");
+assert_true(!glob_match("file[a-z].txt", "fileM.txt"), "[a-z] rejects M");
+assert_true(glob_match("file[a-z0-9_].txt", "file_.txt"), "[a-z0-9_] matches _");
+assert_true(glob_match("file[!0-9].txt", "filea.txt"), "[!0-9] matches a");
+assert_true(!glob_match("file[!0-9].txt", "file5.txt"), "[!0-9] rejects 5");
+assert_true(glob_match("file[^0-9].txt", "filez.txt"), "[^0-9] matches z");
+assert_true(!glob_match("a[!x]b", "a/b"), "negated class does not match /");
+assert_true(glob_match("[]a]", "]"), "leading ] inside class is literal");
+assert_true(glob_match("[a-]", "-"), "trailing - inside class is literal");
+
+// 6. Brace alternation {a,b}
+assert_true(glob_match("*.{hphp,json}", "app.hphp"), "brace ext hphp");
+assert_true(glob_match("*.{hphp,json}", "hphp.json"), "brace ext json");
+assert_true(!glob_match("*.{hphp,json}", "app.txt"), "brace ext txt rejected");
+assert_true(glob_match("{src,lib}/**/*.{hphp,md}", "lib/a/b/doc.md"), "multiple braces with **");
+assert_true(glob_match("a{b,{c,d}}e", "ace"), "nested braces match");
+assert_true(glob_match("a{b,{c,d}}e", "ade"), "nested braces match 2");
+assert_true(!glob_match("a{b,{c,d}}e", "afe"), "nested braces reject");
+assert_true(glob_match("file{,.bak}", "file"), "empty brace alternative");
+assert_true(glob_match("file{,.bak}", "file.bak"), "non-empty brace alternative");
+// Escapes and character classes inside braces
+assert_true(glob_match("{a\\,b,c}", "a,b"), "escaped comma inside braces matches literal comma");
+assert_true(glob_match("{a\\,b,c}", "c"), "escaped comma inside braces second alt");
+assert_true(!glob_match("{a\\,b,c}", "a"), "escaped comma inside braces does not split");
+assert_true(glob_match("{[a,b],z}", ","), "comma inside char class inside braces matches comma");
+assert_true(glob_match("{[a,b],z}", "a"), "char class inside braces matches a");
+assert_true(glob_match("{[a,b],z}", "z"), "char class inside braces second alt");
+assert_true(glob_match("{[!a,b],z}", "x"), "negated ! char class inside braces matches x");
+assert_true(!glob_match("{[!a,b],z}", ","), "negated ! char class inside braces rejects comma");
+assert_true(glob_match("{[^a,b],z}", "y"), "negated ^ char class inside braces matches y");
+assert_true(glob_match("{[]a],b}", "]"), "leading ] inside char class inside braces");
+
+// 7. Escaping
+assert_true(glob_match("a\\*b", "a*b"), "escaped * matches literal *");
+assert_true(!glob_match("a\\*b", "axxxb"), "escaped * does not act as wildcard");
+assert_true(glob_match("a\\{b,c\\}", "a{b,c}"), "escaped braces match literally");
+assert_true(glob_match("[a\\]]", "]"), "escaped ] inside character class");
+assert_true(glob_match("[\\a-\\z]", "m"), "escaped range endpoints inside character class");
+assert_true(!glob_match("[\\a-\\z]", "M"), "escaped range endpoints reject uppercase");
+assert_true(glob_match("[A-\\]]", "Z"), "escaped range end ']' inside class");
+assert_true(glob_match("[A-\\]]", "]"), "escaped range end ']' matches ']'");
+$escaped = glob_escape("foo*[bar]?{a,b}\\,");
+assert_true(glob_match($escaped, "foo*[bar]?{a,b}\\,"), "glob_escape matches original literally");
+assert_true(!glob_match($escaped, "fooXbarYa\\,"), "glob_escape does not act as wildcard");
+
+// 8. glob_expand
+$expanded = glob_expand("{a,b}_{1,2}");
+assert_true(count($expanded) == 4, "glob_expand produces 4 patterns");
+assert_true($expanded[0] == "a_1" && $expanded[3] == "b_2", "glob_expand order");
+
+// 9. glob_filter
+$paths = [
+    "README.md",
+    "src/main.hphp",
+    "src/utils/str.hphp",
+    "src/utils/str.test.hphp",
+    "docs/guide.md"
+];
+$filtered = glob_filter("src/**/*.hphp", $paths);
+assert_true(count($filtered) == 3, "glob_filter count");
+assert_true($filtered[0] == "src/main.hphp", "glob_filter item 0");
+assert_true($filtered[2] == "src/utils/str.test.hphp", "glob_filter item 2");
+
+$emptyFiltered = glob_filter("*.nope", []);
+assert_true(count($emptyFiltered) == 0, "glob_filter on empty array");
+
+// 10. glob_validate
+assert_true(glob_validate("src/**/*.{hphp,json}"), "glob_validate valid pattern");
+
+// 11. Error handling
+assert_throws("[abc", "unclosed character class", "unclosed [");
+assert_throws("[!abc", "unclosed character class", "unclosed [!");
+assert_throws("{a,b", "unclosed brace", "unclosed {");
+assert_throws("foo}", "unmatched closing brace", "unmatched }");
+assert_throws("foo\\", "trailing escape", "trailing backslash");
+assert_throws("[z-a]", "invalid character range", "reversed range");
+
+// glob_filter non-string item error
+$filterThrew = false;
+try {
+    glob_filter("*.txt", ["ok.txt", 123]);
+} catch (Exception $e) {
+    if (strpos($e->getMessage(), "glob: glob_filter expects all items to be strings") !== false) {
+        $filterThrew = true;
+    }
+}
+assert_true($filterThrew, "glob_filter throws on non-string item");
+
+println("glob: all " . $passed . " assertions passed!");

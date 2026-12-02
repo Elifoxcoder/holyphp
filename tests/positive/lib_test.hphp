@@ -1,0 +1,144 @@
+import "test";
+
+$suite = test_suite("test library self-test");
+
+$suite->test("assert_eq passes for equal scalars and arrays", function () {
+    assert_eq(42, 42);
+    assert_eq("hello", "hello");
+    assert_eq(true, true);
+    assert_eq(null, null);
+    assert_eq([1, 2, 3], [1, 2, 3]);
+    assert_eq(["a" => 1, "b" => 2], ["a" => 1, "b" => 2]);
+});
+
+$suite->test("assert_eq throws diff-style error on mismatch", function () {
+    $msg = assert_throws(function () {
+        assert_eq(5, 4, "math check");
+    }, "math check");
+    assert_contains($msg, "expected: 4");
+    assert_contains($msg, "actual: 5");
+});
+
+$suite->test("assert_neq passes and fails properly", function () {
+    assert_neq(1, 2);
+    assert_neq("a", "b");
+    assert_neq(true, 1);
+    assert_neq(null, 1);
+    assert_neq(1, null);
+    assert_neq([1, 2], 1);
+    assert_neq(1, [1, 2]);
+    assert_neq("1", 1);
+    assert_neq(1, "1");
+    assert_throws(function () {
+        assert_neq("same", "same");
+    }, "assert_neq");
+});
+
+$suite->test("assert_eq formats null and object values in diffs", function () {
+    $msgNull = assert_throws(function () {
+        assert_eq(null, 1);
+    }, "actual: null");
+    assert_contains($msgNull, "expected: 1");
+
+    $obj = test_suite("dummy-obj", false);
+    $msgObj = assert_throws(function () use ($obj) {
+        assert_eq($obj, 1);
+    }, "actual: <object>");
+    assert_contains($msgObj, "expected: 1");
+});
+
+$suite->test("assert_true and assert_false", function () {
+    assert_true(true);
+    assert_false(false);
+    assert_throws(function () {
+        assert_true(false);
+    }, "expected: true");
+    assert_throws(function () {
+        assert_true(1);
+    }, "expected: true");
+    assert_throws(function () {
+        assert_false(true);
+    }, "expected: false");
+});
+
+$suite->test("assert_null and assert_not_null", function () {
+    assert_null(null);
+    assert_not_null(0);
+    assert_not_null("");
+    assert_throws(function () {
+        assert_null("not null");
+    }, "assert_null");
+    assert_throws(function () {
+        assert_not_null(null);
+    }, "assert_not_null");
+});
+
+$suite->test("assert_contains works for strings and arrays", function () {
+    assert_contains("hello world", "world");
+    assert_contains("hello", "");
+    assert_contains([10, 20, 30], 20);
+    assert_throws(function () {
+        assert_contains("hello", "xyz");
+    }, "to contain: \"xyz\"");
+    assert_throws(function () {
+        assert_contains([1, 2, 3], 99);
+    }, "to contain: 99");
+});
+
+$suite->test("assert_contains validates argument types", function () {
+    assert_throws(function () {
+        assert_contains(123, 1);
+    }, "expects haystack to be a string or array");
+    assert_throws(function () {
+        assert_contains("abc", 123);
+    }, "expects string needle");
+});
+
+$suite->test("assert_throws detects missing exception and wrong message", function () {
+    assert_throws(function () {
+        assert_throws(function () {
+            $x = 1 + 1;
+        });
+    }, "no exception was thrown");
+
+    assert_throws(function () {
+        assert_throws(function () {
+            throw new Exception("actual error");
+        }, "something else");
+    }, "expected error containing");
+});
+
+$suite->test("TestSuite tracks failures and validates names", function () {
+    assert_throws(function () {
+        test_suite("   ");
+    }, "suite name must be a non-empty string");
+
+    $inner = test_suite("inner", false);
+    assert_throws(function () use ($inner) {
+        $inner->test("", function () {});
+    }, "test case name must be a non-empty string");
+
+    $inner->test("ok", function () {
+        assert_eq(1, 1);
+    });
+    $inner->test("boom", function () {
+        assert_eq(1, 2);
+    });
+
+    assert_eq($inner->passedCount(), 1);
+    assert_eq($inner->failedCount(), 1);
+    assert_eq($inner->totalCount(), 2);
+    assert_eq(count($inner->failures()), 1);
+    assert_throws(function () use ($inner) {
+        $inner->assertAllPassed();
+    }, "failed with 1 failure(s)");
+
+    $verboseInner = test_suite("inner-verbose", true);
+    $verboseInner->test("verbose failure output", function () {
+        assert_eq("a", "b");
+    });
+    assert_eq($verboseInner->failedCount(), 1);
+    assert_eq($verboseInner->passedCount(), 0);
+});
+
+$suite->assertAllPassed();

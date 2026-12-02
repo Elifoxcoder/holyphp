@@ -1,0 +1,83 @@
+<!-- docs/libraries/src/set.html: source of hphp.ch/libraries/set/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency mathematical <code>Set</code> data structure for HolyPHP. Stores unique values with strict type distinction (e.g., <code>1</code>, <code>&quot;1&quot;</code>, and <code>true</code> are distinct elements) and provides standard set theory operations.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">union</span>
+  <span class="pill">intersection</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;set&quot;;
+
+$a = set_of([1, 2, 3, 2]);
+$b = set_of([3, 4, 5]);
+
+println($a-&gt;size());                         // 3
+println($a-&gt;has(2));                         // true
+println($a-&gt;union($b)-&gt;toArray());           // [1, 2, 3, 4, 5]
+println($a-&gt;intersection($b)-&gt;toArray());    // [3]
+println($a-&gt;difference($b)-&gt;toArray());      // [1, 2]
+println($a-&gt;symmetricDifference($b)-&gt;toArray()); // [1, 2, 4, 5]
+println(set_of([1, 2])-&gt;isSubsetOf($a));     // true
+println($a-&gt;equals(set_of([3, 1, 2])));      // true</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Functions</h3>
+<ul>
+  <li><code>set_of(array $items = []): HashSet</code> Creates a new <code>HashSet</code> initialized with the elements of <code>$items</code>. Duplicates are automatically removed.</li>
+  <li><code>set_key($value): string</code> Returns a type-tagged canonical string key for <code>$value</code> (<code>null</code>, <code>bool</code>, <code>int</code>, <code>float</code>, <code>string</code>, or <code>array</code>).</li>
+</ul>
+<h3><code>class HashSet</code></h3>
+<p><em>(Named <code>HashSet</code> because <code>Set</code> is a reserved built-in generic type in HolyPHP.)</em></p>
+<ul>
+  <li><code>new HashSet(array $items = [])</code> Constructs a new <code>HashSet</code> optionally populated with <code>$items</code>.</li>
+  <li><code>add($value): HashSet</code> Adds <code>$value</code> to the set if not already present. Returns <code>$this</code> for method chaining.</li>
+  <li><code>remove($value): bool</code> Removes <code>$value</code> from the set. Returns <code>true</code> if the element was present and removed, or <code>false</code> otherwise.</li>
+  <li><code>has($value): bool</code> Returns <code>true</code> if <code>$value</code> is in the set, <code>false</code> otherwise.</li>
+  <li><code>size(): int</code> Returns the number of unique elements in the set.</li>
+  <li><code>isEmpty(): bool</code> Returns <code>true</code> if the set contains no elements.</li>
+  <li><code>clear(): HashSet</code> Removes all elements from the set. Returns <code>$this</code>.</li>
+  <li><code>toArray(): array</code> Returns a 0-indexed array of all elements in insertion order.</li>
+  <li><code>union(HashSet $other): HashSet</code> Returns a new <code>HashSet</code> containing all elements present in either <code>$this</code> or <code>$other</code>.</li>
+  <li><code>intersection(HashSet $other): HashSet</code> Returns a new <code>HashSet</code> containing only elements present in both <code>$this</code> and <code>$other</code>.</li>
+  <li><code>difference(HashSet $other): HashSet</code> Returns a new <code>HashSet</code> containing elements present in <code>$this</code> but not in <code>$other</code>.</li>
+  <li><code>symmetricDifference(HashSet $other): HashSet</code> Returns a new <code>HashSet</code> containing elements present in either <code>$this</code> or <code>$other</code>, but not both.</li>
+  <li><code>isSubsetOf(HashSet $other): bool</code> Returns <code>true</code> if every element of <code>$this</code> is also in <code>$other</code>.</li>
+  <li><code>isSupersetOf(HashSet $other): bool</code> Returns <code>true</code> if every element of <code>$other</code> is also in <code>$this</code>.</li>
+  <li><code>equals(HashSet $other): bool</code> Returns <code>true</code> if <code>$this</code> and <code>$other</code> contain the exact same elements.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>Invalid inputs throw an <code>Exception</code> with a descriptive <code>set:</code>-prefixed message:</p>
+<ul>
+  <li>Passing a non-array to <code>new HashSet(...)</code> throws: <code>set: constructor expects an array of items</code></li>
+  <li>Passing a non-array to <code>set_of(...)</code> throws: <code>set: set_of() expects an array of items</code></li>
+  <li>Passing an unsupported value type (such as an object) to <code>add()</code>, <code>remove()</code>, or <code>has()</code> throws: <code>set: unsupported value type; expected null, bool, int, float, string, or array</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;set&quot;;</code> works offline in any file, or add it to a project with <code>hphp install set</code>.</p>
+<pre><code class="hphp">import &quot;set&quot;;
+
+$a = set_of([1, 2, 3, 2]);
+$b = set_of([3, 4, 5]);
+
+println($a-&gt;size());                         // 3
+println($a-&gt;has(2));                         // true
+println($a-&gt;union($b)-&gt;toArray());           // [1, 2, 3, 4, 5]
+println($a-&gt;intersection($b)-&gt;toArray());    // [3]
+println($a-&gt;difference($b)-&gt;toArray());      // [1, 2]
+println($a-&gt;symmetricDifference($b)-&gt;toArray()); // [1, 2, 4, 5]
+println(set_of([1, 2])-&gt;isSubsetOf($a));     // true
+println($a-&gt;equals(set_of([3, 1, 2])));      // true</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install set
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_set.hphp</code>.</p>
+</section>

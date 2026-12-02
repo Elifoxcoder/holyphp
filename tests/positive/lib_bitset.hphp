@@ -1,0 +1,145 @@
+import "bitset";
+
+function assert_true(bool $cond, string $msg): void {
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+}
+
+function assert_eq($actual, $expected, string $msg): void {
+    if ($actual != $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected " . json_encode($expected) . ", got " . json_encode($actual) . ")");
+    }
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $msg): void {
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+        if (strpos($errMsg, $expectedSubstr) === false) {
+            throw new Exception("FAIL: " . $msg . " (unexpected error: " . $errMsg . ")");
+        }
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: " . $msg . " (expected exception containing '" . $expectedSubstr . "')");
+    }
+}
+
+// 1. Basic set, get, clear, toggle, count, isEmpty
+$bs = bitset_create(10);
+assert_eq($bs->size(), 10, "size should be 10");
+assert_true($bs->isEmpty(), "new bitset should be empty");
+assert_eq($bs->count(), 0, "new bitset count should be 0");
+
+$bs->set(0);
+$bs->set(4);
+$bs->set(9);
+assert_true($bs->get(0), "bit 0 should be set");
+assert_true(!$bs->get(1), "bit 1 should be clear");
+assert_true($bs->get(4), "bit 4 should be set");
+assert_true($bs->get(9), "bit 9 should be set");
+assert_eq($bs->count(), 3, "count should be 3");
+assert_true(!$bs->isEmpty(), "bitset should not be empty");
+assert_eq($bs->toBinaryString(), "1000100001", "toBinaryString");
+assert_eq(json_encode($bs->toIndices()), "[0,4,9]", "toIndices");
+
+$bs->clear(4);
+assert_true(!$bs->get(4), "bit 4 should be cleared");
+assert_eq($bs->count(), 2, "count after clear should be 2");
+
+$bs->toggle(4);
+assert_true($bs->get(4), "bit 4 should be toggled on");
+$bs->toggle(0);
+assert_true(!$bs->get(0), "bit 0 should be toggled off");
+assert_eq($bs->toBinaryString(), "0000100001", "toBinaryString after toggles");
+
+// 2. Multi-word (>30 bits) operations & exact word-boundary sizes
+$big = new BitSet(70);
+assert_eq($big->wordCount(), 3, "70-bit BitSet should have 3 words");
+$big->set(0);
+$big->set(29);
+$big->set(30);
+$big->set(31);
+$big->set(59);
+$big->set(60);
+$big->set(69);
+assert_eq($big->count(), 7, "multi-word popcount");
+assert_eq(json_encode($big->toIndices()), "[0,29,30,31,59,60,69]", "multi-word toIndices");
+
+$bigInv = $big->bitNot();
+assert_eq($bigInv->count(), 63, "multi-word bitNot count should be 70 - 7 = 63");
+assert_true(!$bigInv->get(0), "bitNot clears previously set bit 0");
+assert_true($bigInv->get(1), "bitNot sets previously clear bit 1");
+assert_true(!$bigInv->get(30), "bitNot clears bit 30");
+assert_true($bigInv->get(68), "bitNot sets bit 68");
+assert_true(!$bigInv->get(69), "bitNot clears bit 69");
+assert_true($bigInv->bitNot()->equals($big), "double bitNot equals original multi-word bitset");
+
+$big->setAll();
+assert_eq($big->count(), 70, "setAll should set exactly 70 bits");
+assert_true($big->get(69), "last bit should be set");
+$big->clearAll();
+assert_eq($big->count(), 0, "clearAll should clear all bits");
+assert_true($big->isEmpty(), "clearAll should make bitset empty");
+
+// Exact multiple of 30 bits (30 and 60)
+$exact30 = new BitSet(30);
+assert_eq($exact30->wordCount(), 1, "30-bit BitSet should have 1 word");
+$exact30->setAll();
+assert_eq($exact30->count(), 30, "setAll on 30-bit BitSet sets all 30 bits");
+assert_true($exact30->get(0) && $exact30->get(29), "30-bit setAll boundary bits");
+assert_eq($exact30->bitNot()->count(), 0, "bitNot on full 30-bit BitSet is empty");
+
+$exact60 = new BitSet(60);
+assert_eq($exact60->wordCount(), 2, "60-bit BitSet should have 2 words");
+$exact60->setAll();
+assert_eq($exact60->count(), 60, "setAll on 60-bit BitSet sets all 60 bits");
+assert_true($exact60->get(29) && $exact60->get(30) && $exact60->get(59), "60-bit setAll boundary bits");
+assert_eq($exact60->bitNot()->count(), 0, "bitNot on full 60-bit BitSet is empty");
+
+// 3. Bitwise operations: bitAnd, bitOr, bitXor, bitNot, equals, cloneSet
+$a = bitset_from_binary_string("11001010");
+$b = bitset_from_indices(8, [1, 2, 4, 7]); // 01101001
+assert_eq($b->toBinaryString(), "01101001", "bitset_from_indices");
+
+assert_eq($a->bitAnd($b)->toBinaryString(), "01001000", "bitAnd");
+assert_eq($a->bitOr($b)->toBinaryString(), "11101011", "bitOr");
+assert_eq($a->bitXor($b)->toBinaryString(), "10100011", "bitXor");
+assert_eq($a->bitNot()->toBinaryString(), "00110101", "bitNot");
+
+$copy = $a->cloneSet();
+assert_true($a->equals($copy), "cloneSet should equal original");
+$copy->toggle(0);
+assert_true(!$a->equals($copy), "mutated clone should not equal original");
+assert_true(!$a->equals(new BitSet(4)), "equals on different sizes should return false");
+
+// 4. Zero-size edge case
+$zero = new BitSet(0);
+assert_eq($zero->size(), 0, "zero size");
+assert_eq($zero->wordCount(), 0, "zero wordCount");
+assert_eq($zero->count(), 0, "zero count");
+assert_true($zero->isEmpty(), "zero isEmpty");
+assert_eq($zero->toBinaryString(), "", "zero toBinaryString");
+assert_eq(json_encode($zero->toIndices()), "[]", "zero toIndices");
+$zero->setAll();
+assert_eq($zero->count(), 0, "zero setAll");
+assert_eq($zero->bitNot()->count(), 0, "zero bitNot");
+assert_true($zero->equals(bitset_from_binary_string("")), "empty binary string equals zero bitset");
+
+// 5. Error handling & out-of-bounds checks
+assert_throws(function() { new BitSet(-1); }, "bitset: size must be non-negative", "negative size");
+assert_throws(function() { $x = new BitSet(4); $x->set(-1); }, "bitset: index -1 out of bounds for size 4", "set negative index");
+assert_throws(function() { $x = new BitSet(4); $x->set(4); }, "bitset: index 4 out of bounds for size 4", "set index == size");
+assert_throws(function() { $x = new BitSet(4); $x->clear(5); }, "bitset: index 5 out of bounds for size 4", "clear out of bounds");
+assert_throws(function() { $x = new BitSet(4); $x->toggle(-2); }, "bitset: index -2 out of bounds for size 4", "toggle out of bounds");
+assert_throws(function() { $x = new BitSet(4); $x->get(4); }, "bitset: index 4 out of bounds for size 4", "get out of bounds");
+assert_throws(function() { $x = new BitSet(0); $x->get(0); }, "bitset: index 0 out of bounds for size 0", "get on empty bitset");
+assert_throws(function() { (new BitSet(4))->bitAnd(new BitSet(8)); }, "bitset: cannot perform bitAnd on BitSets of different sizes", "bitAnd size mismatch");
+assert_throws(function() { (new BitSet(4))->bitOr(new BitSet(8)); }, "bitset: cannot perform bitOr on BitSets of different sizes", "bitOr size mismatch");
+assert_throws(function() { (new BitSet(4))->bitXor(new BitSet(8)); }, "bitset: cannot perform bitXor on BitSets of different sizes", "bitXor size mismatch");
+assert_throws(function() { bitset_from_binary_string("01x1"); }, "bitset: invalid character 'x' at index 2", "invalid binary string");
+
+println("bitset: all tests passed!");

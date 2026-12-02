@@ -22,6 +22,7 @@ const ROOT = path.join(__dirname, "..");
 const DOCS = path.join(ROOT, "docs");
 const LIBDIR = path.join(ROOT, "packages", "lib");
 const SRC = path.join(DOCS, "libraries", "src");
+const COMMUNITY_FILE = path.join(DOCS, "libraries", "community.json");
 
 /* Libraries that are not part of the language core. `rank` orders the
  * "Popular" row (lower first). Built-in modules such as SQLite are language
@@ -29,14 +30,65 @@ const SRC = path.join(DOCS, "libraries", "src");
 const LIBS = {
   http:      { rank: 1,  cat: "Web & networking", glyph: "↔",  tagline: "Router, requests and responses, and a small HTTP server.", tags: ["web", "server", "router", "rest", "json", "api"] },
   async:     { rank: 2,  cat: "Web & networking", glyph: "⟳",  tagline: "One event loop for timers, sockets, TCP servers and HTTP.", tags: ["event loop", "timers", "sockets", "tcp", "non-blocking"] },
-  testing:   { rank: 3,  cat: "Tooling",          glyph: "✓",  tagline: "Assertions for hphp test with readable failure messages.", tags: ["test", "assert", "unit tests", "tdd"] },
-  cli:       { rank: 4,  cat: "Tooling",          glyph: ">_", tagline: "Arguments, questions, tables, progress bars and colors.", tags: ["terminal", "console", "arguments", "flags", "ansi"] },
+  testing:   { rank: 3,  cat: "Tooling & CLI",    glyph: "✓",  tagline: "Assertions for hphp test with readable failure messages.", tags: ["test", "assert", "unit tests", "tdd"] },
+  cli:       { rank: 4,  cat: "Tooling & CLI",    glyph: ">_", tagline: "Arguments, questions, tables, progress bars and colors.", tags: ["terminal", "console", "arguments", "flags", "ansi"] },
   thread:    { rank: 5,  cat: "Concurrency",      glyph: "∥",  tagline: "OS threads, channels, mutexes and a worker pool.", tags: ["threads", "parallel", "channels", "pool", "mutex"] },
-  dotenv:    { rank: 6,  cat: "Tooling",          glyph: "⚙",  tagline: "Configuration from .env files and the environment.", tags: ["config", "environment", "settings", ".env"] },
+  dotenv:    { rank: 6,  cat: "Tooling & CLI",    glyph: "⚙",  tagline: "Configuration from .env files and the environment.", tags: ["config", "environment", "settings", ".env"] },
   websocket: { rank: 7,  cat: "Web & networking", glyph: "⇄",  tagline: "WebSocket servers: handshake, frames, chat-style broadcasting.", tags: ["websocket", "realtime", "chat", "push"] },
   ui:        { rank: 8,  cat: "Desktop",          glyph: "▣",  tagline: "Native windows, widgets, menus, dialogs and themes.", tags: ["gui", "desktop", "windows", "widgets"] },
   html:      { rank: 9,  cat: "Desktop",          glyph: "</>", tagline: "Parse HTML and CSS, lay out and paint documents.", tags: ["html", "css", "layout", "dom", "render"] },
+  ansi:        { rank: 10, cat: "Tooling & CLI",       glyph: ">_",  tagline: "Terminal ANSI colors, 256-color & RGB styling, stripping and progress bars.", tags: ["terminal", "color", "rgb", "progress", "styling", "escape"] },
+  base32:      { rank: 11, cat: "Security & encoding", glyph: "B32", tagline: "RFC 4648 Base32, Crockford Base32 and Base58 encoders and decoders.", tags: ["encode", "decode", "base58", "crockford", "rfc4648"] },
+  bitset:      { rank: 12, cat: "Data structures",     glyph: "01",  tagline: "Compact bitflags and bit-array manipulation with popcount and bitwise ops.", tags: ["bits", "flags", "popcount", "bitwise", "binary"] },
+  bloom:       { rank: 13, cat: "Data structures",     glyph: "◈",   tagline: "Space-efficient probabilistic Bloom filter with capacity-based sizing.", tags: ["probabilistic", "filter", "membership", "hash", "cache"] },
+  checksum:    { rank: 14, cat: "Security & encoding", glyph: "#",   tagline: "CRC-32, Adler-32, FNV-1a, DJB2 and Luhn checksums and non-crypto hashes.", tags: ["crc32", "adler32", "fnv1a", "djb2", "luhn", "hash"] },
+  cipher:      { rank: 15, cat: "Security & encoding", glyph: "⚷",   tagline: "ROT13, Caesar, Vigenere, repeating-key XOR, Atbash and constant-time compare.", tags: ["rot13", "caesar", "vigenere", "xor", "atbash", "crypto"] },
+  cliargs:     { rank: 16, cat: "Tooling & CLI",       glyph: "--",  tagline: "CLI argument and flag parser with auto-generated help and validation.", tags: ["flags", "options", "argv", "getopt", "terminal", "help"] },
+  collections: { rank: 17, cat: "Data structures",     glyph: "[]",  tagline: "Fluent collection and array pipeline utilities for HolyPHP.", tags: ["array", "pipeline", "map", "filter", "reduce", "groupby", "chunk"] },
+  color:       { rank: 18, cat: "Math, time & IDs",    glyph: "◉",   tagline: "Color parsing, RGB/HSL/Hex conversion, manipulation and WCAG contrast.", tags: ["rgb", "hsl", "hex", "wcag", "contrast", "palette", "css"] },
+  cron:        { rank: 19, cat: "Math, time & IDs",    glyph: "⏱",   tagline: "5-field cron expression parser, matcher, human describer and next-match finder.", tags: ["schedule", "timer", "crontab", "next", "time"] },
+  csv:         { rank: 20, cat: "Data formats",        glyph: ",",   tagline: "RFC 4180 CSV parser and writer with headers, custom delimiters and escaping.", tags: ["spreadsheet", "tsv", "rows", "table", "parse", "serialize"] },
+  datetime:    { rank: 21, cat: "Math, time & IDs",    glyph: "◷",   tagline: "HDateTime class with ISO-8601 parsing, formatting, arithmetic and relative time.", tags: ["date", "time", "iso8601", "duration", "calendar", "relative"] },
+  di:          { rank: 22, cat: "Application & logic", glyph: "⊕",   tagline: "Dependency injection and service container with singletons and cycle detection.", tags: ["container", "ioc", "singleton", "transient", "services"] },
+  diff:        { rank: 23, cat: "Text & strings",      glyph: "±",   tagline: "Line-by-line LCS text diffing with unified diff output and change stats.", tags: ["patch", "lcs", "unified", "compare", "text"] },
+  envfile:     { rank: 24, cat: "Data formats",        glyph: ".e",  tagline: ".env parser, validator and config container with interpolation and typed getters.", tags: ["dotenv", "config", "environment", "settings", "parse"] },
+  event:       { rank: 25, cat: "Application & logic", glyph: "⚡",  tagline: "EventEmitter / pub-sub event bus with once and wildcard listeners.", tags: ["pubsub", "emitter", "bus", "listeners", "hooks", "observer"] },
+  format:      { rank: 26, cat: "Text & strings",      glyph: "%",   tagline: "Human-readable formatters for byte sizes, durations, numbers, percentages and currency.", tags: ["bytes", "duration", "currency", "number", "percent", "human"] },
+  fsm:         { rank: 27, cat: "Application & logic", glyph: "→",   tagline: "Finite State Machine builder with transitions, history and enter/exit hooks.", tags: ["state", "machine", "workflow", "transitions", "automaton"] },
+  fuzzy:       { rank: 28, cat: "Text & strings",      glyph: "≈",   tagline: "Fuzzy string matching, Levenshtein distance, similarity scoring and ranked search.", tags: ["levenshtein", "search", "similarity", "autocomplete", "distance"] },
+  glob:        { rank: 29, cat: "Text & strings",      glyph: "*",   tagline: "Glob pattern matcher supporting *, ?, **, character classes and brace alternation.", tags: ["wildcard", "pattern", "path", "match", "files"] },
+  graph:       { rank: 30, cat: "Data structures",     glyph: "☍",   tagline: "Directed/undirected weighted graph with BFS, DFS, Dijkstra, toposort and cycles.", tags: ["bfs", "dfs", "dijkstra", "shortest path", "topological", "nodes"] },
+  heap:        { rank: 31, cat: "Data structures",     glyph: "△",   tagline: "Binary MinHeap, MaxHeap and PriorityQueue data structures.", tags: ["priority", "queue", "minheap", "maxheap", "tree"] },
+  ini:         { rank: 32, cat: "Data formats",        glyph: "[=]", tagline: "INI configuration parser and writer with sections, comments and typed getters.", tags: ["config", "sections", "settings", "parse", "serialize"] },
+  jwt:         { rank: 33, cat: "Security & encoding", glyph: "JWT", tagline: "JSON Web Token HS256 encoder, decoder and verifier with pure-HolyPHP SHA-256.", tags: ["auth", "token", "hs256", "hmac", "bearer", "security"] },
+  lexer:       { rank: 34, cat: "Tooling & CLI",       glyph: "::",  tagline: "Rule-based tokenizer and lexer builder with line/column tracking and syntax errors.", tags: ["tokenizer", "parser", "compiler", "tokens", "dsl"] },
+  logger:      { rank: 35, cat: "Tooling & CLI",       glyph: "≡",   tagline: "Structured leveled logger with text/JSON formatters, context fields and sinks.", tags: ["log", "json", "debug", "info", "warn", "error", "observability"] },
+  lru:         { rank: 36, cat: "Data structures",     glyph: "↺",   tagline: "Fixed-capacity LRU cache with hit/miss statistics and optional TTL expiration.", tags: ["cache", "ttl", "eviction", "memoize", "memory"] },
+  markdown:    { rank: 37, cat: "Data formats",        glyph: "M↓",  tagline: "Markdown-to-HTML converter supporting headings, code blocks, lists, links and escaping.", tags: ["md", "html", "render", "convert", "docs"] },
+  password:    { rank: 38, cat: "Security & encoding", glyph: "***", tagline: "Password strength analyzer, configurable generator and passphrase generator.", tags: ["auth", "entropy", "passphrase", "strength", "generator"] },
+  plural:      { rank: 39, cat: "Text & strings",      glyph: "+s",  tagline: "English pluralize/singularize engine with irregulars, count formatting and ordinals.", tags: ["inflect", "singular", "ordinal", "english", "grammar"] },
+  ratelimit:   { rank: 40, cat: "Web & networking",    glyph: "⊘",   tagline: "Token bucket and sliding-window rate limiters with per-key tracking.", tags: ["throttle", "bucket", "quota", "api", "limiter"] },
+  retry:       { rank: 41, cat: "Application & logic", glyph: "↻",   tagline: "Retry and circuit breaker utilities with exponential backoff and state management.", tags: ["backoff", "circuit breaker", "resilience", "fault", "network"] },
+  ringbuffer:  { rank: 42, cat: "Data structures",     glyph: "◎",   tagline: "Fixed-size circular buffer (RingBuffer) for streaming data and sliding windows.", tags: ["circular", "queue", "stream", "window", "fifo"] },
+  router:      { rank: 43, cat: "Web & networking",    glyph: "/:",  tagline: "HTTP/path URL router with named params, wildcards, route groups and 404/405.", tags: ["http", "routes", "dispatch", "rest", "api", "web"] },
+  sanitize:    { rank: 44, cat: "Application & logic", glyph: "✦",   tagline: "Input sanitization for HTML, filenames, paths, SQL identifiers and whitespace.", tags: ["xss", "escape", "clean", "security", "input", "path"] },
+  semver:      { rank: 45, cat: "Application & logic", glyph: "v2",  tagline: "Semantic Versioning (SemVer 2.0.0) parser, comparator, bumper and range matcher.", tags: ["version", "range", "bump", "compare", "release"] },
+  set:         { rank: 46, cat: "Data structures",     glyph: "∪",   tagline: "Mathematical Set with union, intersection, difference, subset and equality ops.", tags: ["union", "intersection", "unique", "subset", "math"] },
+  stats:       { rank: 47, cat: "Math, time & IDs",    glyph: "σ",   tagline: "Descriptive statistics and math library (mean, median, stddev, percentiles).", tags: ["math", "statistics", "mean", "median", "variance", "percentile"] },
+  str:         { rank: 48, cat: "Text & strings",      glyph: "Aa",  tagline: "String helpers for casing, slugging, padding, wrapping, truncation and inspection.", tags: ["camel", "snake", "kebab", "slug", "truncate", "wrap", "case"] },
+  table:       { rank: 49, cat: "Tooling & CLI",       glyph: "⊞",   tagline: "ASCII & Unicode terminal table renderer with alignment and border styles.", tags: ["terminal", "ascii", "unicode", "grid", "columns", "cli"] },
+  template:    { rank: 50, cat: "Text & strings",      glyph: "{%}", tagline: "Mustache-style template engine with HTML escaping, raw output, conditionals and loops.", tags: ["mustache", "render", "html", "views", "interpolation"] },
+  test:        { rank: 51, cat: "Tooling & CLI",       glyph: "☑",   tagline: "Lightweight unit testing and assertion framework with diff-style failure messages.", tags: ["assert", "unit", "spec", "tdd", "runner"] },
+  toml:        { rank: 52, cat: "Data formats",        glyph: "[t]", tagline: "TOML parser and serializer with tables, dotted keys, arrays and line-numbered errors.", tags: ["config", "parse", "serialize", "tables", "settings"] },
+  totp:        { rank: 53, cat: "Security & encoding", glyph: "2FA", tagline: "RFC 4226 HOTP & RFC 6238 TOTP 2FA generator with Base32 and otpauth URIs.", tags: ["hotp", "otp", "mfa", "authenticator", "auth", "rfc6238"] },
+  trie:        { rank: 54, cat: "Data structures",     glyph: "⑂",   tagline: "Prefix tree (Trie) for word insertion, lookup, deletion, prefixes and autocomplete.", tags: ["prefix", "autocomplete", "dictionary", "tree", "search"] },
+  url:         { rank: 55, cat: "Web & networking",    glyph: "://", tagline: "URL parser, builder, query string encoder/decoder, percent-encoding and path joiner.", tags: ["uri", "query", "http", "encode", "parse", "path"] },
+  uuid:        { rank: 56, cat: "Math, time & IDs",    glyph: "ID",  tagline: "UUID v4, UUID v7, NIL UUID and ULID generator, validator and formatter.", tags: ["ulid", "guid", "identifier", "random", "unique"] },
+  validate:    { rank: 57, cat: "Application & logic", glyph: "✔",   tagline: "Declarative schema and input validator with structured per-field error messages.", tags: ["schema", "rules", "form", "input", "email", "check"] },
+  xml:         { rank: 58, cat: "Data formats",        glyph: "<x>", tagline: "Lightweight XML parser, DOM builder, serializer and query helper with entity escaping.", tags: ["dom", "markup", "parse", "serialize", "rss", "svg"] },
+  yaml:        { rank: 59, cat: "Data formats",        glyph: "y:",  tagline: "YAML subset parser and emitter with nested mappings, sequences and syntax errors.", tags: ["config", "parse", "emit", "mappings", "sequences"] },
 };
+const LEGACY_REDIRECTS = new Set(["http", "async", "testing", "cli", "thread", "dotenv", "websocket", "ui", "html"]);
 /* Folders in packages/lib that are programs, not libraries: they ship with
  * the compiler but are documented as tools. name -> where their docs live. */
 const NOT_LIBRARIES = {
@@ -66,7 +118,7 @@ function page({ title, description, base, canonical, body, extraHead = "", scrip
 <meta name="description" content="${esc(description)}">
 <link rel="canonical" href="https://hphp.ch/${canonical}">
 <link rel="stylesheet" href="${base}assets/style.css?v=7">
-<link rel="stylesheet" href="${base}assets/pages.css?v=1">${extraHead}
+<link rel="stylesheet" href="${base}assets/pages.css?v=2">${extraHead}
 </head>
 <body><script src="${base}assets/nav.html.js?v=5"></script>
 <!-- generated by scripts/gensite.js — edit the sources, not this file -->
@@ -115,27 +167,68 @@ const TABS_JS = `
 
 /* ---------------- libraries ---------------- */
 
+function loadTabs(src) {
+  if (!fs.existsSync(src)) throw new Error(`gensite: ${src} missing (write the library page source)`);
+  const tabs = {};
+  const text = read(src);
+  for (const m of text.matchAll(/<section data-tab="([a-z]+)">([\s\S]*?)<\/section>/g)) tabs[m[1]] = m[2].trim();
+  for (const t of ["overview", "documentation", "examples"])
+    if (!tabs[t]) throw new Error(`gensite: ${src} has no <section data-tab="${t}">`);
+  return tabs;
+}
+
 function loadLibraries() {
-  const libs = [];
+  const bundled = [];
   for (const name of Object.keys(LIBS)) {
     const mf = path.join(LIBDIR, name, "hphp.json");
     const src = path.join(SRC, `${name}.html`);
     if (!fs.existsSync(mf)) throw new Error(`gensite: ${mf} missing`);
-    if (!fs.existsSync(src)) throw new Error(`gensite: ${src} missing (write the library page source)`);
     const manifest = JSON.parse(read(mf));
-    const tabs = {};
-    const text = read(src);
-    for (const m of text.matchAll(/<section data-tab="([a-z]+)">([\s\S]*?)<\/section>/g)) tabs[m[1]] = m[2].trim();
-    for (const t of ["overview", "documentation", "examples"])
-      if (!tabs[t]) throw new Error(`gensite: ${src} has no <section data-tab="${t}">`);
-    libs.push({ name, ...LIBS[name], version: manifest.version, description: manifest.description || "", require: manifest.require || {}, entry: manifest.entry, tabs });
+    bundled.push({
+      name,
+      source: "bundled",
+      ...LIBS[name],
+      version: manifest.version,
+      description: manifest.description || "",
+      author: manifest.author || "HolyPHP",
+      require: manifest.require || {},
+      entry: manifest.entry,
+      tabs: loadTabs(src),
+    });
   }
   /* every bundled library needs an entry above, so none is left without a page */
   for (const d of fs.readdirSync(LIBDIR)) {
     if (fs.existsSync(path.join(LIBDIR, d, "hphp.json")) && !LIBS[d] && !NOT_LIBRARIES[d])
       throw new Error(`gensite: packages/lib/${d} has no entry in LIBS or NOT_LIBRARIES (scripts/gensite.js)`);
   }
-  return libs.sort((a, b) => a.rank - b.rank);
+  bundled.sort((a, b) => a.rank - b.rank);
+
+  const community = [];
+  if (fs.existsSync(COMMUNITY_FILE)) {
+    const items = JSON.parse(read(COMMUNITY_FILE));
+    for (const c of items) {
+      if (LIBS[c.name] || NOT_LIBRARIES[c.name]) continue;
+      const src = path.join(SRC, `${c.name}.html`);
+      community.push({
+        name: c.name,
+        source: "community",
+        rank: 1000,
+        cat: c.cat,
+        glyph: c.glyph,
+        tagline: c.tagline,
+        tags: c.tags || [],
+        version: c.version || "1.0.0",
+        description: c.description || c.tagline || "",
+        author: c.author || "",
+        require: c.require || {},
+        entry: c.entry || `${c.name}.hphp`,
+        tabs: loadTabs(src),
+      });
+    }
+    community.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  return [...bundled, ...community];
 }
 
 function installTab(lib) {
@@ -143,6 +236,28 @@ function installTab(lib) {
   const depNote = deps.length
     ? `<p>It needs ${deps.map((d) => `<a href="../${d}/">${d}</a>`).join(", ")}; <code>hphp install</code> adds ${deps.length === 1 ? "it" : "them"} automatically.</p>`
     : "";
+  if (lib.source === "community") {
+    const authorRow = lib.author ? `\n  <tr><th>Author</th><td>${esc(lib.author)}</td></tr>` : "";
+    return `<h2>In a project</h2>
+<p>Inside a project (a folder with <code>hphp.yaml</code>, see <a href="../../pkg.html">Projects &amp; packages</a>):</p>
+<pre><code class="bash">hphp install ${lib.name}</code></pre>
+<p>This downloads <code>${esc(lib.name)}</code> from the community registry (<code>http://hphp.ch:8930</code>), shows a permission summary for review, adds it to <code>hphp.yaml</code>, installs it into <code>.hphp/packages/${lib.name}/</code> and pins its checksum in <code>hphp.lock</code>:</p>
+<pre><code class="yaml">require:
+  ${lib.name}: "^${lib.version.split(".").slice(0, 2).join(".")}"</code></pre>
+${depNote}
+<h2>Outside a project</h2>
+<pre><code class="bash">hphp pkg install ${lib.name}      # install globally into $HPHP_HOME/packages
+hphp create myapp                 # or start a project, then: hphp install ${lib.name}</code></pre>
+<h2>Use it</h2>
+<pre><code class="hphp">import "${lib.name}";</code></pre>
+<p>In non-interactive environments (CI), pass <code>--trust</code> to accept a community package without prompting (<code>hphp install --trust</code>). See <a href="../../pkg.html">Official and community packages</a>.</p>
+<table>
+  <tr><th>Package</th><td><code>${lib.name}</code></td></tr>
+  <tr><th>Version</th><td>${esc(lib.version)}</td></tr>
+  <tr><th>Source</th><td>Community registry (<code>http://hphp.ch:8930</code>)</td></tr>${authorRow}
+  <tr><th>Entry file</th><td><code>${esc(lib.entry || lib.name + ".hphp")}</code></td></tr>
+</table>`;
+  }
   return `<h2>In a project</h2>
 <p>Inside a project (a folder with <code>hphp.yaml</code>, see <a href="../../pkg.html">Projects &amp; packages</a>):</p>
 <pre><code class="bash">hphp install ${lib.name}</code></pre>
@@ -226,14 +341,16 @@ function libraryPage(lib, all) {
     ["examples", "Examples", examplesOf(lib.name) || lib.tabs.examples],
   ];
   const related = all.filter((l) => l.cat === lib.cat && l.name !== lib.name).slice(0, 3);
+  const srcLabel = lib.source === "bundled" ? "bundled" : "community registry";
+  const quickCmd = lib.source === "bundled" ? `import "${lib.name}";` : `hphp install ${lib.name}`;
   const body = `<main class="site-page lib-page" data-tabs>
 <nav class="crumbs"><a href="../">Libraries</a> <span>/</span> ${esc(lib.name)}</nav>
 <header class="lib-head">
-  <span class="lib-glyph" aria-hidden="true">${lib.glyph}</span>
+  <span class="lib-glyph" aria-hidden="true">${esc(lib.glyph)}</span>
   <div>
     <h1>${esc(lib.name)}</h1>
     <p class="lib-tagline">${esc(lib.tagline)}</p>
-    <div class="lib-meta"><span>v${esc(lib.version)}</span><span>${esc(lib.cat)}</span><span>bundled</span><code>import "${lib.name}";</code></div>
+    <div class="lib-meta"><span>v${esc(lib.version)}</span><span>${esc(lib.cat)}</span><span class="lib-badge lib-badge-${lib.source}">${srcLabel}</span><code>${esc(quickCmd)}</code></div>
   </div>
 </header>
 <div class="tab-bar" role="tablist">
@@ -256,26 +373,50 @@ ${related.length ? `<aside class="lib-related"><h3>Related libraries</h3><div cl
 }
 
 function libraryCard(lib) {
-  const hay = [lib.name, lib.tagline, lib.description, lib.cat, ...lib.tags].join(" ").toLowerCase();
-  return `<a class="lib-card" href="${lib.name}/" data-search="${esc(hay)}" data-cat="${esc(lib.cat)}">
-  <span class="lib-glyph" aria-hidden="true">${lib.glyph}</span>
+  const hay = [lib.name, lib.tagline, lib.description, lib.cat, lib.source, ...lib.tags].join(" ").toLowerCase();
+  const srcTag = lib.source === "bundled" ? "bundled" : "community";
+  return `<a class="lib-card" href="${lib.name}/" data-search="${esc(hay)}" data-cat="${esc(lib.cat)}" data-source="${lib.source}">
+  <span class="lib-glyph" aria-hidden="true">${esc(lib.glyph)}</span>
   <span class="lib-card-body"><b>${esc(lib.name)}</b><span>${esc(lib.tagline)}</span>
-  <small>${esc(lib.cat)} · v${esc(lib.version)}</small></span>
+  <small>${esc(lib.cat)} · v${esc(lib.version)} · <em class="src-tag ${lib.source}">${srcTag}</em></small></span>
 </a>`;
 }
 
 function libraryIndex(libs) {
-  const cats = [...new Set(libs.map((l) => l.cat))];
+  const bundledCount = libs.filter((l) => l.source === "bundled").length;
+  const communityCount = libs.filter((l) => l.source === "community").length;
+  const catOrder = [
+    "Web & networking",
+    "Data formats",
+    "Data structures",
+    "Text & strings",
+    "Security & encoding",
+    "Tooling & CLI",
+    "Application & logic",
+    "Math, time & IDs",
+    "Concurrency",
+    "Desktop",
+  ];
+  const seenCats = [...new Set(libs.map((l) => l.cat))];
+  const cats = [
+    ...catOrder.filter((c) => seenCats.includes(c)),
+    ...seenCats.filter((c) => !catOrder.includes(c)),
+  ];
   const body = `<main class="site-page libs-hub">
 <section class="libs-hero">
   <div class="section-kicker">Libraries</div>
   <h1>Add what your program needs.</h1>
-  <p class="lead">Libraries for the web, the terminal, tests, threads and desktop apps. All of them ship with the compiler: <code>import</code> them in any file, or add them to a project with <code>hphp install</code>.</p>
+  <p class="lead">${libs.length} libraries for the web, data formats, data structures, security, CLI tools, threads and desktop apps. ${bundledCount} official libraries ship bundled with the compiler; ${communityCount} more are available from the community registry with <code>hphp install &lt;name&gt;</code>.</p>
   <label class="libs-search"><span class="sr-only">Search libraries</span>
-    <input id="lib-q" type="search" placeholder="Search libraries — e.g. router, threads, json, terminal" autocomplete="off">
+    <input id="lib-q" type="search" placeholder="Search ${libs.length} libraries — e.g. router, jwt, yaml, csv, graph, cron, uuid" autocomplete="off">
   </label>
+  <div class="libs-sources" role="group" aria-label="Filter by source">
+    <button class="src-chip active" data-source="">All <small>${libs.length}</small></button>
+    <button class="src-chip" data-source="bundled">Bundled <small>${bundledCount}</small></button>
+    <button class="src-chip" data-source="community">Community registry <small>${communityCount}</small></button>
+  </div>
   <div class="libs-chips" role="group" aria-label="Filter by category">
-    <button class="chip active" data-cat="">All</button>${cats.map((c) => `<button class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join("")}
+    <button class="chip active" data-cat="">All topics</button>${cats.map((c) => `<button class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join("")}
   </div>
 </section>
 <section class="libs-section" id="popular">
@@ -288,6 +429,8 @@ function libraryIndex(libs) {
   <p class="libs-empty" id="lib-empty" hidden>No library matches. Try another word, or <a href="../pkg.html">search the package registry</a> with <code>hphp pkg search</code>.</p>
 </section>
 <section class="libs-section libs-note">
+  <h2>Bundled vs. community registry</h2>
+  <p><b>Bundled</b> libraries ship inside the compiler binary so <code>import "&lt;name&gt;";</code> works offline. <b>Community registry</b> packages are hosted at <code>http://hphp.ch:8930</code> — add them to a project with <code>hphp install &lt;name&gt;</code> or globally with <code>hphp pkg install &lt;name&gt;</code>.</p>
   <h2>Built into the language</h2>
   <p>Some features need no library at all: strings, arrays, math, JSON, regular expressions, files, dates, hashing and SQLite are built-in functions. See the <a href="../docs.html">documentation</a>.</p>
   <h2>Publish your own</h2>
@@ -297,16 +440,17 @@ function libraryIndex(libs) {
   const script = `
 <script>
 (function () {
-  var q = document.getElementById("lib-q"), cat = "", cards = document.querySelectorAll("#lib-all .lib-card");
+  var q = document.getElementById("lib-q"), cat = "", src = "", cards = document.querySelectorAll("#lib-all .lib-card");
   var popular = document.getElementById("popular"), count = document.getElementById("lib-count"), empty = document.getElementById("lib-empty");
   function apply() {
     var words = q.value.toLowerCase().split(/\\s+/).filter(Boolean), shown = 0;
     cards.forEach(function (c) {
       var ok = (!cat || c.getAttribute("data-cat") === cat) &&
+               (!src || c.getAttribute("data-source") === src) &&
                words.every(function (w) { return c.getAttribute("data-search").indexOf(w) >= 0; });
       c.hidden = !ok; if (ok) shown++;
     });
-    popular.hidden = words.length > 0 || cat !== "";
+    popular.hidden = words.length > 0 || cat !== "" || src !== "";
     count.textContent = "(" + shown + ")";
     empty.hidden = shown > 0;
   }
@@ -318,14 +462,27 @@ function libraryIndex(libs) {
       apply();
     });
   });
-  var initial = new URLSearchParams(location.search).get("q");
+  document.querySelectorAll(".src-chip").forEach(function (b) {
+    b.addEventListener("click", function () {
+      src = b.getAttribute("data-source");
+      document.querySelectorAll(".src-chip").forEach(function (x) { x.classList.toggle("active", x === b); });
+      apply();
+    });
+  });
+  var params = new URLSearchParams(location.search);
+  var initial = params.get("q");
   if (initial) { q.value = initial; }
+  var initialSrc = params.get("source");
+  if (initialSrc === "bundled" || initialSrc === "community") {
+    src = initialSrc;
+    document.querySelectorAll(".src-chip").forEach(function (x) { x.classList.toggle("active", x.getAttribute("data-source") === src); });
+  }
   apply();
 })();
 </script>`;
   return page({
     title: "Libraries — HolyPHP",
-    description: "HolyPHP libraries: HTTP router and server, event loop, testing, command line, threads, .env configuration, WebSockets and desktop UI.",
+    description: "HolyPHP bundled and community registry libraries: HTTP, data formats (YAML, TOML, CSV, XML, Markdown), data structures, security (JWT, TOTP), CLI tools, testing, threads and desktop UI.",
     base: "../",
     canonical: "libraries/",
     body,
@@ -455,6 +612,7 @@ const libs = loadLibraries();
 write(path.join(DOCS, "libraries", "index.html"), libraryIndex(libs));
 for (const lib of libs) write(path.join(DOCS, "libraries", lib.name, "index.html"), libraryPage(lib, libs));
 for (const lib of libs) {
+  if (!LEGACY_REDIRECTS.has(lib.name)) continue;
   const old = path.join(DOCS, `lib-${lib.name}.html`);
   if (fs.existsSync(old) && !/http-equiv="refresh"/.test(read(old))) {
     /* the content lives in docs/libraries/src now; keep the old URL working */

@@ -1,0 +1,134 @@
+<!-- docs/libraries/src/lru.html: source of hphp.ch/libraries/lru/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Fixed-capacity Least Recently Used (LRU) cache for HolyPHP with hit/miss statistics and optional per-key TTL expiration.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">cache</span>
+  <span class="pill">ttl</span>
+  <span class="pill">eviction</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;lru&quot;;
+
+$cache = lru_create(2);
+
+$cache-&gt;set(&quot;a&quot;, &quot;alpha&quot;);
+$cache-&gt;set(&quot;b&quot;, &quot;beta&quot;);
+
+// Access &quot;a&quot; so it becomes the most recently used key
+println($cache-&gt;get(&quot;a&quot;)); // &quot;alpha&quot;
+
+// Adding &quot;c&quot; evicts the least recently used key (&quot;b&quot;)
+$cache-&gt;set(&quot;c&quot;, &quot;gamma&quot;);
+
+println($cache-&gt;has(&quot;b&quot;)); // false
+println($cache-&gt;keys());   // [&quot;c&quot;, &quot;a&quot;]
+
+// Set a key with a 60-second TTL
+$cache-&gt;set(&quot;session&quot;, [&quot;user&quot; =&gt; &quot;alice&quot;], 60);
+
+// Inspect cache statistics
+$stats = $cache-&gt;stats();
+println($stats[&quot;hits&quot;]);     // 1
+println($stats[&quot;misses&quot;]);   // 0
+println($stats[&quot;hit_rate&quot;]); // 1.0</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Function</h3>
+<ul>
+  <li><code>lru_create(int $capacity): LruCache</code> Creates and returns a new <code>LruCache</code> instance with the given fixed capacity.</li>
+</ul>
+<h3><code>LruCache</code> Class</h3>
+<h4>Constructor</h4>
+<ul>
+  <li><code>new LruCache(int $capacity)</code> Creates a cache with maximum capacity <code>$capacity</code>. Throws an <code>Exception</code> if <code>$capacity &lt;= 0</code>.</li>
+</ul>
+<h4>Core Operations</h4>
+<ul>
+  <li><code>set(string $key, $value, $ttlSeconds = 0): void</code> Inserts or updates <code>$key</code> with <code>$value</code> and marks it as most recently used. If <code>$ttlSeconds &gt; 0</code>, the entry expires after <code>$ttlSeconds</code> seconds (supports <code>int</code> or <code>float</code>). If <code>$ttlSeconds == 0</code>, the entry does not expire. When the cache is full, expired entries are purged first; if still full, the least recently used key is evicted. Throws an <code>Exception</code> if <code>$ttlSeconds</code> is negative or not a number.</li>
+</ul>
+<ul>
+  <li><code>get(string $key, $default = null)</code> Returns the cached value for <code>$key</code> and marks it as most recently used. Increments <code>hits</code> on a cache hit. If the key does not exist or has expired, increments <code>misses</code> and returns <code>$default</code>.</li>
+</ul>
+<ul>
+  <li><code>has(string $key): bool</code> Returns <code>true</code> if <code>$key</code> exists and has not expired, <code>false</code> otherwise. Does not update recency order or hit/miss counters.</li>
+</ul>
+<ul>
+  <li><code>delete(string $key): bool</code> Removes <code>$key</code> from the cache. Returns <code>true</code> if the key existed, <code>false</code> otherwise.</li>
+</ul>
+<ul>
+  <li><code>clear(): void</code> Removes all entries from the cache.</li>
+</ul>
+<ul>
+  <li><code>purgeExpired(): int</code> Removes all expired entries and returns the number of entries removed.</li>
+</ul>
+<h4>Inspection &amp; Statistics</h4>
+<ul>
+  <li><code>size(): int</code> Returns the current number of active (non-expired) entries in the cache.</li>
+</ul>
+<ul>
+  <li><code>capacity(): int</code> Returns the maximum capacity of the cache.</li>
+</ul>
+<ul>
+  <li><code>keys(): array</code> Returns an array of active keys ordered from most recently used to least recently used.</li>
+</ul>
+<ul>
+  <li><code>hits(): int</code> Returns the total number of cache hits.</li>
+</ul>
+<ul>
+  <li><code>misses(): int</code> Returns the total number of cache misses.</li>
+</ul>
+<ul>
+  <li><code>hitRate(): float</code> Returns <code>hits / (hits + misses)</code>, or <code>0.0</code> if no <code>get()</code> calls have been made.</li>
+</ul>
+<ul>
+  <li><code>resetStats(): void</code> Resets <code>hits</code> and <code>misses</code> counters to <code>0</code>.</li>
+</ul>
+<ul>
+  <li><code>stats(): array</code> Returns an associative array with keys: <code>&quot;hits&quot;</code>, <code>&quot;misses&quot;</code>, <code>&quot;hit_rate&quot;</code>, <code>&quot;size&quot;</code>, and <code>&quot;capacity&quot;</code>.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid inputs throw <code>Exception</code> with clear, prefixed messages:</p>
+<ul>
+  <li>Invalid capacity (<code>&lt;= 0</code>): <code>lru: capacity must be a positive integer (&gt; 0), got 0</code></li>
+  <li>Negative TTL: <code>lru: TTL must be &gt;= 0 seconds, got -5</code></li>
+  <li>Non-numeric TTL: <code>lru: TTL must be a non-negative number (int or float)</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;lru&quot;;</code> works offline in any file, or add it to a project with <code>hphp install lru</code>.</p>
+<pre><code class="hphp">import &quot;lru&quot;;
+
+$cache = lru_create(2);
+
+$cache-&gt;set(&quot;a&quot;, &quot;alpha&quot;);
+$cache-&gt;set(&quot;b&quot;, &quot;beta&quot;);
+
+// Access &quot;a&quot; so it becomes the most recently used key
+println($cache-&gt;get(&quot;a&quot;)); // &quot;alpha&quot;
+
+// Adding &quot;c&quot; evicts the least recently used key (&quot;b&quot;)
+$cache-&gt;set(&quot;c&quot;, &quot;gamma&quot;);
+
+println($cache-&gt;has(&quot;b&quot;)); // false
+println($cache-&gt;keys());   // [&quot;c&quot;, &quot;a&quot;]
+
+// Set a key with a 60-second TTL
+$cache-&gt;set(&quot;session&quot;, [&quot;user&quot; =&gt; &quot;alice&quot;], 60);
+
+// Inspect cache statistics
+$stats = $cache-&gt;stats();
+println($stats[&quot;hits&quot;]);     // 1
+println($stats[&quot;misses&quot;]);   // 0
+println($stats[&quot;hit_rate&quot;]); // 1.0</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install lru
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_lru.hphp</code>.</p>
+</section>

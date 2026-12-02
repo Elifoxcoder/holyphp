@@ -1,0 +1,464 @@
+// ansi - Terminal ANSI color, styling, stripping, and progress bar library for HolyPHP
+
+function _ansi_esc(): string {
+    return chr(27);
+}
+
+function _ansi_csi(): string {
+    return chr(27) . "[";
+}
+
+function ansi_reset(): string {
+    return _ansi_csi() . "0m";
+}
+
+function _ansi_wrap(string $text, string $code): string {
+    return _ansi_csi() . $code . "m" . $text . ansi_reset();
+}
+
+function _ansi_validate_byte(int $value, string $label): void {
+    if ($value < 0 || $value > 255) {
+        throw new Exception("ansi: " . $label . " must be between 0 and 255, got " . $value);
+    }
+}
+
+function _ansi_hex_digit(string $ch): int {
+    $o = ord($ch);
+    if ($o >= 48 && $o <= 57) {
+        return $o - 48;
+    }
+    if ($o >= 65 && $o <= 70) {
+        return $o - 55;
+    }
+    if ($o >= 97 && $o <= 102) {
+        return $o - 87;
+    }
+    return -1;
+}
+
+function _ansi_parse_hex(string $hex): array {
+    $s = trim($hex);
+    if (strlen($s) > 0 && substr($s, 0, 1) == "#") {
+        $s = substr($s, 1, strlen($s) - 1);
+    }
+    if (strlen($s) != 6) {
+        throw new Exception("ansi: hex color must be 6 hex digits (e.g. \"#ff8800\"), got \"" . $hex . "\"");
+    }
+    $vals = [];
+    for ($i = 0; $i < 6; $i++) {
+        $d = _ansi_hex_digit(substr($s, $i, 1));
+        if ($d < 0) {
+            throw new Exception("ansi: invalid hex character in color \"" . $hex . "\"");
+        }
+        array_push($vals, $d);
+    }
+    $r = $vals[0] * 16 + $vals[1];
+    $g = $vals[2] * 16 + $vals[3];
+    $b = $vals[4] * 16 + $vals[5];
+    return [$r, $g, $b];
+}
+
+// --- Text Styling ---
+
+function ansi_bold(string $text): string {
+    return _ansi_wrap($text, "1");
+}
+
+function ansi_dim(string $text): string {
+    return _ansi_wrap($text, "2");
+}
+
+function ansi_italic(string $text): string {
+    return _ansi_wrap($text, "3");
+}
+
+function ansi_underline(string $text): string {
+    return _ansi_wrap($text, "4");
+}
+
+function ansi_blink(string $text): string {
+    return _ansi_wrap($text, "5");
+}
+
+function ansi_inverse(string $text): string {
+    return _ansi_wrap($text, "7");
+}
+
+function ansi_hidden(string $text): string {
+    return _ansi_wrap($text, "8");
+}
+
+function ansi_strikethrough(string $text): string {
+    return _ansi_wrap($text, "9");
+}
+
+// --- Standard Foreground Colors ---
+
+function ansi_black(string $text): string {
+    return _ansi_wrap($text, "30");
+}
+
+function ansi_red(string $text): string {
+    return _ansi_wrap($text, "31");
+}
+
+function ansi_green(string $text): string {
+    return _ansi_wrap($text, "32");
+}
+
+function ansi_yellow(string $text): string {
+    return _ansi_wrap($text, "33");
+}
+
+function ansi_blue(string $text): string {
+    return _ansi_wrap($text, "34");
+}
+
+function ansi_magenta(string $text): string {
+    return _ansi_wrap($text, "35");
+}
+
+function ansi_cyan(string $text): string {
+    return _ansi_wrap($text, "36");
+}
+
+function ansi_white(string $text): string {
+    return _ansi_wrap($text, "37");
+}
+
+// --- Bright Foreground Colors ---
+
+function ansi_bright_black(string $text): string {
+    return _ansi_wrap($text, "90");
+}
+
+function ansi_bright_red(string $text): string {
+    return _ansi_wrap($text, "91");
+}
+
+function ansi_bright_green(string $text): string {
+    return _ansi_wrap($text, "92");
+}
+
+function ansi_bright_yellow(string $text): string {
+    return _ansi_wrap($text, "93");
+}
+
+function ansi_bright_blue(string $text): string {
+    return _ansi_wrap($text, "94");
+}
+
+function ansi_bright_magenta(string $text): string {
+    return _ansi_wrap($text, "95");
+}
+
+function ansi_bright_cyan(string $text): string {
+    return _ansi_wrap($text, "96");
+}
+
+function ansi_bright_white(string $text): string {
+    return _ansi_wrap($text, "97");
+}
+
+// --- Standard Background Colors ---
+
+function ansi_bg_black(string $text): string {
+    return _ansi_wrap($text, "40");
+}
+
+function ansi_bg_red(string $text): string {
+    return _ansi_wrap($text, "41");
+}
+
+function ansi_bg_green(string $text): string {
+    return _ansi_wrap($text, "42");
+}
+
+function ansi_bg_yellow(string $text): string {
+    return _ansi_wrap($text, "43");
+}
+
+function ansi_bg_blue(string $text): string {
+    return _ansi_wrap($text, "44");
+}
+
+function ansi_bg_magenta(string $text): string {
+    return _ansi_wrap($text, "45");
+}
+
+function ansi_bg_cyan(string $text): string {
+    return _ansi_wrap($text, "46");
+}
+
+function ansi_bg_white(string $text): string {
+    return _ansi_wrap($text, "47");
+}
+
+// --- Bright Background Colors ---
+
+function ansi_bg_bright_black(string $text): string {
+    return _ansi_wrap($text, "100");
+}
+
+function ansi_bg_bright_red(string $text): string {
+    return _ansi_wrap($text, "101");
+}
+
+function ansi_bg_bright_green(string $text): string {
+    return _ansi_wrap($text, "102");
+}
+
+function ansi_bg_bright_yellow(string $text): string {
+    return _ansi_wrap($text, "103");
+}
+
+function ansi_bg_bright_blue(string $text): string {
+    return _ansi_wrap($text, "104");
+}
+
+function ansi_bg_bright_magenta(string $text): string {
+    return _ansi_wrap($text, "105");
+}
+
+function ansi_bg_bright_cyan(string $text): string {
+    return _ansi_wrap($text, "106");
+}
+
+function ansi_bg_bright_white(string $text): string {
+    return _ansi_wrap($text, "107");
+}
+
+// --- 256-Color & Truecolor RGB ---
+
+function ansi_fg256(string $text, int $code): string {
+    _ansi_validate_byte($code, "256-color foreground code");
+    return _ansi_wrap($text, "38;5;" . $code);
+}
+
+function ansi_bg256(string $text, int $code): string {
+    _ansi_validate_byte($code, "256-color background code");
+    return _ansi_wrap($text, "48;5;" . $code);
+}
+
+function ansi_rgb(string $text, int $r, int $g, int $b): string {
+    _ansi_validate_byte($r, "RGB red channel");
+    _ansi_validate_byte($g, "RGB green channel");
+    _ansi_validate_byte($b, "RGB blue channel");
+    return _ansi_wrap($text, "38;2;" . $r . ";" . $g . ";" . $b);
+}
+
+function ansi_bg_rgb(string $text, int $r, int $g, int $b): string {
+    _ansi_validate_byte($r, "RGB background red channel");
+    _ansi_validate_byte($g, "RGB background green channel");
+    _ansi_validate_byte($b, "RGB background blue channel");
+    return _ansi_wrap($text, "48;2;" . $r . ";" . $g . ";" . $b);
+}
+
+function ansi_hex(string $text, string $hex): string {
+    $rgb = _ansi_parse_hex($hex);
+    return ansi_rgb($text, $rgb[0], $rgb[1], $rgb[2]);
+}
+
+function ansi_bg_hex(string $text, string $hex): string {
+    $rgb = _ansi_parse_hex($hex);
+    return ansi_bg_rgb($text, $rgb[0], $rgb[1], $rgb[2]);
+}
+
+// --- Multi-code SGR Helper ---
+
+function ansi_style(string $text, array $codes): string {
+    if (count($codes) == 0) {
+        return $text;
+    }
+    $parts = [];
+    for ($i = 0; $i < count($codes); $i++) {
+        $c = $codes[$i];
+        if (!is_int($c) || $c < 0 || $c > 107) {
+            throw new Exception("ansi: SGR code must be an integer between 0 and 107, got " . $c);
+        }
+        array_push($parts, "" . $c);
+    }
+    return _ansi_wrap($text, implode(";", $parts));
+}
+
+// --- Fluent Style Builder ---
+
+class AnsiStyle {
+    public array $codes;
+
+    public function __construct() {
+        $this->codes = [];
+    }
+
+    public function bold(): AnsiStyle {
+        array_push($this->codes, "1");
+        return $this;
+    }
+
+    public function dim(): AnsiStyle {
+        array_push($this->codes, "2");
+        return $this;
+    }
+
+    public function italic(): AnsiStyle {
+        array_push($this->codes, "3");
+        return $this;
+    }
+
+    public function underline(): AnsiStyle {
+        array_push($this->codes, "4");
+        return $this;
+    }
+
+    public function inverse(): AnsiStyle {
+        array_push($this->codes, "7");
+        return $this;
+    }
+
+    public function strikethrough(): AnsiStyle {
+        array_push($this->codes, "9");
+        return $this;
+    }
+
+    public function fg256(int $code): AnsiStyle {
+        _ansi_validate_byte($code, "256-color foreground code");
+        array_push($this->codes, "38;5;" . $code);
+        return $this;
+    }
+
+    public function bg256(int $code): AnsiStyle {
+        _ansi_validate_byte($code, "256-color background code");
+        array_push($this->codes, "48;5;" . $code);
+        return $this;
+    }
+
+    public function rgb(int $r, int $g, int $b): AnsiStyle {
+        _ansi_validate_byte($r, "RGB red channel");
+        _ansi_validate_byte($g, "RGB green channel");
+        _ansi_validate_byte($b, "RGB blue channel");
+        array_push($this->codes, "38;2;" . $r . ";" . $g . ";" . $b);
+        return $this;
+    }
+
+    public function bgRgb(int $r, int $g, int $b): AnsiStyle {
+        _ansi_validate_byte($r, "RGB background red channel");
+        _ansi_validate_byte($g, "RGB background green channel");
+        _ansi_validate_byte($b, "RGB background blue channel");
+        array_push($this->codes, "48;2;" . $r . ";" . $g . ";" . $b);
+        return $this;
+    }
+
+    public function apply(string $text): string {
+        if (count($this->codes) == 0) {
+            return $text;
+        }
+        return _ansi_wrap($text, implode(";", $this->codes));
+    }
+}
+
+// --- Stripping & Visible Length ---
+
+function ansi_strip(string $text): string {
+    $len = strlen($text);
+    $out = "";
+    $i = 0;
+    while ($i < $len) {
+        $ch = substr($text, $i, 1);
+        if (ord($ch) == 27) {
+            if ($i + 1 < $len) {
+                $next = substr($text, $i + 1, 1);
+                if ($next == "[") {
+                    // CSI sequence: ESC [ <params/intermediates> <final byte 0x40..0x7E>
+                    $i = $i + 2;
+                    while ($i < $len) {
+                        $b = ord(substr($text, $i, 1));
+                        $i = $i + 1;
+                        if ($b >= 64 && $b <= 126) {
+                            break;
+                        }
+                    }
+                    continue;
+                } else if ($next == "]") {
+                    // OSC sequence: ESC ] ... (BEL or ESC \)
+                    $i = $i + 2;
+                    while ($i < $len) {
+                        $b = ord(substr($text, $i, 1));
+                        if ($b == 7) {
+                            $i = $i + 1;
+                            break;
+                        }
+                        if ($b == 27 && $i + 1 < $len && substr($text, $i + 1, 1) == "\\") {
+                            $i = $i + 2;
+                            break;
+                        }
+                        $i = $i + 1;
+                    }
+                    continue;
+                } else {
+                    // 2-byte escape sequence
+                    $i = $i + 2;
+                    continue;
+                }
+            } else {
+                $i = $i + 1;
+                continue;
+            }
+        }
+        $out = $out . $ch;
+        $i = $i + 1;
+    }
+    return $out;
+}
+
+function ansi_visible_len(string $text): int {
+    return strlen(ansi_strip($text));
+}
+
+// --- Progress Bar ---
+
+function _ansi_repeat(string $s, int $count): string {
+    $out = "";
+    for ($i = 0; $i < $count; $i++) {
+        $out = $out . $s;
+    }
+    return $out;
+}
+
+function ansi_progress_bar(int $current, int $total, int $width = 30, string $fill = "#", string $empty = "-", bool $colored = true): string {
+    if ($total <= 0) {
+        throw new Exception("ansi: progress bar total must be greater than 0, got " . $total);
+    }
+    if ($current < 0) {
+        throw new Exception("ansi: progress bar current must be >= 0, got " . $current);
+    }
+    if ($width < 1) {
+        throw new Exception("ansi: progress bar width must be >= 1, got " . $width);
+    }
+
+    $clamped = $current;
+    if ($clamped > $total) {
+        $clamped = $total;
+    }
+
+    $filled_count = intdiv($clamped * $width, $total);
+    $empty_count = $width - $filled_count;
+    $pct = intdiv($clamped * 100, $total);
+
+    $filled_str = _ansi_repeat($fill, $filled_count);
+    $empty_str = _ansi_repeat($empty, $empty_count);
+
+    $pct_str = "" . $pct . "%";
+    if ($pct < 10) {
+        $pct_str = "  " . $pct_str;
+    } else if ($pct < 100) {
+        $pct_str = " " . $pct_str;
+    }
+
+    if ($colored) {
+        $bar_filled = $filled_count > 0 ? ansi_green($filled_str) : "";
+        $bar_empty = $empty_count > 0 ? ansi_dim($empty_str) : "";
+        return "[" . $bar_filled . $bar_empty . "] " . ansi_bold($pct_str);
+    }
+
+    return "[" . $filled_str . $empty_str . "] " . $pct_str;
+}

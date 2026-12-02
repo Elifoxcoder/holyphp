@@ -1,0 +1,89 @@
+<!-- docs/libraries/src/csv.html: source of hphp.ch/libraries/csv/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">RFC 4180 CSV parser and writer for HolyPHP with header support, custom delimiters, quoting/escaping, and associative row conversion.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">spreadsheet</span>
+  <span class="pill">tsv</span>
+  <span class="pill">rows</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;csv&quot;;
+
+$input = &quot;id,name,bio\r\n1,Alice,\&quot;Likes \&quot;\&quot;CSV\&quot;\&quot;, tea\&quot;\r\n2,Bob,Developer\r\n&quot;;
+
+// Parse into associative rows using the first row as headers
+$users = csv_parse_assoc($input);
+println($users[0][&quot;name&quot;]); // Alice
+println($users[0][&quot;bio&quot;]);  // Likes &quot;CSV&quot;, tea
+
+// Serialize back to CSV
+$out = csv_stringify_assoc($users, [&quot;id&quot;, &quot;name&quot;, &quot;bio&quot;]);
+println($out);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>csv_parse(string $input, string $delimiter = &quot;,&quot;, string $quote = &quot;\&quot;&quot;): array</code></h3>
+<p>Parses a CSV string into a 2D array of string fields.</p>
+<ul>
+  <li>Supports CRLF (<code>\r\n</code>), LF (<code>\n</code>), and CR (<code>\r</code>) line endings.</li>
+  <li>Handles quoted fields containing delimiters, newlines, and escaped quotes (<code>&quot;&quot;</code>).</li>
+  <li>Returns <code>[]</code> for an empty string.</li>
+</ul>
+<h3><code>csv_parse_assoc(string $input, string $delimiter = &quot;,&quot;, string $quote = &quot;\&quot;&quot;): array</code></h3>
+<p>Parses a CSV string using the first row as header keys and returns an array of associative arrays.</p>
+<ul>
+  <li>Returns <code>[]</code> for an empty string.</li>
+  <li>Throws an <code>Exception</code> if headers contain duplicates or if any data row has a different column count than the header row.</li>
+</ul>
+<h3><code>csv_stringify(array $rows, string $delimiter = &quot;,&quot;, string $quote = &quot;\&quot;&quot;, string $newline = &quot;\r\n&quot;, bool $quoteAll = false): string</code></h3>
+<p>Serializes a 2D array of scalar values (<code>string</code>, <code>int</code>, <code>float</code>, <code>bool</code>, <code>null</code>) into a CSV string.</p>
+<ul>
+  <li>Automatically quotes fields containing <code>$delimiter</code>, <code>$quote</code>, <code>\r</code>, or <code>\n</code> (or all fields when <code>$quoteAll</code> is <code>true</code>).</li>
+  <li>Escapes embedded <code>$quote</code> characters by doubling them.</li>
+</ul>
+<h3><code>csv_stringify_assoc(array $rows, array $headers = [], string $delimiter = &quot;,&quot;, string $quote = &quot;\&quot;&quot;, string $newline = &quot;\r\n&quot;, bool $quoteAll = false): string</code></h3>
+<p>Serializes an array of associative arrays into a CSV string with a header row.</p>
+<ul>
+  <li>If <code>$headers</code> is empty, headers are inferred from the keys of the first row.</li>
+  <li>Missing keys in any row are serialized as empty strings <code>&quot;&quot;</code>.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All functions validate their inputs and throw <code>Exception</code> with clear, <code>csv:</code>-prefixed messages:</p>
+<ul>
+  <li><code>csv: delimiter must be a single character</code></li>
+  <li><code>csv: quote must be a single character</code></li>
+  <li><code>csv: delimiter and quote characters must be different</code></li>
+  <li><code>csv: newline must be &quot;\r\n&quot;, &quot;\n&quot;, or &quot;\r&quot;</code></li>
+  <li><code>csv: unclosed quoted field starting at line &lt;N&gt;</code></li>
+  <li><code>csv: unexpected quote in unquoted field at line &lt;N&gt;, column &lt;M&gt;</code></li>
+  <li><code>csv: unexpected character after closing quote at line &lt;N&gt;, column &lt;M&gt;</code></li>
+  <li><code>csv: duplicate header &quot;&lt;name&gt;&quot;</code></li>
+  <li><code>csv: row &lt;N&gt; has &lt;M&gt; columns, expected &lt;K&gt; to match headers</code></li>
+  <li><code>csv: cannot serialize non-scalar cell value</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;csv&quot;;</code> works offline in any file, or add it to a project with <code>hphp install csv</code>.</p>
+<pre><code class="hphp">import &quot;csv&quot;;
+
+$input = &quot;id,name,bio\r\n1,Alice,\&quot;Likes \&quot;\&quot;CSV\&quot;\&quot;, tea\&quot;\r\n2,Bob,Developer\r\n&quot;;
+
+// Parse into associative rows using the first row as headers
+$users = csv_parse_assoc($input);
+println($users[0][&quot;name&quot;]); // Alice
+println($users[0][&quot;bio&quot;]);  // Likes &quot;CSV&quot;, tea
+
+// Serialize back to CSV
+$out = csv_stringify_assoc($users, [&quot;id&quot;, &quot;name&quot;, &quot;bio&quot;]);
+println($out);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install csv
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_csv.hphp</code>.</p>
+</section>

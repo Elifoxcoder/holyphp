@@ -1,0 +1,168 @@
+import "csv";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+}
+
+function assert_throws(string $label, $fn, string $expectedSubstr): void {
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing \"" . $expectedSubstr . "\", but no exception was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected error containing \"" . $expectedSubstr . "\", got \"" . $msg . "\"");
+    }
+}
+
+// 1. Basic parsing
+$rows = csv_parse("a,b,c\n1,2,3\n4,5,6\n");
+assert_eq(count($rows), 3, "basic row count");
+assert_eq($rows[0], ["a", "b", "c"], "basic row 0");
+assert_eq($rows[1], ["1", "2", "3"], "basic row 1");
+assert_eq($rows[2], ["4", "5", "6"], "basic row 2");
+$passed = $passed + 1;
+
+// 2. Empty input
+assert_eq(csv_parse(""), [], "empty input");
+assert_eq(csv_parse_assoc(""), [], "empty assoc input");
+$passed = $passed + 1;
+
+// 3. CRLF, quoted fields, escaped quotes, embedded newlines and delimiters
+$complex = "name,bio\r\n\"Alice, PhD\",\"Likes \"\"CSV\"\"\r\nand tea\"\r\nBob,Simple";
+$rows = csv_parse($complex);
+assert_eq(count($rows), 3, "complex row count");
+assert_eq($rows[1][0], "Alice, PhD", "quoted comma");
+assert_eq($rows[1][1], "Likes \"CSV\"\r\nand tea", "escaped quote and embedded newline");
+assert_eq($rows[2], ["Bob", "Simple"], "last row without trailing newline");
+$passed = $passed + 1;
+
+// 4. Custom delimiter (semicolon / tab) and custom quote
+$tsv = "a\tb\tc\n1\t'two\t2'\t3";
+$rows = csv_parse($tsv, "\t", "'");
+assert_eq($rows[1][1], "two\t2", "custom delimiter and quote");
+$passed = $passed + 1;
+
+// 5. Associative parsing
+$assoc = csv_parse_assoc("id,name,role\n1,Alice,admin\n2,Bob,user\n");
+assert_eq(count($assoc), 2, "assoc count");
+assert_eq($assoc[0]["name"], "Alice", "assoc row 0 name");
+assert_eq($assoc[1]["role"], "user", "assoc row 1 role");
+$passed = $passed + 1;
+
+// 6. Stringify basic & escaping
+$out = csv_stringify([
+    ["name", "note"],
+    ["Alice, A.", "Says \"hi\""],
+    ["Bob", "line1\nline2"],
+    [42, true]
+], ",", "\"", "\n");
+$expectedOut = "name,note\n\"Alice, A.\",\"Says \"\"hi\"\"\"\nBob,\"line1\nline2\"\n42,true";
+assert_eq($out, $expectedOut, "stringify with escaping");
+$passed = $passed + 1;
+
+// 7. Stringify quoteAll and roundtrip
+$quoted = csv_stringify([["a", "b"], ["1", "2"]], ",", "\"", "\r\n", true);
+assert_eq($quoted, "\"a\",\"b\"\r\n\"1\",\"2\"", "stringify quoteAll");
+assert_eq(csv_parse($quoted), [["a", "b"], ["1", "2"]], "roundtrip quoteAll");
+$passed = $passed + 1;
+
+// 8. Stringify assoc (inferred headers and explicit headers)
+$records = [
+    ["id" => 1, "name" => "Alice"],
+    ["id" => 2, "name" => "Bob, Jr."]
+];
+$csvAssoc = csv_stringify_assoc($records, [], ",", "\"", "\n");
+assert_eq($csvAssoc, "id,name\n1,Alice\n2,\"Bob, Jr.\"", "stringify_assoc inferred headers");
+
+$csvExplicit = csv_stringify_assoc($records, ["name", "id", "missing"], ",", "\"", "\n");
+assert_eq($csvExplicit, "name,id,missing\nAlice,1,\n\"Bob, Jr.\",2,", "stringify_assoc explicit headers");
+$passed = $passed + 1;
+
+// 9. Error handling tests
+assert_throws("unclosed quote", function() {
+    csv_parse("a,b\n\"unclosed,val");
+}, "unclosed quoted field");
+
+assert_throws("unexpected quote in unquoted field", function() {
+    csv_parse("a,b\"c,d");
+}, "unexpected quote in unquoted field");
+
+assert_throws("unexpected char after closing quote", function() {
+    csv_parse("\"abc\"x,def");
+}, "unexpected character after closing quote");
+
+assert_throws("invalid delimiter length", function() {
+    csv_parse("a,b", ",,");
+}, "delimiter must be a single character");
+
+assert_throws("same delimiter and quote", function() {
+    csv_parse("a,b", ",", ",");
+}, "delimiter and quote characters must be different");
+
+assert_throws("invalid newline", function() {
+    csv_stringify([["a"]], ",", "\"", " ");
+}, "newline must be");
+
+assert_throws("duplicate headers", function() {
+    csv_parse_assoc("a,a\n1,2");
+}, "duplicate header");
+
+assert_throws("mismatched column count", function() {
+    csv_parse_assoc("a,b\n1,2,3");
+}, "expected 2 to match headers");
+
+assert_throws("invalid quote length", function() {
+    csv_parse("a,b", ",", "''");
+}, "quote must be a single character");
+
+assert_throws("newline delimiter", function() {
+    csv_parse("a,b", "\n");
+}, "delimiter cannot be a newline character");
+
+assert_throws("newline quote", function() {
+    csv_parse("a,b", ",", "\r");
+}, "quote cannot be a newline character");
+
+assert_throws("non-scalar cell in stringify", function() {
+    csv_stringify([[[1, 2]]]);
+}, "cannot serialize non-scalar cell value");
+
+assert_throws("non-array row in stringify", function() {
+    csv_stringify(["not-an-array"]);
+}, "row 0 must be an array");
+
+assert_throws("non-array row 0 in stringify_assoc without headers", function() {
+    csv_stringify_assoc(["bad"]);
+}, "row 0 must be an associative array");
+
+assert_throws("non-array row in stringify_assoc with headers", function() {
+    csv_stringify_assoc(["bad"], ["col"]);
+}, "row 0 must be an associative array");
+$passed = $passed + 1;
+
+// 10. Additional edge cases: LF after closing quote, null/false/float serialization, empty stringify_assoc
+$lfQuoted = csv_parse("\"a\",\"b\"\n\"1\",\"2\"\r\"3\",\"4\"");
+assert_eq(count($lfQuoted), 3, "LF and CR after closing quote row count");
+assert_eq($lfQuoted[0], ["a", "b"], "LF after closing quote row 0");
+assert_eq($lfQuoted[1], ["1", "2"], "CR after closing quote row 1");
+assert_eq($lfQuoted[2], ["3", "4"], "EOF after closing quote row 2");
+
+$scalarStr = csv_stringify([[null, false, 3.5]], ",", "\"", "\n");
+assert_eq($scalarStr, ",false,3.5", "null, false, float serialization");
+
+assert_eq(csv_stringify_assoc([], []), "", "stringify_assoc empty rows and headers");
+assert_eq(csv_stringify_assoc([], ["h1", "h2"], ",", "\"", "\n"), "h1,h2", "stringify_assoc empty rows with explicit headers");
+$passed = $passed + 1;
+
+println("csv tests passed: " . $passed . "/10");

@@ -1,0 +1,66 @@
+import "lexer";
+
+function assert_eq($a, $b, string $m): void {
+    if ($a !== $b) { throw new Exception("FAIL: " . $m . " (got " . $a . ", expected " . $b . ")"); }
+}
+
+$lex = lexer_create()
+    ->addWhitespace()
+    ->addLiteral("EQ", "==")
+    ->addLiteral("ASSIGN", "=")
+    ->addLiteral("PLUS", "+")
+    ->addString("STRING", "\"")
+    ->addNumber("NUMBER")
+    ->addIdentifier("IDENT");
+
+$toks = $lex->tokenize("let x = 42 + 3.14\nname == \"hi\"");
+assert_eq(count($toks), 9, "9 tokens");
+assert_eq($toks[0]["type"], "IDENT", "let type");
+assert_eq($toks[0]["value"], "let", "let value");
+assert_eq($toks[1]["value"], "x", "x value");
+assert_eq($toks[1]["column"], 5, "x col is 5");
+assert_eq($toks[3]["value"], "42", "42 value");
+assert_eq($toks[5]["value"], "3.14", "3.14 value");
+assert_eq($toks[6]["line"], 2, "name on line 2");
+assert_eq($toks[7]["type"], "EQ", "== type");
+assert_eq($toks[8]["value"], "hi", "string value");
+
+$threw = false;
+try { $lex->tokenize("x = @"); } catch (Exception $e) { $threw = (strpos($e->getMessage(), "1:5") !== false); }
+assert_eq($threw, true, "unexpected char error with line:col");
+
+// Token class construction and toString
+$tokObj = new Token("IDENT", "hello", 2, 7);
+assert_eq($tokObj->type, "IDENT", "Token type");
+assert_eq($tokObj->value, "hello", "Token value");
+assert_eq($tokObj->line, 2, "Token line");
+assert_eq($tokObj->column, 7, "Token column");
+assert_eq($tokObj->toString(), "IDENT(hello)@2:7", "Token toString");
+
+// Unterminated string error
+$threwUnterm = false;
+try { $lex->tokenize("x = \"unterminated"); } catch (Exception $e) { $threwUnterm = (strpos($e->getMessage(), "lexer: unterminated string at 1:5") !== false); }
+assert_eq($threwUnterm, true, "unterminated string error");
+
+// Empty literal error
+$threwEmptyLit = false;
+try { lexer_create()->addLiteral("BAD", ""); } catch (Exception $e) { $threwEmptyLit = (strpos($e->getMessage(), "lexer: literal cannot be empty") !== false); }
+assert_eq($threwEmptyLit, true, "empty literal error");
+
+// Empty input, single-quoted string, tabs/CR, underscore identifiers
+$lex2 = lexer_create()
+    ->addWhitespace()
+    ->addString("SQSTR", "'")
+    ->addNumber("NUM")
+    ->addIdentifier("ID");
+assert_eq(count($lex2->tokenize("")), 0, "empty input produces 0 tokens");
+$t2 = $lex2->tokenize("\t_foo_1\r\n'abc'");
+assert_eq(count($t2), 2, "2 tokens with tabs and CRLF");
+assert_eq($t2[0]["type"], "ID", "underscore ident type");
+assert_eq($t2[0]["value"], "_foo_1", "underscore ident value");
+assert_eq($t2[0]["column"], 2, "col after tab");
+assert_eq($t2[1]["type"], "SQSTR", "single-quoted string type");
+assert_eq($t2[1]["value"], "abc", "single-quoted string value");
+assert_eq($t2[1]["line"], 2, "single-quoted string on line 2");
+
+println("lexer: all tests passed!");

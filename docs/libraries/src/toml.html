@@ -1,0 +1,120 @@
+<!-- docs/libraries/src/toml.html: source of hphp.ch/libraries/toml/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Practical, zero-dependency TOML parser and serializer for HolyPHP.</p>
+<p>Supports tables (<code>[section]</code>), nested dotted keys (<code>a.b.c = 1</code>), array of tables (<code>[[items]]</code>), inline tables (<code>{ x = 1, y = 2 }</code>), basic/literal/multiline strings, integers (with underscores), floats (decimal &amp; scientific), booleans, arrays (nested &amp; multiline), comments, and clear line-numbered syntax errors.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">config</span>
+  <span class="pill">parse</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;toml&quot;;
+
+$src = &quot;title = \&quot;My App\&quot;\n&quot;
+    . &quot;port = 8080\n&quot;
+    . &quot;enabled = true\n&quot;
+    . &quot;\n&quot;
+    . &quot;[database]\n&quot;
+    . &quot;host = \&quot;localhost\&quot;\n&quot;
+    . &quot;ports = [5432, 5433]\n&quot;;
+
+$data = toml_parse($src);
+println($data[&quot;title&quot;]);            // My App
+println($data[&quot;database&quot;][&quot;host&quot;]); // localhost
+
+// Using the TomlDoc helper
+$doc = TomlDoc::parse($src);
+println($doc-&gt;get(&quot;database.host&quot;));               // localhost
+println($doc-&gt;get(&quot;database.user&quot;, &quot;postgres&quot;));   // postgres
+
+$doc-&gt;set(&quot;database.pool.max&quot;, 16);
+println($doc-&gt;toString());</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Functions</h3>
+<ul>
+  <li><strong><code>toml_parse(string $input): array</code></strong> Parses a TOML string into a nested associative array.
+    <ul>
+      <li>Supports <code>#</code> comments, bare/quoted/dotted keys, <code>[table]</code> headers, <code>[[array_of_tables]]</code> headers, <code>{ inline = &quot;tables&quot; }</code>, basic strings (<code>&quot;...&quot;</code>), literal strings (<code>'...'</code>), multiline strings (<code>&quot;&quot;&quot;...&quot;&quot;&quot;</code>, <code>'''...'''</code>), integers, floats, booleans, and arrays.</li>
+      <li>Throws <code>Exception</code> with line number on syntax or structural errors.</li>
+    </ul>
+  </li>
+</ul>
+<ul>
+  <li><strong><code>toml_stringify(array $data): string</code></strong> Serializes an associative array into formatted TOML.
+    <ul>
+      <li>Emits top-level scalar/array keys first, followed by <code>[table]</code> sections and <code>[[array_of_tables]]</code> sections.</li>
+      <li>Quotes keys and escapes strings automatically.</li>
+      <li>Throws <code>Exception</code> if the root array is a list or contains unsupported values (e.g., <code>null</code>).</li>
+    </ul>
+  </li>
+</ul>
+<h3>Class <code>TomlDoc</code></h3>
+<ul>
+  <li><strong><code>TomlDoc::__construct(array $data = [])</code></strong> Creates a <code>TomlDoc</code> wrapping the given associative array.</li>
+</ul>
+<ul>
+  <li><strong><code>TomlDoc::parse(string $input): TomlDoc</code></strong> Parses a TOML string and returns a <code>TomlDoc</code> instance.</li>
+</ul>
+<ul>
+  <li><strong><code>$doc-&gt;get(string $path, mixed $default = null): mixed</code></strong> Retrieves a value using a dot-separated path (e.g. <code>&quot;database.pool.max&quot;</code>), returning <code>$default</code> if any segment is missing.</li>
+</ul>
+<ul>
+  <li><strong><code>$doc-&gt;has(string $path): bool</code></strong> Returns <code>true</code> if the dot-separated path exists in the document.</li>
+</ul>
+<ul>
+  <li><strong><code>$doc-&gt;set(string $path, mixed $value): void</code></strong> Sets a value at the given dot-separated path, creating intermediate tables as needed. Throws <code>Exception</code> if <code>$path</code> is empty.</li>
+</ul>
+<ul>
+  <li><strong><code>$doc-&gt;toArray(): array</code></strong> Returns the underlying associative array.</li>
+</ul>
+<ul>
+  <li><strong><code>$doc-&gt;toString(): string</code></strong> Serializes the document back to a TOML string via <code>toml_stringify()</code>.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All parse and serialization errors throw <code>Exception</code> with a clear <code>toml:</code> prefix (and <code>line N:</code> for parser errors):</p>
+<ul>
+  <li><code>toml: line 2: unterminated basic string</code></li>
+  <li><code>toml: line 2: expected '=' after key</code></li>
+  <li><code>toml: line 2: expected ']' to close table header</code></li>
+  <li><code>toml: line 2: duplicate key 'a'</code></li>
+  <li><code>toml: line 2: unterminated array</code></li>
+  <li><code>toml: root value must be a table (associative array), not a list</code></li>
+  <li><code>toml: TOML does not support null values</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;toml&quot;;</code> works offline in any file, or add it to a project with <code>hphp install toml</code>.</p>
+<pre><code class="hphp">import &quot;toml&quot;;
+
+$src = &quot;title = \&quot;My App\&quot;\n&quot;
+    . &quot;port = 8080\n&quot;
+    . &quot;enabled = true\n&quot;
+    . &quot;\n&quot;
+    . &quot;[database]\n&quot;
+    . &quot;host = \&quot;localhost\&quot;\n&quot;
+    . &quot;ports = [5432, 5433]\n&quot;;
+
+$data = toml_parse($src);
+println($data[&quot;title&quot;]);            // My App
+println($data[&quot;database&quot;][&quot;host&quot;]); // localhost
+
+// Using the TomlDoc helper
+$doc = TomlDoc::parse($src);
+println($doc-&gt;get(&quot;database.host&quot;));               // localhost
+println($doc-&gt;get(&quot;database.user&quot;, &quot;postgres&quot;));   // postgres
+
+$doc-&gt;set(&quot;database.pool.max&quot;, 16);
+println($doc-&gt;toString());</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install toml
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_toml.hphp</code>.</p>
+</section>

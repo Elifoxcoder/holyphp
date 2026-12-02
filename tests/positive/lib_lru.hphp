@@ -1,0 +1,163 @@
+import "lru";
+
+$passed = 0;
+
+function assertTrue(bool $cond, string $msg): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+    $passed++;
+}
+
+function assertEquals($actual, $expected, string $msg): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected " . json_encode($expected) . ", got " . json_encode($actual) . ")");
+    }
+    $passed++;
+}
+
+// 1. Basic creation, capacity, set, get, has
+$cache = lru_create(3);
+assertEquals($cache->capacity(), 3, "capacity should be 3");
+assertEquals($cache->size(), 0, "initial size should be 0");
+assertEquals($cache->has("a"), false, "missing key should not exist");
+assertEquals($cache->get("a"), null, "missing key should return null");
+assertEquals($cache->get("a", "fallback"), "fallback", "missing key should return default");
+
+$cache->set("a", 1);
+$cache->set("b", 2);
+$cache->set("c", 3);
+assertEquals($cache->size(), 3, "size should be 3");
+assertEquals($cache->has("a"), true, "key a should exist");
+assertEquals($cache->keys(), ["c", "b", "a"], "keys should be MRU to LRU");
+
+// 2. LRU eviction order & recency update on get
+assertEquals($cache->get("a"), 1, "get a should return 1");
+assertEquals($cache->keys(), ["a", "c", "b"], "a should now be MRU");
+
+$cache->set("d", 4);
+assertEquals($cache->size(), 3, "size should stay at capacity 3");
+assertEquals($cache->has("b"), false, "b should be evicted");
+assertEquals($cache->keys(), ["d", "a", "c"], "keys after eviction");
+
+// 3. Updating existing key moves it to MRU without eviction
+$cache->set("c", 30);
+assertEquals($cache->get("c"), 30, "updated value for c");
+assertEquals($cache->size(), 3, "size should still be 3");
+assertEquals($cache->keys(), ["c", "d", "a"], "c should be MRU");
+
+// 4. Null values are stored properly
+$cache->set("nullKey", null);
+assertEquals($cache->has("nullKey"), true, "null value key should exist");
+assertEquals($cache->get("nullKey", "default"), null, "null value should be returned, not default");
+
+// 5. Delete and clear
+assertEquals($cache->delete("d"), true, "delete existing key returns true");
+assertEquals($cache->delete("nonexistent"), false, "delete missing key returns false");
+assertEquals($cache->has("d"), false, "deleted key should not exist");
+
+$cache->clear();
+assertEquals($cache->size(), 0, "size after clear should be 0");
+assertEquals($cache->keys(), [], "keys after clear should be empty");
+
+// 6. Hit/miss statistics
+$statsCache = new LruCache(2);
+assertEquals($statsCache->hitRate(), 0.0, "initial hit rate is 0.0");
+$statsCache->set("x", "hello");
+$statsCache->get("x"); // hit
+$statsCache->get("x"); // hit
+$statsCache->get("y"); // miss
+assertEquals($statsCache->hits(), 2, "hits should be 2");
+assertEquals($statsCache->misses(), 1, "misses should be 1");
+$st = $statsCache->stats();
+assertEquals($st["hits"], 2, "stats hits");
+assertEquals($st["misses"], 1, "stats misses");
+assertEquals($st["size"], 1, "stats size");
+assertEquals($st["capacity"], 2, "stats capacity");
+assertTrue($st["hit_rate"] > 0.66 && $st["hit_rate"] < 0.67, "hit rate should be ~0.6667");
+
+$statsCache->resetStats();
+assertEquals($statsCache->hits(), 0, "hits after reset");
+assertEquals($statsCache->misses(), 0, "misses after reset");
+
+// 7. TTL expiration
+$ttlCache = lru_create(2);
+$ttlCache->set("short", "temp", 0.05);
+$ttlCache->set("long", "stay", 60);
+assertEquals($ttlCache->get("short"), "temp", "short key valid immediately");
+
+// Busy-wait ~70ms for TTL expiration
+$start = microtime(true);
+while (microtime(true) - $start < 0.07) {
+    // wait
+}
+
+assertEquals($ttlCache->has("short"), false, "short key should be expired");
+assertEquals($ttlCache->get("short", "gone"), "gone", "expired key returns default");
+assertEquals($ttlCache->get("long"), "stay", "long key still valid");
+assertEquals($ttlCache->size(), 1, "size reflects expired removal");
+
+// 7b. Direct get() and purgeExpired() on expired entries (without calling has() first)
+$ttlCache2 = lru_create(2);
+$ttlCache2->set("expGet", "v1", 0.04);
+$ttlCache2->set("expPurge", "v2", 0.04);
+$start2 = microtime(true);
+while (microtime(true) - $start2 < 0.06) {
+    // wait
+}
+$missesBefore = $ttlCache2->misses();
+assertEquals($ttlCache2->get("expGet", "expired_fallback"), "expired_fallback", "direct get on expired returns default");
+assertEquals($ttlCache2->misses(), $missesBefore + 1, "direct get on expired increments misses");
+assertEquals($ttlCache2->purgeExpired(), 1, "purgeExpired removes remaining expired entry");
+assertEquals($ttlCache2->purgeExpired(), 0, "second purgeExpired removes 0");
+
+// 7c. Filling cache purges expired entries before evicting live entries
+$ttlCache3 = lru_create(2);
+$ttlCache3->set("live", "keep", 60);
+$ttlCache3->set("stale", "drop", 0.04);
+$start3 = microtime(true);
+while (microtime(true) - $start3 < 0.06) {
+    // wait
+}
+$ttlCache3->set("fresh", "new", 60);
+assertEquals($ttlCache3->has("live"), true, "live key preserved when stale entry purged on set");
+assertEquals($ttlCache3->has("fresh"), true, "fresh key stored");
+assertEquals($ttlCache3->has("stale"), false, "stale key purged");
+
+// 8. Error handling: invalid capacity
+$caughtZero = false;
+try {
+    lru_create(0);
+} catch (Exception $e) {
+    $caughtZero = strpos($e->getMessage(), "lru:") !== false;
+}
+assertTrue($caughtZero, "capacity 0 should throw lru exception");
+
+$caughtNeg = false;
+try {
+    new LruCache(-5);
+} catch (Exception $e) {
+    $caughtNeg = strpos($e->getMessage(), "lru:") !== false;
+}
+assertTrue($caughtNeg, "negative capacity should throw lru exception");
+
+// 9. Error handling: invalid TTL
+$caughtNegTtl = false;
+try {
+    $ttlCache->set("bad", 1, -1);
+} catch (Exception $e) {
+    $caughtNegTtl = strpos($e->getMessage(), "lru:") !== false;
+}
+assertTrue($caughtNegTtl, "negative TTL should throw lru exception");
+
+$caughtTypeTtl = false;
+try {
+    $ttlCache->set("bad", 1, "10s");
+} catch (Exception $e) {
+    $caughtTypeTtl = strpos($e->getMessage(), "lru:") !== false;
+}
+assertTrue($caughtTypeTtl, "non-numeric TTL should throw lru exception");
+
+println("lru: all " . $passed . " assertions passed!");

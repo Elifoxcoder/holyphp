@@ -1,0 +1,306 @@
+function dotenv_is_valid_key(string $key): bool {
+    $len = strlen($key);
+    if ($len === 0) {
+        return false;
+    }
+    for ($i = 0; $i < $len; $i++) {
+        $c = ord(substr($key, $i, 1));
+        $isAlpha = ($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122) || $c === 95;
+        $isDigit = ($c >= 48 && $c <= 57);
+        if ($i === 0) {
+            if (!$isAlpha) {
+                return false;
+            }
+        } else {
+            if (!$isAlpha && !$isDigit) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+function dotenv_interpolate(string $value, array $vars, string $key, int $lineNo): string {
+    $len = strlen($value);
+    $out = "";
+    $i = 0;
+    while ($i < $len) {
+        $ch = substr($value, $i, 1);
+        if ($ch === "\\" && $i + 1 < $len && substr($value, $i + 1, 1) === "\$") {
+            $out = $out . "\$";
+            $i = $i + 2;
+            continue;
+        }
+        if ($ch === "\$" && $i + 1 < $len && substr($value, $i + 1, 1) === "{") {
+            $end = strpos($value, "}", $i + 2);
+            if ($end === false) {
+                throw new Exception("dotenv: unterminated interpolation in key '" . $key . "' on line " . $lineNo);
+            }
+            $expr = substr($value, $i + 2, $end - ($i + 2));
+            $colonDash = strpos($expr, ":-");
+            if ($colonDash !== false) {
+                $varName = substr($expr, 0, $colonDash);
+                $fallback = substr($expr, $colonDash + 2);
+                if (!dotenv_is_valid_key($varName)) {
+                    throw new Exception("dotenv: invalid interpolation variable '" . $varName . "' in key '" . $key . "' on line " . $lineNo);
+                }
+                if (isset($vars[$varName]) && $vars[$varName] !== "") {
+                    $out = $out . $vars[$varName];
+                } else {
+                    $out = $out . $fallback;
+                }
+            } else {
+                $dash = strpos($expr, "-");
+                if ($dash !== false) {
+                    $varName = substr($expr, 0, $dash);
+                    $fallback = substr($expr, $dash + 1);
+                    if (!dotenv_is_valid_key($varName)) {
+                        throw new Exception("dotenv: invalid interpolation variable '" . $varName . "' in key '" . $key . "' on line " . $lineNo);
+                    }
+                    if (isset($vars[$varName])) {
+                        $out = $out . $vars[$varName];
+                    } else {
+                        $out = $out . $fallback;
+                    }
+                } else {
+                    $varName = $expr;
+                    if (!dotenv_is_valid_key($varName)) {
+                        throw new Exception("dotenv: invalid interpolation variable '" . $varName . "' in key '" . $key . "' on line " . $lineNo);
+                    }
+                    if (isset($vars[$varName])) {
+                        $out = $out . $vars[$varName];
+                    }
+                }
+            }
+            $i = $end + 1;
+            continue;
+        }
+        $out = $out . $ch;
+        $i = $i + 1;
+    }
+    return $out;
+}
+
+function dotenv_parse_double_quoted(string $raw, array $vars, string $key, int $lineNo): string {
+    $len = strlen($raw);
+    $out = "";
+    $i = 1; // skip opening "
+    $closed = false;
+    while ($i < $len) {
+        $ch = substr($raw, $i, 1);
+        if ($ch === "\\") {
+            if ($i + 1 >= $len) {
+                throw new Exception("dotenv: unterminated escape sequence in key '" . $key . "' on line " . $lineNo);
+            }
+            $next = substr($raw, $i + 1, 1);
+            if ($next === "n") {
+                $out = $out . "\n";
+            } elseif ($next === "r") {
+                $out = $out . "\r";
+            } elseif ($next === "t") {
+                $out = $out . "\t";
+            } elseif ($next === "\"") {
+                $out = $out . "\"";
+            } elseif ($next === "\\") {
+                $out = $out . "\\";
+            } elseif ($next === "\$") {
+                $out = $out . "\\\$";
+            } else {
+                $out = $out . $next;
+            }
+            $i = $i + 2;
+            continue;
+        }
+        if ($ch === "\"") {
+            $closed = true;
+            $rest = trim(substr($raw, $i + 1));
+            if ($rest !== "" && substr($rest, 0, 1) !== "#") {
+                throw new Exception("dotenv: unexpected trailing characters after closing quote for key '" . $key . "' on line " . $lineNo);
+            }
+            break;
+        }
+        $out = $out . $ch;
+        $i = $i + 1;
+    }
+    if (!$closed) {
+        throw new Exception("dotenv: unterminated double-quoted value for key '" . $key . "' on line " . $lineNo);
+    }
+    return dotenv_interpolate($out, $vars, $key, $lineNo);
+}
+
+function dotenv_parse_single_quoted(string $raw, string $key, int $lineNo): string {
+    $len = strlen($raw);
+    $end = strpos($raw, "'", 1);
+    if ($end === false) {
+        throw new Exception("dotenv: unterminated single-quoted value for key '" . $key . "' on line " . $lineNo);
+    }
+    $rest = trim(substr($raw, $end + 1));
+    if ($rest !== "" && substr($rest, 0, 1) !== "#") {
+        throw new Exception("dotenv: unexpected trailing characters after closing quote for key '" . $key . "' on line " . $lineNo);
+    }
+    return substr($raw, 1, $end - 1);
+}
+
+function dotenv_strip_inline_comment(string $raw): string {
+    $len = strlen($raw);
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($raw, $i, 1);
+        if ($ch === "#") {
+            if ($i === 0) {
+                return "";
+            }
+            $prev = substr($raw, $i - 1, 1);
+            if ($prev === " " || $prev === "\t") {
+                return trim(substr($raw, 0, $i));
+            }
+        }
+    }
+    return trim($raw);
+}
+
+function dotenv_parse(string $content): array {
+    $normalized = str_replace("\r\n", "\n", $content);
+    $normalized = str_replace("\r", "\n", $normalized);
+    $lines = explode("\n", $normalized);
+    $vars = [];
+    $lineCount = count($lines);
+
+    for ($idx = 0; $idx < $lineCount; $idx++) {
+        $lineNo = $idx + 1;
+        $line = trim($lines[$idx]);
+        if ($line === "" || substr($line, 0, 1) === "#") {
+            continue;
+        }
+        if (strlen($line) >= 7 && substr($line, 0, 7) === "export ") {
+            $line = trim(substr($line, 7));
+        }
+        $eqPos = strpos($line, "=");
+        if ($eqPos === false) {
+            throw new Exception("dotenv: missing '=' on line " . $lineNo);
+        }
+        $key = trim(substr($line, 0, $eqPos));
+        if (!dotenv_is_valid_key($key)) {
+            throw new Exception("dotenv: invalid key '" . $key . "' on line " . $lineNo);
+        }
+        $rawVal = trim(substr($line, $eqPos + 1));
+        if ($rawVal === "") {
+            $vars[$key] = "";
+            continue;
+        }
+        $first = substr($rawVal, 0, 1);
+        if ($first === "\"") {
+            $vars[$key] = dotenv_parse_double_quoted($rawVal, $vars, $key, $lineNo);
+        } elseif ($first === "'") {
+            $vars[$key] = dotenv_parse_single_quoted($rawVal, $key, $lineNo);
+        } else {
+            $stripped = dotenv_strip_inline_comment($rawVal);
+            $vars[$key] = dotenv_interpolate($stripped, $vars, $key, $lineNo);
+        }
+    }
+
+    return $vars;
+}
+
+function dotenv_parse_int_strict(string $val, string $key): int {
+    $trimmed = trim($val);
+    $len = strlen($trimmed);
+    if ($len === 0) {
+        throw new Exception("dotenv: key '" . $key . "' is not a valid integer (empty)");
+    }
+    $start = 0;
+    $sign = 1;
+    $first = substr($trimmed, 0, 1);
+    if ($first === "-") {
+        $sign = -1;
+        $start = 1;
+    } elseif ($first === "+") {
+        $start = 1;
+    }
+    if ($start >= $len) {
+        throw new Exception("dotenv: key '" . $key . "' is not a valid integer: '" . $val . "'");
+    }
+    $result = 0;
+    for ($i = $start; $i < $len; $i++) {
+        $c = ord(substr($trimmed, $i, 1));
+        if ($c < 48 || $c > 57) {
+            throw new Exception("dotenv: key '" . $key . "' is not a valid integer: '" . $val . "'");
+        }
+        $result = $result * 10 + ($c - 48);
+    }
+    return $sign * $result;
+}
+
+class DotEnv {
+    private array $values;
+
+    public function __construct(array $values = []) {
+        $this->values = $values;
+    }
+
+    public static function parse(string $content): DotEnv {
+        return new DotEnv(dotenv_parse($content));
+    }
+
+    public function has(string $key): bool {
+        return isset($this->values[$key]);
+    }
+
+    public function get(string $key, $default = null) {
+        if (isset($this->values[$key])) {
+            return $this->values[$key];
+        }
+        return $default;
+    }
+
+    public function require(string $key): string {
+        if (!isset($this->values[$key]) || $this->values[$key] === "") {
+            throw new Exception("dotenv: required key '" . $key . "' is missing or empty");
+        }
+        return $this->values[$key];
+    }
+
+    public function requireAll(array $keys): void {
+        $missing = [];
+        $n = count($keys);
+        for ($i = 0; $i < $n; $i++) {
+            $k = $keys[$i];
+            if (!isset($this->values[$k]) || $this->values[$k] === "") {
+                array_push($missing, $k);
+            }
+        }
+        if (count($missing) > 0) {
+            throw new Exception("dotenv: missing required keys: " . implode(", ", $missing));
+        }
+    }
+
+    public function getInt(string $key, $default = null): int {
+        if (!isset($this->values[$key]) || $this->values[$key] === "") {
+            if ($default !== null) {
+                return $default;
+            }
+            throw new Exception("dotenv: integer key '" . $key . "' is missing");
+        }
+        return dotenv_parse_int_strict($this->values[$key], $key);
+    }
+
+    public function getBool(string $key, $default = null): bool {
+        if (!isset($this->values[$key]) || $this->values[$key] === "") {
+            if ($default !== null) {
+                return $default;
+            }
+            throw new Exception("dotenv: boolean key '" . $key . "' is missing");
+        }
+        $lower = strtolower(trim($this->values[$key]));
+        if ($lower === "true" || $lower === "1" || $lower === "yes" || $lower === "on") {
+            return true;
+        }
+        if ($lower === "false" || $lower === "0" || $lower === "no" || $lower === "off") {
+            return false;
+        }
+        throw new Exception("dotenv: key '" . $key . "' is not a valid boolean: '" . $this->values[$key] . "'");
+    }
+
+    public function all(): array {
+        return $this->values;
+    }
+}

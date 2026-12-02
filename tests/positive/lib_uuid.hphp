@@ -1,0 +1,140 @@
+import "uuid";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_eq($actual, $expected, string $msg): void {
+    global $passed;
+    if ($actual != $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected '" . $expected . "', got '" . $actual . "')");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(string $label, $fn): void {
+    global $passed;
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+        if (strpos($msg, "uuid:") === false) {
+            throw new Exception("FAIL: " . $label . " threw without 'uuid:' prefix: " . $msg);
+        }
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: expected exception for " . $label);
+    }
+    $passed = $passed + 1;
+}
+
+// 1. NIL & MAX UUID
+assert_eq(uuid_nil(), "00000000-0000-0000-0000-000000000000", "uuid_nil value");
+assert_eq(uuid_max(), "ffffffff-ffff-ffff-ffff-ffffffffffff", "uuid_max value");
+assert_true(uuid_is_valid(uuid_nil()), "nil is valid");
+assert_true(uuid_is_nil(uuid_nil()), "uuid_is_nil true for nil");
+assert_eq(uuid_version(uuid_nil()), 0, "nil version is 0");
+assert_eq(uuid_variant(uuid_nil()), "NIL", "nil variant is NIL");
+
+// 2. UUID v4
+$u4a = uuid_v4();
+$u4b = uuid_v4();
+assert_true(uuid_is_valid($u4a), "v4a is valid");
+assert_true(uuid_is_valid($u4b), "v4b is valid");
+assert_true($u4a != $u4b, "two v4 UUIDs differ");
+assert_eq(uuid_version($u4a), 4, "v4 version is 4");
+assert_eq(uuid_variant($u4a), "RFC4122", "v4 variant is RFC4122");
+assert_true(!uuid_is_nil($u4a), "v4 is not nil");
+
+// 3. UUID v7
+$ts1 = 1700000000000;
+$ts2 = 1700000001000;
+$u7a = uuid_v7_from_ms($ts1);
+$u7b = uuid_v7_from_ms($ts2);
+assert_true(uuid_is_valid($u7a), "v7a is valid");
+assert_true(uuid_is_valid($u7b), "v7b is valid");
+assert_eq(uuid_version($u7a), 7, "v7 version is 7");
+assert_eq(uuid_variant($u7a), "RFC4122", "v7 variant is RFC4122");
+assert_eq(uuid_timestamp_ms($u7a), $ts1, "v7 timestamp roundtrip");
+assert_eq(uuid_timestamp_ms($u7b), $ts2, "v7 timestamp roundtrip 2");
+assert_true($u7a < $u7b, "v7 is lexicographically time-ordered");
+
+// Default v7 (current time)
+$u7now = uuid_v7();
+assert_true(uuid_is_valid($u7now), "v7 default is valid");
+assert_eq(uuid_version($u7now), 7, "v7 default version is 7");
+assert_true(uuid_timestamp_ms($u7now) > 1700000000000, "v7 default timestamp is recent");
+
+// 4. ULID
+$ulid1 = uuid_ulid_from_ms($ts1);
+$ulid2 = uuid_ulid_from_ms($ts2);
+assert_eq(strlen($ulid1), 26, "ULID length is 26");
+assert_eq(strlen($ulid2), 26, "ULID 2 length is 26");
+assert_true($ulid1 < $ulid2, "ULID is lexicographically time-ordered");
+$ulid_now = uuid_ulid();
+assert_eq(strlen($ulid_now), 26, "ULID default length is 26");
+
+// 5. Validation
+assert_true(uuid_is_valid("550E8400-E29B-41D4-A716-446655440000"), "uppercase UUID is valid");
+assert_true(!uuid_is_valid("not-a-uuid"), "invalid string");
+assert_true(!uuid_is_valid("550e8400e29b41d4a716446655440000"), "compact is not canonical");
+assert_true(!uuid_is_valid("550e8400-e29b-41d4-a716-44665544000g"), "non-hex char invalid");
+assert_true(!uuid_is_valid("550e8400_e29b-41d4-a716-446655440000"), "wrong hyphen separator invalid");
+assert_true(!uuid_is_valid("550e8400-e29b_41d4-a716-446655440000"), "wrong second hyphen invalid");
+
+// 5b. Variants & hex helper
+assert_eq(uuid_variant("550e8400-e29b-41d4-0716-446655440000"), "NCS", "NCS variant (0xxx)");
+assert_eq(uuid_variant("550e8400-e29b-41d4-7716-446655440000"), "NCS", "NCS variant (7)");
+assert_eq(uuid_variant("550e8400-e29b-41d4-8716-446655440000"), "RFC4122", "RFC4122 variant (8)");
+assert_eq(uuid_variant("550e8400-e29b-41d4-b716-446655440000"), "RFC4122", "RFC4122 variant (b)");
+assert_eq(uuid_variant("550e8400-e29b-41d4-c716-446655440000"), "Microsoft", "Microsoft variant (c)");
+assert_eq(uuid_variant("550e8400-e29b-41d4-d716-446655440000"), "Microsoft", "Microsoft variant (d)");
+assert_eq(uuid_variant("550e8400-e29b-41d4-e716-446655440000"), "Future", "Future variant (e)");
+assert_eq(uuid_variant(uuid_max()), "Future", "MAX UUID variant is Future");
+assert_eq(uuid_version(uuid_max()), 15, "MAX UUID version is 15");
+assert_eq(__uuid_hex_val("A"), 10, "uppercase hex val A");
+assert_eq(__uuid_hex_val("F"), 15, "uppercase hex val F");
+
+// 6. Normalization & Formatting
+$sample = "550E8400-E29B-41D4-A716-446655440000";
+$expected_lower = "550e8400-e29b-41d4-a716-446655440000";
+assert_eq(uuid_normalize($sample), $expected_lower, "normalize uppercase");
+assert_eq(uuid_normalize("550e8400e29b41d4a716446655440000"), $expected_lower, "normalize compact");
+assert_eq(uuid_normalize("{" . $sample . "}"), $expected_lower, "normalize braces");
+assert_eq(uuid_normalize("urn:uuid:" . $sample), $expected_lower, "normalize urn");
+assert_eq(uuid_normalize("URN:UUID:{" . $sample . "}"), $expected_lower, "normalize uppercase urn + braces");
+assert_eq(uuid_normalize($expected_lower, true), $sample, "normalize uppercase flag");
+
+assert_eq(uuid_format($sample, "canonical"), $expected_lower, "format canonical");
+assert_eq(uuid_format($expected_lower, "upper"), $sample, "format upper");
+assert_eq(uuid_format($sample, "compact"), "550e8400e29b41d4a716446655440000", "format compact");
+assert_eq(uuid_format($sample, "urn"), "urn:uuid:" . $expected_lower, "format urn");
+assert_eq(uuid_format($sample, "braces"), "{" . $expected_lower . "}", "format braces");
+
+assert_true(uuid_equals($sample, "urn:uuid:" . $expected_lower), "uuid_equals across formats");
+assert_true(!uuid_equals($u4a, $u4b), "uuid_equals false for distinct UUIDs");
+
+// 7. Error handling
+assert_throws("empty normalize", function() { uuid_normalize(""); });
+assert_throws("invalid length", function() { uuid_normalize("1234"); });
+assert_throws("invalid hex", function() { uuid_normalize("550e8400-e29b-41d4-a716-44665544000z"); });
+assert_throws("invalid hex in compact 32-char UUID", function() { uuid_normalize("550e8400e29b41d4a71644665544000z"); });
+assert_throws("invalid hex char helper", function() { __uuid_hex_val("g"); });
+assert_throws("invalid version", function() { uuid_version("bad-uuid"); });
+assert_throws("unknown format", function() { uuid_format("550e8400-e29b-41d4-a716-446655440000", "xml"); });
+assert_throws("timestamp_ms on v4", function() { uuid_timestamp_ms(uuid_v4()); });
+assert_throws("negative v7 timestamp", function() { uuid_v7_from_ms(-1); });
+assert_throws("overflow v7 timestamp", function() { uuid_v7_from_ms(281474976710656); });
+assert_throws("negative ulid timestamp", function() { uuid_ulid_from_ms(-5); });
+assert_eq(uuid_timestamp_ms(uuid_v7_from_ms(0)), 0, "v7 timestamp 0 roundtrip");
+assert_eq(strlen(uuid_ulid_from_ms(0)), 26, "ulid timestamp 0");
+
+println("uuid: all " . $passed . " assertions passed!");

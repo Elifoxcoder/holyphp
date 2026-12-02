@@ -1,0 +1,136 @@
+<!-- docs/libraries/src/uuid.html: source of hphp.ch/libraries/uuid/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency HolyPHP library for generating, validating, inspecting, and formatting UUIDs (v4, v7, NIL, MAX) and ULIDs.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">ulid</span>
+  <span class="pill">guid</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;uuid&quot;;
+
+$id4 = uuid_v4();
+println(&quot;UUID v4: &quot; . $id4);
+
+$id7 = uuid_v7();
+println(&quot;UUID v7: &quot; . $id7);
+println(&quot;v7 timestamp (ms): &quot; . uuid_timestamp_ms($id7));
+
+$ulid = uuid_ulid();
+println(&quot;ULID: &quot; . $ulid);
+
+if (uuid_is_valid($id4)) {
+    println(&quot;Version: &quot; . uuid_version($id4));
+    println(&quot;URN: &quot; . uuid_format($id4, &quot;urn&quot;));
+}</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Generators</h3>
+<ul>
+  <li><code>uuid_v4(): string</code> Generates a random RFC 4122 / RFC 9562 version 4 UUID.</li>
+</ul>
+<ul>
+  <li><code>uuid_v7(): string</code> Generates a time-ordered RFC 9562 version 7 UUID using the current Unix timestamp in milliseconds.</li>
+</ul>
+<ul>
+  <li><code>uuid_v7_from_ms(int $timestamp_ms): string</code> Generates a time-ordered RFC 9562 version 7 UUID for a specific 48-bit Unix timestamp in milliseconds (<code>0</code> to <code>281474976710655</code>).</li>
+</ul>
+<ul>
+  <li><code>uuid_ulid(): string</code> Generates a 26-character Crockford Base32 ULID (10-char timestamp + 16-char randomness) using the current time.</li>
+</ul>
+<ul>
+  <li><code>uuid_ulid_from_ms(int $timestamp_ms): string</code> Generates a 26-character Crockford Base32 ULID for a specific 48-bit Unix timestamp in milliseconds.</li>
+</ul>
+<ul>
+  <li><code>uuid_nil(): string</code> Returns <code>&quot;00000000-0000-0000-0000-000000000000&quot;</code>.</li>
+</ul>
+<ul>
+  <li><code>uuid_max(): string</code> Returns <code>&quot;ffffffff-ffff-ffff-ffff-ffffffffffff&quot;</code>.</li>
+</ul>
+<h3>Validation &amp; Inspection</h3>
+<ul>
+  <li><code>uuid_is_valid(string $uuid): bool</code> Returns <code>true</code> if <code>$uuid</code> is a valid canonical 36-character hyphenated UUID (<code>8-4-4-4-12</code> hex digits, case-insensitive).</li>
+</ul>
+<ul>
+  <li><code>uuid_version(string $uuid): int</code> Returns the UUID version nibble (<code>0</code>–<code>15</code>, e.g., <code>4</code> for v4, <code>7</code> for v7, <code>0</code> for NIL). Accepts any format supported by <code>uuid_normalize</code>.</li>
+</ul>
+<ul>
+  <li><code>uuid_variant(string $uuid): string</code> Returns the UUID variant: <code>&quot;NIL&quot;</code>, <code>&quot;NCS&quot;</code>, <code>&quot;RFC4122&quot;</code>, <code>&quot;Microsoft&quot;</code>, or <code>&quot;Future&quot;</code>.</li>
+</ul>
+<ul>
+  <li><code>uuid_timestamp_ms(string $uuid): int</code> Extracts the 48-bit Unix millisecond timestamp from a UUID v7.</li>
+</ul>
+<ul>
+  <li><code>uuid_equals(string $a, string $b): bool</code> Compares two UUIDs after normalization (case-insensitive, format-agnostic).</li>
+</ul>
+<ul>
+  <li><code>uuid_is_nil(string $uuid): bool</code> Returns <code>true</code> if the normalized UUID equals <code>uuid_nil()</code>.</li>
+</ul>
+<h3>Normalization &amp; Formatting</h3>
+<ul>
+  <li><code>uuid_normalize(string $uuid, bool $uppercase = false): string</code> Normalizes a UUID string into canonical 36-character hyphenated format. Accepts:
+    <ul>
+      <li>Canonical hyphenated (<code>550e8400-e29b-41d4-a716-446655440000</code>)</li>
+      <li>Compact 32-char hex (<code>550e8400e29b41d4a716446655440000</code>)</li>
+      <li>Braced (<code>{550e8400-e29b-41d4-a716-446655440000}</code>)</li>
+      <li>URN (<code>urn:uuid:550e8400-e29b-41d4-a716-446655440000</code>)</li>
+    </ul>
+  </li>
+</ul>
+<ul>
+  <li><code>uuid_format(string $uuid, string $format = &quot;canonical&quot;): string</code> Formats a UUID into one of:
+    <ul>
+      <li><code>&quot;canonical&quot;</code> — lowercase hyphenated (<code>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</code>)</li>
+      <li><code>&quot;upper&quot;</code> — uppercase hyphenated (<code>XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX</code>)</li>
+      <li><code>&quot;compact&quot;</code> — 32-char lowercase hex without hyphens</li>
+      <li><code>&quot;urn&quot;</code> — <code>urn:uuid:&lt;canonical&gt;</code></li>
+      <li><code>&quot;braces&quot;</code> — <code>{&lt;canonical&gt;}</code></li>
+    </ul>
+  </li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation, extraction, and formatting functions throw <code>Exception</code> with clear, prefixed messages on invalid input:</p>
+<pre><code class="hphp">try {
+    uuid_version(&quot;not-a-uuid&quot;);
+} catch (Exception $e) {
+    // &quot;uuid: invalid UUID length in 'not-a-uuid' (expected 32 hex chars or 36-char canonical UUID)&quot;
+    println($e-&gt;getMessage());
+}</code></pre>
+<p>Common error cases:</p>
+<ul>
+  <li>Empty or malformed UUID strings passed to <code>uuid_normalize</code>, <code>uuid_format</code>, <code>uuid_version</code>, <code>uuid_variant</code>, <code>uuid_equals</code>, <code>uuid_is_nil</code>, or <code>uuid_timestamp_ms</code>.</li>
+  <li>Non-v7 UUID passed to <code>uuid_timestamp_ms</code>.</li>
+  <li>Out-of-range or non-integer <code>$timestamp_ms</code> passed to <code>uuid_v7</code> or <code>uuid_ulid</code>.</li>
+  <li>Unknown format name passed to <code>uuid_format</code>.</li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;uuid&quot;;</code> works offline in any file, or add it to a project with <code>hphp install uuid</code>.</p>
+<pre><code class="hphp">import &quot;uuid&quot;;
+
+$id4 = uuid_v4();
+println(&quot;UUID v4: &quot; . $id4);
+
+$id7 = uuid_v7();
+println(&quot;UUID v7: &quot; . $id7);
+println(&quot;v7 timestamp (ms): &quot; . uuid_timestamp_ms($id7));
+
+$ulid = uuid_ulid();
+println(&quot;ULID: &quot; . $ulid);
+
+if (uuid_is_valid($id4)) {
+    println(&quot;Version: &quot; . uuid_version($id4));
+    println(&quot;URN: &quot; . uuid_format($id4, &quot;urn&quot;));
+}</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install uuid
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_uuid.hphp</code>.</p>
+</section>

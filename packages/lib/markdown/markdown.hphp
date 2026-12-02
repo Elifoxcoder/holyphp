@@ -1,0 +1,538 @@
+// HolyPHP Markdown-to-HTML converter library
+
+function markdown_escape_html(string $text): string {
+    $out = str_replace("&", "&amp;", $text);
+    $out = str_replace("<", "&lt;", $out);
+    $out = str_replace(">", "&gt;", $out);
+    $out = str_replace("\"", "&quot;", $out);
+    $out = str_replace("'", "&#39;", $out);
+    return $out;
+}
+
+function markdown_is_digit(string $ch): bool {
+    if (strlen($ch) !== 1) {
+        return false;
+    }
+    $c = ord($ch);
+    return $c >= 48 && $c <= 57;
+}
+
+function markdown_is_alnum_dash(string $ch): bool {
+    if (strlen($ch) !== 1) {
+        return false;
+    }
+    $c = ord($ch);
+    return ($c >= 48 && $c <= 57)
+        || ($c >= 65 && $c <= 90)
+        || ($c >= 97 && $c <= 122)
+        || $c === 45
+        || $c === 95
+        || $c === 43
+        || $c === 46;
+}
+
+function markdown_starts_with(string $haystack, string $needle): bool {
+    $nlen = strlen($needle);
+    if ($nlen === 0) {
+        return true;
+    }
+    if (strlen($haystack) < $nlen) {
+        return false;
+    }
+    return substr($haystack, 0, $nlen) === $needle;
+}
+
+function markdown_sanitize_url(string $url): string {
+    $trimmed = trim($url);
+    $lower = strtolower($trimmed);
+    if (markdown_starts_with($lower, "javascript:")
+        || markdown_starts_with($lower, "vbscript:")
+        || markdown_starts_with($lower, "data:")) {
+        return "";
+    }
+    return $trimmed;
+}
+
+function markdown_is_hr(string $line): bool {
+    $trimmed = trim($line);
+    $len = strlen($trimmed);
+    if ($len < 3) {
+        return false;
+    }
+    $first = substr($trimmed, 0, 1);
+    if ($first !== "-" && $first !== "*" && $first !== "_") {
+        return false;
+    }
+    $count = 0;
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($trimmed, $i, 1);
+        if ($ch === $first) {
+            $count++;
+        } else if ($ch !== " " && $ch !== "\t") {
+            return false;
+        }
+    }
+    return $count >= 3;
+}
+
+function markdown_match_heading(string $line): array {
+    $len = strlen($line);
+    $i = 0;
+    while ($i < $len && $i < 3 && substr($line, $i, 1) === " ") {
+        $i++;
+    }
+    $level = 0;
+    while ($i < $len && substr($line, $i, 1) === "#") {
+        $level++;
+        $i++;
+    }
+    if ($level < 1 || $level > 6) {
+        return [];
+    }
+    if ($i < $len && substr($line, $i, 1) !== " " && substr($line, $i, 1) !== "\t") {
+        return [];
+    }
+    $content = trim(substr($line, $i));
+    // Strip optional closing hashes preceded by a space
+    $clen = strlen($content);
+    if ($clen > 0 && substr($content, $clen - 1, 1) === "#") {
+        $j = $clen - 1;
+        while ($j >= 0 && substr($content, $j, 1) === "#") {
+            $j--;
+        }
+        if ($j < 0) {
+            $content = "";
+        } else if (substr($content, $j, 1) === " " || substr($content, $j, 1) === "\t") {
+            $content = trim(substr($content, 0, $j));
+        }
+    }
+    return [$level, $content];
+}
+
+function markdown_match_fence(string $line): array {
+    $trimmed = trim($line);
+    $len = strlen($trimmed);
+    if ($len < 3) {
+        return [];
+    }
+    $ch = substr($trimmed, 0, 1);
+    if ($ch !== "`" && $ch !== "~") {
+        return [];
+    }
+    $count = 0;
+    while ($count < $len && substr($trimmed, $count, 1) === $ch) {
+        $count++;
+    }
+    if ($count < 3) {
+        return [];
+    }
+    $info = trim(substr($trimmed, $count));
+    // Backtick fence info string cannot contain backticks
+    if ($ch === "`" && strpos($info, "`") !== false) {
+        return [];
+    }
+    // Extract language identifier (first token)
+    $lang = "";
+    $ilen = strlen($info);
+    for ($i = 0; $i < $ilen; $i++) {
+        $c = substr($info, $i, 1);
+        if ($c === " " || $c === "\t") {
+            break;
+        }
+        if (markdown_is_alnum_dash($c)) {
+            $lang = $lang . $c;
+        }
+    }
+    return [$ch, $count, $lang];
+}
+
+function markdown_is_closing_fence(string $line, string $fenceChar, int $fenceCount): bool {
+    $trimmed = trim($line);
+    $len = strlen($trimmed);
+    if ($len < $fenceCount) {
+        return false;
+    }
+    for ($i = 0; $i < $len; $i++) {
+        if (substr($trimmed, $i, 1) !== $fenceChar) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function markdown_match_ul_item(string $line): array {
+    $len = strlen($line);
+    $i = 0;
+    while ($i < $len && $i < 3 && substr($line, $i, 1) === " ") {
+        $i++;
+    }
+    if ($i + 1 >= $len) {
+        return [];
+    }
+    $ch = substr($line, $i, 1);
+    $next = substr($line, $i + 1, 1);
+    if (($ch === "-" || $ch === "*" || $ch === "+") && ($next === " " || $next === "\t")) {
+        return [trim(substr($line, $i + 2))];
+    }
+    return [];
+}
+
+function markdown_match_ol_item(string $line): array {
+    $len = strlen($line);
+    $i = 0;
+    while ($i < $len && $i < 3 && substr($line, $i, 1) === " ") {
+        $i++;
+    }
+    $start = $i;
+    while ($i < $len && markdown_is_digit(substr($line, $i, 1))) {
+        $i++;
+    }
+    if ($i === $start || $i + 1 >= $len) {
+        return [];
+    }
+    $delim = substr($line, $i, 1);
+    $space = substr($line, $i + 1, 1);
+    if (($delim === "." || $delim === ")") && ($space === " " || $space === "\t")) {
+        return [trim(substr($line, $i + 2))];
+    }
+    return [];
+}
+
+function markdown_is_blockquote_line(string $line): bool {
+    $trimmed = trim($line);
+    if (strlen($trimmed) === 0) {
+        return false;
+    }
+    return substr($trimmed, 0, 1) === ">";
+}
+
+function markdown_strip_blockquote_prefix(string $line): string {
+    $len = strlen($line);
+    $i = 0;
+    while ($i < $len && $i < 3 && substr($line, $i, 1) === " ") {
+        $i++;
+    }
+    if ($i < $len && substr($line, $i, 1) === ">") {
+        $i++;
+        if ($i < $len && substr($line, $i, 1) === " ") {
+            $i++;
+        }
+    }
+    return substr($line, $i);
+}
+
+function markdown_find_unescaped(string $text, string $needle, int $offset): int {
+    $len = strlen($text);
+    $nlen = strlen($needle);
+    for ($i = $offset; $i <= $len - $nlen; $i++) {
+        if (substr($text, $i, 1) === "\\") {
+            $i++;
+            continue;
+        }
+        if (substr($text, $i, $nlen) === $needle) {
+            return $i;
+        }
+    }
+    return -1;
+}
+
+function markdown_find_matching_paren(string $text, int $offset): int {
+    $len = strlen($text);
+    $depth = 1;
+    for ($i = $offset; $i < $len; $i++) {
+        $ch = substr($text, $i, 1);
+        if ($ch === "\\") {
+            $i++;
+            continue;
+        }
+        if ($ch === "(") {
+            $depth++;
+        } else if ($ch === ")") {
+            $depth--;
+            if ($depth === 0) {
+                return $i;
+            }
+        }
+    }
+    return -1;
+}
+
+class MarkdownParser {
+    public bool $escapeHtml;
+    public bool $sanitizeUrls;
+    public int $maxInputLength;
+
+    public function __construct(bool $escapeHtml = true, bool $sanitizeUrls = true, int $maxInputLength = 1048576) {
+        if ($maxInputLength <= 0) {
+            throw new Exception("markdown: maxInputLength must be a positive integer");
+        }
+        $this->escapeHtml = $escapeHtml;
+        $this->sanitizeUrls = $sanitizeUrls;
+        $this->maxInputLength = $maxInputLength;
+    }
+
+    public function setEscapeHtml(bool $escape): void {
+        $this->escapeHtml = $escape;
+    }
+
+    public function setSanitizeUrls(bool $sanitize): void {
+        $this->sanitizeUrls = $sanitize;
+    }
+
+    public function setMaxInputLength(int $maxLength): void {
+        if ($maxLength <= 0) {
+            throw new Exception("markdown: maxInputLength must be a positive integer");
+        }
+        $this->maxInputLength = $maxLength;
+    }
+
+    public function escapeHtml(string $text): string {
+        return markdown_escape_html($text);
+    }
+
+    public function toHtml(string $markdown): string {
+        return $this->parse($markdown);
+    }
+
+    public function parse(string $markdown): string {
+        $len = strlen($markdown);
+        if ($len > $this->maxInputLength) {
+            throw new Exception("markdown: input length " . $len . " exceeds maximum allowed length of " . $this->maxInputLength);
+        }
+        if ($len === 0) {
+            return "";
+        }
+
+        // Normalize line endings
+        $normalized = str_replace("\r\n", "\n", $markdown);
+        $normalized = str_replace("\r", "\n", $normalized);
+        $lines = explode("\n", $normalized);
+        $total = count($lines);
+        $blocks = [];
+        $i = 0;
+
+        while ($i < $total) {
+            $line = $lines[$i];
+
+            // Skip blank lines
+            if (trim($line) === "") {
+                $i++;
+                continue;
+            }
+
+            // Fenced code block
+            $fence = markdown_match_fence($line);
+            if (count($fence) > 0) {
+                $fenceChar = $fence[0];
+                $fenceCount = $fence[1];
+                $lang = $fence[2];
+                $codeLines = [];
+                $i++;
+                while ($i < $total) {
+                    if (markdown_is_closing_fence($lines[$i], $fenceChar, $fenceCount)) {
+                        $i++;
+                        break;
+                    }
+                    array_push($codeLines, $lines[$i]);
+                    $i++;
+                }
+                $codeContent = markdown_escape_html(implode("\n", $codeLines));
+                if ($lang !== "") {
+                    array_push($blocks, "<pre><code class=\"language-" . markdown_escape_html($lang) . "\">" . $codeContent . "</code></pre>");
+                } else {
+                    array_push($blocks, "<pre><code>" . $codeContent . "</code></pre>");
+                }
+                continue;
+            }
+
+            // Heading (h1-h6)
+            $heading = markdown_match_heading($line);
+            if (count($heading) > 0) {
+                $lvl = $heading[0];
+                $inner = $this->parseInline($heading[1]);
+                array_push($blocks, "<h" . $lvl . ">" . $inner . "</h" . $lvl . ">");
+                $i++;
+                continue;
+            }
+
+            // Horizontal rule
+            if (markdown_is_hr($line)) {
+                array_push($blocks, "<hr />");
+                $i++;
+                continue;
+            }
+
+            // Blockquote
+            if (markdown_is_blockquote_line($line)) {
+                $quoteLines = [];
+                while ($i < $total && markdown_is_blockquote_line($lines[$i])) {
+                    array_push($quoteLines, markdown_strip_blockquote_prefix($lines[$i]));
+                    $i++;
+                }
+                $innerHtml = $this->parse(implode("\n", $quoteLines));
+                array_push($blocks, "<blockquote>\n" . $innerHtml . "\n</blockquote>");
+                continue;
+            }
+
+            // Unordered list
+            $ul = markdown_match_ul_item($line);
+            if (count($ul) > 0) {
+                $items = [];
+                while ($i < $total) {
+                    $item = markdown_match_ul_item($lines[$i]);
+                    if (count($item) === 0) {
+                        break;
+                    }
+                    array_push($items, "<li>" . $this->parseInline($item[0]) . "</li>");
+                    $i++;
+                }
+                array_push($blocks, "<ul>\n" . implode("\n", $items) . "\n</ul>");
+                continue;
+            }
+
+            // Ordered list
+            $ol = markdown_match_ol_item($line);
+            if (count($ol) > 0) {
+                $items = [];
+                while ($i < $total) {
+                    $item = markdown_match_ol_item($lines[$i]);
+                    if (count($item) === 0) {
+                        break;
+                    }
+                    array_push($items, "<li>" . $this->parseInline($item[0]) . "</li>");
+                    $i++;
+                }
+                array_push($blocks, "<ol>\n" . implode("\n", $items) . "\n</ol>");
+                continue;
+            }
+
+            // Paragraph
+            $paraLines = [];
+            while ($i < $total) {
+                $cur = $lines[$i];
+                if (trim($cur) === "") {
+                    break;
+                }
+                if (count(markdown_match_fence($cur)) > 0
+                    || count(markdown_match_heading($cur)) > 0
+                    || markdown_is_hr($cur)
+                    || markdown_is_blockquote_line($cur)
+                    || count(markdown_match_ul_item($cur)) > 0
+                    || count(markdown_match_ol_item($cur)) > 0) {
+                    break;
+                }
+                array_push($paraLines, $cur);
+                $i++;
+            }
+            $paraText = implode("\n", $paraLines);
+            array_push($blocks, "<p>" . $this->parseInline($paraText) . "</p>");
+        }
+
+        return implode("\n", $blocks);
+    }
+
+    public function parseInline(string $text): string {
+        $len = strlen($text);
+        $out = "";
+        $i = 0;
+
+        while ($i < $len) {
+            $ch = substr($text, $i, 1);
+
+            // Backslash escape
+            if ($ch === "\\" && $i + 1 < $len) {
+                $next = substr($text, $i + 1, 1);
+                $escapable = "\\`*_{}[]()#+-.!~";
+                if (strpos($escapable, $next) !== false) {
+                    $out = $out . ($this->escapeHtml ? markdown_escape_html($next) : $next);
+                    $i += 2;
+                    continue;
+                }
+            }
+
+            // Inline code: `code`
+            if ($ch === "`") {
+                $end = strpos($text, "`", $i + 1);
+                if ($end !== false) {
+                    $code = substr($text, $i + 1, $end - $i - 1);
+                    $out = $out . "<code>" . markdown_escape_html($code) . "</code>";
+                    $i = $end + 1;
+                    continue;
+                }
+            }
+
+            // Link: [label](url)
+            if ($ch === "[") {
+                $closeBracket = markdown_find_unescaped($text, "]", $i + 1);
+                if ($closeBracket !== -1 && $closeBracket + 1 < $len && substr($text, $closeBracket + 1, 1) === "(") {
+                    $closeParen = markdown_find_matching_paren($text, $closeBracket + 2);
+                    if ($closeParen !== -1) {
+                        $label = substr($text, $i + 1, $closeBracket - $i - 1);
+                        $rawUrl = substr($text, $closeBracket + 2, $closeParen - $closeBracket - 2);
+                        $url = $this->sanitizeUrls ? markdown_sanitize_url($rawUrl) : trim($rawUrl);
+                        $safeUrl = markdown_escape_html($url);
+                        $renderedLabel = $this->parseInline($label);
+                        $out = $out . "<a href=\"" . $safeUrl . "\">" . $renderedLabel . "</a>";
+                        $i = $closeParen + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // Bold + Italic: ***text*** or ___text___
+            if (($ch === "*" || $ch === "_") && $i + 2 < $len && substr($text, $i, 3) === ($ch . $ch . $ch)) {
+                $delim = $ch . $ch . $ch;
+                $end = markdown_find_unescaped($text, $delim, $i + 3);
+                if ($end !== -1 && $end > $i + 3) {
+                    $inner = substr($text, $i + 3, $end - $i - 3);
+                    $out = $out . "<strong><em>" . $this->parseInline($inner) . "</em></strong>";
+                    $i = $end + 3;
+                    continue;
+                }
+            }
+
+            // Bold: **text** or __text__
+            if (($ch === "*" || $ch === "_") && $i + 1 < $len && substr($text, $i, 2) === ($ch . $ch)) {
+                $delim = $ch . $ch;
+                $end = markdown_find_unescaped($text, $delim, $i + 2);
+                if ($end !== -1 && $end > $i + 2) {
+                    $inner = substr($text, $i + 2, $end - $i - 2);
+                    $out = $out . "<strong>" . $this->parseInline($inner) . "</strong>";
+                    $i = $end + 2;
+                    continue;
+                }
+            }
+
+            // Italic: *text* or _text_
+            if ($ch === "*" || $ch === "_") {
+                $end = markdown_find_unescaped($text, $ch, $i + 1);
+                if ($end !== -1 && $end > $i + 1) {
+                    $inner = substr($text, $i + 1, $end - $i - 1);
+                    $out = $out . "<em>" . $this->parseInline($inner) . "</em>";
+                    $i = $end + 1;
+                    continue;
+                }
+            }
+
+            // Regular character
+            if ($this->escapeHtml) {
+                $out = $out . markdown_escape_html($ch);
+            } else {
+                $out = $out . $ch;
+            }
+            $i++;
+        }
+
+        return $out;
+    }
+}
+
+function markdown_to_html(string $markdown, bool $escapeHtml = true): string {
+    $parser = new MarkdownParser($escapeHtml);
+    return $parser->parse($markdown);
+}
+
+function markdown_parse_inline(string $text, bool $escapeHtml = true): string {
+    $parser = new MarkdownParser($escapeHtml);
+    return $parser->parseInline($text);
+}

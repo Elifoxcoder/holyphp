@@ -1,0 +1,130 @@
+<!-- docs/libraries/src/di.html: source of hphp.ch/libraries/di/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Lightweight Dependency Injection / Service Container for HolyPHP.</p>
+<p>Supports transient bindings (<code>bind</code>), lazy singletons (<code>singleton</code>), pre-built values (<code>instance</code>), service resolution (<code>make</code> / <code>get</code>), introspection (<code>has</code>, <code>keys</code>), and automatic circular dependency detection with clear error messages.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">container</span>
+  <span class="pill">ioc</span>
+  <span class="pill">singleton</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;di&quot;;
+
+class Config {
+    public string $dsn;
+    public function __construct(string $dsn) {
+        $this-&gt;dsn = $dsn;
+    }
+}
+
+class Database {
+    public string $dsn;
+    public function __construct(string $dsn) {
+        $this-&gt;dsn = $dsn;
+    }
+}
+
+$c = di_container();
+
+// Register a pre-built instance
+$c-&gt;instance(&quot;config&quot;, new Config(&quot;postgres://localhost/app&quot;));
+
+// Register a lazy singleton
+$c-&gt;singleton(&quot;db&quot;, function (Container $container) {
+    $cfg = $container-&gt;get(&quot;config&quot;);
+    return [&quot;dsn&quot; =&gt; $cfg[&quot;dsn&quot;]];
+});
+
+// Register a transient factory (new value on every make/get)
+$c-&gt;bind(&quot;request_id&quot;, function (Container $container) {
+    return &quot;req-&quot; . microtime(true);
+});
+
+$db = $c-&gt;get(&quot;db&quot;);
+println($db-&gt;dsn); // postgres://localhost/app</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Functions</h3>
+<h4><code>di_container(): Container</code></h4>
+<p>Creates and returns a new <code>Container</code> instance.</p>
+<p>---</p>
+<h3><code>class Container</code></h3>
+<h4><code>bind(string $id, $factory): Container</code></h4>
+<p>Registers a transient service factory. The <code>$factory</code> callable receives the <code>Container</code> instance as its sole argument and is invoked on every <code>make($id)</code> / <code>get($id)</code> call. Re-binding an existing <code>$id</code> replaces the previous registration. Returns <code>$this</code> for chaining.</p>
+<h4><code>singleton(string $id, $factory): Container</code></h4>
+<p>Registers a lazy singleton factory. The <code>$factory</code> callable receives the <code>Container</code> instance and is invoked at most once; the returned value is cached and reused on subsequent <code>make($id)</code> / <code>get($id)</code> calls. Returns <code>$this</code> for chaining.</p>
+<h4><code>instance(string $id, $value): Container</code></h4>
+<p>Registers an already-instantiated object or value directly under <code>$id</code>. Returns <code>$this</code> for chaining.</p>
+<h4><code>make(string $id)</code></h4>
+<p>Resolves and returns the service registered under <code>$id</code>. Throws an <code>Exception</code> if <code>$id</code> is empty, not registered, or part of a circular dependency chain.</p>
+<h4><code>get(string $id)</code></h4>
+<p>Alias for <code>make($id)</code>.</p>
+<h4><code>has(string $id): bool</code></h4>
+<p>Returns <code>true</code> if a binding, singleton, or instance is registered under <code>$id</code>, or <code>false</code> otherwise.</p>
+<h4><code>keys(): array</code></h4>
+<p>Returns an array of all registered service IDs.</p>
+<h4><code>forget(string $id): bool</code></h4>
+<p>Removes the registration (and cached singleton instance, if any) for <code>$id</code>. Returns <code>true</code> if the service existed, <code>false</code> otherwise.</p>
+<h4><code>clear(): void</code></h4>
+<p>Removes all registrations and cached instances from the container.</p>
+
+<h2>Error Handling</h2>
+<p>All errors throw <code>Exception</code> with a <code>di:</code> prefix:</p>
+<ul>
+  <li><strong>Empty service ID</strong>: <code>di: service id must be a non-empty string</code></li>
+  <li><strong>Missing service</strong>: <code>di: service 'mailer' is not registered</code></li>
+  <li><strong>Circular dependency</strong>: <code>di: circular dependency detected: a -&gt; b -&gt; a</code></li>
+</ul>
+<pre><code class="hphp">try {
+    $c-&gt;get(&quot;missing&quot;);
+} catch (Exception $e) {
+    println($e-&gt;getMessage()); // di: service 'missing' is not registered
+}</code></pre>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;di&quot;;</code> works offline in any file, or add it to a project with <code>hphp install di</code>.</p>
+<pre><code class="hphp">import &quot;di&quot;;
+
+class Config {
+    public string $dsn;
+    public function __construct(string $dsn) {
+        $this-&gt;dsn = $dsn;
+    }
+}
+
+class Database {
+    public string $dsn;
+    public function __construct(string $dsn) {
+        $this-&gt;dsn = $dsn;
+    }
+}
+
+$c = di_container();
+
+// Register a pre-built instance
+$c-&gt;instance(&quot;config&quot;, new Config(&quot;postgres://localhost/app&quot;));
+
+// Register a lazy singleton
+$c-&gt;singleton(&quot;db&quot;, function (Container $container) {
+    $cfg = $container-&gt;get(&quot;config&quot;);
+    return [&quot;dsn&quot; =&gt; $cfg[&quot;dsn&quot;]];
+});
+
+// Register a transient factory (new value on every make/get)
+$c-&gt;bind(&quot;request_id&quot;, function (Container $container) {
+    return &quot;req-&quot; . microtime(true);
+});
+
+$db = $c-&gt;get(&quot;db&quot;);
+println($db-&gt;dsn); // postgres://localhost/app</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install di
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_di.hphp</code>.</p>
+</section>

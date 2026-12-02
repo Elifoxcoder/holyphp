@@ -1,0 +1,473 @@
+function validate_is_numeric_str(string $s): bool {
+    $len = strlen($s);
+    if ($len === 0) {
+        return false;
+    }
+    $i = 0;
+    if ($s[0] === "-") {
+        if ($len === 1) {
+            return false;
+        }
+        $i = 1;
+    }
+    $hasDot = false;
+    $hasDigit = false;
+    while ($i < $len) {
+        $ch = $s[$i];
+        $code = ord($ch);
+        if ($code >= 48 && $code <= 57) {
+            $hasDigit = true;
+        } else if ($ch === "." && !$hasDot) {
+            $hasDot = true;
+        } else {
+            return false;
+        }
+        $i = $i + 1;
+    }
+    return $hasDigit;
+}
+
+function validate_to_number(string $s) {
+    $len = strlen($s);
+    $neg = false;
+    $i = 0;
+    if ($len > 0 && $s[0] === "-") {
+        $neg = true;
+        $i = 1;
+    }
+    $intPart = 0;
+    $fracPart = 0.0;
+    $fracDiv = 1.0;
+    $inFrac = false;
+    while ($i < $len) {
+        $ch = $s[$i];
+        if ($ch === ".") {
+            $inFrac = true;
+        } else {
+            $d = ord($ch) - 48;
+            if (!$inFrac) {
+                $intPart = $intPart * 10 + $d;
+            } else {
+                $fracDiv = $fracDiv * 10.0;
+                $fracPart = $fracPart + ($d / $fracDiv);
+            }
+        }
+        $i = $i + 1;
+    }
+    if ($inFrac) {
+        $val = $intPart + $fracPart;
+        if ($neg) {
+            return -$val;
+        }
+        return $val;
+    }
+    if ($neg) {
+        return -$intPart;
+    }
+    return $intPart;
+}
+
+function validate_is_alpha(string $s): bool {
+    $len = strlen($s);
+    if ($len === 0) {
+        return false;
+    }
+    $i = 0;
+    while ($i < $len) {
+        $code = ord($s[$i]);
+        $isUpper = ($code >= 65 && $code <= 90);
+        $isLower = ($code >= 97 && $code <= 122);
+        if (!$isUpper && !$isLower) {
+            return false;
+        }
+        $i = $i + 1;
+    }
+    return true;
+}
+
+function validate_is_alnum(string $s): bool {
+    $len = strlen($s);
+    if ($len === 0) {
+        return false;
+    }
+    $i = 0;
+    while ($i < $len) {
+        $code = ord($s[$i]);
+        $isUpper = ($code >= 65 && $code <= 90);
+        $isLower = ($code >= 97 && $code <= 122);
+        $isDigit = ($code >= 48 && $code <= 57);
+        if (!$isUpper && !$isLower && !$isDigit) {
+            return false;
+        }
+        $i = $i + 1;
+    }
+    return true;
+}
+
+function validate_is_email(string $s): bool {
+    $len = strlen($s);
+    if ($len < 3) {
+        return false;
+    }
+    if (strpos($s, " ") !== false) {
+        return false;
+    }
+    $parts = explode("@", $s);
+    if (count($parts) !== 2) {
+        return false;
+    }
+    $local = $parts[0];
+    $domain = $parts[1];
+    if (strlen($local) === 0 || strlen($domain) < 3) {
+        return false;
+    }
+    if ($local[0] === "." || $local[strlen($local) - 1] === ".") {
+        return false;
+    }
+    if ($domain[0] === "." || $domain[strlen($domain) - 1] === ".") {
+        return false;
+    }
+    if (strpos($domain, ".") === false) {
+        return false;
+    }
+    if (strpos($domain, "..") !== false || strpos($local, "..") !== false) {
+        return false;
+    }
+    return true;
+}
+
+function validate_is_url(string $s): bool {
+    $len = strlen($s);
+    if ($len < 10) {
+        return false;
+    }
+    if (strpos($s, " ") !== false) {
+        return false;
+    }
+    $rest = "";
+    if (substr($s, 0, 7) === "http://") {
+        $rest = substr($s, 7);
+    } else if (substr($s, 0, 8) === "https://") {
+        $rest = substr($s, 8);
+    } else {
+        return false;
+    }
+    if (strlen($rest) === 0) {
+        return false;
+    }
+    $slashPos = strpos($rest, "/");
+    $host = $rest;
+    if ($slashPos !== false) {
+        $host = substr($rest, 0, $slashPos);
+    }
+    if (strlen($host) === 0) {
+        return false;
+    }
+    if ($host[0] === "." || $host[strlen($host) - 1] === ".") {
+        return false;
+    }
+    if ($host !== "localhost" && strpos($host, "localhost:") !== 0 && strpos($host, ".") === false) {
+        return false;
+    }
+    return true;
+}
+
+function validate_parse_rules($field, $ruleSpec): array {
+    $rawList = [];
+    if (is_string($ruleSpec)) {
+        if (trim($ruleSpec) === "") {
+            return [];
+        }
+        $rawList = explode("|", $ruleSpec);
+    } else if (is_array($ruleSpec)) {
+        $rawList = $ruleSpec;
+    } else {
+        throw new Exception("validate: rules for field '" . $field . "' must be a string or array");
+    }
+
+    $parsed = [];
+    $i = 0;
+    $n = count($rawList);
+    while ($i < $n) {
+        $item = $rawList[$i];
+        if (!is_string($item)) {
+            throw new Exception("validate: each rule for field '" . $field . "' must be a string");
+        }
+        $item = trim($item);
+        if ($item !== "") {
+            $colonPos = strpos($item, ":");
+            if ($colonPos === false) {
+                array_push($parsed, ["name" => $item, "param" => null]);
+            } else {
+                $name = trim(substr($item, 0, $colonPos));
+                $param = substr($item, $colonPos + 1);
+                array_push($parsed, ["name" => $name, "param" => $param]);
+            }
+        }
+        $i = $i + 1;
+    }
+    return $parsed;
+}
+
+class Validator {
+    public mixed $rules;
+    public mixed $lastErrors;
+
+    public function __construct($rules) {
+        if (!is_array($rules)) {
+            throw new Exception("validate: rules must be an associative array");
+        }
+        $this->rules = $rules;
+        $this->lastErrors = [];
+    }
+
+    public function validate($data) {
+        if (!is_array($data)) {
+            throw new Exception("validate: data must be an array");
+        }
+
+        $errors = [];
+        $fields = array_keys($this->rules);
+        $fi = 0;
+        $fn = count($fields);
+
+        while ($fi < $fn) {
+            $field = $fields[$fi];
+            $ruleSpec = $this->rules[$field];
+            $parsedRules = validate_parse_rules($field, $ruleSpec);
+
+            $exists = isset($data[$field]);
+            $value = null;
+            if ($exists) {
+                $value = $data[$field];
+            }
+            $isEmpty = !$exists || is_null($value) || (is_string($value) && trim($value) === "") || (is_array($value) && count($value) === 0);
+
+            $isRequired = false;
+            $ri = 0;
+            $rn = count($parsedRules);
+            while ($ri < $rn) {
+                if ($parsedRules[$ri]["name"] === "required") {
+                    $isRequired = true;
+                }
+                $ri = $ri + 1;
+            }
+
+            $fieldErrors = [];
+
+            if ($isRequired && $isEmpty) {
+                array_push($fieldErrors, "Field '" . $field . "' is required");
+            }
+
+            $ri = 0;
+            while ($ri < $rn) {
+                $rule = $parsedRules[$ri];
+                $name = $rule["name"];
+                $param = $rule["param"];
+
+                if ($name === "required") {
+                    $ri = $ri + 1;
+                    continue;
+                }
+
+                // Validate rule definition even if field is missing
+                $this->assertValidRule($field, $name, $param);
+
+                // Skip non-required rules when value is missing or null
+                if (!$exists || is_null($value)) {
+                    $ri = $ri + 1;
+                    continue;
+                }
+
+                $err = $this->checkRule($field, $value, $name, $param);
+                if (!is_null($err)) {
+                    array_push($fieldErrors, $err);
+                }
+
+                $ri = $ri + 1;
+            }
+
+            if (count($fieldErrors) > 0) {
+                $errors[$field] = $fieldErrors;
+            }
+
+            $fi = $fi + 1;
+        }
+
+        $this->lastErrors = $errors;
+        return [
+            "valid" => count($errors) === 0,
+            "errors" => $errors
+        ];
+    }
+
+    public function validateOrThrow($data) {
+        $result = $this->validate($data);
+        if (!$result["valid"]) {
+            $parts = [];
+            $fields = array_keys($result["errors"]);
+            $i = 0;
+            $n = count($fields);
+            while ($i < $n) {
+                $f = $fields[$i];
+                $msgs = $result["errors"][$f];
+                array_push($parts, $f . ": " . implode(", ", $msgs));
+                $i = $i + 1;
+            }
+            throw new Exception("validate: validation failed (" . implode("; ", $parts) . ")");
+        }
+        return $data;
+    }
+
+    public function passes($data): bool {
+        $result = $this->validate($data);
+        return $result["valid"];
+    }
+
+    public function fails($data): bool {
+        $result = $this->validate($data);
+        return !$result["valid"];
+    }
+
+    public function errors() {
+        return $this->lastErrors;
+    }
+
+    public function assertValidRule(string $field, string $name, $param) {
+        if ($name === "string" || $name === "int" || $name === "float" || $name === "bool" || $name === "array" || $name === "email" || $name === "url" || $name === "alpha" || $name === "alnum") {
+            return;
+        }
+        if ($name === "min" || $name === "max") {
+            if (is_null($param) || !validate_is_numeric_str($param)) {
+                throw new Exception("validate: rule '" . $name . "' for field '" . $field . "' requires a numeric parameter");
+            }
+            return;
+        }
+        if ($name === "in") {
+            if (is_null($param) || trim($param) === "") {
+                throw new Exception("validate: rule 'in' for field '" . $field . "' requires a comma-separated list of values");
+            }
+            return;
+        }
+        throw new Exception("validate: unknown rule '" . $name . "' for field '" . $field . "'");
+    }
+
+    public function checkRule(string $field, $value, string $name, $param) {
+        if ($name === "string") {
+            if (!is_string($value)) {
+                return "Field '" . $field . "' must be a string";
+            }
+            return null;
+        }
+        if ($name === "int") {
+            if (!is_int($value)) {
+                return "Field '" . $field . "' must be an integer";
+            }
+            return null;
+        }
+        if ($name === "float") {
+            if (!is_float($value)) {
+                return "Field '" . $field . "' must be a float";
+            }
+            return null;
+        }
+        if ($name === "bool") {
+            if (!is_bool($value)) {
+                return "Field '" . $field . "' must be a boolean";
+            }
+            return null;
+        }
+        if ($name === "array") {
+            if (!is_array($value)) {
+                return "Field '" . $field . "' must be an array";
+            }
+            return null;
+        }
+        if ($name === "min") {
+            $limit = validate_to_number($param);
+            if (is_string($value)) {
+                if (strlen($value) < $limit) {
+                    return "Field '" . $field . "' must be at least " . $param . " characters";
+                }
+            } else if (is_int($value) || is_float($value)) {
+                if ($value < $limit) {
+                    return "Field '" . $field . "' must be at least " . $param;
+                }
+            } else if (is_array($value)) {
+                if (count($value) < $limit) {
+                    return "Field '" . $field . "' must have at least " . $param . " items";
+                }
+            } else {
+                return "Field '" . $field . "' cannot be checked for min " . $param;
+            }
+            return null;
+        }
+        if ($name === "max") {
+            $limit = validate_to_number($param);
+            if (is_string($value)) {
+                if (strlen($value) > $limit) {
+                    return "Field '" . $field . "' must be at most " . $param . " characters";
+                }
+            } else if (is_int($value) || is_float($value)) {
+                if ($value > $limit) {
+                    return "Field '" . $field . "' must be at most " . $param;
+                }
+            } else if (is_array($value)) {
+                if (count($value) > $limit) {
+                    return "Field '" . $field . "' must have at most " . $param . " items";
+                }
+            } else {
+                return "Field '" . $field . "' cannot be checked for max " . $param;
+            }
+            return null;
+        }
+        if ($name === "email") {
+            if (!is_string($value) || !validate_is_email($value)) {
+                return "Field '" . $field . "' must be a valid email address";
+            }
+            return null;
+        }
+        if ($name === "url") {
+            if (!is_string($value) || !validate_is_url($value)) {
+                return "Field '" . $field . "' must be a valid URL";
+            }
+            return null;
+        }
+        if ($name === "in") {
+            $allowed = explode(",", $param);
+            $valStr = "" . $value;
+            $i = 0;
+            $n = count($allowed);
+            while ($i < $n) {
+                if (trim($allowed[$i]) === $valStr) {
+                    return null;
+                }
+                $i = $i + 1;
+            }
+            return "Field '" . $field . "' must be one of: " . $param;
+        }
+        if ($name === "alpha") {
+            if (!is_string($value) || !validate_is_alpha($value)) {
+                return "Field '" . $field . "' must contain only letters";
+            }
+            return null;
+        }
+        if ($name === "alnum") {
+            if (!is_string($value) || !validate_is_alnum($value)) {
+                return "Field '" . $field . "' must contain only letters and numbers";
+            }
+            return null;
+        }
+        return null;
+    }
+}
+
+function validate_data($data, $rules) {
+    $v = new Validator($rules);
+    return $v->validate($data);
+}
+
+function validate_or_throw($data, $rules) {
+    $v = new Validator($rules);
+    return $v->validateOrThrow($data);
+}

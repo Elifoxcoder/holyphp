@@ -1,0 +1,200 @@
+// lru - Fixed-capacity Least Recently Used (LRU) cache with optional TTL expiration.
+
+class LruCache {
+    private int $capacity;
+    private array $values;
+    private array $expiresAt;
+    private array $order;
+    private int $hits;
+    private int $misses;
+
+    public function __construct(int $capacity) {
+        if ($capacity <= 0) {
+            throw new Exception("lru: capacity must be a positive integer (> 0), got " . $capacity);
+        }
+        $this->capacity = $capacity;
+        $this->values = [];
+        $this->expiresAt = [];
+        $this->order = [];
+        $this->hits = 0;
+        $this->misses = 0;
+    }
+
+    private function now(): float {
+        return microtime(true);
+    }
+
+    private function isExpired(string $key): bool {
+        if (!isset($this->expiresAt[$key])) {
+            return false;
+        }
+        $exp = $this->expiresAt[$key];
+        if ($exp <= 0.0) {
+            return false;
+        }
+        return $this->now() >= $exp;
+    }
+
+    private function removeKeyInternal(string $key): void {
+        unset($this->values[$key]);
+        unset($this->expiresAt[$key]);
+        $newOrder = [];
+        $n = count($this->order);
+        for ($i = 0; $i < $n; $i++) {
+            if ($this->order[$i] !== $key) {
+                array_push($newOrder, $this->order[$i]);
+            }
+        }
+        $this->order = $newOrder;
+    }
+
+    private function touchKey(string $key): void {
+        $newOrder = [$key];
+        $n = count($this->order);
+        for ($i = 0; $i < $n; $i++) {
+            if ($this->order[$i] !== $key) {
+                array_push($newOrder, $this->order[$i]);
+            }
+        }
+        $this->order = $newOrder;
+    }
+
+    public function purgeExpired(): int {
+        $removed = 0;
+        $toRemove = [];
+        $n = count($this->order);
+        for ($i = 0; $i < $n; $i++) {
+            $k = $this->order[$i];
+            if ($this->isExpired($k)) {
+                array_push($toRemove, $k);
+            }
+        }
+        $m = count($toRemove);
+        for ($i = 0; $i < $m; $i++) {
+            $this->removeKeyInternal($toRemove[$i]);
+            $removed++;
+        }
+        return $removed;
+    }
+
+    public function set(string $key, $value, $ttlSeconds = 0): void {
+        if (!is_int($ttlSeconds) && !is_float($ttlSeconds)) {
+            throw new Exception("lru: TTL must be a non-negative number (int or float)");
+        }
+        if ($ttlSeconds < 0) {
+            throw new Exception("lru: TTL must be >= 0 seconds, got " . $ttlSeconds);
+        }
+
+        $exists = isset($this->expiresAt[$key]);
+        if (!$exists && count($this->order) >= $this->capacity) {
+            $this->purgeExpired();
+            if (count($this->order) >= $this->capacity) {
+                $lruIndex = count($this->order) - 1;
+                $lruKey = $this->order[$lruIndex];
+                $this->removeKeyInternal($lruKey);
+            }
+        }
+
+        $this->values[$key] = $value;
+        if ($ttlSeconds > 0) {
+            $this->expiresAt[$key] = $this->now() + $ttlSeconds;
+        } else {
+            $this->expiresAt[$key] = 0.0;
+        }
+        $this->touchKey($key);
+    }
+
+    public function get(string $key, $default = null) {
+        if (!isset($this->expiresAt[$key])) {
+            $this->misses++;
+            return $default;
+        }
+        if ($this->isExpired($key)) {
+            $this->removeKeyInternal($key);
+            $this->misses++;
+            return $default;
+        }
+        $this->hits++;
+        $this->touchKey($key);
+        return $this->values[$key];
+    }
+
+    public function has(string $key): bool {
+        if (!isset($this->expiresAt[$key])) {
+            return false;
+        }
+        if ($this->isExpired($key)) {
+            $this->removeKeyInternal($key);
+            return false;
+        }
+        return true;
+    }
+
+    public function delete(string $key): bool {
+        if (!isset($this->expiresAt[$key])) {
+            return false;
+        }
+        $this->removeKeyInternal($key);
+        return true;
+    }
+
+    public function clear(): void {
+        $this->values = [];
+        $this->expiresAt = [];
+        $this->order = [];
+    }
+
+    public function size(): int {
+        $this->purgeExpired();
+        return count($this->order);
+    }
+
+    public function capacity(): int {
+        return $this->capacity;
+    }
+
+    public function keys(): array {
+        $this->purgeExpired();
+        $result = [];
+        $n = count($this->order);
+        for ($i = 0; $i < $n; $i++) {
+            array_push($result, $this->order[$i]);
+        }
+        return $result;
+    }
+
+    public function hits(): int {
+        return $this->hits;
+    }
+
+    public function misses(): int {
+        return $this->misses;
+    }
+
+    public function hitRate(): float {
+        $total = $this->hits + $this->misses;
+        if ($total === 0) {
+            return 0.0;
+        }
+        return $this->hits / $total;
+    }
+
+    public function resetStats(): void {
+        $this->hits = 0;
+        $this->misses = 0;
+    }
+
+    public function stats() {
+        return [
+            "hits" => $this->hits,
+            "misses" => $this->misses,
+            "hit_rate" => $this->hitRate(),
+            "size" => $this->size(),
+            "capacity" => $this->capacity
+        ];
+    }
+}
+
+function lru_create(int $capacity): LruCache {
+    return new LruCache($capacity);
+}

@@ -1,0 +1,122 @@
+import "collections";
+
+$passed = 0;
+
+function assertEq($actual, $expected, string $label): void {
+    global $passed;
+    if (json_encode($actual) !== json_encode($expected)) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed = $passed + 1;
+}
+
+function assertThrows($fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but nothing was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Standalone helpers
+assertEq(collections_map([1, 2, 3], function($x) { return $x * 2; }), [2, 4, 6], "collections_map");
+assertEq(collections_filter([1, 2, 3, 4, 5], function($x) { return $x % 2 === 0; }), [2, 4], "collections_filter");
+assertEq(collections_filter([0, 1, "", "hi", null, false, true]), [1, "hi", true], "collections_filter truthy");
+assertEq(collections_reduce([1, 2, 3, 4], function($acc, $x) { return $acc + $x; }, 0), 10, "collections_reduce");
+
+$users = [
+    ["name" => "Alice", "role" => "admin"],
+    ["name" => "Bob", "role" => "user"],
+    ["name" => "Carol", "role" => "admin"]
+];
+$grouped = collections_groupBy($users, "role");
+assertEq(count($grouped["admin"]), 2, "collections_groupBy key admin count");
+assertEq(count($grouped["user"]), 1, "collections_groupBy key user count");
+
+$groupedFn = collections_groupBy([1, 2, 3, 4], function($x) { return ($x % 2 === 0) ? "even" : "odd"; });
+assertEq($groupedFn["even"], [2, 4], "collections_groupBy fn even");
+assertEq($groupedFn["odd"], [1, 3], "collections_groupBy fn odd");
+
+$groupedIntKey = collections_groupBy([[0 => "a", 1 => 10], [0 => "a", 1 => 20], [0 => "b", 1 => 30]], 0);
+assertEq(count($groupedIntKey["a"]), 2, "collections_groupBy int key a count");
+assertEq(count($groupedIntKey["b"]), 1, "collections_groupBy int key b count");
+
+assertEq(collections_chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]], "collections_chunk");
+assertEq(collections_chunk([], 3), [], "collections_chunk empty");
+
+assertEq(collections_flatten([1, [2, [3, 4]], 5]), [1, 2, 3, 4, 5], "collections_flatten full");
+assertEq(collections_flatten([1, [2, [3, 4]], 5], 1), [1, 2, [3, 4], 5], "collections_flatten depth 1");
+assertEq(collections_flatten([1, [2, 3]], 0), [1, [2, 3]], "collections_flatten depth 0");
+
+assertEq(collections_pluck($users, "name"), ["Alice", "Bob", "Carol"], "collections_pluck");
+assertEq(collections_pluck([["name" => "Alice"], ["other" => "x"], ["name" => "Carol"]], "name"), ["Alice", null, "Carol"], "collections_pluck missing key yields null");
+assertEq(collections_pluck([[10, 20], [30, 40]], 1), [20, 40], "collections_pluck int key");
+assertEq(collections_unique([1, 2, 2, 3, 1, 4]), [1, 2, 3, 4], "collections_unique");
+assertEq(collections_unique([]), [], "collections_unique empty");
+assertEq(collections_zip([1, 2, 3], ["a", "b"]), [[1, "a"], [2, "b"]], "collections_zip");
+assertEq(collections_take([10, 20, 30, 40], 2), [10, 20], "collections_take");
+assertEq(collections_take([10, 20, 30], 0), [], "collections_take 0");
+assertEq(collections_take([10, 20], 5), [10, 20], "collections_take overflow");
+assertEq(collections_skip([10, 20, 30, 40], 2), [30, 40], "collections_skip");
+assertEq(collections_skip([10, 20], 0), [10, 20], "collections_skip 0");
+assertEq(collections_skip([10, 20], 5), [], "collections_skip overflow");
+assertEq(collections_first([10, 20, 30]), 10, "collections_first");
+assertEq(collections_first([], 99), 99, "collections_first default");
+assertEq(collections_last([10, 20, 30]), 30, "collections_last");
+assertEq(collections_last([], 99), 99, "collections_last default");
+assertEq(collections_count([1, 2, 3]), 3, "collections_count");
+assertEq(collections_toArray([1, 2]), [1, 2], "collections_toArray array");
+
+// 2. Fluent Collection pipeline
+$pipelineResult = collect([1, 2, 2, 3, 4, 5, 6, 7, 8])
+    ->unique()
+    ->filter(function($x) { return $x % 2 === 0; })
+    ->map(function($x) { return $x * 10; })
+    ->skip(1)
+    ->take(2)
+    ->toArray();
+assertEq($pipelineResult, [40, 60], "fluent pipeline");
+
+assertEq(collect([1, 2, 3])->reduce(function($acc, $x) { return $acc + $x; }, 10), 16, "Collection::reduce");
+assertEq(collect($users)->groupBy("role")->count(), 2, "Collection::groupBy key count");
+$colGrouped = collect([1, 2, 3, 4])->groupBy(function($x) { return ($x % 2 === 0) ? "even" : "odd"; })->toArray();
+assertEq($colGrouped["even"], [2, 4], "Collection::groupBy callback");
+assertEq(collect($users)->pluck("name")->first(), "Alice", "Collection::pluck + first");
+assertEq(collect($users)->pluck("name")->last(), "Carol", "Collection::pluck + last");
+assertEq(collect([1, 2, 3, 4])->chunk(2)->count(), 2, "Collection::chunk + count");
+assertEq(collect([[1, 2], [3, [4]]])->flatten()->toArray(), [1, 2, 3, 4], "Collection::flatten");
+assertEq(collect([1, 2])->zip(["a", "b"])->toArray(), [[1, "a"], [2, "b"]], "Collection::zip");
+assertEq(collect()->isEmpty(), true, "Collection default empty isEmpty");
+assertEq(collect([])->isEmpty(), true, "Collection::isEmpty true");
+assertEq(collect([1])->isEmpty(), false, "Collection::isEmpty false");
+assertEq(collect([7, 8])->toArray(), [7, 8], "Collection::toArray");
+
+// 3. Error handling
+assertThrows(function() { collections_chunk([1, 2, 3], 0); }, "positive integer greater than 0", "chunk size 0");
+assertThrows(function() { collections_chunk([1, 2, 3], -2); }, "positive integer greater than 0", "chunk size negative");
+assertThrows(function() { collections_take([1, 2, 3], -1); }, "count must be >= 0", "take negative");
+assertThrows(function() { collections_skip([1, 2, 3], -1); }, "count must be >= 0", "skip negative");
+assertThrows(function() { collections_flatten([1, 2], -2); }, "depth must be -1", "flatten invalid depth");
+assertThrows(function() { collections_map("not-an-array", function($x) { return $x; }); }, "expects an array", "map non-array");
+assertThrows(function() { collections_zip([1, 2], "nope"); }, "second argument", "zip non-array");
+assertThrows(function() { collect("bad"); }, "Collection expects an array", "collect non-array");
+assertThrows(function() { collections_pluck([1, 2, 3], "name"); }, "associative array", "pluck non-array item");
+assertThrows(function() { collections_pluck([["name" => "Alice"]], null); }, "key must be a string or integer", "pluck null key");
+assertThrows(function() { collections_pluck([["name" => "Alice"]], [1]); }, "key must be a string or integer", "pluck array key");
+assertThrows(function() use ($users) { collections_groupBy($users, null); }, "requires a string/int key or callback function", "groupBy null keyOrFn");
+assertThrows(function() use ($users) { collections_groupBy($users, "nonexistent"); }, "not found in item", "groupBy missing key");
+assertThrows(function() { collections_groupBy([1, 2], "role"); }, "not found in item", "groupBy non-array item");
+assertThrows(function() { collections_toArray(123); }, "expects an array", "toArray invalid");
+
+println("collections: all " . $passed . " tests passed!");

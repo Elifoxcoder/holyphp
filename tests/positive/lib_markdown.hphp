@@ -1,0 +1,167 @@
+import "markdown";
+
+$passed = 0;
+$failed = 0;
+
+function assert_eq(string $actual, string $expected, string $label): void {
+    global $passed, $failed;
+    if ($actual === $expected) {
+        $passed++;
+    } else {
+        $failed++;
+        println("FAIL: " . $label);
+        println("  expected: " . $expected);
+        println("  actual:   " . $actual);
+    }
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $label): void {
+    global $passed, $failed;
+    try {
+        $fn();
+        $failed++;
+        println("FAIL: " . $label . " (expected Exception, none thrown)");
+    } catch (Exception $e) {
+        $msg = $e->getMessage();
+        if (strpos($msg, $expectedSubstr) !== false) {
+            $passed++;
+        } else {
+            $failed++;
+            println("FAIL: " . $label . " (unexpected message: " . $msg . ")");
+        }
+    }
+}
+
+// 1. Headings h1-h6
+assert_eq(markdown_to_html("# Heading 1"), "<h1>Heading 1</h1>", "h1");
+assert_eq(markdown_to_html("## Heading 2"), "<h2>Heading 2</h2>", "h2");
+assert_eq(markdown_to_html("### Heading 3"), "<h3>Heading 3</h3>", "h3");
+assert_eq(markdown_to_html("#### Heading 4"), "<h4>Heading 4</h4>", "h4");
+assert_eq(markdown_to_html("##### Heading 5"), "<h5>Heading 5</h5>", "h5");
+assert_eq(markdown_to_html("###### Heading 6"), "<h6>Heading 6</h6>", "h6");
+assert_eq(markdown_to_html("## Heading with **bold** ##"), "<h2>Heading with <strong>bold</strong></h2>", "heading with inline bold and closing hashes");
+
+// 2. Paragraphs & Inline Emphasis
+assert_eq(markdown_to_html("Hello world"), "<p>Hello world</p>", "simple paragraph");
+assert_eq(markdown_to_html("This is **bold** and __also bold__"), "<p>This is <strong>bold</strong> and <strong>also bold</strong></p>", "bold");
+assert_eq(markdown_to_html("This is *italic* and _also italic_"), "<p>This is <em>italic</em> and <em>also italic</em></p>", "italic");
+assert_eq(markdown_to_html("This is ***bold italic***"), "<p>This is <strong><em>bold italic</em></strong></p>", "bold italic");
+assert_eq(markdown_to_html("Escaped \\*not italic\\*"), "<p>Escaped *not italic*</p>", "backslash escape");
+
+// 3. Inline code
+assert_eq(markdown_to_html("Use `echo \"<b>hi</b>\"` here"), "<p>Use <code>echo &quot;&lt;b&gt;hi&lt;/b&gt;&quot;</code> here</p>", "inline code escapes HTML");
+
+// 4. Fenced code blocks
+$fenced = "```php\n\$x = 1 < 2;\n```";
+assert_eq(markdown_to_html($fenced), "<pre><code class=\"language-php\">\$x = 1 &lt; 2;</code></pre>", "fenced code block with language");
+
+$fencedNoLang = "~~~\nplain & simple\n~~~";
+assert_eq(markdown_to_html($fencedNoLang), "<pre><code>plain &amp; simple</code></pre>", "tilde fenced code block without language");
+
+// 5. Lists
+$ul = "- Apple\n- *Banana*\n- Cherry";
+assert_eq(markdown_to_html($ul), "<ul>\n<li>Apple</li>\n<li><em>Banana</em></li>\n<li>Cherry</li>\n</ul>", "unordered list");
+
+$ol = "1. First\n2. **Second**\n3. Third";
+assert_eq(markdown_to_html($ol), "<ol>\n<li>First</li>\n<li><strong>Second</strong></li>\n<li>Third</li>\n</ol>", "ordered list");
+
+// 6. Links & URL sanitization
+assert_eq(markdown_to_html("Visit [HolyPHP](https://holyphp.dev)"), "<p>Visit <a href=\"https://holyphp.dev\">HolyPHP</a></p>", "link");
+assert_eq(markdown_to_html("[Click](javascript:alert(1))"), "<p><a href=\"\">Click</a></p>", "sanitized javascript link");
+
+// 7. Blockquotes
+$bq = "> Hello\n> > Nested";
+assert_eq(markdown_to_html($bq), "<blockquote>\n<p>Hello</p>\n<blockquote>\n<p>Nested</p>\n</blockquote>\n</blockquote>", "nested blockquote");
+
+// 8. Horizontal rules
+assert_eq(markdown_to_html("---"), "<hr />", "hr dashes");
+assert_eq(markdown_to_html("***"), "<hr />", "hr asterisks");
+assert_eq(markdown_to_html("___"), "<hr />", "hr underscores");
+
+// 9. HTML escaping & MarkdownParser options
+assert_eq(markdown_to_html("<script>alert('xss')</script>"), "<p>&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;</p>", "html escaping default");
+$rawParser = new MarkdownParser(false, false);
+assert_eq($rawParser->toHtml("<b>raw</b>"), "<p><b>raw</b></p>", "html escaping disabled");
+assert_eq(markdown_escape_html("a & b < c > d \"e\" 'f'"), "a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39;", "markdown_escape_html");
+assert_eq(markdown_parse_inline("**hi** `code`"), "<strong>hi</strong> <code>code</code>", "markdown_parse_inline");
+assert_eq(markdown_to_html(""), "", "empty input");
+
+// 10. Error handling
+assert_throws(function () {
+    new MarkdownParser(true, true, 0);
+}, "markdown: maxInputLength must be a positive integer", "invalid maxInputLength in constructor");
+
+assert_throws(function () {
+    $p = new MarkdownParser(true, true, 10);
+    $p->parse("This string is definitely longer than ten bytes.");
+}, "markdown: input length", "input exceeds maxInputLength");
+
+assert_throws(function () {
+    $p = new MarkdownParser();
+    $p->setMaxInputLength(-5);
+}, "markdown: maxInputLength must be a positive integer", "invalid setMaxInputLength");
+
+// 11. Edge cases, helpers, parser setters, and boundary conditions
+assert_eq(markdown_to_html("  # Indented H1"), "<h1>Indented H1</h1>", "indented heading");
+assert_eq(markdown_to_html("#NoSpace"), "<p>#NoSpace</p>", "hash without space is paragraph");
+assert_eq(markdown_to_html("####### Seven hashes"), "<p>####### Seven hashes</p>", "7 hashes is paragraph");
+assert_eq(markdown_to_html("# ###"), "<h1></h1>", "heading with only closing hashes");
+assert_eq(markdown_to_html("a\n\nb"), "<p>a</p>\n<p>b</p>", "short paragraphs separated by blank line");
+assert_eq(markdown_to_html("`` not fence"), "<p><code></code> not fence</p>", "two backticks not a fence");
+assert_eq(markdown_to_html("```php`bad\nline\n```"), "<p><code></code><code>php</code>bad\nline</p>\n<pre><code></code></pre>", "backtick in fence info string");
+assert_eq(markdown_to_html("```c++ extra info\nx\n```"), "<pre><code class=\"language-c++\">x</code></pre>", "fence with language and extra info and short code line");
+assert_eq(markdown_to_html("  - Indented UL\nNext para"), "<ul>\n<li>Indented UL</li>\n</ul>\n<p>Next para</p>", "indented UL followed by paragraph");
+assert_eq(markdown_to_html("  1) Indented OL\nNext para"), "<ol>\n<li>Indented OL</li>\n</ol>\n<p>Next para</p>", "indented OL followed by paragraph");
+assert_eq(markdown_to_html("1x not ordered\n-"), "<p>1x not ordered\n-</p>", "non-list lines");
+assert_eq(markdown_to_html("  > Indented quote"), "<blockquote>\n<p>Indented quote</p>\n</blockquote>", "indented blockquote");
+assert_eq(markdown_to_html("Line 1\r\n\r\nLine 2"), "<p>Line 1</p>\n<p>Line 2</p>", "CRLF normalization and blank line");
+assert_eq(markdown_to_html("*escaped \\* star*"), "<p><em>escaped * star</em></p>", "escaped delimiter inside emphasis");
+assert_eq(markdown_to_html("*unclosed emphasis"), "<p>*unclosed emphasis</p>", "unclosed emphasis stays literal");
+assert_eq(markdown_to_html("[wiki](https://en.wikipedia.org/wiki/Foo_(bar)\\)baz)"), "<p><a href=\"https://en.wikipedia.org/wiki/Foo_(bar)\\)baz\">wiki</a></p>", "link with nested and escaped parens");
+assert_eq(markdown_to_html("[broken](https://unclosed"), "<p>[broken](https://unclosed</p>", "unclosed link paren stays literal");
+assert_eq(markdown_to_html("[vb](vbscript:msgbox(1)) [data](data:text/html,hi)"), "<p><a href=\"\">vb</a> <a href=\"\">data</a></p>", "sanitize vbscript and data urls");
+
+// Direct helper & MarkdownParser setter checks
+$p = new MarkdownParser();
+$p->setEscapeHtml(false);
+$p->setSanitizeUrls(false);
+$p->setMaxInputLength(500);
+assert_eq($p->parse("<i>raw</i> [js](javascript:void(0))"), "<p><i>raw</i> <a href=\"javascript:void(0)\">js</a></p>", "setters disable escaping and sanitization");
+assert_eq($p->escapeHtml("<a>"), "&lt;a&gt;", "MarkdownParser::escapeHtml");
+
+if (markdown_is_digit("") !== false || markdown_is_digit("12") !== false) {
+    $failed++;
+    println("FAIL: markdown_is_digit length check");
+} else {
+    $passed++;
+}
+if (markdown_is_alnum_dash("") !== false || markdown_is_alnum_dash("ab") !== false) {
+    $failed++;
+    println("FAIL: markdown_is_alnum_dash length check");
+} else {
+    $passed++;
+}
+if (markdown_starts_with("abc", "") !== true || markdown_starts_with("a", "abc") !== false) {
+    $failed++;
+    println("FAIL: markdown_starts_with edge cases");
+} else {
+    $passed++;
+}
+if (markdown_is_blockquote_line("   ") !== false) {
+    $failed++;
+    println("FAIL: markdown_is_blockquote_line blank");
+} else {
+    $passed++;
+}
+if (markdown_is_hr("--") !== false || markdown_is_hr("- - x") !== false) {
+    $failed++;
+    println("FAIL: markdown_is_hr edge cases");
+} else {
+    $passed++;
+}
+
+if ($failed > 0) {
+    throw new Exception("markdown tests failed: " . $failed . " failed, " . $passed . " passed");
+}
+
+println("markdown: all " . $passed . " tests passed!");

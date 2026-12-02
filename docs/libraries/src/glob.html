@@ -1,0 +1,100 @@
+<!-- docs/libraries/src/glob.html: source of hphp.ch/libraries/glob/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency glob pattern matcher for HolyPHP supporting <code>*</code>, <code>?</code>, <code>**</code>, <code>[abc]</code> / <code>[!abc]</code> / <code>[a-z]</code> character classes, <code>{a,b}</code> brace alternation, and <code>\</code> escaping for file paths and strings.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">wildcard</span>
+  <span class="pill">pattern</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;glob&quot;;
+
+// Match single paths
+$ok = glob_match(&quot;src/**/*.{hphp,json}&quot;, &quot;src/utils/helper.hphp&quot;); // true
+$no = glob_match(&quot;src/*.hphp&quot;, &quot;src/utils/helper.hphp&quot;);          // false
+
+// Filter a list of paths
+$files = [
+    &quot;README.md&quot;,
+    &quot;src/main.hphp&quot;,
+    &quot;src/lib/math.hphp&quot;,
+    &quot;tests/main_test.hphp&quot;,
+    &quot;build/output.bin&quot;
+];
+$sources = glob_filter(&quot;src/**/*.hphp&quot;, $files);
+// [&quot;src/main.hphp&quot;, &quot;src/lib/math.hphp&quot;]
+
+// Expand brace alternations
+$patterns = glob_expand(&quot;img/{thumb,full}/*.{png,jpg}&quot;);
+// [&quot;img/thumb/*.png&quot;, &quot;img/thumb/*.jpg&quot;, &quot;img/full/*.png&quot;, &quot;img/full/*.jpg&quot;]</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>Pattern Syntax</h2>
+<table>
+  <tr><th>Syntax</th><th>Meaning</th></tr>
+  <tr><td><code>*</code></td><td>Matches zero or more characters except <code>/</code></td></tr>
+  <tr><td><code>?</code></td><td>Matches any single character except <code>/</code></td></tr>
+  <tr><td><code>**</code></td><td>Matches zero or more characters including <code>/</code></td></tr>
+  <tr><td><code>**/</code></td><td>Matches zero or more directory segments (e.g. <code>**/a.txt</code> matches <code>a.txt</code> and <code>x/y/a.txt</code>)</td></tr>
+  <tr><td><code>[abc]</code></td><td>Matches any single character in the set (except <code>/</code>)</td></tr>
+  <tr><td><code>[a-z]</code></td><td>Matches any single character in the ASCII range (except <code>/</code>)</td></tr>
+  <tr><td><code>[!abc]</code> / <code>[^abc]</code></td><td>Matches any single character NOT in the set (except <code>/</code>)</td></tr>
+  <tr><td><code>{a,b,c}</code></td><td>Brace alternation (supports nesting and multiple groups)</td></tr>
+  <tr><td><code>\x</code></td><td>Escapes metacharacter <code>x</code> to match it literally</td></tr>
+</table>
+
+<h2>API Reference</h2>
+<h3><code>glob_match(string $pattern, string $text): bool</code></h3>
+<p>Returns <code>true</code> if <code>$text</code> matches <code>$pattern</code>, otherwise <code>false</code>. Throws an <code>Exception</code> if <code>$pattern</code> has invalid syntax.</p>
+<h3><code>glob_filter(string $pattern, array $items): array</code></h3>
+<p>Filters <code>$items</code> (an array of strings) and returns a new re-indexed array containing only the elements that match <code>$pattern</code>. Validates <code>$pattern</code> even when <code>$items</code> is empty, and throws an <code>Exception</code> if any element in <code>$items</code> is not a string.</p>
+<h3><code>glob_expand(string $pattern): array</code></h3>
+<p>Expands <code>{a,b}</code> brace alternations in <code>$pattern</code> into an array of concrete glob patterns. Validates syntax and throws an <code>Exception</code> on malformed patterns.</p>
+<h3><code>glob_escape(string $text): string</code></h3>
+<p>Escapes all glob metacharacters (<code>*</code>, <code>?</code>, <code>[</code>, <code>]</code>, <code>{</code>, <code>}</code>, <code>\</code>, <code>,</code>) in <code>$text</code> so it can be matched literally.</p>
+<h3><code>glob_validate(string $pattern): bool</code></h3>
+<p>Validates <code>$pattern</code> syntax. Returns <code>true</code> if valid, or throws an <code>Exception</code> with a descriptive message if invalid.</p>
+
+<h2>Error Handling</h2>
+<p>All syntax and input errors throw <code>Exception</code> with a <code>glob:</code> prefix:</p>
+<ul>
+  <li>Unclosed character class: <code>glob: unclosed character class '[' in pattern: [abc</code></li>
+  <li>Unclosed brace: <code>glob: unclosed brace '{' in pattern: {a,b</code></li>
+  <li>Unmatched closing brace: <code>glob: unmatched closing brace '}' at index 3 in pattern: foo}</code></li>
+  <li>Trailing escape: <code>glob: trailing escape '\' at end of pattern: foo\</code></li>
+  <li>Invalid character range: <code>glob: invalid character range 'z-a' in pattern: [z-a]</code></li>
+  <li>Non-string item in <code>glob_filter</code>: <code>glob: glob_filter expects all items to be strings, got non-string at index 1</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;glob&quot;;</code> works offline in any file, or add it to a project with <code>hphp install glob</code>.</p>
+<pre><code class="hphp">import &quot;glob&quot;;
+
+// Match single paths
+$ok = glob_match(&quot;src/**/*.{hphp,json}&quot;, &quot;src/utils/helper.hphp&quot;); // true
+$no = glob_match(&quot;src/*.hphp&quot;, &quot;src/utils/helper.hphp&quot;);          // false
+
+// Filter a list of paths
+$files = [
+    &quot;README.md&quot;,
+    &quot;src/main.hphp&quot;,
+    &quot;src/lib/math.hphp&quot;,
+    &quot;tests/main_test.hphp&quot;,
+    &quot;build/output.bin&quot;
+];
+$sources = glob_filter(&quot;src/**/*.hphp&quot;, $files);
+// [&quot;src/main.hphp&quot;, &quot;src/lib/math.hphp&quot;]
+
+// Expand brace alternations
+$patterns = glob_expand(&quot;img/{thumb,full}/*.{png,jpg}&quot;);
+// [&quot;img/thumb/*.png&quot;, &quot;img/thumb/*.jpg&quot;, &quot;img/full/*.png&quot;, &quot;img/full/*.jpg&quot;]</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install glob
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_glob.hphp</code>.</p>
+</section>

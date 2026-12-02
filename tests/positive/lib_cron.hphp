@@ -1,0 +1,181 @@
+import "cron";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label) {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(string $label, $fn, string $expectedSubstr) {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception containing '" . $expectedSubstr . "', but none was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected message containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Basic parsing & matching
+$everyMin = cron_parse("* * * * *");
+assert_eq($everyMin->toString(), "* * * * *", "everyMin toString");
+assert_eq($everyMin->matches(0, 0, 1, 1, 0), true, "everyMin matches midnight");
+assert_eq($everyMin->matches(59, 23, 31, 12, 6), true, "everyMin matches end of year");
+assert_eq($everyMin->describe(), "Every minute", "everyMin describe");
+
+// 2. Step, range, list, and named months/weekdays
+$work = cron_parse("*/15 9-17 * JAN,JUN,DEC MON-FRI");
+assert_eq(count($work->minutes), 4, "step 15 count");
+assert_eq($work->matches(0, 9, 10, 1, 1), true, "work matches Mon Jan 9:00");
+assert_eq($work->matches(30, 17, 10, 6, 5), true, "work matches Fri Jun 17:30");
+assert_eq($work->matches(10, 9, 10, 1, 1), false, "work rejects :10");
+assert_eq($work->matches(0, 18, 10, 1, 1), false, "work rejects 18:00");
+assert_eq($work->matches(0, 9, 10, 2, 1), false, "work rejects Feb");
+assert_eq($work->matches(0, 9, 10, 1, 0), false, "work rejects Sunday");
+assert_eq($work->matches(0, 9, 10, 1, 7), false, "work rejects Sunday (7)");
+
+// 3. Sunday = 7 normalization, unsorted lists, deduplication, and single-value step
+assert_eq(cron_matches("0 12 * * 7", 0, 12, 5, 4, 0), true, "weekday 7 matches 0");
+assert_eq(cron_matches("0 12 * * SUN", 0, 12, 5, 4, 7), true, "SUN matches 7");
+$unsorted = cron_parse("45,15,30,15 17,9,12 * * 5-7");
+assert_eq($unsorted->minutes, [15, 30, 45], "unsorted minutes sorted and deduplicated");
+assert_eq($unsorted->hours, [9, 12, 17], "unsorted hours sorted");
+assert_eq($unsorted->weekdays, [0, 5, 6], "weekday range 5-7 includes Sunday as 0");
+$sunTue = cron_parse("0 0 * * 7-2");
+assert_eq($sunTue->weekdays, [0, 1, 2], "weekday range 7-2 normalizes start=7 to 0 (Sun-Tue)");
+$singleStep = cron_parse("10/15 2/8 * * *");
+assert_eq($singleStep->minutes, [10, 25, 40, 55], "single value with step in minutes");
+assert_eq($singleStep->hours, [2, 10, 18], "single value with step in hours");
+
+// All month names and weekday names
+$allMonths = cron_parse("0 0 1 JAN,FEB,MAR,APR,MAY,JUN,JUL,AUG,SEP,OCT,NOV,DEC *");
+assert_eq(count($allMonths->months), 12, "all 12 month names");
+$allDays = cron_parse("0 0 * * SUN,MON,TUE,WED,THU,FRI,SAT");
+assert_eq(count($allDays->weekdays), 7, "all 7 weekday names");
+
+// 4. Aliases
+assert_eq(cron_parse("@daily")->toString(), "0 0 * * *", "@daily alias");
+assert_eq(cron_parse("@midnight")->toString(), "0 0 * * *", "@midnight alias");
+assert_eq(cron_parse("@hourly")->toString(), "0 * * * *", "@hourly alias");
+assert_eq(cron_parse("@weekly")->toString(), "0 0 * * 0", "@weekly alias");
+assert_eq(cron_parse("@monthly")->toString(), "0 0 1 * *", "@monthly alias");
+assert_eq(cron_parse("@yearly")->toString(), "0 0 1 1 *", "@yearly alias");
+assert_eq(cron_parse("@annually")->toString(), "0 0 1 1 *", "@annually alias");
+
+// 5. Descriptions
+assert_eq(cron_describe("*/5 * * * *"), "Every 5 minutes", "describe */5");
+assert_eq(cron_describe("0 * * * *"), "Every hour", "describe hourly");
+assert_eq(cron_describe("15 * * * *"), "At minute 15 past every hour", "describe single non-zero minute");
+assert_eq(cron_describe("* 9 * * *"), "Every minute, past hour 9", "describe every minute past hour");
+assert_eq(cron_describe("*/10 */2 * * *"), "Every 10 minutes, every 2 hours", "describe step minute and step hour");
+assert_eq(cron_describe("0,30 9,17 * * *"), "At minute 0, 30, past hour 9, 17", "describe list minute and list hour");
+assert_eq(cron_describe("0 0 */3 * *"), "At 00:00, every 3 days", "describe step day");
+assert_eq(cron_describe("30 8 * * 1-5"), "At 08:30, on Monday, Tuesday, Wednesday, Thursday, Friday", "describe 8:30 weekdays");
+assert_eq(cron_describe("0 0 1 1 *"), "At 00:00, on day 1 of the month, in January", "describe yearly");
+
+// 6. Standard cron OR semantics when both day and weekday are restricted
+$both = cron_parse("0 0 15 * 1");
+assert_eq($both->matches(0, 0, 15, 3, 3), true, "matches day 15 even if Wed");
+assert_eq($both->matches(0, 0, 10, 3, 1), true, "matches Mon even if day 10");
+assert_eq($both->matches(0, 0, 10, 3, 3), false, "rejects Wed day 10");
+
+// 7. nextMatch
+$n1 = cron_next("*/15 * * * *", 2025, 3, 12, 9, 30);
+assert_eq($n1["year"], 2025, "nextMatch year");
+assert_eq($n1["month"], 3, "nextMatch month");
+assert_eq($n1["day"], 12, "nextMatch day");
+assert_eq($n1["hour"], 9, "nextMatch hour");
+assert_eq($n1["minute"], 45, "nextMatch minute");
+assert_eq($n1["weekday"], 3, "nextMatch weekday (Wed)");
+
+// Rollover across year boundary
+$n2 = cron_next("0 0 1 1 *", 2025, 12, 31, 23, 59);
+assert_eq($n2["year"], 2026, "rollover year");
+assert_eq($n2["month"], 1, "rollover month");
+assert_eq($n2["day"], 1, "rollover day");
+assert_eq($n2["hour"], 0, "rollover hour");
+assert_eq($n2["minute"], 0, "rollover minute");
+
+// Leap day (Feb 29, 2028), 400-year leap (2000), 100-year non-leap (2100), and 30-day month rollover
+$n3 = cron_next("0 12 29 2 *", 2025, 1, 1, 0, 0);
+assert_eq($n3["year"], 2028, "leap year 2028");
+assert_eq($n3["month"], 2, "leap month 2");
+assert_eq($n3["day"], 29, "leap day 29");
+
+$n400 = cron_next("0 0 29 2 *", 1999, 1, 1, 0, 0);
+assert_eq($n400["year"], 2000, "leap year 2000 (% 400 === 0)");
+assert_eq($n400["month"], 2, "leap year 2000 month");
+assert_eq($n400["day"], 29, "leap year 2000 day");
+
+$n100 = cron_next("0 0 1 3 *", 2100, 2, 28, 23, 59);
+assert_eq($n100["year"], 2100, "non-leap century 2100 year");
+assert_eq($n100["month"], 3, "non-leap century 2100 skips Feb 29");
+assert_eq($n100["day"], 1, "non-leap century 2100 day");
+
+$n30 = cron_next("0 0 1 5 *", 2025, 4, 30, 23, 59);
+assert_eq($n30["month"], 5, "30-day April rolls to May");
+assert_eq($n30["day"], 1, "30-day April rolls to day 1");
+
+// Loop rollover paths: day overflow past Dec 31 inside loop, hour wrap to 24, minute wrap to 60 & hour wrap to 24
+$nDecLoop = cron_next("0 0 1 1,12 *", 2025, 12, 31, 10, 0);
+assert_eq($nDecLoop["year"], 2026, "Dec day overflow in loop rolls year");
+assert_eq($nDecLoop["month"], 1, "Dec day overflow in loop rolls month");
+assert_eq($nDecLoop["day"], 1, "Dec day overflow in loop rolls day");
+
+$nHourWrap = cron_next("0 5 * * *", 2025, 3, 12, 23, 0);
+assert_eq($nHourWrap["day"], 13, "hour wrap to next day");
+assert_eq($nHourWrap["hour"], 5, "hour wrap target hour");
+assert_eq($nHourWrap["minute"], 0, "hour wrap target minute");
+
+$nMinHourWrap = cron_next("15 23 * * *", 2025, 3, 12, 23, 58);
+assert_eq($nMinHourWrap["day"], 13, "minute+hour wrap to next day");
+assert_eq($nMinHourWrap["hour"], 23, "minute+hour wrap target hour");
+assert_eq($nMinHourWrap["minute"], 15, "minute+hour wrap target minute");
+
+// 8. Validation helper
+assert_eq(cron_validate("0 0 * * *"), true, "validate good");
+assert_eq(cron_validate("60 0 * * *"), false, "validate bad minute");
+assert_eq(cron_validate("* * *"), false, "validate too few fields");
+
+// 9. Error messages
+assert_throws("wrong field count", function() { cron_parse("* * *"); }, "expected 5 fields");
+assert_throws("minute out of range", function() { cron_parse("60 * * * *"); }, "minute value 60 out of range");
+assert_throws("hour out of range", function() { cron_parse("0 24 * * *"); }, "hour value 24 out of range");
+assert_throws("day out of range", function() { cron_parse("0 0 0 * *"); }, "day value 0 out of range");
+assert_throws("invalid month name", function() { cron_parse("0 0 * FOO *"); }, "invalid month value 'FOO'");
+assert_throws("zero step", function() { cron_parse("*/0 * * * *"); }, "step must be greater than 0");
+assert_throws("empty step", function() { cron_parse("*/ * * * *"); }, "invalid step ''");
+assert_throws("non-numeric step", function() { cron_parse("*/abc * * * *"); }, "invalid step 'abc'");
+assert_throws("double slash step", function() { cron_parse("*/5/2 * * * *"); }, "invalid step syntax");
+assert_throws("empty list item", function() { cron_parse("1,,2 * * * *"); }, "empty list item");
+assert_throws("double dash range", function() { cron_parse("1-2-3 * * * *"); }, "invalid range syntax");
+assert_throws("incomplete range start", function() { cron_parse("-5 * * * *"); }, "incomplete range");
+assert_throws("incomplete range end", function() { cron_parse("5- * * * *"); }, "incomplete range");
+assert_throws("reversed range", function() { cron_parse("10-5 * * * *"); }, "range start 10 is greater than end 5");
+assert_throws("impossible date", function() { cron_next("0 0 31 2 *", 2025, 1, 1, 0, 0); }, "no matching date found");
+assert_throws("matches invalid minute", function() { cron_matches("* * * * *", 99, 0, 1, 1, 0); }, "minute 99 out of range");
+assert_throws("matches invalid hour", function() { cron_matches("* * * * *", 0, 24, 1, 1, 0); }, "hour 24 out of range");
+assert_throws("matches invalid day", function() { cron_matches("* * * * *", 0, 0, 32, 1, 0); }, "day 32 out of range");
+assert_throws("matches invalid month", function() { cron_matches("* * * * *", 0, 0, 1, 13, 0); }, "month 13 out of range");
+assert_throws("matches invalid weekday", function() { cron_matches("* * * * *", 0, 0, 1, 1, 8); }, "weekday 8 out of range");
+assert_throws("nextMatch invalid year low", function() { cron_next("* * * * *", 1969, 1, 1, 0, 0); }, "year 1969 out of range");
+assert_throws("nextMatch invalid year high", function() { cron_next("* * * * *", 3000, 1, 1, 0, 0); }, "year 3000 out of range");
+assert_throws("nextMatch invalid month", function() { cron_next("* * * * *", 2025, 13, 1, 0, 0); }, "month 13 out of range");
+assert_throws("nextMatch invalid day", function() { cron_next("* * * * *", 2025, 2, 29, 0, 0); }, "day 29 out of range");
+assert_throws("nextMatch invalid hour", function() { cron_next("* * * * *", 2025, 1, 1, 24, 0); }, "hour 24 out of range");
+assert_throws("nextMatch invalid minute", function() { cron_next("* * * * *", 2025, 1, 1, 0, 60); }, "minute 60 out of range");
+
+println("cron: all " . $passed . " assertions passed!");

@@ -1,0 +1,179 @@
+import "table";
+
+$passed = 0;
+
+function assert_eq(string $actual, string $expected, string $label): void {
+    global $passed;
+    if ($actual != $expected) {
+        throw new Exception("FAIL [" . $label . "]\nExpected:\n" . $expected . "\nActual:\n" . $actual);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(string $label, string $expectedSubstr, $fn): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected Exception, none thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected message containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. ASCII table with headers and alignments
+$ascii = table_render(
+    ["Name", "Score", "Rank"],
+    [
+        ["Alice", 100, "A"],
+        ["Bob", 7, "C+"]
+    ],
+    "ascii",
+    ["left", "right", "center"]
+);
+$expectedAscii = implode("\n", [
+    "+-------+-------+------+",
+    "| Name  | Score | Rank |",
+    "+-------+-------+------+",
+    "| Alice |   100 |  A   |",
+    "| Bob   |     7 |  C+  |",
+    "+-------+-------+------+"
+]);
+assert_eq($ascii, $expectedAscii, "ascii with alignments");
+
+// 2. Unicode table
+$unicode = table_render(
+    ["ID", "Status"],
+    [
+        [1, "OK"],
+        [20, "FAIL"]
+    ],
+    "unicode",
+    ["right", "left"]
+);
+$expectedUnicode = implode("\n", [
+    "┌────┬────────┐",
+    "│ ID │ Status │",
+    "├────┼────────┤",
+    "│  1 │ OK     │",
+    "│ 20 │ FAIL   │",
+    "└────┴────────┘"
+]);
+assert_eq($unicode, $expectedUnicode, "unicode table");
+
+// 3. Markdown table
+$md = table_render(
+    ["Key", "Mid", "Val"],
+    [
+        ["a", "x", 1],
+        ["bb", "yy", 22]
+    ],
+    "markdown",
+    ["left", "center", "right"]
+);
+$expectedMd = implode("\n", [
+    "| Key | Mid | Val |",
+    "| --- | :-: | --: |",
+    "| a   |  x  |   1 |",
+    "| bb  | yy  |  22 |"
+]);
+assert_eq($md, $expectedMd, "markdown table");
+
+// 4. Compact table
+$compact = table_render(
+    ["Col1", "Col2"],
+    [
+        ["hi", "world"],
+        ["a", "b"]
+    ],
+    "compact"
+);
+$expectedCompact = implode("\n", [
+    "Col1  Col2 ",
+    "----  -----",
+    "hi    world",
+    "a     b    "
+]);
+assert_eq($compact, $expectedCompact, "compact table");
+
+// 5. Fluent Table API, ragged rows, null/bool values, no headers, setPadding, setAlign
+$t = table_create([]);
+$t->setStyle("ascii")
+  ->addRow(["only1"])
+  ->addRow(["a", true, null]);
+$expectedRagged = implode("\n", [
+    "+-------+------+--+",
+    "| only1 |      |  |",
+    "| a     | true |  |",
+    "+-------+------+--+"
+]);
+assert_eq($t->render(), $expectedRagged, "ragged rows and types");
+
+// Markdown min column width (width < 3 padded to 3) & setAlign
+$mdNarrow = table_create(["A", "B"], [["1", "2"]], "markdown");
+$mdNarrow->setAlign(1, "right");
+$expectedMdNarrow = implode("\n", [
+    "| A   |   B |",
+    "| --- | --: |",
+    "| 1   |   2 |"
+]);
+assert_eq($mdNarrow->render(), $expectedMdNarrow, "markdown narrow cols and setAlign");
+
+// Compact with padding=0 falls back to single space separator
+$compactZeroPad = table_create(["A", "B"], [["1", "2"]], "compact");
+$compactZeroPad->setPadding(0);
+$expectedCompactZeroPad = implode("\n", [
+    "A B",
+    "- -",
+    "1 2"
+]);
+assert_eq($compactZeroPad->render(), $expectedCompactZeroPad, "compact with padding 0");
+
+// 6. Empty table returns empty string
+$empty = new Table();
+assert_eq($empty->render(), "", "empty table");
+
+// 7. Error handling: invalid style & invalid rows
+assert_throws("non-array row in addRows", "each row must be an array", function () {
+    $t = new Table(["A"]);
+    $t->addRows(["not-a-row"]);
+});
+
+assert_throws("invalid style in render", "invalid border style", function () {
+    table_render(["A"], [["1"]], "fancy");
+});
+
+assert_throws("invalid style in setStyle", "invalid border style", function () {
+    $t = new Table();
+    $t->setStyle("dotted");
+});
+
+// 8. Error handling: invalid alignment
+assert_throws("invalid alignment in setAlign", "invalid alignment", function () {
+    $t = new Table(["A"]);
+    $t->setAlign(0, "justify");
+});
+
+assert_throws("invalid alignment in setAlignments", "invalid alignment", function () {
+    table_render(["A"], [["1"]], "ascii", ["top"]);
+});
+
+assert_throws("negative column index", "column index must be >= 0", function () {
+    $t = new Table(["A"]);
+    $t->setAlign(-1, "left");
+});
+
+assert_throws("negative padding", "padding must be >= 0", function () {
+    $t = new Table(["A"]);
+    $t->setPadding(-1);
+});
+
+println("table tests passed: " . $passed);

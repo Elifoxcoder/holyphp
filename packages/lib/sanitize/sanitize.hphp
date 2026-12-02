@@ -1,0 +1,253 @@
+// HolyPHP sanitize library - Input sanitization utilities
+
+function sanitize_is_ascii_alpha(int $code): bool {
+    return ($code >= 65 && $code <= 90) || ($code >= 97 && $code <= 122);
+}
+
+function sanitize_is_ascii_digit(int $code): bool {
+    return $code >= 48 && $code <= 57;
+}
+
+function sanitize_is_ascii_alnum(int $code): bool {
+    return sanitize_is_ascii_alpha($code) || sanitize_is_ascii_digit($code);
+}
+
+function sanitize_is_ws(int $code): bool {
+    // space (32), \t (9), \n (10), \v (11), \f (12), \r (13)
+    return $code == 32 || ($code >= 9 && $code <= 13);
+}
+
+/**
+ * Escape HTML special characters (&, <, >, ", ').
+ */
+function sanitize_html(string $input): string {
+    $out = str_replace("&", "&amp;", $input);
+    $out = str_replace("<", "&lt;", $out);
+    $out = str_replace(">", "&gt;", $out);
+    $out = str_replace("\"", "&quot;", $out);
+    $out = str_replace("'", "&#039;", $out);
+    return $out;
+}
+
+/**
+ * Strip HTML/XML tags from a string.
+ */
+function sanitize_strip_tags(string $input): string {
+    $len = strlen($input);
+    $out = "";
+    $in_tag = false;
+    $quote = "";
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($input, $i, 1);
+        if (!$in_tag) {
+            if ($ch == "<") {
+                $in_tag = true;
+                $quote = "";
+            } else {
+                $out = $out . $ch;
+            }
+        } else {
+            if ($quote != "") {
+                if ($ch == $quote) {
+                    $quote = "";
+                }
+            } else {
+                if ($ch == "\"" || $ch == "'") {
+                    $quote = $ch;
+                } else if ($ch == ">") {
+                    $in_tag = false;
+                }
+            }
+        }
+    }
+
+    return $out;
+}
+
+/**
+ * Sanitize a filename by stripping directory components, path traversal,
+ * null bytes, and unsafe characters.
+ * Throws Exception if the input is empty or contains no valid filename characters.
+ */
+function sanitize_filename(string $filename): string {
+    if (strlen($filename) == 0) {
+        throw new Exception("sanitize: filename cannot be empty");
+    }
+
+    // Reject null bytes
+    if (strpos($filename, chr(0)) !== false) {
+        throw new Exception("sanitize: filename contains null byte");
+    }
+
+    // Normalize slashes and extract the last path segment (basename)
+    $norm = str_replace("\\", "/", $filename);
+    $parts = explode("/", $norm);
+    $base = "";
+    for ($i = count($parts) - 1; $i >= 0; $i--) {
+        if (strlen($parts[$i]) > 0) {
+            $base = $parts[$i];
+            break;
+        }
+    }
+
+    if ($base == "" || $base == "." || $base == "..") {
+        throw new Exception("sanitize: filename is invalid or contains path traversal");
+    }
+
+    // Replace any character outside [A-Za-z0-9._-] with '_'
+    $len = strlen($base);
+    $clean = "";
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($base, $i, 1);
+        $code = ord($ch);
+        if (sanitize_is_ascii_alnum($code) || $ch == "." || $ch == "_" || $ch == "-") {
+            $clean = $clean . $ch;
+        } else {
+            $clean = $clean . "_";
+        }
+    }
+
+    // Strip leading dots to prevent hidden files or '..'
+    $start = 0;
+    $clean_len = strlen($clean);
+    while ($start < $clean_len && substr($clean, $start, 1) == ".") {
+        $start++;
+    }
+    $clean = substr($clean, $start);
+
+    // Collapse any remaining ".." sequences inside the filename
+    while (strpos($clean, "..") !== false) {
+        $clean = str_replace("..", ".", $clean);
+    }
+
+    if (strlen($clean) == 0) {
+        throw new Exception("sanitize: filename contains no valid characters");
+    }
+
+    return $clean;
+}
+
+/**
+ * Normalize a file path and reject '..' traversal escapes above root.
+ * Throws Exception on empty path, null byte, or path traversal escape.
+ */
+function sanitize_path(string $path): string {
+    if (strlen($path) == 0) {
+        throw new Exception("sanitize: path cannot be empty");
+    }
+
+    if (strpos($path, chr(0)) !== false) {
+        throw new Exception("sanitize: path contains null byte");
+    }
+
+    $norm = str_replace("\\", "/", $path);
+    $is_abs = substr($norm, 0, 1) == "/";
+
+    $parts = explode("/", $norm);
+    $stack = [];
+
+    for ($i = 0; $i < count($parts); $i++) {
+        $seg = $parts[$i];
+        if ($seg == "" || $seg == ".") {
+            continue;
+        }
+        if ($seg == "..") {
+            if (count($stack) == 0) {
+                throw new Exception("sanitize: path traversal detected (escapes root)");
+            }
+            // Pop last element
+            $new_stack = [];
+            for ($j = 0; $j < count($stack) - 1; $j++) {
+                array_push($new_stack, $stack[$j]);
+            }
+            $stack = $new_stack;
+        } else {
+            array_push($stack, $seg);
+        }
+    }
+
+    $joined = implode("/", $stack);
+    if ($is_abs) {
+        return "/" . $joined;
+    }
+    if ($joined == "") {
+        return ".";
+    }
+    return $joined;
+}
+
+/**
+ * Validate and return a safe SQL identifier (table or column name).
+ * Must match [A-Za-z_][A-Za-z0-9_]*.
+ * Throws Exception if invalid.
+ */
+function sanitize_sql_ident(string $ident): string {
+    $len = strlen($ident);
+    if ($len == 0) {
+        throw new Exception("sanitize: SQL identifier cannot be empty");
+    }
+
+    $first = ord(substr($ident, 0, 1));
+    if (!sanitize_is_ascii_alpha($first) && $first != 95) {
+        throw new Exception("sanitize: SQL identifier must start with a letter or underscore");
+    }
+
+    for ($i = 1; $i < $len; $i++) {
+        $code = ord(substr($ident, $i, 1));
+        if (!sanitize_is_ascii_alnum($code) && $code != 95) {
+            throw new Exception("sanitize: SQL identifier contains invalid character '" . substr($ident, $i, 1) . "'");
+        }
+    }
+
+    return $ident;
+}
+
+/**
+ * Keep only ASCII alphanumeric characters (A-Z, a-z, 0-9) and any characters in $extra.
+ */
+function sanitize_alnum(string $input, string $extra = ""): string {
+    $len = strlen($input);
+    $out = "";
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($input, $i, 1);
+        $code = ord($ch);
+        if (sanitize_is_ascii_alnum($code)) {
+            $out = $out . $ch;
+        } else if (strlen($extra) > 0 && strpos($extra, $ch) !== false) {
+            $out = $out . $ch;
+        }
+    }
+
+    return $out;
+}
+
+/**
+ * Trim leading/trailing whitespace and collapse internal whitespace runs to a single space.
+ */
+function sanitize_whitespace(string $input): string {
+    $len = strlen($input);
+    $out = "";
+    $in_ws = false;
+    $started = false;
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($input, $i, 1);
+        $code = ord($ch);
+        if (sanitize_is_ws($code)) {
+            if ($started) {
+                $in_ws = true;
+            }
+        } else {
+            if ($in_ws) {
+                $out = $out . " ";
+                $in_ws = false;
+            }
+            $out = $out . $ch;
+            $started = true;
+        }
+    }
+
+    return $out;
+}

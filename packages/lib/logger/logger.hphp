@@ -1,0 +1,228 @@
+// HolyPHP Structured Leveled Logger
+
+function logger_level_value(string $level): int {
+    $norm = strtoupper(trim($level));
+    if ($norm === "DEBUG") {
+        return 10;
+    }
+    if ($norm === "INFO") {
+        return 20;
+    }
+    if ($norm === "WARN") {
+        return 30;
+    }
+    if ($norm === "ERROR") {
+        return 40;
+    }
+    throw new Exception("logger: invalid log level '" . $level . "' (expected DEBUG, INFO, WARN, or ERROR)");
+}
+
+function logger_normalize_level(string $level): string {
+    $norm = strtoupper(trim($level));
+    logger_level_value($norm);
+    return $norm;
+}
+
+function logger_validate_format(string $format): string {
+    $norm = strtolower(trim($format));
+    if ($norm !== "text" && $norm !== "json") {
+        throw new Exception("logger: invalid format '" . $format . "' (expected 'text' or 'json')");
+    }
+    return $norm;
+}
+
+function logger_merge_context(mixed $base, mixed $extra): mixed {
+    $merged = [];
+    if (!is_null($base)) {
+        $baseKeys = array_keys($base);
+        for ($i = 0; $i < count($baseKeys); $i++) {
+            $k = $baseKeys[$i];
+            $merged[$k] = $base[$k];
+        }
+    }
+    if (!is_null($extra)) {
+        $extraKeys = array_keys($extra);
+        for ($i = 0; $i < count($extraKeys); $i++) {
+            $k = $extraKeys[$i];
+            $merged[$k] = $extra[$k];
+        }
+    }
+    return $merged;
+}
+
+function logger_format_value(mixed $val): string {
+    if (is_null($val)) {
+        return "null";
+    }
+    if (is_bool($val)) {
+        return $val ? "true" : "false";
+    }
+    if (is_int($val) || is_float($val)) {
+        return "" . $val;
+    }
+    if (is_string($val)) {
+        if (strpos($val, " ") !== false || strpos($val, "=") !== false || $val === "") {
+            return json_encode($val);
+        }
+        return $val;
+    }
+    return json_encode($val);
+}
+
+function logger_format_text(mixed $record): string {
+    $parts = [];
+    if (isset($record["timestamp"]) && !is_null($record["timestamp"])) {
+        array_push($parts, "[" . $record["timestamp"] . "]");
+    }
+    array_push($parts, "[" . $record["level"] . "]");
+    if (isset($record["logger"]) && $record["logger"] !== "") {
+        array_push($parts, "[" . $record["logger"] . "]");
+    }
+    array_push($parts, $record["message"]);
+
+    if (isset($record["context"]) && !is_null($record["context"])) {
+        $ctx = $record["context"];
+        $keys = array_keys($ctx);
+        for ($i = 0; $i < count($keys); $i++) {
+            $k = $keys[$i];
+            array_push($parts, $k . "=" . logger_format_value($ctx[$k]));
+        }
+    }
+
+    return implode(" ", $parts);
+}
+
+function logger_format_json(mixed $record): string {
+    return json_encode($record);
+}
+
+class Logger {
+    public string $name;
+    public string $minLevel;
+    public string $format;
+    public mixed $context;
+    public mixed $sink;
+    public bool $includeTimestamp;
+
+    public function __construct(
+        string $name = "app",
+        string $minLevel = "INFO",
+        string $format = "text",
+        mixed $context = [],
+        mixed $sink = null,
+        bool $includeTimestamp = true
+    ) {
+        if (trim($name) === "") {
+            throw new Exception("logger: logger name must be a non-empty string");
+        }
+        $this->name = $name;
+        $this->minLevel = logger_normalize_level($minLevel);
+        $this->format = logger_validate_format($format);
+        $this->context = $context;
+        $this->sink = $sink;
+        $this->includeTimestamp = $includeTimestamp;
+    }
+
+    public function setLevel(string $level): void {
+        $this->minLevel = logger_normalize_level($level);
+    }
+
+    public function getLevel(): string {
+        return $this->minLevel;
+    }
+
+    public function setFormat(string $format): void {
+        $this->format = logger_validate_format($format);
+    }
+
+    public function getFormat(): string {
+        return $this->format;
+    }
+
+    public function setSink(mixed $sink): void {
+        $this->sink = $sink;
+    }
+
+    public function setIncludeTimestamp(bool $enabled): void {
+        $this->includeTimestamp = $enabled;
+    }
+
+    public function withContext(mixed $extraContext): Logger {
+        $merged = logger_merge_context($this->context, $extraContext);
+        return new Logger(
+            $this->name,
+            $this->minLevel,
+            $this->format,
+            $merged,
+            $this->sink,
+            $this->includeTimestamp
+        );
+    }
+
+    public function shouldLog(string $level): bool {
+        $targetVal = logger_level_value($level);
+        $minVal = logger_level_value($this->minLevel);
+        return $targetVal >= $minVal;
+    }
+
+    public function log(string $level, string $message, mixed $context = []) {
+        $normLevel = logger_normalize_level($level);
+        if (!$this->shouldLog($normLevel)) {
+            return null;
+        }
+
+        $mergedContext = logger_merge_context($this->context, $context);
+        $record = [
+            "level" => $normLevel,
+            "logger" => $this->name,
+            "message" => $message,
+            "context" => $mergedContext
+        ];
+        if ($this->includeTimestamp) {
+            $record["timestamp"] = time();
+        }
+
+        $formatted = "";
+        if ($this->format === "json") {
+            $formatted = logger_format_json($record);
+        } else {
+            $formatted = logger_format_text($record);
+        }
+
+        if (!is_null($this->sink)) {
+            $sinkFn = $this->sink;
+            $sinkFn($formatted, $record);
+        } else {
+            println($formatted);
+        }
+
+        return $formatted;
+    }
+
+    public function debug(string $message, mixed $context = []) {
+        return $this->log("DEBUG", $message, $context);
+    }
+
+    public function info(string $message, mixed $context = []) {
+        return $this->log("INFO", $message, $context);
+    }
+
+    public function warn(string $message, mixed $context = []) {
+        return $this->log("WARN", $message, $context);
+    }
+
+    public function error(string $message, mixed $context = []) {
+        return $this->log("ERROR", $message, $context);
+    }
+}
+
+function logger_create(
+    string $name = "app",
+    string $minLevel = "INFO",
+    string $format = "text",
+    mixed $context = [],
+    mixed $sink = null,
+    bool $includeTimestamp = true
+): Logger {
+    return new Logger($name, $minLevel, $format, $context, $sink, $includeTimestamp);
+}

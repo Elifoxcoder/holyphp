@@ -1,0 +1,166 @@
+import "retry";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws($fn, string $expectedSubstr, string $label): void {
+    global $passed;
+    $threw = false;
+    $msg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $msg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("FAIL [" . $label . "]: expected exception containing '" . $expectedSubstr . "', but nothing was thrown");
+    }
+    if (strpos($msg, $expectedSubstr) === false) {
+        throw new Exception("FAIL [" . $label . "]: expected message containing '" . $expectedSubstr . "', got '" . $msg . "'");
+    }
+    $passed = $passed + 1;
+}
+
+// 1. retry_backoff_delay tests
+assert_eq(retry_backoff_delay(1, 100, 2.0, 30000), 100, "backoff attempt 1");
+assert_eq(retry_backoff_delay(2, 100, 2.0, 30000), 200, "backoff attempt 2");
+assert_eq(retry_backoff_delay(3, 100, 2.0, 30000), 400, "backoff attempt 3");
+assert_eq(retry_backoff_delay(4, 100, 2.0, 500), 500, "backoff clamped to maxMs");
+assert_eq(retry_backoff_delay(1, 500, 2.0, 100), 100, "backoff attempt 1 clamped when baseMs > maxMs");
+assert_eq(retry_backoff_delay(1, 0, 2.0, 1000), 0, "backoff zero baseMs");
+assert_eq(retry_backoff_delay(2, 100, 2.0, 0), 0, "backoff zero maxMs");
+
+assert_throws(function() { retry_backoff_delay(0); }, "retry: attempt must be >= 1", "backoff invalid attempt");
+assert_throws(function() { retry_backoff_delay(1, -10); }, "retry: baseMs must be >= 0", "backoff negative baseMs");
+assert_throws(function() { retry_backoff_delay(1, 100, 0.5); }, "retry: multiplier must be >= 1.0", "backoff invalid multiplier");
+assert_throws(function() { retry_backoff_delay(1, 100, 2.0, -1); }, "retry: maxMs must be >= 0", "backoff negative maxMs");
+
+// 2. retry_run tests
+$res = retry_run(function(int $attempt) {
+    return "ok:" . $attempt;
+}, 3);
+assert_eq($res, "ok:1", "retry_run succeeds on first attempt");
+
+$attemptsSeen = [];
+$res2 = retry_run(function(int $attempt) use (&$attemptsSeen) {
+    array_push($attemptsSeen, $attempt);
+    if ($attempt < 3) {
+        throw new Exception("temporary error " . $attempt);
+    }
+    return "recovered";
+}, 3);
+assert_eq($res2, "recovered", "retry_run succeeds on 3rd attempt");
+assert_eq(count($attemptsSeen), 3, "retry_run ran 3 attempts");
+
+$retryLog = [];
+assert_throws(function() use (&$retryLog) {
+    retry_run(
+        function(int $attempt) {
+            throw new Exception("boom " . $attempt);
+        },
+        3,
+        null,
+        function(string $err, int $attempt) use (&$retryLog) {
+            array_push($retryLog, $attempt . ":" . $err);
+        }
+    );
+}, "retry: failed after 3 attempts: boom 3", "retry_run exhausted");
+assert_eq(count($retryLog), 2, "onRetry called twice before final failure");
+
+// retry predicate aborts early
+$predAttempts = 0;
+assert_throws(function() use (&$predAttempts) {
+    retry_run(
+        function(int $attempt) use (&$predAttempts) {
+            $predAttempts = $predAttempts + 1;
+            throw new Exception("fatal error");
+        },
+        5,
+        function(string $err, int $attempt) {
+            return strpos($err, "fatal") === false;
+        }
+    );
+}, "retry: aborted on attempt 1: fatal error", "retry_run predicate abort");
+assert_eq($predAttempts, 1, "retry_run stopped immediately on non-retryable error");
+
+assert_throws(function() { retry_run(function($a) { return 1; }, 0); }, "retry: maxAttempts must be >= 1", "retry_run invalid maxAttempts");
+assert_throws(function() { retry_run(null, 3); }, "retry: operation callback must not be null", "retry_run null callback");
+
+// 3. CircuitBreaker tests
+$fakeNow = 1000;
+$clock = function() use (&$fakeNow) {
+    return $fakeNow;
+};
+
+$cb = new CircuitBreaker(2, 10, 2, $clock);
+assert_eq($cb->getState(), "closed", "cb starts closed");
+assert_eq($cb->call(function() { return 42; }), 42, "cb call succeeds in closed state");
+
+// 2 failures trip the breaker
+assert_throws(function() use ($cb) {
+    $cb->call(function() { throw new Exception("err1"); });
+}, "err1", "cb failure 1");
+assert_eq($cb->getState(), "closed", "cb still closed after 1 failure");
+assert_eq($cb->getFailureCount(), 1, "cb failure count is 1");
+
+assert_throws(function() use ($cb) {
+    $cb->call(function() { throw new Exception("err2"); });
+}, "err2", "cb failure 2");
+assert_eq($cb->getState(), "open", "cb opens after reaching threshold");
+
+// Calls while open fail fast
+assert_throws(function() use ($cb) {
+    $cb->call(function() { return "should not run"; });
+}, "retry: circuit breaker is open", "cb rejects calls while open");
+
+// Advance clock past resetTimeoutSec -> half-open
+$fakeNow = 1010;
+assert_eq($cb->getState(), "half-open", "cb transitions to half-open after timeout");
+
+// Failure in half-open immediately re-opens
+assert_throws(function() use ($cb) {
+    $cb->call(function() { throw new Exception("still broken"); });
+}, "still broken", "cb failure in half-open");
+assert_eq($cb->getState(), "open", "cb re-opens on half-open failure");
+
+// Advance clock again -> half-open -> 2 successes -> closed
+$fakeNow = 1020;
+assert_eq($cb->getState(), "half-open", "cb half-open again");
+assert_eq($cb->getSuccessCount(), 0, "cb success count starts at 0 in half-open");
+assert_eq($cb->call(function() { return "ok1"; }), "ok1", "cb half-open success 1");
+assert_eq($cb->getState(), "half-open", "cb still half-open after 1 of 2 successes");
+assert_eq($cb->getSuccessCount(), 1, "cb success count is 1 in half-open");
+assert_eq($cb->call(function() { return "ok2"; }), "ok2", "cb half-open success 2");
+assert_eq($cb->getState(), "closed", "cb closes after halfOpenMaxSuccesses");
+assert_eq($cb->getFailureCount(), 0, "cb failure count reset on close");
+assert_eq($cb->getSuccessCount(), 0, "cb success count reset on close");
+
+// Default system clock (clock = null)
+$cbDefaultClock = new CircuitBreaker(1, 0, 1);
+$cbDefaultClock->recordFailure();
+assert_eq($cbDefaultClock->getState(), "half-open", "default clock breaker transitions immediately when resetTimeoutSec=0");
+$cbDefaultClock->recordSuccess();
+assert_eq($cbDefaultClock->getState(), "closed", "default clock breaker closes on success");
+
+// Manual reset
+$cb->recordFailure();
+$cb->recordFailure();
+assert_eq($cb->getState(), "open", "cb opened via recordFailure");
+$cb->reset();
+assert_eq($cb->getState(), "closed", "cb reset to closed");
+
+// Invalid CircuitBreaker arguments
+assert_throws(function() { new CircuitBreaker(0, 10, 1); }, "retry: failureThreshold must be >= 1", "cb invalid failureThreshold");
+assert_throws(function() { new CircuitBreaker(2, -1, 1); }, "retry: resetTimeoutSec must be >= 0", "cb invalid resetTimeoutSec");
+assert_throws(function() { new CircuitBreaker(2, 10, 0); }, "retry: halfOpenMaxSuccesses must be >= 1", "cb invalid halfOpenMaxSuccesses");
+assert_throws(function() use ($cb) { $cb->call(null); }, "retry: operation callback must not be null", "cb null callback");
+
+println("retry: all " . $passed . " assertions passed!");

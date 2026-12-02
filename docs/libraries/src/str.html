@@ -1,0 +1,112 @@
+<!-- docs/libraries/src/str.html: source of hphp.ch/libraries/str/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Rich, zero-dependency string manipulation helpers for HolyPHP — casing conversions, URL slugs, truncation, padding, word wrapping, prefix/suffix/substring inspection, and reversal.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">camel</span>
+  <span class="pill">snake</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;str&quot;;
+
+println(str_camel(&quot;hello_world_example&quot;));   // &quot;helloWorldExample&quot;
+println(str_snake(&quot;XMLHttpRequest&quot;));        // &quot;xml_http_request&quot;
+println(str_kebab(&quot;Hello World!&quot;));          // &quot;hello-world&quot;
+println(str_pascal(&quot;user-profile-id&quot;));      // &quot;userProfileId&quot; -&gt; &quot;UserProfileId&quot;
+println(str_slug(&quot;HolyPHP 1.0 Released!&quot;));  // &quot;holyphp-1-0-released&quot;
+println(str_truncate(&quot;Hello, world!&quot;, 8));   // &quot;Hello...&quot;
+println(str_pad_left(&quot;42&quot;, 5, &quot;0&quot;));         // &quot;00042&quot;
+println(str_wrap(&quot;the quick brown fox&quot;, 10));
+println(str_reverse(&quot;HolyPHP&quot;));             // &quot;PHPyloH&quot;</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Casing &amp; Slugging</h3>
+<ul>
+  <li><strong><code>str_camel(string $s): string</code></strong> Converts a string to <code>camelCase</code>. Handles spaces, hyphens, underscores, punctuation, and acronyms (e.g., <code>&quot;XMLHttpRequest&quot;</code> -&gt; <code>&quot;xmlHttpRequest&quot;</code>).</li>
+</ul>
+<ul>
+  <li><strong><code>str_pascal(string $s): string</code></strong> Converts a string to <code>PascalCase</code>.</li>
+</ul>
+<ul>
+  <li><strong><code>str_snake(string $s): string</code></strong> Converts a string to <code>snake_case</code>.</li>
+</ul>
+<ul>
+  <li><strong><code>str_kebab(string $s): string</code></strong> Converts a string to <code>kebab-case</code>.</li>
+</ul>
+<ul>
+  <li><strong><code>str_slug(string $s, string $separator = &quot;-&quot;): string</code></strong> Converts a string into a lowercase URL-friendly slug joined by <code>$separator</code>. Throws an <code>Exception</code> if <code>$separator</code> is empty.</li>
+</ul>
+<h3>Truncation, Padding &amp; Wrapping</h3>
+<ul>
+  <li><strong><code>str_truncate(string $s, int $maxLen, string $suffix = &quot;...&quot;): string</code></strong> Truncates <code>$s</code> to at most <code>$maxLen</code> characters, appending <code>$suffix</code> when truncated. If <code>$maxLen</code> is smaller than or equal to <code>strlen($suffix)</code>, returns <code>substr($suffix, 0, $maxLen)</code>. Throws an <code>Exception</code> if <code>$maxLen &lt; 0</code>.</li>
+</ul>
+<ul>
+  <li><strong><code>str_pad_left(string $s, int $length, string $pad = &quot; &quot;): string</code></strong> Pads <code>$s</code> on the left with <code>$pad</code> until its length is at least <code>$length</code>. Throws an <code>Exception</code> if <code>$length &lt; 0</code> or <code>$pad</code> is empty.</li>
+</ul>
+<ul>
+  <li><strong><code>str_pad_right(string $s, int $length, string $pad = &quot; &quot;): string</code></strong> Pads <code>$s</code> on the right with <code>$pad</code> until its length is at least <code>$length</code>. Throws an <code>Exception</code> if <code>$length &lt; 0</code> or <code>$pad</code> is empty.</li>
+</ul>
+<ul>
+  <li><strong><code>str_wrap(string $s, int $width, string $break = &quot;\n&quot;): string</code></strong> Word-wraps <code>$s</code> so each line is at most <code>$width</code> characters, joining lines with <code>$break</code>. Words longer than <code>$width</code> are split across lines. Preserves existing <code>\n</code> paragraph breaks. Throws an <code>Exception</code> if <code>$width &lt;= 0</code>.</li>
+</ul>
+<h3>Inspection &amp; Transformation</h3>
+<ul>
+  <li><strong><code>str_starts_with(string $s, string $prefix): bool</code></strong> Returns <code>true</code> if <code>$s</code> starts with <code>$prefix</code> (always <code>true</code> for empty <code>$prefix</code>).</li>
+</ul>
+<ul>
+  <li><strong><code>str_ends_with(string $s, string $suffix): bool</code></strong> Returns <code>true</code> if <code>$s</code> ends with <code>$suffix</code> (always <code>true</code> for empty <code>$suffix</code>).</li>
+</ul>
+<ul>
+  <li><strong><code>str_contains(string $s, string $needle): bool</code></strong> Returns <code>true</code> if <code>$s</code> contains <code>$needle</code> (always <code>true</code> for empty <code>$needle</code>).</li>
+</ul>
+<ul>
+  <li><strong><code>str_reverse(string $s): string</code></strong> Returns <code>$s</code> with its characters in reverse order.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid arguments throw <code>Exception</code> with a clear <code>str: ...</code> message:</p>
+<pre><code class="hphp">try {
+    str_truncate(&quot;hello&quot;, -1);
+} catch (Exception $e) {
+    println($e-&gt;getMessage());
+    // &quot;str: str_truncate() maxLen must be &gt;= 0, got -1&quot;
+}
+
+try {
+    str_pad_left(&quot;42&quot;, 5, &quot;&quot;);
+} catch (Exception $e) {
+    println($e-&gt;getMessage());
+    // &quot;str: str_pad_left() pad string cannot be empty&quot;
+}
+
+try {
+    str_wrap(&quot;hello world&quot;, 0);
+} catch (Exception $e) {
+    println($e-&gt;getMessage());
+    // &quot;str: str_wrap() width must be &gt; 0, got 0&quot;
+}</code></pre>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;str&quot;;</code> works offline in any file, or add it to a project with <code>hphp install str</code>.</p>
+<pre><code class="hphp">import &quot;str&quot;;
+
+println(str_camel(&quot;hello_world_example&quot;));   // &quot;helloWorldExample&quot;
+println(str_snake(&quot;XMLHttpRequest&quot;));        // &quot;xml_http_request&quot;
+println(str_kebab(&quot;Hello World!&quot;));          // &quot;hello-world&quot;
+println(str_pascal(&quot;user-profile-id&quot;));      // &quot;userProfileId&quot; -&gt; &quot;UserProfileId&quot;
+println(str_slug(&quot;HolyPHP 1.0 Released!&quot;));  // &quot;holyphp-1-0-released&quot;
+println(str_truncate(&quot;Hello, world!&quot;, 8));   // &quot;Hello...&quot;
+println(str_pad_left(&quot;42&quot;, 5, &quot;0&quot;));         // &quot;00042&quot;
+println(str_wrap(&quot;the quick brown fox&quot;, 10));
+println(str_reverse(&quot;HolyPHP&quot;));             // &quot;PHPyloH&quot;</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install str
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_str.hphp</code>.</p>
+</section>

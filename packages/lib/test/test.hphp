@@ -1,0 +1,269 @@
+// HolyPHP `test` library — Lightweight unit testing & assertion framework.
+
+function test_format_value($val): string {
+    if (is_null($val)) {
+        return "null";
+    }
+    if (is_bool($val)) {
+        return $val ? "true" : "false";
+    }
+    if (is_int($val) || is_float($val)) {
+        return "" . $val;
+    }
+    if (is_string($val)) {
+        return "\"" . $val . "\"";
+    }
+    if (is_array($val)) {
+        return json_encode($val);
+    }
+    return "<object>";
+}
+
+function test_values_equal($a, $b): bool {
+    if (is_null($a) && is_null($b)) {
+        return true;
+    }
+    if (is_null($a) || is_null($b)) {
+        return false;
+    }
+    if (is_bool($a) && is_bool($b)) {
+        return $a === $b;
+    }
+    if (is_bool($a) || is_bool($b)) {
+        return false;
+    }
+    if (is_array($a) && is_array($b)) {
+        return json_encode($a) === json_encode($b);
+    }
+    if (is_array($a) || is_array($b)) {
+        return false;
+    }
+    if (is_string($a) && is_string($b)) {
+        return $a === $b;
+    }
+    if (is_string($a) || is_string($b)) {
+        return false;
+    }
+    return $a == $b;
+}
+
+function test_fail_msg(string $base, string $message): string {
+    if (strlen($message) > 0) {
+        return "test: " . $message . "\n" . $base;
+    }
+    return "test: " . $base;
+}
+
+function assert_eq($actual, $expected, string $message = ""): void {
+    if (!test_values_equal($actual, $expected)) {
+        $diff = "assertion failed (assert_eq):\n"
+            . "  expected: " . test_format_value($expected) . "\n"
+            . "    actual: " . test_format_value($actual);
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+}
+
+function assert_neq($actual, $unexpected, string $message = ""): void {
+    if (test_values_equal($actual, $unexpected)) {
+        $diff = "assertion failed (assert_neq):\n"
+            . "  unexpected: " . test_format_value($unexpected) . "\n"
+            . "      actual: " . test_format_value($actual);
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+}
+
+function assert_true($value, string $message = ""): void {
+    if (!is_bool($value) || !$value) {
+        $diff = "assertion failed (assert_true):\n"
+            . "  expected: true\n"
+            . "    actual: " . test_format_value($value);
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+}
+
+function assert_false($value, string $message = ""): void {
+    if (!is_bool($value) || $value) {
+        $diff = "assertion failed (assert_false):\n"
+            . "  expected: false\n"
+            . "    actual: " . test_format_value($value);
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+}
+
+function assert_null($value, string $message = ""): void {
+    if (!is_null($value)) {
+        $diff = "assertion failed (assert_null):\n"
+            . "  expected: null\n"
+            . "    actual: " . test_format_value($value);
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+}
+
+function assert_not_null($value, string $message = ""): void {
+    if (is_null($value)) {
+        $diff = "assertion failed (assert_not_null):\n"
+            . "  expected: non-null value\n"
+            . "    actual: null";
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+}
+
+function assert_contains($haystack, $needle, string $message = ""): void {
+    if (is_string($haystack)) {
+        if (!is_string($needle)) {
+            throw new Exception("test: assert_contains expects string needle when haystack is a string");
+        }
+        if (strlen($needle) === 0) {
+            return;
+        }
+        $pos = strpos($haystack, $needle);
+        if ($pos === false) {
+            $diff = "assertion failed (assert_contains):\n"
+                . "  expected string: " . test_format_value($haystack) . "\n"
+                . "       to contain: " . test_format_value($needle);
+            throw new Exception(test_fail_msg($diff, $message));
+        }
+        return;
+    }
+
+    if (is_array($haystack)) {
+        $vals = array_values($haystack);
+        $n = count($vals);
+        for ($i = 0; $i < $n; $i++) {
+            if (test_values_equal($vals[$i], $needle)) {
+                return;
+            }
+        }
+        $diff = "assertion failed (assert_contains):\n"
+            . "  expected array: " . test_format_value($haystack) . "\n"
+            . "      to contain: " . test_format_value($needle);
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+
+    throw new Exception("test: assert_contains expects haystack to be a string or array, got " . test_format_value($haystack));
+}
+
+function assert_throws($fn, string $expectedSubstring = "", string $message = ""): string {
+    $threw = false;
+    $caughtMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $caughtMsg = $e->getMessage();
+    }
+
+    if (!$threw) {
+        $diff = "assertion failed (assert_throws):\n"
+            . "  expected: Exception to be thrown\n"
+            . "    actual: no exception was thrown";
+        throw new Exception(test_fail_msg($diff, $message));
+    }
+
+    if (strlen($expectedSubstring) > 0) {
+        $pos = strpos($caughtMsg, $expectedSubstring);
+        if ($pos === false) {
+            $diff = "assertion failed (assert_throws):\n"
+                . "  expected error containing: " . test_format_value($expectedSubstring) . "\n"
+                . "               actual error: " . test_format_value($caughtMsg);
+            throw new Exception(test_fail_msg($diff, $message));
+        }
+    }
+
+    return $caughtMsg;
+}
+
+class TestSuite {
+    public string $name;
+    public int $passed;
+    public int $failed;
+    public array $failures;
+    public bool $verbose;
+
+    public function __construct(string $name, bool $verbose = true) {
+        if (strlen(trim($name)) === 0) {
+            throw new Exception("test: suite name must be a non-empty string");
+        }
+        $this->name = $name;
+        $this->passed = 0;
+        $this->failed = 0;
+        $this->failures = [];
+        $this->verbose = $verbose;
+    }
+
+    public function test(string $name, $fn): void {
+        if (strlen(trim($name)) === 0) {
+            throw new Exception("test: test case name must be a non-empty string");
+        }
+        $ok = false;
+        $err = "";
+        try {
+            $fn();
+            $ok = true;
+        } catch (Exception $e) {
+            $err = $e->getMessage();
+        }
+        if ($ok) {
+            $this->passed = $this->passed + 1;
+            if ($this->verbose) {
+                println("  [PASS] " . $name);
+            }
+        } else {
+            $this->failed = $this->failed + 1;
+            $record = [
+                "name" => $name,
+                "error" => $err
+            ];
+            array_push($this->failures, $record);
+            if ($this->verbose) {
+                println("  [FAIL] " . $name);
+                println("         " . str_replace("\n", "\n         ", $err));
+            }
+        }
+    }
+
+    public function passedCount(): int {
+        return $this->passed;
+    }
+
+    public function failedCount(): int {
+        return $this->failed;
+    }
+
+    public function totalCount(): int {
+        return $this->passed + $this->failed;
+    }
+
+    public function failures(): array {
+        return $this->failures;
+    }
+
+    public function summary(): bool {
+        $total = $this->totalCount();
+        println("----------------------------------------");
+        println("Suite: " . $this->name);
+        println("Results: " . $this->passed . " passed, " . $this->failed . " failed, " . $total . " total");
+        if ($this->failed > 0) {
+            println("Failures:");
+            $n = count($this->failures);
+            for ($i = 0; $i < $n; $i++) {
+                $f = $this->failures[$i];
+                println("  " . ($i + 1) . ") " . $f["name"]);
+                println("     " . str_replace("\n", "\n     ", $f["error"]));
+            }
+        }
+        println("----------------------------------------");
+        return $this->failed === 0;
+    }
+
+    public function assertAllPassed(): void {
+        $ok = $this->summary();
+        if (!$ok) {
+            throw new Exception("test: suite \"" . $this->name . "\" failed with " . $this->failed . " failure(s)");
+        }
+    }
+}
+
+function test_suite(string $name, bool $verbose = true): TestSuite {
+    return new TestSuite($name, $verbose);
+}

@@ -1,0 +1,109 @@
+<!-- docs/libraries/src/event.html: source of hphp.ch/libraries/event/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A zero-dependency EventEmitter / Pub-Sub event bus library for HolyPHP. Supports standard listeners (<code>on</code>), one-time listeners (<code>once</code>), listener removal (<code>off</code>, <code>removeAllListeners</code>), wildcard (<code>*</code>) listeners, and clear validation errors.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">pubsub</span>
+  <span class="pill">emitter</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;event&quot;;
+
+$bus = event_emitter();
+
+$bus-&gt;on(&quot;user.signup&quot;, function ($user) {
+    println(&quot;Welcome, &quot; . $user[&quot;name&quot;] . &quot;!&quot;);
+});
+
+$bus-&gt;once(&quot;app.ready&quot;, function ($info) {
+    println(&quot;App initialized: &quot; . $info);
+});
+
+$bus-&gt;on(&quot;*&quot;, function ($event, $payload) {
+    println(&quot;[audit] event=&quot; . $event);
+});
+
+$bus-&gt;emit(&quot;app.ready&quot;, &quot;v1.0.0&quot;);
+$bus-&gt;emit(&quot;user.signup&quot;, [&quot;name&quot; =&gt; &quot;Alice&quot;]);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Function</h3>
+<h4><code>event_emitter(): EventEmitter</code></h4>
+<p>Creates and returns a new <code>EventEmitter</code> instance.</p>
+<p>---</p>
+<h3><code>EventEmitter</code> Class</h3>
+<h4><code>on(string $event, $listener): EventEmitter</code></h4>
+<p>Registers a persistent listener for <code>$event</code>. Use <code>&quot;*&quot;</code> as the event name to register a wildcard listener that receives all emitted events.</p>
+<ul>
+  <li>Regular listeners are invoked as <code>$listener($payload)</code>.</li>
+  <li>Wildcard (<code>&quot;*&quot;</code>) listeners are invoked as <code>$listener($event, $payload)</code>.</li>
+  <li>Returns <code>$this</code> for method chaining.</li>
+</ul>
+<h4><code>once(string $event, $listener): EventEmitter</code></h4>
+<p>Registers a one-time listener for <code>$event</code> (or <code>&quot;*&quot;</code>). The listener is automatically removed before it is invoked on the next matching <code>emit()</code>.</p>
+<ul>
+  <li>Returns <code>$this</code> for method chaining.</li>
+</ul>
+<h4><code>off(string $event, $listener): EventEmitter</code></h4>
+<p>Removes the first matching registration of <code>$listener</code> from <code>$event</code>.</p>
+<ul>
+  <li>Returns <code>$this</code> for method chaining.</li>
+</ul>
+<h4><code>emit(string $event, $payload = null): bool</code></h4>
+<p>Synchronously invokes all listeners registered for <code>$event</code>, followed by any wildcard (<code>&quot;*&quot;</code>) listeners.</p>
+<ul>
+  <li>Returns <code>true</code> if at least one listener was invoked, or <code>false</code> otherwise.</li>
+  <li>Iterates over a snapshot of listeners so adding/removing listeners inside a callback is safe.</li>
+</ul>
+<h4><code>listeners(string $event): array</code></h4>
+<p>Returns an array of all listener callbacks currently registered for <code>$event</code>.</p>
+<h4><code>listenerCount(string $event): int</code></h4>
+<p>Returns the number of listeners currently registered for <code>$event</code>.</p>
+<h4><code>eventNames(): array</code></h4>
+<p>Returns an array of all event names that currently have at least one registered listener.</p>
+<h4><code>removeAllListeners(string $event = &quot;&quot;): EventEmitter</code></h4>
+<ul>
+  <li>When <code>$event</code> is omitted or <code>&quot;&quot;</code>, removes all listeners for all events.</li>
+  <li>When <code>$event</code> is provided, removes all listeners for that specific event.</li>
+  <li>Returns <code>$this</code> for method chaining.</li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All validation errors throw an <code>Exception</code> with a clear <code>event:</code> prefix:</p>
+<ul>
+  <li><code>event: event name must be a non-empty string</code> — thrown by <code>on</code>, <code>once</code>, <code>off</code>, <code>emit</code>, <code>listeners</code>, <code>listenerCount</code>, and <code>removeAllListeners</code> (when a whitespace-only string is passed).</li>
+  <li><code>event: listener must not be null</code> — thrown by <code>on</code>, <code>once</code>, and <code>off</code> when <code>$listener</code> is <code>null</code>.</li>
+  <li><code>event: cannot emit wildcard '*' directly</code> — thrown by <code>emit(&quot;*&quot;)</code> to prevent ambiguous wildcard emission.</li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;event&quot;;</code> works offline in any file, or add it to a project with <code>hphp install event</code>.</p>
+<pre><code class="hphp">import &quot;event&quot;;
+
+$bus = event_emitter();
+
+$bus-&gt;on(&quot;user.signup&quot;, function ($user) {
+    println(&quot;Welcome, &quot; . $user[&quot;name&quot;] . &quot;!&quot;);
+});
+
+$bus-&gt;once(&quot;app.ready&quot;, function ($info) {
+    println(&quot;App initialized: &quot; . $info);
+});
+
+$bus-&gt;on(&quot;*&quot;, function ($event, $payload) {
+    println(&quot;[audit] event=&quot; . $event);
+});
+
+$bus-&gt;emit(&quot;app.ready&quot;, &quot;v1.0.0&quot;);
+$bus-&gt;emit(&quot;user.signup&quot;, [&quot;name&quot; =&gt; &quot;Alice&quot;]);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install event
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_event.hphp</code>.</p>
+</section>

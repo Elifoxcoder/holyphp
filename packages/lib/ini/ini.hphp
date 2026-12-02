@@ -1,0 +1,411 @@
+// ini - INI configuration file parser and writer for HolyPHP
+
+function ini_escape_value($value): string {
+    if (is_bool($value)) {
+        return $value ? "true" : "false";
+    }
+    if (is_null($value)) {
+        return "";
+    }
+    if (is_int($value) || is_float($value)) {
+        return "" . $value;
+    }
+    if (!is_string($value)) {
+        throw new Exception("ini: unsupported value type for serialization");
+    }
+
+    $len = strlen($value);
+    if ($len === 0) {
+        return "";
+    }
+
+    $needsQuotes = false;
+    $first = substr($value, 0, 1);
+    $last = substr($value, $len - 1, 1);
+    if ($first === " " || $first === "\t" || $last === " " || $last === "\t") {
+        $needsQuotes = true;
+    }
+
+    if (!$needsQuotes) {
+        for ($i = 0; $i < $len; $i++) {
+            $ch = substr($value, $i, 1);
+            if ($ch === ";" || $ch === "#" || $ch === "=" || $ch === "\"" || $ch === "\n" || $ch === "\r" || $ch === "\t" || $ch === "\\") {
+                $needsQuotes = true;
+                break;
+            }
+        }
+    }
+
+    if (!$needsQuotes) {
+        return $value;
+    }
+
+    $out = "\"";
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($value, $i, 1);
+        if ($ch === "\\") {
+            $out = $out . "\\\\";
+        } else if ($ch === "\"") {
+            $out = $out . "\\\"";
+        } else if ($ch === "\n") {
+            $out = $out . "\\n";
+        } else if ($ch === "\r") {
+            $out = $out . "\\r";
+        } else if ($ch === "\t") {
+            $out = $out . "\\t";
+        } else {
+            $out = $out . $ch;
+        }
+    }
+    return $out . "\"";
+}
+
+function ini_parse_value(string $raw, int $lineNum): string {
+    $len = strlen($raw);
+    if ($len === 0) {
+        return "";
+    }
+
+    $first = substr($raw, 0, 1);
+    if ($first === "\"" || $first === "'") {
+        $quote = $first;
+        $val = "";
+        $closed = false;
+        $i = 1;
+        while ($i < $len) {
+            $ch = substr($raw, $i, 1);
+            if ($ch === "\\" && $quote === "\"") {
+                if ($i + 1 >= $len) {
+                    throw new Exception("ini: unclosed escape sequence on line " . $lineNum);
+                }
+                $next = substr($raw, $i + 1, 1);
+                if ($next === "n") {
+                    $val = $val . "\n";
+                } else if ($next === "r") {
+                    $val = $val . "\r";
+                } else if ($next === "t") {
+                    $val = $val . "\t";
+                } else if ($next === "\\") {
+                    $val = $val . "\\";
+                } else if ($next === "\"") {
+                    $val = $val . "\"";
+                } else {
+                    $val = $val . $next;
+                }
+                $i = $i + 2;
+                continue;
+            }
+            if ($ch === $quote) {
+                $closed = true;
+                $i = $i + 1;
+                break;
+            }
+            $val = $val . $ch;
+            $i = $i + 1;
+        }
+
+        if (!$closed) {
+            throw new Exception("ini: unclosed quoted value on line " . $lineNum);
+        }
+
+        $rest = trim(substr($raw, $i));
+        if ($rest !== "") {
+            $restFirst = substr($rest, 0, 1);
+            if ($restFirst !== ";" && $restFirst !== "#") {
+                throw new Exception("ini: unexpected characters after closing quote on line " . $lineNum);
+            }
+        }
+        return $val;
+    }
+
+    // Unquoted value: strip inline comments starting with ; or #
+    $end = $len;
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($raw, $i, 1);
+        if ($ch === ";" || $ch === "#") {
+            $end = $i;
+            break;
+        }
+    }
+    return trim(substr($raw, 0, $end));
+}
+
+function ini_parse(string $content): array {
+    $normalized = str_replace("\r\n", "\n", $content);
+    $normalized = str_replace("\r", "\n", $normalized);
+    $lines = explode("\n", $normalized);
+
+    $result = [];
+    $currentSection = "";
+    $lineCount = count($lines);
+
+    for ($i = 0; $i < $lineCount; $i++) {
+        $lineNum = $i + 1;
+        $line = trim($lines[$i]);
+
+        if ($line === "") {
+            continue;
+        }
+
+        $first = substr($line, 0, 1);
+        if ($first === ";" || $first === "#") {
+            continue;
+        }
+
+        if ($first === "[") {
+            $closePos = strpos($line, "]");
+            if ($closePos === false) {
+                throw new Exception("ini: unclosed section header on line " . $lineNum);
+            }
+
+            $sectionName = trim(substr($line, 1, $closePos - 1));
+            if ($sectionName === "") {
+                throw new Exception("ini: empty section name on line " . $lineNum);
+            }
+
+            $trailing = trim(substr($line, $closePos + 1));
+            if ($trailing !== "") {
+                $trailingFirst = substr($trailing, 0, 1);
+                if ($trailingFirst !== ";" && $trailingFirst !== "#") {
+                    throw new Exception("ini: unexpected characters after section header on line " . $lineNum);
+                }
+            }
+
+            $currentSection = $sectionName;
+            if (!isset($result[$currentSection])) {
+                $result[$currentSection] = [];
+            }
+            continue;
+        }
+
+        $eqPos = strpos($line, "=");
+        if ($eqPos === false) {
+            throw new Exception("ini: missing '=' in assignment on line " . $lineNum);
+        }
+
+        $key = trim(substr($line, 0, $eqPos));
+        if ($key === "") {
+            throw new Exception("ini: empty key in assignment on line " . $lineNum);
+        }
+
+        $rawVal = trim(substr($line, $eqPos + 1));
+        $val = ini_parse_value($rawVal, $lineNum);
+
+        if ($currentSection === "") {
+            $result[$key] = $val;
+        } else {
+            $result[$currentSection][$key] = $val;
+        }
+    }
+
+    return $result;
+}
+
+function ini_stringify(array $data): string {
+    $globalLines = [];
+    $sectionBlocks = [];
+    $keys = array_keys($data);
+    $keyCount = count($keys);
+
+    for ($i = 0; $i < $keyCount; $i++) {
+        $k = "" . $keys[$i];
+        $v = $data[$keys[$i]];
+
+        if (trim($k) === "") {
+            throw new Exception("ini: cannot stringify empty key or section name");
+        }
+
+        if (is_array($v)) {
+            $block = "[" . $k . "]";
+            $subKeys = array_keys($v);
+            $subCount = count($subKeys);
+            for ($j = 0; $j < $subCount; $j++) {
+                $sk = "" . $subKeys[$j];
+                $sv = $v[$subKeys[$j]];
+                if (trim($sk) === "") {
+                    throw new Exception("ini: cannot stringify empty key in section '" . $k . "'");
+                }
+                if (is_array($sv)) {
+                    throw new Exception("ini: nested arrays inside section '" . $k . "' are not supported");
+                }
+                $block = $block . "\n" . $sk . " = " . ini_escape_value($sv);
+            }
+            array_push($sectionBlocks, $block);
+        } else {
+            array_push($globalLines, $k . " = " . ini_escape_value($v));
+        }
+    }
+
+    $parts = [];
+    if (count($globalLines) > 0) {
+        array_push($parts, implode("\n", $globalLines));
+    }
+    $secCount = count($sectionBlocks);
+    for ($i = 0; $i < $secCount; $i++) {
+        array_push($parts, $sectionBlocks[$i]);
+    }
+
+    if (count($parts) === 0) {
+        return "";
+    }
+    return implode("\n\n", $parts) . "\n";
+}
+
+class IniConfig {
+    private array $data;
+
+    public function __construct(array $data = []) {
+        $this->data = $data;
+    }
+
+    public static function parse(string $content): IniConfig {
+        return new IniConfig(ini_parse($content));
+    }
+
+    public function has(string $section, string $key): bool {
+        if ($section === "") {
+            return isset($this->data[$key]) && !is_array($this->data[$key]);
+        }
+        return isset($this->data[$section]) && is_array($this->data[$section]) && isset($this->data[$section][$key]);
+    }
+
+    public function hasSection(string $section): bool {
+        if ($section === "") {
+            return true;
+        }
+        return isset($this->data[$section]) && is_array($this->data[$section]);
+    }
+
+    public function get(string $section, string $key, $default = null) {
+        if (!$this->has($section, $key)) {
+            return $default;
+        }
+        if ($section === "") {
+            return $this->data[$key];
+        }
+        return $this->data[$section][$key];
+    }
+
+    public function getInt(string $section, string $key, int $default = 0): int {
+        if (!$this->has($section, $key)) {
+            return $default;
+        }
+        $val = $this->get($section, $key);
+        if (is_int($val)) {
+            return $val;
+        }
+        if (is_string($val)) {
+            $trimmed = trim($val);
+            $len = strlen($trimmed);
+            if ($len === 0) {
+                throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' is not a valid integer: ''");
+            }
+            $neg = false;
+            $start = 0;
+            $first = substr($trimmed, 0, 1);
+            if ($first === "-" || $first === "+") {
+                if ($len === 1) {
+                    throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' is not a valid integer: '" . $trimmed . "'");
+                }
+                if ($first === "-") {
+                    $neg = true;
+                }
+                $start = 1;
+            }
+            $num = 0;
+            for ($i = $start; $i < $len; $i++) {
+                $code = ord(substr($trimmed, $i, 1));
+                if ($code < 48 || $code > 57) {
+                    throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' is not a valid integer: '" . $trimmed . "'");
+                }
+                $num = ($num * 10) + ($code - 48);
+            }
+            if ($neg) {
+                return -$num;
+            }
+            return $num;
+        }
+        throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' is not a valid integer");
+    }
+
+    public function getBool(string $section, string $key, bool $default = false): bool {
+        if (!$this->has($section, $key)) {
+            return $default;
+        }
+        $val = $this->get($section, $key);
+        if (is_bool($val)) {
+            return $val;
+        }
+        if (is_int($val)) {
+            if ($val === 1) {
+                return true;
+            }
+            if ($val === 0) {
+                return false;
+            }
+            throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' is not a valid boolean: " . $val);
+        }
+        if (is_string($val)) {
+            $lower = strtolower(trim($val));
+            if ($lower === "true" || $lower === "1" || $lower === "yes" || $lower === "on") {
+                return true;
+            }
+            if ($lower === "false" || $lower === "0" || $lower === "no" || $lower === "off") {
+                return false;
+            }
+            throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' is not a valid boolean: '" . $val . "'");
+        }
+        throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' is not a valid boolean");
+    }
+
+    public function getSection(string $section): array {
+        if ($section === "") {
+            $globals = [];
+            $keys = array_keys($this->data);
+            $count = count($keys);
+            for ($i = 0; $i < $count; $i++) {
+                $k = $keys[$i];
+                if (!is_array($this->data[$k])) {
+                    $globals[$k] = $this->data[$k];
+                }
+            }
+            return $globals;
+        }
+        if (!$this->hasSection($section)) {
+            return [];
+        }
+        return $this->data[$section];
+    }
+
+    public function set(string $section, string $key, $value): void {
+        if (trim($key) === "") {
+            throw new Exception("ini: key cannot be empty");
+        }
+        if (is_array($value)) {
+            throw new Exception("ini: value for '" . $this->formatKey($section, $key) . "' cannot be an array");
+        }
+        if ($section === "") {
+            $this->data[$key] = $value;
+            return;
+        }
+        if (!isset($this->data[$section]) || !is_array($this->data[$section])) {
+            $this->data[$section] = [];
+        }
+        $this->data[$section][$key] = $value;
+    }
+
+    public function stringify(): string {
+        return ini_stringify($this->data);
+    }
+
+    public function toArray(): array {
+        return $this->data;
+    }
+
+    private function formatKey(string $section, string $key): string {
+        if ($section === "") {
+            return $key;
+        }
+        return "[" . $section . "] " . $key;
+    }
+}

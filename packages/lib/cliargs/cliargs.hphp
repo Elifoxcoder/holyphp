@@ -1,0 +1,261 @@
+// HolyPHP CLI Argument & Flag Parser (clean, zero-dependency)
+
+function cli_has_name(array $list, string $name): bool {
+    for ($i = 0; $i < count($list); $i++) {
+        if ($list[$i] === $name) { return true; }
+    }
+    return false;
+}
+
+class CliParser {
+    public string $name;
+    public string $description;
+    public array $flags;
+    public array $options;
+    public array $shorts;
+    public bool $allowUnknownFlags;
+
+    public function __construct(string $name = "app", string $description = "") {
+        if (trim($name) === "") {
+            throw new Exception("cli: program name cannot be empty");
+        }
+        $this->name = $name;
+        $this->description = $description;
+        $this->flags = [];
+        $this->options = [];
+        $this->shorts = [];
+        $this->allowUnknownFlags = false;
+    }
+
+    public function allowUnknown(bool $allow = true): CliParser {
+        $this->allowUnknownFlags = $allow;
+        return $this;
+    }
+
+    public function flag(string $long, string $short = "", string $desc = ""): CliParser {
+        if (trim($long) === "") {
+            throw new Exception("cli: flag name cannot be empty");
+        }
+        if (isset($this->flags[$long]) || isset($this->options[$long])) {
+            throw new Exception("cli: duplicate option '--" . $long . "'");
+        }
+        $this->flags[$long] = ["short" => $short, "desc" => $desc];
+        if ($short !== "") {
+            $this->shorts[$short] = $long;
+        }
+        return $this;
+    }
+
+    public function option(string $long, string $short = "", string $desc = "", string $default = "", bool $required = false): CliParser {
+        if (trim($long) === "") {
+            throw new Exception("cli: option name cannot be empty");
+        }
+        if (isset($this->flags[$long]) || isset($this->options[$long])) {
+            throw new Exception("cli: duplicate option '--" . $long . "'");
+        }
+        $this->options[$long] = ["short" => $short, "desc" => $desc, "default" => $default, "required" => $required];
+        if ($short !== "") {
+            $this->shorts[$short] = $long;
+        }
+        return $this;
+    }
+
+    public function parse(array $inputArgs) {
+        $values = [];
+        $provided = [];
+        $args = [];
+        $helpRequested = false;
+
+        $fkeys = array_keys($this->flags);
+        for ($i = 0; $i < count($fkeys); $i++) {
+            $values[$fkeys[$i]] = false;
+        }
+        $okeys = array_keys($this->options);
+        for ($i = 0; $i < count($okeys); $i++) {
+            $k = $okeys[$i];
+            $values[$k] = $this->options[$k]["default"];
+        }
+
+        $n = count($inputArgs);
+        $i = 0;
+        $onlyPos = false;
+        while ($i < $n) {
+            $tok = $inputArgs[$i];
+            if ($onlyPos) {
+                array_push($args, $tok);
+                $i = $i + 1;
+                continue;
+            }
+            if ($tok === "--") {
+                $onlyPos = true;
+                $i = $i + 1;
+                continue;
+            }
+            if ($tok === "--help" || $tok === "-h") {
+                $helpRequested = true;
+                $i = $i + 1;
+                continue;
+            }
+            if (strlen($tok) > 2 && substr($tok, 0, 2) === "--") {
+                $body = substr($tok, 2, strlen($tok) - 2);
+                $eq = strpos($body, "=");
+                $hasEq = ($eq !== false && $eq >= 0);
+                $name = $hasEq ? substr($body, 0, $eq) : $body;
+                $val = $hasEq ? substr($body, $eq + 1, strlen($body) - $eq - 1) : "";
+                if (isset($this->flags[$name])) {
+                    if ($hasEq) {
+                        throw new Exception("cli: flag '--" . $name . "' does not accept a value");
+                    }
+                    $values[$name] = true;
+                    array_push($provided, $name);
+                    $i = $i + 1;
+                } elseif (isset($this->options[$name])) {
+                    if ($hasEq) {
+                        $values[$name] = $val;
+                        array_push($provided, $name);
+                        $i = $i + 1;
+                    } else {
+                        if ($i + 1 >= $n) {
+                            throw new Exception("cli: option '--" . $name . "' requires a value");
+                        }
+                        $values[$name] = $inputArgs[$i + 1];
+                        array_push($provided, $name);
+                        $i = $i + 2;
+                    }
+                } else {
+                    if (!$this->allowUnknownFlags) {
+                        throw new Exception("cli: unknown option '--" . $name . "'");
+                    }
+                    $i = $i + 1;
+                }
+                continue;
+            }
+            if (strlen($tok) > 1 && substr($tok, 0, 1) === "-") {
+                $body = substr($tok, 1, strlen($tok) - 1);
+                $eq = strpos($body, "=");
+                if ($eq !== false && $eq >= 0) {
+                    $s = substr($body, 0, $eq);
+                    $val = substr($body, $eq + 1, strlen($body) - $eq - 1);
+                    if (!isset($this->shorts[$s])) {
+                        if (!$this->allowUnknownFlags) {
+                            throw new Exception("cli: unknown short option '-" . $s . "'");
+                        }
+                        $i = $i + 1;
+                        continue;
+                    }
+                    $long = $this->shorts[$s];
+                    $values[$long] = $val;
+                    array_push($provided, $long);
+                    $i = $i + 1;
+                    continue;
+                }
+                if (strlen($body) === 1) {
+                    if (!isset($this->shorts[$body])) {
+                        if (!$this->allowUnknownFlags) {
+                            throw new Exception("cli: unknown short option '-" . $body . "'");
+                        }
+                        $i = $i + 1;
+                        continue;
+                    }
+                    $long = $this->shorts[$body];
+                    if (isset($this->flags[$long])) {
+                        $values[$long] = true;
+                        array_push($provided, $long);
+                        $i = $i + 1;
+                    } else {
+                        if ($i + 1 >= $n) {
+                            throw new Exception("cli: option '-" . $body . "' requires a value");
+                        }
+                        $values[$long] = $inputArgs[$i + 1];
+                        array_push($provided, $long);
+                        $i = $i + 2;
+                    }
+                    continue;
+                }
+                for ($c = 0; $c < strlen($body); $c++) {
+                    $s = substr($body, $c, 1);
+                    if (!isset($this->shorts[$s])) {
+                        if (!$this->allowUnknownFlags) {
+                            throw new Exception("cli: unknown short option '-" . $s . "'");
+                        }
+                        continue;
+                    }
+                    $long = $this->shorts[$s];
+                    $values[$long] = true;
+                    array_push($provided, $long);
+                }
+                $i = $i + 1;
+                continue;
+            }
+            array_push($args, $tok);
+            $i = $i + 1;
+        }
+
+        if ($helpRequested === false) {
+            for ($k = 0; $k < count($okeys); $k++) {
+                $name = $okeys[$k];
+                if ($this->options[$name]["required"] === true && !cli_has_name($provided, $name)) {
+                    throw new Exception("cli: missing required option '--" . $name . "'");
+                }
+            }
+        }
+
+        return ["options" => $values, "args" => $args, "help" => $helpRequested];
+    }
+
+    public function help(): string {
+        $lines = ["Usage: " . $this->name . " [OPTIONS] [ARGS...]"];
+        if ($this->description !== "") {
+            array_push($lines, "");
+            array_push($lines, $this->description);
+        }
+        array_push($lines, "");
+        array_push($lines, "Options:");
+        $fkeys = array_keys($this->flags);
+        for ($i = 0; $i < count($fkeys); $i++) {
+            $k = $fkeys[$i];
+            $f = $this->flags[$k];
+            $pre = ($f["short"] !== "") ? ("-" . $f["short"] . ", --" . $k) : ("    --" . $k);
+            array_push($lines, "  " . $pre . "  " . $f["desc"]);
+        }
+        $okeys = array_keys($this->options);
+        for ($i = 0; $i < count($okeys); $i++) {
+            $k = $okeys[$i];
+            $o = $this->options[$k];
+            $pre = ($o["short"] !== "") ? ("-" . $o["short"] . ", --" . $k . " <value>") : ("    --" . $k . " <value>");
+            $meta = $o["desc"];
+            if ($o["required"]) { $meta = $meta . " (required)"; }
+            if ($o["default"] !== "") { $meta = $meta . " [default: " . $o["default"] . "]"; }
+            array_push($lines, "  " . $pre . "  " . $meta);
+        }
+        array_push($lines, "  -h, --help  Show help");
+        return implode("\n", $lines);
+    }
+}
+
+function cli_parse(array $inputArgs, $spec) {
+    $name = isset($spec["name"]) ? $spec["name"] : "app";
+    $desc = isset($spec["description"]) ? $spec["description"] : "";
+    $p = new CliParser($name, $desc);
+    if (isset($spec["flags"])) {
+        for ($i = 0; $i < count($spec["flags"]); $i++) {
+            $f = $spec["flags"][$i];
+            $p->flag($f["long"], isset($f["short"]) ? $f["short"] : "", isset($f["description"]) ? $f["description"] : "");
+        }
+    }
+    if (isset($spec["options"])) {
+        for ($i = 0; $i < count($spec["options"]); $i++) {
+            $o = $spec["options"][$i];
+            $p->option(
+                $o["long"],
+                isset($o["short"]) ? $o["short"] : "",
+                isset($o["description"]) ? $o["description"] : "",
+                isset($o["default"]) ? $o["default"] : "",
+                isset($o["required"]) ? $o["required"] : false
+            );
+        }
+    }
+    $res = $p->parse($inputArgs);
+    $res["helpText"] = $p->help();
+    return $res;
+}

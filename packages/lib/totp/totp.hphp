@@ -1,0 +1,414 @@
+// RFC 4226 HOTP & RFC 6238 TOTP 2FA One-Time Password Library for HolyPHP
+
+function _totp_rotl32(int $x, int $n): int {
+    $v = $x & 0xFFFFFFFF;
+    return (($v << $n) | ($v >> (32 - $n))) & 0xFFFFFFFF;
+}
+
+function _totp_sha1_bytes(array $bytes): array {
+    $msg = [];
+    $len = count($bytes);
+    for ($i = 0; $i < $len; $i++) {
+        $b = intval($bytes[$i]);
+        array_push($msg, $b & 0xFF);
+    }
+
+    $bitLen = $len * 8;
+
+    // Append 0x80 byte
+    array_push($msg, 0x80);
+
+    // Pad with 0x00 until length % 64 == 56
+    while ((count($msg) % 64) != 56) {
+        array_push($msg, 0x00);
+    }
+
+    // Append 64-bit big-endian bit length
+    for ($shift = 56; $shift >= 0; $shift -= 8) {
+        array_push($msg, ($bitLen >> $shift) & 0xFF);
+    }
+
+    $h0 = 0x67452301;
+    $h1 = 0xEFCDAB89;
+    $h2 = 0x98BADCFE;
+    $h3 = 0x10325476;
+    $h4 = 0xC3D2E1F0;
+
+    $totalLen = count($msg);
+    for ($chunk = 0; $chunk < $totalLen; $chunk += 64) {
+        $w = [];
+        for ($i = 0; $i < 16; $i++) {
+            $idx = $chunk + ($i * 4);
+            $b0 = intval($msg[$idx]);
+            $b1 = intval($msg[$idx + 1]);
+            $b2 = intval($msg[$idx + 2]);
+            $b3 = intval($msg[$idx + 3]);
+            $word = (($b0 << 24) | ($b1 << 16) | ($b2 << 8) | $b3) & 0xFFFFFFFF;
+            array_push($w, $word);
+        }
+        for ($i = 16; $i < 80; $i++) {
+            $w3 = intval($w[$i - 3]);
+            $w8 = intval($w[$i - 8]);
+            $w14 = intval($w[$i - 14]);
+            $w16 = intval($w[$i - 16]);
+            $val = ($w3 ^ $w8 ^ $w14 ^ $w16) & 0xFFFFFFFF;
+            array_push($w, _totp_rotl32($val, 1));
+        }
+
+        $a = $h0;
+        $b = $h1;
+        $c = $h2;
+        $d = $h3;
+        $e = $h4;
+
+        for ($i = 0; $i < 80; $i++) {
+            $f = 0;
+            $k = 0;
+            if ($i < 20) {
+                $f = (($b & $c) | ((~$b & 0xFFFFFFFF) & $d)) & 0xFFFFFFFF;
+                $k = 0x5A827999;
+            } else if ($i < 40) {
+                $f = ($b ^ $c ^ $d) & 0xFFFFFFFF;
+                $k = 0x6ED9EBA1;
+            } else if ($i < 60) {
+                $f = (($b & $c) | ($b & $d) | ($c & $d)) & 0xFFFFFFFF;
+                $k = 0x8F1BBCDC;
+            } else {
+                $f = ($b ^ $c ^ $d) & 0xFFFFFFFF;
+                $k = 0xCA62C1D6;
+            }
+
+            $wi = intval($w[$i]);
+            $temp = (_totp_rotl32($a, 5) + $f + $e + $k + $wi) & 0xFFFFFFFF;
+            $e = $d;
+            $d = $c;
+            $c = _totp_rotl32($b, 30);
+            $b = $a;
+            $a = $temp;
+        }
+
+        $h0 = ($h0 + $a) & 0xFFFFFFFF;
+        $h1 = ($h1 + $b) & 0xFFFFFFFF;
+        $h2 = ($h2 + $c) & 0xFFFFFFFF;
+        $h3 = ($h3 + $d) & 0xFFFFFFFF;
+        $h4 = ($h4 + $e) & 0xFFFFFFFF;
+    }
+
+    $out = [];
+    $hs = [$h0, $h1, $h2, $h3, $h4];
+    for ($i = 0; $i < 5; $i++) {
+        $v = intval($hs[$i]);
+        array_push($out, ($v >> 24) & 0xFF);
+        array_push($out, ($v >> 16) & 0xFF);
+        array_push($out, ($v >> 8) & 0xFF);
+        array_push($out, $v & 0xFF);
+    }
+    return $out;
+}
+
+function _totp_hmac_sha1(array $keyBytes, array $msgBytes): array {
+    $blockSize = 64;
+    $k = $keyBytes;
+    if (count($k) > $blockSize) {
+        $k = _totp_sha1_bytes($k);
+    }
+
+    $paddedKey = [];
+    $kLen = count($k);
+    for ($i = 0; $i < $blockSize; $i++) {
+        if ($i < $kLen) {
+            $kb = intval($k[$i]);
+            array_push($paddedKey, $kb & 0xFF);
+        } else {
+            array_push($paddedKey, 0x00);
+        }
+    }
+
+    $inner = [];
+    for ($i = 0; $i < $blockSize; $i++) {
+        $pk = intval($paddedKey[$i]);
+        array_push($inner, $pk ^ 0x36);
+    }
+    $mLen = count($msgBytes);
+    for ($i = 0; $i < $mLen; $i++) {
+        $mb = intval($msgBytes[$i]);
+        array_push($inner, $mb & 0xFF);
+    }
+    $innerHash = _totp_sha1_bytes($inner);
+
+    $outer = [];
+    for ($i = 0; $i < $blockSize; $i++) {
+        $pk = intval($paddedKey[$i]);
+        array_push($outer, $pk ^ 0x5C);
+    }
+    for ($i = 0; $i < 20; $i++) {
+        array_push($outer, $innerHash[$i]);
+    }
+    return _totp_sha1_bytes($outer);
+}
+
+function _totp_const_eq(string $a, string $b): bool {
+    $lenA = strlen($a);
+    $lenB = strlen($b);
+    if ($lenA !== $lenB) {
+        return false;
+    }
+    $diff = 0;
+    for ($i = 0; $i < $lenA; $i++) {
+        $diff = $diff | (ord(substr($a, $i, 1)) ^ ord(substr($b, $i, 1)));
+    }
+    return $diff === 0;
+}
+
+function _totp_url_encode(string $s): string {
+    $hex = "0123456789ABCDEF";
+    $out = "";
+    $len = strlen($s);
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($s, $i, 1);
+        $o = ord($ch);
+        $isUpper = ($o >= 65 && $o <= 90);
+        $isLower = ($o >= 97 && $o <= 122);
+        $isDigit = ($o >= 48 && $o <= 57);
+        $isUnreserved = $isUpper || $isLower || $isDigit || $ch === "-" || $ch === "_" || $ch === "." || $ch === "~";
+        if ($isUnreserved) {
+            $out = $out . $ch;
+        } else {
+            $hi = ($o >> 4) & 0x0F;
+            $lo = $o & 0x0F;
+            $out = $out . "%" . substr($hex, $hi, 1) . substr($hex, $lo, 1);
+        }
+    }
+    return $out;
+}
+
+function _totp_normalize_secret(string $secret): string {
+    $clean = str_replace(" ", "", $secret);
+    $clean = str_replace("-", "", $clean);
+    $clean = str_replace("\t", "", $clean);
+    $clean = str_replace("\n", "", $clean);
+    $clean = str_replace("\r", "", $clean);
+    $clean = strtoupper($clean);
+
+    // Strip trailing '=' padding
+    while (strlen($clean) > 0 && substr($clean, strlen($clean) - 1, 1) === "=") {
+        $clean = substr($clean, 0, strlen($clean) - 1);
+    }
+    return $clean;
+}
+
+function totp_base32_decode(string $secret): array {
+    $clean = _totp_normalize_secret($secret);
+    $len = strlen($clean);
+    if ($len === 0) {
+        throw new Exception("totp: secret must not be empty");
+    }
+
+    $bytes = [];
+    $buffer = 0;
+    $bitsLeft = 0;
+
+    for ($i = 0; $i < $len; $i++) {
+        $ch = substr($clean, $i, 1);
+        $o = ord($ch);
+        $val = -1;
+        if ($o >= 65 && $o <= 90) {
+            // 'A'..'Z' -> 0..25
+            $val = $o - 65;
+        } else if ($o >= 50 && $o <= 55) {
+            // '2'..'7' -> 26..31
+            $val = ($o - 50) + 26;
+        } else {
+            throw new Exception("totp: invalid Base32 character '" . $ch . "' at position " . $i);
+        }
+
+        $buffer = ($buffer << 5) | $val;
+        $bitsLeft += 5;
+
+        if ($bitsLeft >= 8) {
+            $bitsLeft -= 8;
+            array_push($bytes, ($buffer >> $bitsLeft) & 0xFF);
+        }
+    }
+
+    if (count($bytes) === 0) {
+        throw new Exception("totp: Base32 secret is too short to decode any bytes");
+    }
+
+    return $bytes;
+}
+
+function totp_base32_encode(string $data): string {
+    $alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    $len = strlen($data);
+    if ($len === 0) {
+        return "";
+    }
+
+    $out = "";
+    $buffer = 0;
+    $bitsLeft = 0;
+
+    for ($i = 0; $i < $len; $i++) {
+        $buffer = ($buffer << 8) | (ord(substr($data, $i, 1)) & 0xFF);
+        $bitsLeft += 8;
+        while ($bitsLeft >= 5) {
+            $bitsLeft -= 5;
+            $idx = ($buffer >> $bitsLeft) & 0x1F;
+            $out = $out . substr($alphabet, $idx, 1);
+        }
+    }
+
+    if ($bitsLeft > 0) {
+        $idx = ($buffer << (5 - $bitsLeft)) & 0x1F;
+        $out = $out . substr($alphabet, $idx, 1);
+    }
+
+    return $out;
+}
+
+function _totp_validate_digits(int $digits): void {
+    if ($digits < 6 || $digits > 8) {
+        throw new Exception("totp: digits must be between 6 and 8, got " . $digits);
+    }
+}
+
+function _totp_validate_period(int $period): void {
+    if ($period <= 0) {
+        throw new Exception("totp: period must be a positive integer, got " . $period);
+    }
+}
+
+function hotp_generate(string $secret, int $counter, int $digits = 6): string {
+    if ($counter < 0) {
+        throw new Exception("totp: counter must be non-negative, got " . $counter);
+    }
+    _totp_validate_digits($digits);
+
+    $keyBytes = totp_base32_decode($secret);
+
+    // 8-byte big-endian counter
+    $counterBytes = [];
+    for ($shift = 56; $shift >= 0; $shift -= 8) {
+        array_push($counterBytes, ($counter >> $shift) & 0xFF);
+    }
+
+    $hmac = _totp_hmac_sha1($keyBytes, $counterBytes);
+    $offset = intval($hmac[19]) & 0x0F;
+
+    $h0 = intval($hmac[$offset]);
+    $h1 = intval($hmac[$offset + 1]);
+    $h2 = intval($hmac[$offset + 2]);
+    $h3 = intval($hmac[$offset + 3]);
+
+    $binCode = (($h0 & 0x7F) << 24)
+        | (($h1 & 0xFF) << 16)
+        | (($h2 & 0xFF) << 8)
+        | ($h3 & 0xFF);
+
+    $mod = 1;
+    for ($i = 0; $i < $digits; $i++) {
+        $mod = $mod * 10;
+    }
+
+    $otp = $binCode % $mod;
+    $str = "" . $otp;
+    while (strlen($str) < $digits) {
+        $str = "0" . $str;
+    }
+    return $str;
+}
+
+function totp_generate(string $secret, $timestamp = null, int $period = 30, int $digits = 6): string {
+    _totp_validate_period($period);
+    _totp_validate_digits($digits);
+
+    $ts = 0;
+    if (is_null($timestamp)) {
+        $ts = time();
+    } else if (is_int($timestamp)) {
+        $ts = $timestamp;
+    } else {
+        throw new Exception("totp: timestamp must be an integer or null");
+    }
+
+    if ($ts < 0) {
+        throw new Exception("totp: timestamp must be non-negative, got " . $ts);
+    }
+
+    $counter = intdiv($ts, $period);
+    return hotp_generate($secret, $counter, $digits);
+}
+
+function totp_verify(string $secret, string $code, $timestamp = null, int $period = 30, int $digits = 6, int $window = 1): bool {
+    _totp_validate_period($period);
+    _totp_validate_digits($digits);
+
+    if ($window < 0) {
+        throw new Exception("totp: window must be non-negative, got " . $window);
+    }
+
+    // Validate secret upfront even if code length doesn't match
+    totp_base32_decode($secret);
+
+    $ts = 0;
+    if (is_null($timestamp)) {
+        $ts = time();
+    } else if (is_int($timestamp)) {
+        $ts = $timestamp;
+    } else {
+        throw new Exception("totp: timestamp must be an integer or null");
+    }
+
+    if ($ts < 0) {
+        throw new Exception("totp: timestamp must be non-negative, got " . $ts);
+    }
+
+    $cleanCode = trim($code);
+    if (strlen($cleanCode) !== $digits) {
+        return false;
+    }
+
+    $baseCounter = intdiv($ts, $period);
+    for ($offset = -$window; $offset <= $window; $offset++) {
+        $c = $baseCounter + $offset;
+        if ($c < 0) {
+            continue;
+        }
+        $expected = hotp_generate($secret, $c, $digits);
+        if (_totp_const_eq($expected, $cleanCode)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function totp_uri(string $secret, string $account, string $issuer = "", int $period = 30, int $digits = 6): string {
+    _totp_validate_period($period);
+    _totp_validate_digits($digits);
+
+    // Validate secret
+    totp_base32_decode($secret);
+    $normSecret = _totp_normalize_secret($secret);
+
+    $trimmedAccount = trim($account);
+    if (strlen($trimmedAccount) === 0) {
+        throw new Exception("totp: account name must not be empty");
+    }
+
+    $trimmedIssuer = trim($issuer);
+    $label = "";
+    if (strlen($trimmedIssuer) > 0) {
+        $label = _totp_url_encode($trimmedIssuer) . ":" . _totp_url_encode($trimmedAccount);
+    } else {
+        $label = _totp_url_encode($trimmedAccount);
+    }
+
+    $uri = "otpauth://totp/" . $label . "?secret=" . $normSecret;
+    if (strlen($trimmedIssuer) > 0) {
+        $uri = $uri . "&issuer=" . _totp_url_encode($trimmedIssuer);
+    }
+    $uri = $uri . "&algorithm=SHA1&digits=" . $digits . "&period=" . $period;
+    return $uri;
+}

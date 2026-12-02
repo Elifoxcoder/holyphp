@@ -1,0 +1,118 @@
+<!-- docs/libraries/src/totp.html: source of hphp.ch/libraries/totp/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency <strong>RFC 4226 HOTP</strong> and <strong>RFC 6238 TOTP</strong> two-factor authentication (2FA) library for HolyPHP, featuring Base32 encoding/decoding, clock-drift window verification, and <code>otpauth://</code> URI generation.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">hotp</span>
+  <span class="pill">otp</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;totp&quot;;
+
+$secret = &quot;JBSWY3DPEHPK3PXP&quot;;
+
+// Generate a 6-digit TOTP code for the current 30-second window
+$code = totp_generate($secret);
+println(&quot;Current TOTP: &quot; . $code);
+
+// Verify a user-supplied code (allowing ±1 time step of clock drift)
+if (totp_verify($secret, $code)) {
+    println(&quot;Code is valid!&quot;);
+}
+
+// Build an otpauth:// URI for QR code provisioning
+$uri = totp_uri($secret, &quot;alice@example.com&quot;, &quot;MyApp&quot;);
+println(&quot;Provisioning URI: &quot; . $uri);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>hotp_generate(string $secret, int $counter, int $digits = 6): string</code></h3>
+<p>Generates an RFC 4226 HMAC-SHA1 counter-based one-time password.</p>
+<ul>
+  <li><strong><code>$secret</code></strong>: Base32-encoded shared secret (spaces, hyphens, lowercase, and <code>=</code> padding are tolerated).</li>
+  <li><strong><code>$counter</code></strong>: Non-negative 64-bit integer counter.</li>
+  <li><strong><code>$digits</code></strong>: Number of OTP digits (<code>6</code>, <code>7</code>, or <code>8</code>). Defaults to <code>6</code>.</li>
+  <li><strong>Returns</strong>: Zero-padded numeric OTP string of length <code>$digits</code>.</li>
+</ul>
+<h3><code>totp_generate(string $secret, $timestamp = null, int $period = 30, int $digits = 6): string</code></h3>
+<p>Generates an RFC 6238 time-based one-time password.</p>
+<ul>
+  <li><strong><code>$secret</code></strong>: Base32-encoded shared secret.</li>
+  <li><strong><code>$timestamp</code></strong>: Unix timestamp in seconds, or <code>null</code> to use the current time (<code>time()</code>).</li>
+  <li><strong><code>$period</code></strong>: Time step duration in seconds (must be <code>&gt; 0</code>). Defaults to <code>30</code>.</li>
+  <li><strong><code>$digits</code></strong>: Number of OTP digits (<code>6</code>–<code>8</code>). Defaults to <code>6</code>.</li>
+  <li><strong>Returns</strong>: Zero-padded numeric OTP string of length <code>$digits</code>.</li>
+</ul>
+<h3><code>totp_verify(string $secret, string $code, $timestamp = null, int $period = 30, int $digits = 6, int $window = 1): bool</code></h3>
+<p>Verifies a TOTP code using constant-time comparison across <code>[counter - window, counter + window]</code>.</p>
+<ul>
+  <li><strong><code>$secret</code></strong>: Base32-encoded shared secret.</li>
+  <li><strong><code>$code</code></strong>: User-provided OTP string.</li>
+  <li><strong><code>$timestamp</code></strong>: Unix timestamp in seconds, or <code>null</code> to use <code>time()</code>.</li>
+  <li><strong><code>$period</code></strong>: Time step duration in seconds (must be <code>&gt; 0</code>). Defaults to <code>30</code>.</li>
+  <li><strong><code>$digits</code></strong>: Expected number of digits (<code>6</code>–<code>8</code>). Defaults to <code>6</code>.</li>
+  <li><strong><code>$window</code></strong>: Number of time steps to check before and after the current step (<code>&gt;= 0</code>). Defaults to <code>1</code>.</li>
+  <li><strong>Returns</strong>: <code>true</code> if <code>$code</code> matches any step in the window, <code>false</code> otherwise.</li>
+</ul>
+<h3><code>totp_uri(string $secret, string $account, string $issuer = &quot;&quot;, int $period = 30, int $digits = 6): string</code></h3>
+<p>Builds a standards-compliant <code>otpauth://totp/...</code> provisioning URI suitable for QR codes (Google Authenticator, Authy, 1Password, etc.).</p>
+<ul>
+  <li><strong><code>$secret</code></strong>: Base32-encoded shared secret.</li>
+  <li><strong><code>$account</code></strong>: Non-empty account identifier (e.g., <code>&quot;alice@example.com&quot;</code>).</li>
+  <li><strong><code>$issuer</code></strong>: Optional service/issuer name (e.g., <code>&quot;MyApp&quot;</code>).</li>
+  <li><strong><code>$period</code></strong>: Time step in seconds (must be <code>&gt; 0</code>). Defaults to <code>30</code>.</li>
+  <li><strong><code>$digits</code></strong>: Number of digits (<code>6</code>–<code>8</code>). Defaults to <code>6</code>.</li>
+  <li><strong>Returns</strong>: URL-encoded <code>otpauth://totp/...</code> URI string.</li>
+</ul>
+<h3><code>totp_base32_decode(string $secret): array</code></h3>
+<p>Decodes an RFC 4648 Base32 string into an array of byte integers (<code>0</code>–<code>255</code>). Ignores whitespace, hyphens, and trailing <code>=</code> padding, and is case-insensitive.</p>
+<h3><code>totp_base32_encode(string $data): string</code></h3>
+<p>Encodes a raw byte string into an uppercase unpadded Base32 string.</p>
+
+<h2>Error Handling</h2>
+<p>All functions validate their inputs and throw <code>Exception</code> with clear, actionable messages prefixed with <code>totp:</code>:</p>
+<ul>
+  <li>Empty secret: <code>totp: secret must not be empty</code></li>
+  <li>Invalid Base32 character: <code>totp: invalid Base32 character '1' at position 8</code></li>
+  <li>Secret too short: <code>totp: Base32 secret is too short to decode any bytes</code></li>
+  <li>Invalid digits: <code>totp: digits must be between 6 and 8, got 5</code></li>
+  <li>Invalid period: <code>totp: period must be a positive integer, got 0</code></li>
+  <li>Negative counter: <code>totp: counter must be non-negative, got -1</code></li>
+  <li>Negative timestamp: <code>totp: timestamp must be non-negative, got -5</code></li>
+  <li>Negative window: <code>totp: window must be non-negative, got -1</code></li>
+  <li>Empty account in URI: <code>totp: account name must not be empty</code></li>
+</ul>
+<pre><code class="hphp">try {
+    totp_generate(&quot;INVALID189&quot;);
+} catch (Exception $e) {
+    println(&quot;Error: &quot; . $e-&gt;getMessage());
+}</code></pre>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;totp&quot;;</code> works offline in any file, or add it to a project with <code>hphp install totp</code>.</p>
+<pre><code class="hphp">import &quot;totp&quot;;
+
+$secret = &quot;JBSWY3DPEHPK3PXP&quot;;
+
+// Generate a 6-digit TOTP code for the current 30-second window
+$code = totp_generate($secret);
+println(&quot;Current TOTP: &quot; . $code);
+
+// Verify a user-supplied code (allowing ±1 time step of clock drift)
+if (totp_verify($secret, $code)) {
+    println(&quot;Code is valid!&quot;);
+}
+
+// Build an otpauth:// URI for QR code provisioning
+$uri = totp_uri($secret, &quot;alice@example.com&quot;, &quot;MyApp&quot;);
+println(&quot;Provisioning URI: &quot; . $uri);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install totp
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_totp.hphp</code>.</p>
+</section>

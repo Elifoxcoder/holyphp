@@ -1,0 +1,153 @@
+function set_key($value): string {
+    if (is_null($value)) {
+        return "null:";
+    }
+    if (is_bool($value)) {
+        return $value ? "bool:1" : "bool:0";
+    }
+    if (is_int($value)) {
+        return "int:" . $value;
+    }
+    if (is_float($value)) {
+        return "float:" . $value;
+    }
+    if (is_string($value)) {
+        return "str:" . $value;
+    }
+    if (is_array($value)) {
+        return "arr:" . json_encode($value);
+    }
+    throw new Exception("set: unsupported value type; expected null, bool, int, float, string, or array");
+}
+
+class HashSet {
+    private array $items;
+    private array $present;
+
+    public function __construct($items = []) {
+        if (!is_array($items)) {
+            throw new Exception("set: constructor expects an array of items");
+        }
+        $this->items = [];
+        $this->present = [];
+        foreach ($items as $item) {
+            $this->add($item);
+        }
+    }
+
+    public function add($value): HashSet {
+        $key = set_key($value);
+        $this->items[$key] = $value;
+        $this->present[$key] = true;
+        return $this;
+    }
+
+    public function remove($value): bool {
+        $key = set_key($value);
+        if (!isset($this->present[$key])) {
+            return false;
+        }
+        unset($this->items[$key]);
+        unset($this->present[$key]);
+        return true;
+    }
+
+    public function has($value): bool {
+        $key = set_key($value);
+        return isset($this->present[$key]);
+    }
+
+    public function size(): int {
+        return count($this->present);
+    }
+
+    public function isEmpty(): bool {
+        return count($this->present) === 0;
+    }
+
+    public function clear(): HashSet {
+        $this->items = [];
+        $this->present = [];
+        return $this;
+    }
+
+    public function toArray(): array {
+        return array_values($this->items);
+    }
+
+    public function union(HashSet $other): HashSet {
+        $result = new HashSet();
+        foreach ($this->items as $v) {
+            $result->add($v);
+        }
+        foreach ($other->toArray() as $v) {
+            $result->add($v);
+        }
+        return $result;
+    }
+
+    public function intersection(HashSet $other): HashSet {
+        $result = new HashSet();
+        foreach ($this->items as $v) {
+            if ($other->has($v)) {
+                $result->add($v);
+            }
+        }
+        return $result;
+    }
+
+    public function difference(HashSet $other): HashSet {
+        $result = new HashSet();
+        foreach ($this->items as $v) {
+            if (!$other->has($v)) {
+                $result->add($v);
+            }
+        }
+        return $result;
+    }
+
+    public function symmetricDifference(HashSet $other): HashSet {
+        $result = new HashSet();
+        foreach ($this->items as $v) {
+            if (!$other->has($v)) {
+                $result->add($v);
+            }
+        }
+        foreach ($other->toArray() as $v) {
+            if (!$this->has($v)) {
+                $result->add($v);
+            }
+        }
+        return $result;
+    }
+
+    public function isSubsetOf(HashSet $other): bool {
+        if ($this->size() > $other->size()) {
+            return false;
+        }
+        foreach ($this->items as $v) {
+            if (!$other->has($v)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public function isSupersetOf(HashSet $other): bool {
+        return $other->isSubsetOf($this);
+    }
+
+    public function equals(HashSet $other): bool {
+        if ($this->size() !== $other->size()) {
+            return false;
+        }
+        return $this->isSubsetOf($other);
+    }
+}
+
+function set_of($items = []): HashSet {
+    if (!is_array($items)) {
+        throw new Exception("set: set_of() expects an array of items");
+    }
+    return new HashSet($items);
+}

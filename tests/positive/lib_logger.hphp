@@ -1,0 +1,159 @@
+import "logger";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $msg): void {
+    if ($actual !== $expected) {
+        throw new Exception("Assertion failed (" . $msg . "): expected " . json_encode($expected) . ", got " . json_encode($actual));
+    }
+}
+
+function assert_true(bool $cond, string $msg): void {
+    if (!$cond) {
+        throw new Exception("Assertion failed: " . $msg);
+    }
+}
+
+function assert_throws($fn, string $expectedSubstr, string $msg): void {
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+        if (strpos($errMsg, $expectedSubstr) === false) {
+            throw new Exception("Assertion failed (" . $msg . "): expected error containing '" . $expectedSubstr . "', got '" . $errMsg . "'");
+        }
+    }
+    if (!$threw) {
+        throw new Exception("Assertion failed (" . $msg . "): expected exception was not thrown");
+    }
+}
+
+// 1. Level values and normalization
+assert_eq(logger_level_value("DEBUG"), 10, "DEBUG value");
+assert_eq(logger_level_value("info"), 20, "info value");
+assert_eq(logger_level_value(" Warn "), 30, "Warn value");
+assert_eq(logger_level_value("ERROR"), 40, "ERROR value");
+assert_eq(logger_normalize_level("warn"), "WARN", "normalize level");
+$passed++;
+
+// 2. Text formatting and custom sink
+$captured = [];
+$sink = function(string $formatted, mixed $record) use (&$captured) {
+    array_push($captured, ["formatted" => $formatted, "record" => $record]);
+};
+
+$log = logger_create("api", "INFO", "text", ["env" => "prod"], $sink, false);
+$resDebug = $log->debug("ignored message");
+assert_eq($resDebug, null, "DEBUG filtered when minLevel is INFO");
+assert_eq(count($captured), 0, "no sink call when filtered");
+
+$resInfo = $log->info("Server started", ["port" => 8080, "note" => "hello world"]);
+assert_eq($resInfo, "[INFO] [api] Server started env=prod port=8080 note=\"hello world\"", "text format output");
+assert_eq(count($captured), 1, "sink called once");
+assert_eq($captured[0]["record"]["level"], "INFO", "record level");
+assert_eq($captured[0]["record"]["logger"], "api", "record logger");
+assert_eq($captured[0]["record"]["context"]["port"], 8080, "record context port");
+$passed++;
+
+// 3. Contextual child logger
+$reqLog = $log->withContext(["request_id" => "req-42", "env" => "staging"]);
+$resWarn = $reqLog->warn("Slow query", ["ms" => 250]);
+assert_eq($resWarn, "[WARN] [api] Slow query env=staging request_id=req-42 ms=250", "child logger context merge & override");
+// Parent context must remain unchanged
+$resErr = $log->error("Crash");
+assert_eq($resErr, "[ERROR] [api] Crash env=prod", "parent logger context unchanged");
+$passed++;
+
+// 4. JSON formatting + timestamp
+$jsonCaptured = [];
+$jsonSink = function(string $formatted, mixed $record) use (&$jsonCaptured) {
+    array_push($jsonCaptured, $formatted);
+};
+$jsonLog = logger_create("worker", "DEBUG", "json", ["service" => "jobs"], $jsonSink, true);
+$out = $jsonLog->debug("Processing", ["id" => 7, "ok" => true]);
+assert_eq(count($jsonCaptured), 1, "json sink called");
+$decoded = json_decode($out, true);
+assert_eq($decoded["level"], "DEBUG", "json level");
+assert_eq($decoded["logger"], "worker", "json logger");
+assert_eq($decoded["message"], "Processing", "json message");
+assert_eq($decoded["context"]["service"], "jobs", "json base context");
+assert_eq($decoded["context"]["id"], 7, "json call context");
+assert_eq($decoded["context"]["ok"], true, "json bool context");
+assert_true(isset($decoded["timestamp"]), "json timestamp present");
+$passed++;
+
+// 5. Dynamic level and format updates
+$jsonLog->setLevel("ERROR");
+assert_eq($jsonLog->getLevel(), "ERROR", "getLevel after setLevel");
+assert_eq($jsonLog->shouldLog("WARN"), false, "shouldLog WARN false");
+assert_eq($jsonLog->shouldLog("ERROR"), true, "shouldLog ERROR true");
+assert_eq($jsonLog->warn("skipped"), null, "warn skipped at ERROR level");
+
+$jsonLog->setFormat("text");
+assert_eq($jsonLog->getFormat(), "text", "getFormat after setFormat");
+$jsonLog->setIncludeTimestamp(false);
+$errOut = $jsonLog->error("Fatal");
+assert_eq($errOut, "[ERROR] [worker] Fatal service=jobs", "switched to text format");
+$passed++;
+
+// 6. Error handling for invalid inputs
+assert_throws(function() {
+    logger_level_value("TRACE");
+}, "invalid log level", "invalid level in logger_level_value");
+
+assert_throws(function() {
+    logger_create("app", "VERBOSE");
+}, "invalid log level", "invalid level in constructor");
+
+assert_throws(function() {
+    logger_create("app", "INFO", "xml");
+}, "invalid format", "invalid format in constructor");
+
+assert_throws(function() {
+    logger_create("   ", "INFO", "text");
+}, "non-empty string", "empty logger name");
+
+assert_throws(function() use ($log) {
+    $log->setLevel("CRITICAL");
+}, "invalid log level", "invalid level in setLevel");
+
+assert_throws(function() use ($log) {
+    $log->log("NOPE", "msg");
+}, "invalid log level", "invalid level in log()");
+
+assert_throws(function() use ($log) {
+    $log->setFormat("yaml");
+}, "invalid format", "invalid format in setFormat");
+$passed++;
+
+// 7. Additional value types (null, bool, array), text timestamp, setSink, and default stdout sink
+$extraCaptured = [];
+$extraSink = function(string $formatted, mixed $record) use (&$extraCaptured) {
+    array_push($extraCaptured, $formatted);
+};
+$textTsLog = logger_create("svc", "DEBUG", "text", [], null, true);
+// Default stdout sink (sink === null)
+$stdoutOut = $textTsLog->info("stdout message", [
+    "empty" => null,
+    "flag_t" => true,
+    "flag_f" => false,
+    "tags" => ["a", "b"],
+    "eq" => "k=v"
+]);
+assert_true(strpos($stdoutOut, "[INFO] [svc] stdout message") !== false, "text format with timestamp includes header");
+assert_true(strpos($stdoutOut, "empty=null") !== false, "formats null value");
+assert_true(strpos($stdoutOut, "flag_t=true") !== false, "formats true bool");
+assert_true(strpos($stdoutOut, "flag_f=false") !== false, "formats false bool");
+assert_true(strpos($stdoutOut, "tags=[\"a\",\"b\"]") !== false, "formats array as JSON");
+assert_true(strpos($stdoutOut, "eq=\"k=v\"") !== false, "quotes string containing =");
+
+// setSink switches away from stdout
+$textTsLog->setSink($extraSink);
+$textTsLog->debug("captured after setSink");
+assert_eq(count($extraCaptured), 1, "setSink receives subsequent logs");
+assert_true(strpos($extraCaptured[0], "[DEBUG] [svc] captured after setSink") !== false, "setSink formatted output");
+$passed++;
+
+println("logger: all " . $passed . " test groups passed!");

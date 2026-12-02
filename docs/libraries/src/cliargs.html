@@ -1,0 +1,106 @@
+<!-- docs/libraries/src/cliargs.html: source of hphp.ch/libraries/cliargs/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency CLI argument and flag parser for HolyPHP.</p>
+<p>Supports boolean flags (<code>--verbose</code>, <code>-v</code>, combined <code>-vf</code>), key-value options (<code>--port=8080</code>, <code>--port 8080</code>, <code>-p 8080</code>, <code>-p=8080</code>), positional arguments, <code>--</code> end-of-options separator, default values, required options, auto-generated <code>--help</code> text, and clear validation errors.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">flags</span>
+  <span class="pill">options</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;cli&quot;;
+
+$parser = new CliParser(&quot;serve&quot;, &quot;Start a local HTTP server&quot;);
+$parser
+    -&gt;flag(&quot;verbose&quot;, &quot;v&quot;, &quot;Enable verbose logging&quot;)
+    -&gt;option(&quot;host&quot;, &quot;H&quot;, &quot;Bind address&quot;, &quot;127.0.0.1&quot;, false)
+    -&gt;option(&quot;port&quot;, &quot;p&quot;, &quot;Port number&quot;, &quot;8080&quot;, true);
+
+$result = $parser-&gt;parse([&quot;-v&quot;, &quot;--port=3000&quot;, &quot;public/&quot;]);
+
+if ($result[&quot;help&quot;]) {
+    println($parser-&gt;help());
+} else {
+    println($result[&quot;options&quot;][&quot;host&quot;]);    // &quot;127.0.0.1&quot;
+    println($result[&quot;options&quot;][&quot;port&quot;]);    // &quot;3000&quot;
+    println($result[&quot;options&quot;][&quot;verbose&quot;]); // true
+    println($result[&quot;args&quot;][0]);            // &quot;public/&quot;
+}</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>class CliParser</code></h3>
+<h4><code>new CliParser(string $name = &quot;app&quot;, string $description = &quot;&quot;)</code></h4>
+<p>Creates a new CLI parser with a program name and optional description.</p>
+<h4><code>-&gt;flag(string $long, string $short = &quot;&quot;, string $description = &quot;&quot;): CliParser</code></h4>
+<p>Registers a boolean flag (defaults to <code>false</code>). Returns <code>$this</code> for method chaining.</p>
+<h4><code>-&gt;option(string $long, string $short = &quot;&quot;, string $description = &quot;&quot;, $default = null, bool $required = false): CliParser</code></h4>
+<p>Registers a key-value option. Returns <code>$this</code> for method chaining.</p>
+<h4><code>-&gt;allowUnknown(bool $allow = true): CliParser</code></h4>
+<p>When set to <code>true</code>, unknown flags/options are silently skipped instead of throwing an error.</p>
+<h4><code>-&gt;parse(array $argv): array</code></h4>
+<p>Parses an array of CLI argument strings and returns an associative array:</p>
+<ul>
+  <li><code>options</code>: associative array mapping each registered long option name to its parsed or default value</li>
+  <li><code>args</code>: array of positional arguments</li>
+  <li><code>help</code>: <code>true</code> if <code>-h</code> or <code>--help</code> was passed (skips required-option validation)</li>
+</ul>
+<h4><code>-&gt;help(): string</code></h4>
+<p>Returns formatted help text including usage, description, all registered flags/options, defaults, <code>(required)</code> markers, and <code>-h, --help</code>.</p>
+<p>---</p>
+<h3><code>cli_parse(array $argv, array $spec = []): array</code></h3>
+<p>Convenience function for one-shot parsing without manually instantiating <code>CliParser</code>.</p>
+<p><code>$spec</code> keys:</p>
+<ul>
+  <li><code>name</code> (string, optional): program name</li>
+  <li><code>description</code> (string, optional): program description</li>
+  <li><code>allowUnknown</code> (bool, optional): ignore unknown flags</li>
+  <li><code>flags</code> (array, optional): list of <code>[&quot;long&quot; =&gt; &quot;...&quot;, &quot;short&quot; =&gt; &quot;...&quot;, &quot;description&quot; =&gt; &quot;...&quot;]</code></li>
+  <li><code>options</code> (array, optional): list of <code>[&quot;long&quot; =&gt; &quot;...&quot;, &quot;short&quot; =&gt; &quot;...&quot;, &quot;description&quot; =&gt; &quot;...&quot;, &quot;default&quot; =&gt; ..., &quot;required&quot; =&gt; bool]</code></li>
+</ul>
+<p>Returns the same structure as <code>CliParser::parse()</code> plus <code>&quot;helpText&quot;</code> containing the generated help string.</p>
+
+<h2>Error Handling</h2>
+<p>All validation and parsing errors throw <code>Exception</code> with a clear <code>cli: ...</code> message:</p>
+<ul>
+  <li><code>cli: program name cannot be empty</code></li>
+  <li><code>cli: invalid option name '...'</code></li>
+  <li><code>cli: duplicate option '--...'</code></li>
+  <li><code>cli: duplicate short option '-...'</code></li>
+  <li><code>cli: unknown option '--...'</code></li>
+  <li><code>cli: unknown short option '-...'</code></li>
+  <li><code>cli: option '--...' requires a value</code></li>
+  <li><code>cli: flag '--...' does not accept a value</code></li>
+  <li><code>cli: missing required option '--...'</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;cliargs&quot;;</code> works offline in any file, or add it to a project with <code>hphp install cliargs</code>.</p>
+<pre><code class="hphp">import &quot;cli&quot;;
+
+$parser = new CliParser(&quot;serve&quot;, &quot;Start a local HTTP server&quot;);
+$parser
+    -&gt;flag(&quot;verbose&quot;, &quot;v&quot;, &quot;Enable verbose logging&quot;)
+    -&gt;option(&quot;host&quot;, &quot;H&quot;, &quot;Bind address&quot;, &quot;127.0.0.1&quot;, false)
+    -&gt;option(&quot;port&quot;, &quot;p&quot;, &quot;Port number&quot;, &quot;8080&quot;, true);
+
+$result = $parser-&gt;parse([&quot;-v&quot;, &quot;--port=3000&quot;, &quot;public/&quot;]);
+
+if ($result[&quot;help&quot;]) {
+    println($parser-&gt;help());
+} else {
+    println($result[&quot;options&quot;][&quot;host&quot;]);    // &quot;127.0.0.1&quot;
+    println($result[&quot;options&quot;][&quot;port&quot;]);    // &quot;3000&quot;
+    println($result[&quot;options&quot;][&quot;verbose&quot;]); // true
+    println($result[&quot;args&quot;][0]);            // &quot;public/&quot;
+}</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install cliargs
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_cliargs.hphp</code>.</p>
+</section>

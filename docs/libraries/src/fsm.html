@@ -1,0 +1,119 @@
+<!-- docs/libraries/src/fsm.html: source of hphp.ch/libraries/fsm/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">A lightweight, zero-dependency Finite State Machine (FSM) builder for HolyPHP with named states, transitions, transition history, and <code>onEnter</code> / <code>onExit</code> lifecycle hooks.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">state</span>
+  <span class="pill">machine</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;fsm&quot;;
+
+$door = fsm_create(&quot;closed&quot;)
+    -&gt;addTransition(&quot;closed&quot;, &quot;open&quot;, &quot;open&quot;)
+    -&gt;addTransition(&quot;open&quot;, &quot;close&quot;, &quot;closed&quot;)
+    -&gt;addTransition(&quot;closed&quot;, &quot;lock&quot;, &quot;locked&quot;)
+    -&gt;addTransition(&quot;locked&quot;, &quot;unlock&quot;, &quot;closed&quot;)
+    -&gt;onEnter(&quot;open&quot;, function($from, $to, $event, $payload) {
+        println(&quot;Door opened from &quot; . $from);
+    })
+    -&gt;onExit(&quot;closed&quot;, function($from, $to, $event, $payload) {
+        println(&quot;Leaving closed state via &quot; . $event);
+    });
+
+println($door-&gt;state()); // &quot;closed&quot;
+println($door-&gt;can(&quot;open&quot;)); // true
+println($door-&gt;can(&quot;unlock&quot;)); // false
+
+$door-&gt;trigger(&quot;open&quot;, [&quot;by&quot; =&gt; &quot;alice&quot;]);
+println($door-&gt;state()); // &quot;open&quot;
+println(count($door-&gt;history())); // 1</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3>Helper Function</h3>
+<h4><code>fsm_create(string $initialState): StateMachine</code></h4>
+<p>Creates and returns a new <code>StateMachine</code> instance starting in <code>$initialState</code>.</p>
+<h3><code>StateMachine</code> Class</h3>
+<h4><code>new StateMachine(string $initialState)</code></h4>
+<p>Constructs a new state machine with the given initial state. Automatically registers <code>$initialState</code>.</p>
+<h4><code>addState(string $name): StateMachine</code></h4>
+<p>Registers a named state. Returns <code>$this</code> for chaining.</p>
+<h4><code>addStates(array $names): StateMachine</code></h4>
+<p>Registers multiple named states from an array of strings. Returns <code>$this</code> for chaining.</p>
+<h4><code>hasState(string $name): bool</code></h4>
+<p>Returns <code>true</code> if <code>$name</code> is a registered state, <code>false</code> otherwise.</p>
+<h4><code>states(): array</code></h4>
+<p>Returns an array of all registered state names.</p>
+<h4><code>addTransition(string $from, string $event, string $to): StateMachine</code></h4>
+<p>Defines a transition from state <code>$from</code> to state <code>$to</code> triggered by <code>$event</code>. Automatically registers <code>$from</code> and <code>$to</code> if not already registered. Returns <code>$this</code> for chaining.</p>
+<h4><code>onEnter(string $state, $callback): StateMachine</code></h4>
+<p>Registers a callback <code>function($from, $to, $event, $payload)</code> invoked whenever the machine enters <code>$state</code>. Returns <code>$this</code> for chaining.</p>
+<h4><code>onExit(string $state, $callback): StateMachine</code></h4>
+<p>Registers a callback <code>function($from, $to, $event, $payload)</code> invoked whenever the machine exits <code>$state</code>. Returns <code>$this</code> for chaining.</p>
+<h4><code>can(string $event): bool</code></h4>
+<p>Returns <code>true</code> if <code>$event</code> is a valid transition from the current state, <code>false</code> otherwise.</p>
+<h4><code>availableEvents(): array</code></h4>
+<p>Returns an array of event names that can currently be triggered from the current state.</p>
+<h4><code>transitionsFrom(string $state): array</code></h4>
+<p>Returns a map of <code>event =&gt; targetState</code> for the given registered state.</p>
+<h4><code>trigger(string $event, $payload = null): string</code></h4>
+<p>Executes the transition for <code>$event</code> from the current state:</p>
+<ol>
+  <li>Invokes all <code>onExit</code> hooks for the current state.</li>
+  <li>Updates the current state to the target state.</li>
+  <li>Appends <code>[&quot;from&quot; =&gt; $from, &quot;to&quot; =&gt; $to, &quot;event&quot; =&gt; $event, &quot;payload&quot; =&gt; $payload]</code> to the history log.</li>
+  <li>Invokes all <code>onEnter</code> hooks for the target state.</li>
+  <li>Returns the new state name.</li>
+</ol>
+<h4><code>state(): string</code></h4>
+<p>Returns the current state name.</p>
+<h4><code>is(string $state): bool</code></h4>
+<p>Returns <code>true</code> if the current state equals <code>$state</code>.</p>
+<h4><code>history(): array</code></h4>
+<p>Returns the ordered array of transition records performed since creation or the last <code>reset()</code>.</p>
+<h4><code>reset(): StateMachine</code></h4>
+<p>Resets the current state back to the initial state and clears the transition history. Returns <code>$this</code> for chaining.</p>
+
+<h2>Error Handling</h2>
+<p>All invalid operations throw an <code>Exception</code> with a clear <code>fsm:</code> prefixed message:</p>
+<ul>
+  <li>Empty initial state: <code>fsm: initial state must be a non-empty string</code></li>
+  <li>Empty state/event name: <code>fsm: state name must be a non-empty string</code>, <code>fsm: event name must be a non-empty string</code>, <code>fsm: source state must be a non-empty string</code>, <code>fsm: target state must be a non-empty string</code></li>
+  <li>Unknown state in <code>onEnter</code>, <code>onExit</code>, or <code>transitionsFrom</code>: <code>fsm: unknown state '&lt;state&gt;'</code></li>
+  <li>Invalid transition in <code>trigger</code>: <code>fsm: invalid transition on event '&lt;event&gt;' from state '&lt;state&gt;'</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;fsm&quot;;</code> works offline in any file, or add it to a project with <code>hphp install fsm</code>.</p>
+<pre><code class="hphp">import &quot;fsm&quot;;
+
+$door = fsm_create(&quot;closed&quot;)
+    -&gt;addTransition(&quot;closed&quot;, &quot;open&quot;, &quot;open&quot;)
+    -&gt;addTransition(&quot;open&quot;, &quot;close&quot;, &quot;closed&quot;)
+    -&gt;addTransition(&quot;closed&quot;, &quot;lock&quot;, &quot;locked&quot;)
+    -&gt;addTransition(&quot;locked&quot;, &quot;unlock&quot;, &quot;closed&quot;)
+    -&gt;onEnter(&quot;open&quot;, function($from, $to, $event, $payload) {
+        println(&quot;Door opened from &quot; . $from);
+    })
+    -&gt;onExit(&quot;closed&quot;, function($from, $to, $event, $payload) {
+        println(&quot;Leaving closed state via &quot; . $event);
+    });
+
+println($door-&gt;state()); // &quot;closed&quot;
+println($door-&gt;can(&quot;open&quot;)); // true
+println($door-&gt;can(&quot;unlock&quot;)); // false
+
+$door-&gt;trigger(&quot;open&quot;, [&quot;by&quot; =&gt; &quot;alice&quot;]);
+println($door-&gt;state()); // &quot;open&quot;
+println(count($door-&gt;history())); // 1</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install fsm
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_fsm.hphp</code>.</p>
+</section>

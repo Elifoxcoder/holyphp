@@ -1,0 +1,147 @@
+import "str";
+
+$passed = 0;
+
+function assert_eq($actual, $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]: expected '" . $expected . "', got '" . $actual . "'");
+    }
+    $passed = $passed + 1;
+}
+
+function assert_bool(bool $actual, bool $expected, string $label): void {
+    global $passed;
+    if ($actual !== $expected) {
+        throw new Exception("FAIL [" . $label . "]");
+    }
+    $passed = $passed + 1;
+}
+
+// --- Casing ---
+assert_eq(str_camel("hello_world"), "helloWorld", "camel from snake");
+assert_eq(str_camel("hello-world-foo"), "helloWorldFoo", "camel from kebab");
+assert_eq(str_camel("Hello World"), "helloWorld", "camel from spaces");
+assert_eq(str_camel("XMLHttpRequest"), "xmlHttpRequest", "camel from acronym");
+assert_eq(str_camel("a_b_c"), "aBC", "camel single-char words");
+assert_eq(str_camel(""), "", "camel empty");
+
+assert_eq(str_pascal("hello_world"), "HelloWorld", "pascal from snake");
+assert_eq(str_pascal("user-profile-id"), "UserProfileId", "pascal from kebab");
+assert_eq(str_pascal("xmlHttpRequest"), "XmlHttpRequest", "pascal from camel");
+assert_eq(str_pascal("a_b"), "AB", "pascal single-char words");
+assert_eq(str_pascal(""), "", "pascal empty");
+
+assert_eq(str_snake("helloWorld"), "hello_world", "snake from camel");
+assert_eq(str_snake("XMLHttpRequest"), "xml_http_request", "snake from acronym");
+assert_eq(str_snake("Hello, World! 2026"), "hello_world_2026", "snake from punctuation");
+assert_eq(str_snake(""), "", "snake empty");
+
+assert_eq(str_kebab("helloWorld"), "hello-world", "kebab from camel");
+assert_eq(str_kebab("parseHTMLDoc"), "parse-html-doc", "kebab from acronym");
+assert_eq(str_kebab("  foo___bar  "), "foo-bar", "kebab from messy");
+
+// --- Slug ---
+assert_eq(str_slug("HolyPHP 1.0 Released!"), "holyphp-1-0-released", "slug default");
+assert_eq(str_slug("Hello World"), "hello-world", "slug ending with alnum");
+assert_eq(str_slug("Hello World!", "_"), "hello_world", "slug custom sep");
+assert_eq(str_slug("   ---   "), "", "slug only punctuation");
+
+// --- Truncate ---
+assert_eq(str_truncate("Hello, world!", 20), "Hello, world!", "truncate shorter than max");
+assert_eq(str_truncate("Hello, world!", 8), "Hello...", "truncate standard");
+assert_eq(str_truncate("Hello, world!", 8, "~"), "Hello, ~", "truncate custom suffix");
+assert_eq(str_truncate("Hello, world!", 2), "..", "truncate smaller than suffix");
+assert_eq(str_truncate("Hello, world!", 0), "", "truncate zero");
+
+// --- Pad ---
+assert_eq(str_pad_left("42", 5, "0"), "00042", "pad_left zeros");
+assert_eq(str_pad_left("hi", 5), "   hi", "pad_left default space");
+assert_eq(str_pad_left("hello", 3, "0"), "hello", "pad_left already long enough");
+assert_eq(str_pad_left("x", 6, "ab"), "ababa" . "x", "pad_left multi-char pad");
+
+assert_eq(str_pad_right("42", 5, "0"), "42000", "pad_right zeros");
+assert_eq(str_pad_right("hi", 5), "hi   ", "pad_right default space");
+assert_eq(str_pad_right("hello", 3, "0"), "hello", "pad_right already long enough");
+assert_eq(str_pad_right("x", 6, "ab"), "xababa", "pad_right multi-char pad");
+
+// --- Wrap ---
+assert_eq(str_wrap("the quick brown fox", 10), "the quick\nbrown fox", "wrap basic");
+assert_eq(str_wrap("abcdefghij", 4), "abcd\nefgh\nij", "wrap long word");
+assert_eq(str_wrap("hi abcdefghij", 4), "hi\nabcd\nefgh\nij", "wrap long word after short word");
+assert_eq(str_wrap("hello   world  foo", 8), "hello\nworld\nfoo", "wrap collapses consecutive spaces");
+assert_eq(str_wrap("a b c", 3, "<br>"), "a b<br>c", "wrap custom break");
+assert_eq(str_wrap("", 10), "", "wrap empty");
+assert_eq(str_wrap("short", 10), "short", "wrap shorter than width");
+
+// --- Inspection ---
+assert_bool(str_starts_with("HolyPHP", "Holy"), true, "starts_with true");
+assert_bool(str_starts_with("HolyPHP", "PHP"), false, "starts_with false");
+assert_bool(str_starts_with("HolyPHP", ""), true, "starts_with empty");
+assert_bool(str_starts_with("Hi", "Hello"), false, "starts_with longer prefix");
+
+assert_bool(str_ends_with("HolyPHP", "PHP"), true, "ends_with true");
+assert_bool(str_ends_with("HolyPHP", "Holy"), false, "ends_with false");
+assert_bool(str_ends_with("HolyPHP", ""), true, "ends_with empty");
+assert_bool(str_ends_with("Hi", "Hello"), false, "ends_with longer suffix");
+
+assert_bool(str_contains("HolyPHP", "lyP"), true, "contains true");
+assert_bool(str_contains("HolyPHP", "Holy"), true, "contains at start");
+assert_bool(str_contains("HolyPHP", "xyz"), false, "contains false");
+assert_bool(str_contains("HolyPHP", ""), true, "contains empty");
+
+// --- Reverse ---
+assert_eq(str_reverse("HolyPHP"), "PHPyloH", "reverse basic");
+assert_eq(str_reverse(""), "", "reverse empty");
+assert_eq(str_reverse("a"), "a", "reverse single");
+
+// --- Error handling ---
+$threw = false;
+try { str_slug("hello", ""); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_slug() separator cannot be empty");
+}
+assert_bool($threw, true, "error str_slug empty separator");
+
+$threw = false;
+try { str_truncate("hello", -1); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_truncate() maxLen must be >= 0");
+}
+assert_bool($threw, true, "error str_truncate negative maxLen");
+
+$threw = false;
+try { str_pad_left("hello", -2); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_pad_left() length must be >= 0");
+}
+assert_bool($threw, true, "error str_pad_left negative length");
+
+$threw = false;
+try { str_pad_left("hello", 10, ""); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_pad_left() pad string cannot be empty");
+}
+assert_bool($threw, true, "error str_pad_left empty pad");
+
+$threw = false;
+try { str_pad_right("hello", -1); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_pad_right() length must be >= 0");
+}
+assert_bool($threw, true, "error str_pad_right negative length");
+
+$threw = false;
+try { str_pad_right("hello", 10, ""); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_pad_right() pad string cannot be empty");
+}
+assert_bool($threw, true, "error str_pad_right empty pad");
+
+$threw = false;
+try { str_wrap("hello world", 0); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_wrap() width must be > 0");
+}
+assert_bool($threw, true, "error str_wrap zero width");
+
+$threw = false;
+try { str_wrap("hello world", -5); } catch (Exception $e) {
+    $threw = str_contains($e->getMessage(), "str_wrap() width must be > 0");
+}
+assert_bool($threw, true, "error str_wrap negative width");
+
+println("str tests passed: " . $passed . " assertions");

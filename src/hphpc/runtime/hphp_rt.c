@@ -2332,7 +2332,9 @@ void hp_throw_str(const char *msg) {
 }
 
 hstr *hp_exception_msg(void) {
-    return hp_val_to_str(hp_exception);
+    hstr *s = hp_val_to_str(hp_exception);
+    if (hp_exception.tag == HV_STR && s) hp_rc_inc(&s->rc);
+    return s;
 }
 
 void hp_try_push(hp_try_frame *f) {
@@ -2378,7 +2380,9 @@ hval hp_try_run(hp_try_fn body_fn, hp_try_fn catch_fn, void *env) {
         return r; /* hp_null = handled; else rethrow */
     }
     hp_try_pop(&hfr);
-    return hp_exception; /* handler threw: caller runs finally, then rethrows */
+    hval rethrown = hp_exception;
+    hp_exception = hp_null;
+    return rethrown; /* handler threw: caller runs finally, then rethrows */
 }
 
 /* ---------------- closures ---------------- */

@@ -1,0 +1,116 @@
+import "set";
+
+$passed = 0;
+
+function assert_true(bool $cond, string $msg): void {
+    global $passed;
+    if (!$cond) {
+        throw new Exception("Assertion failed: " . $msg);
+    }
+    $passed = $passed + 1;
+}
+
+function assert_throws(callable $fn, string $expectedSubstr, string $msg): void {
+    global $passed;
+    $threw = false;
+    $errMsg = "";
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        $errMsg = $e->getMessage();
+    }
+    if (!$threw) {
+        throw new Exception("Expected exception not thrown: " . $msg);
+    }
+    if (strpos($errMsg, $expectedSubstr) === false) {
+        throw new Exception("Unexpected exception message for " . $msg . ": " . $errMsg);
+    }
+    $passed = $passed + 1;
+}
+
+// 1. Empty set & basic add/has/size/isEmpty
+$empty = new HashSet();
+assert_true($empty->isEmpty(), "new HashSet() isEmpty");
+assert_true($empty->size() === 0, "new HashSet() size is 0");
+assert_true(count($empty->toArray()) === 0, "new HashSet() toArray is empty");
+
+$s = set_of([1, 2, 2, 3]);
+assert_true(!$s->isEmpty(), "set_of non-empty");
+assert_true($s->size() === 3, "set_of deduplicates");
+assert_true($s->has(1) && $s->has(2) && $s->has(3), "has existing items");
+assert_true(!$s->has(4), "does not have missing item");
+
+// 2. Chaining add and remove
+$s->add(4)->add(4)->add(5);
+assert_true($s->size() === 5, "chained add deduplicates");
+assert_true($s->remove(2) === true, "remove existing returns true");
+assert_true($s->remove(2) === false, "remove missing returns false");
+assert_true(!$s->has(2), "removed item no longer present");
+assert_true($s->size() === 4, "size updated after remove");
+
+// 3. Strict type distinction
+$typed = set_of([1, "1", true, false, 0, "0", null, "", 1.5]);
+assert_true($typed->size() === 9, "strict type distinction preserves all 9 distinct values");
+assert_true($typed->has(1), "has int 1");
+assert_true($typed->has("1"), "has string '1'");
+assert_true($typed->has(true), "has bool true");
+assert_true($typed->has(null), "has null");
+assert_true($typed->has(""), "has empty string");
+assert_true($typed->has(1.5), "has float 1.5");
+
+// 4. Array values
+$arrSet = set_of([[1, 2], [1, 2], [2, 1]]);
+assert_true($arrSet->size() === 2, "array elements deduplicated by value");
+assert_true($arrSet->has([1, 2]), "has [1, 2]");
+assert_true($arrSet->has([2, 1]), "has [2, 1]");
+
+// 5. Mathematical set operations
+$a = set_of([1, 2, 3]);
+$b = set_of([3, 4, 5]);
+
+$u = $a->union($b);
+assert_true($u->equals(set_of([1, 2, 3, 4, 5])), "union");
+assert_true($a->size() === 3 && $b->size() === 3, "union does not mutate operands");
+
+$i = $a->intersection($b);
+assert_true($i->equals(set_of([3])), "intersection");
+
+$d = $a->difference($b);
+assert_true($d->equals(set_of([1, 2])), "difference A - B");
+assert_true($b->difference($a)->equals(set_of([4, 5])), "difference B - A");
+
+$sym = $a->symmetricDifference($b);
+assert_true($sym->equals(set_of([1, 2, 4, 5])), "symmetricDifference");
+
+// 6. Subset, superset, equals
+assert_true(set_of([1, 2])->isSubsetOf($a), "proper subset");
+assert_true($a->isSubsetOf($a), "set is subset of itself");
+assert_true((new HashSet())->isSubsetOf($a), "empty set is subset of any set");
+assert_true(!$a->isSubsetOf($b), "non-subset");
+assert_true(!set_of([1, 2, 3, 4])->isSubsetOf($a), "larger set is not subset of smaller set");
+assert_true($a->isSupersetOf(set_of([1, 3])), "superset");
+assert_true($a->equals(set_of([3, 2, 1])), "equals ignores order");
+assert_true(!$a->equals($b), "not equals same size");
+assert_true(!$a->equals(set_of([1, 2])), "not equals different size");
+
+// 7. clear()
+$c = set_of([10, 20]);
+$c->clear();
+assert_true($c->isEmpty() && $c->size() === 0, "clear empties set");
+
+// 8. Error handling
+assert_throws(function() {
+    new HashSet("not-an-array");
+}, "set: constructor expects an array", "constructor rejects non-array");
+
+assert_throws(function() {
+    set_of(123);
+}, "set: set_of() expects an array", "set_of rejects non-array");
+
+assert_throws(function() {
+    $s = new HashSet();
+    $s->add(new HashSet());
+}, "set: unsupported value type", "add rejects unsupported object type");
+
+println("set tests passed: " . $passed . " assertions");

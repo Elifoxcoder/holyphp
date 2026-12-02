@@ -1,0 +1,152 @@
+import "envfile";
+
+$passed = 0;
+
+function assertEq($actual, $expected, string $msg): void {
+    if ($actual !== $expected) {
+        throw new Exception("FAIL: " . $msg . " (expected '" . $expected . "', got '" . $actual . "')");
+    }
+}
+
+function assertTrue(bool $cond, string $msg): void {
+    if (!$cond) {
+        throw new Exception("FAIL: " . $msg);
+    }
+}
+
+function assertThrows(callable $fn, string $expectedSubstr, string $msg): void {
+    $threw = false;
+    try {
+        $fn();
+    } catch (Exception $e) {
+        $threw = true;
+        if (strpos($e->getMessage(), $expectedSubstr) === false) {
+            throw new Exception("FAIL: " . $msg . " (error '" . $e->getMessage() . "' did not contain '" . $expectedSubstr . "')");
+        }
+    }
+    if (!$threw) {
+        throw new Exception("FAIL: " . $msg . " (expected exception was not thrown)");
+    }
+}
+
+// 1. Basic parsing, comments, export, empty values
+$raw = "# Database config\n"
+    . "\n"
+    . "DB_HOST=localhost # inline comment\n"
+    . "DB_PORT=5432\n"
+    . "export APP_ENV=production\n"
+    . "EMPTY_VAL=\n"
+    . "HASH_IN_VAL=abc#notcomment\n";
+
+$parsed = dotenv_parse($raw);
+assertEq($parsed["DB_HOST"], "localhost", "basic unquoted value with inline comment");
+assertEq($parsed["DB_PORT"], "5432", "numeric string value");
+assertEq($parsed["APP_ENV"], "production", "export prefix");
+assertEq($parsed["EMPTY_VAL"], "", "empty value");
+assertEq($parsed["HASH_IN_VAL"], "abc#notcomment", "hash without leading space");
+$passed++;
+
+// 2. Quotes and escape sequences
+$quoted = "SINGLE='hello \${NO_INTERP} \\n literal'\n"
+    . "DOUBLE=\"line1\\nline2\\t\\\"quoted\\\"\\\\end\"\n"
+    . "ESCAPED_DOLLAR=\"price is \\\$100\"\n";
+$q = dotenv_parse($quoted);
+assertEq($q["SINGLE"], "hello \${NO_INTERP} \\n literal", "single-quoted literal");
+assertEq($q["DOUBLE"], "line1\nline2\t\"quoted\"\\end", "double-quoted escapes");
+assertEq($q["ESCAPED_DOLLAR"], "price is \$100", "escaped dollar in double quotes");
+$passed++;
+
+// 3. Interpolation and defaults
+$interp = "HOST=example.com\n"
+    . "PORT=8080\n"
+    . "EMPTY=\n"
+    . "URL=https://\${HOST}:\${PORT}/api\n"
+    . "WITH_DEFAULT=\${MISSING:-fallback}\n"
+    . "EMPTY_DEFAULT=\${EMPTY:-nonempty}\n"
+    . "DASH_ONLY=\${EMPTY-nonempty}\n"
+    . "IN_DOUBLE=\"target=\${HOST}\"\n";
+$iv = dotenv_parse($interp);
+assertEq($iv["URL"], "https://example.com:8080/api", "basic interpolation");
+assertEq($iv["WITH_DEFAULT"], "fallback", ":- default for missing var");
+assertEq($iv["EMPTY_DEFAULT"], "nonempty", ":- default for empty var");
+assertEq($iv["DASH_ONLY"], "", "- default keeps empty var");
+assertEq($iv["IN_DOUBLE"], "target=example.com", "interpolation inside double quotes");
+$passed++;
+
+// 4. DotEnv container methods
+$env = DotEnv::parse("APP_NAME=HolyApp\nPORT=3000\nNEG=-42\nDEBUG=true\nOFF=no\nEMPTY=\n");
+assertTrue($env->has("APP_NAME"), "has existing key");
+assertTrue(!$env->has("MISSING"), "has missing key is false");
+assertEq($env->get("APP_NAME"), "HolyApp", "get existing");
+assertEq($env->get("MISSING", "default"), "default", "get missing with default");
+assertTrue($env->get("MISSING") === null, "get missing returns null");
+assertEq($env->require("APP_NAME"), "HolyApp", "require existing");
+assertEq($env->getInt("PORT"), 3000, "getInt positive");
+assertEq($env->getInt("NEG"), -42, "getInt negative");
+assertEq($env->getInt("MISSING_INT", 99), 99, "getInt default");
+assertTrue($env->getBool("DEBUG") === true, "getBool true");
+assertTrue($env->getBool("OFF") === false, "getBool no");
+assertTrue($env->getBool("MISSING_BOOL", true) === true, "getBool default");
+assertEq(count($env->all()), 6, "all() returns all parsed entries");
+$env->requireAll(["APP_NAME", "PORT"]);
+$passed++;
+
+// 5. Error handling
+assertThrows(function() { dotenv_parse("NO_EQUALS_HERE"); }, "missing '='", "missing equals throws");
+assertThrows(function() { dotenv_parse("123BAD=val"); }, "invalid key", "invalid key throws");
+assertThrows(function() { dotenv_parse("=val"); }, "invalid key ''", "empty key throws");
+assertThrows(function() { dotenv_parse("BAD-KEY=val"); }, "invalid key 'BAD-KEY'", "hyphen in key throws");
+assertThrows(function() { dotenv_parse("A=\"unterminated"); }, "unterminated double-quoted", "unterminated double quote throws");
+assertThrows(function() { dotenv_parse("A='unterminated"); }, "unterminated single-quoted", "unterminated single quote throws");
+assertThrows(function() { dotenv_parse("A=\${UNCLOSED"); }, "unterminated interpolation", "unterminated interpolation throws");
+assertThrows(function() { dotenv_parse("A=\${123BAD:-def}"); }, "invalid interpolation variable", "invalid var in :- throws");
+assertThrows(function() { dotenv_parse("A=\${123BAD-def}"); }, "invalid interpolation variable", "invalid var in - throws");
+assertThrows(function() { dotenv_parse("A=\${123BAD}"); }, "invalid interpolation variable", "invalid var in plain interp throws");
+assertThrows(function() { dotenv_parse("A=\"dangling\\"); }, "unterminated escape sequence", "unterminated escape in double quote throws");
+assertThrows(function() { dotenv_parse("A=\"ok\" trailing"); }, "unexpected trailing characters", "trailing after double quote throws");
+assertThrows(function() { dotenv_parse("A='ok' trailing"); }, "unexpected trailing characters", "trailing after single quote throws");
+assertThrows(function() use ($env) { $env->require("MISSING"); }, "required key 'MISSING'", "require missing throws");
+assertThrows(function() use ($env) { $env->require("EMPTY"); }, "required key 'EMPTY'", "require empty throws");
+assertThrows(function() use ($env) { $env->requireAll(["APP_NAME", "MISSING1", "MISSING2"]); }, "MISSING1, MISSING2", "requireAll throws listing missing");
+assertThrows(function() use ($env) { $env->getInt("APP_NAME"); }, "not a valid integer", "getInt invalid throws");
+assertThrows(function() use ($env) { $env->getInt("MISSING"); }, "is missing", "getInt missing throws");
+assertThrows(function() use ($env) { $env->getBool("APP_NAME"); }, "not a valid boolean", "getBool invalid throws");
+assertThrows(function() use ($env) { $env->getBool("MISSING"); }, "is missing", "getBool missing throws");
+$passed++;
+
+// 6. Additional edge cases: escapes, inline comments, interpolation branches, signed ints
+$extra = "BASE=hello\r\n"
+    . "SET_COLON_DASH=\${BASE:-fallback}\r\n"
+    . "UNSET_DASH=\${NO_SUCH_VAR-fallback2}\r\n"
+    . "UNSET_PLAIN=\${NO_SUCH_VAR}\r\n"
+    . "COMMENT_ONLY= # comment starting at value\r\n"
+    . "DQ_COMMENT=\"quoted\" # comment after double quote\r\n"
+    . "SQ_COMMENT='single' # comment after single quote\r\n"
+    . "CR_AND_OTHER=\"a\\rb\\xc\"\r\n"
+    . "PLUS_INT=+42\r\n"
+    . "SPACE_INT=\"   \"\r\n"
+    . "SIGN_ONLY=-\r\n"
+    . "BOOL_YES=yes\r\n"
+    . "BOOL_ON=ON\r\n"
+    . "BOOL_ZERO=0\r\n"
+    . "BOOL_OFF=off\r\n";
+
+$e2 = DotEnv::parse($extra);
+assertEq($e2->get("SET_COLON_DASH"), "hello", ":- uses existing non-empty value");
+assertEq($e2->get("UNSET_DASH"), "fallback2", "- uses fallback for missing var");
+assertEq($e2->get("UNSET_PLAIN"), "", "plain interp for missing var expands to empty");
+assertEq($e2->get("COMMENT_ONLY"), "", "value starting with # stripped to empty");
+assertEq($e2->get("DQ_COMMENT"), "quoted", "comment after double quote allowed");
+assertEq($e2->get("SQ_COMMENT"), "single", "comment after single quote allowed");
+assertEq($e2->get("CR_AND_OTHER"), "a\rbxc", "\\r and unknown escape inside double quotes");
+assertEq($e2->getInt("PLUS_INT"), 42, "getInt with leading +");
+assertTrue($e2->getBool("BOOL_YES") === true, "getBool yes");
+assertTrue($e2->getBool("BOOL_ON") === true, "getBool ON");
+assertTrue($e2->getBool("BOOL_ZERO") === false, "getBool 0");
+assertTrue($e2->getBool("BOOL_OFF") === false, "getBool off");
+
+assertThrows(function() use ($e2) { $e2->getInt("SPACE_INT"); }, "not a valid integer (empty)", "getInt whitespace-only throws");
+assertThrows(function() use ($e2) { $e2->getInt("SIGN_ONLY"); }, "not a valid integer", "getInt sign-only throws");
+$passed++;
+
+println("dotenv: all " . $passed . " test groups passed!");

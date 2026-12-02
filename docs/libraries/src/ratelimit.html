@@ -1,0 +1,142 @@
+<!-- docs/libraries/src/ratelimit.html: source of hphp.ch/libraries/ratelimit/ (scripts/gensite.js) -->
+<section data-tab="overview">
+<p class="lead">Zero-dependency HolyPHP rate limiting library providing <strong>Token Bucket</strong> (<code>TokenBucket</code>) and <strong>Sliding Window</strong> (<code>SlidingWindowLimiter</code>) limiters with per-key tracking.</p>
+<div>
+  <span class="pill e">bundled — works offline</span>
+  <span class="pill">zero dependencies</span>
+  <span class="pill">throttle</span>
+  <span class="pill">bucket</span>
+</div>
+<h2>Quick start</h2>
+<pre><code class="hphp">import &quot;ratelimit&quot;;
+
+// Token bucket: capacity 5 tokens, refills at 1 token/second
+$bucket = new TokenBucket(5.0, 1.0);
+$now = 1000.0;
+
+if ($bucket-&gt;allow(&quot;user:42&quot;, $now)) {
+    println(&quot;Allowed! Remaining: &quot; . $bucket-&gt;remaining(&quot;user:42&quot;, $now));
+} else {
+    println(&quot;Rate limited. Retry after: &quot; . $bucket-&gt;retryAfter(&quot;user:42&quot;, $now) . &quot;s&quot;);
+}
+
+// Sliding window: max 3 requests per 10 seconds
+$limiter = new SlidingWindowLimiter(3, 10.0);
+$allowed = $limiter-&gt;allow(&quot;ip:127.0.0.1&quot;, $now);</code></pre>
+</section>
+
+<section data-tab="documentation">
+<h2>API Reference</h2>
+<h3><code>TokenBucket</code></h3>
+<p>A per-key token bucket rate limiter supporting fractional capacities, refill rates, and custom request costs.</p>
+<ul>
+  <li><code>new TokenBucket(float $capacity, float $refillRate)</code>
+    <ul>
+      <li><code>$capacity</code>: Maximum tokens a key can hold (<code>&gt; 0</code>).</li>
+      <li><code>$refillRate</code>: Tokens added per second (<code>&gt; 0</code>).</li>
+    </ul>
+  </li>
+  <li><code>allow(string $key, float $now = -1.0, float $cost = 1.0): bool</code>
+    <ul>
+      <li>Refills tokens up to <code>$now</code> (defaults to current <code>time()</code> if <code>&lt; 0</code>), then consumes <code>$cost</code> tokens if available. Returns <code>true</code> if allowed, <code>false</code> otherwise.</li>
+    </ul>
+  </li>
+  <li><code>remaining(string $key, float $now = -1.0): float</code>
+    <ul>
+      <li>Returns the number of tokens currently available for <code>$key</code> at <code>$now</code> without consuming any.</li>
+    </ul>
+  </li>
+  <li><code>retryAfter(string $key, float $now = -1.0, float $cost = 1.0): float</code>
+    <ul>
+      <li>Returns the number of seconds until <code>$cost</code> tokens will be available (<code>0.0</code> if already available).</li>
+    </ul>
+  </li>
+  <li><code>reset(string $key): void</code>
+    <ul>
+      <li>Clears the tracked bucket state for <code>$key</code>.</li>
+    </ul>
+  </li>
+  <li><code>resetAll(): void</code>
+    <ul>
+      <li>Clears all tracked keys.</li>
+    </ul>
+  </li>
+</ul>
+<h3><code>SlidingWindowLimiter</code></h3>
+<p>A per-key sliding-window log rate limiter that tracks request timestamps within a rolling window.</p>
+<ul>
+  <li><code>new SlidingWindowLimiter(int $limit, float $windowSeconds)</code>
+    <ul>
+      <li><code>$limit</code>: Maximum number of requests allowed per window (<code>&gt; 0</code>).</li>
+      <li><code>$windowSeconds</code>: Window duration in seconds (<code>&gt; 0</code>).</li>
+    </ul>
+  </li>
+  <li><code>allow(string $key, float $now = -1.0): bool</code>
+    <ul>
+      <li>Prunes timestamps older than <code>$now - $windowSeconds</code> and records <code>$now</code> if under <code>$limit</code>. Returns <code>true</code> if allowed, <code>false</code> otherwise.</li>
+    </ul>
+  </li>
+  <li><code>remaining(string $key, float $now = -1.0): int</code>
+    <ul>
+      <li>Returns how many additional requests <code>$key</code> can make at <code>$now</code>.</li>
+    </ul>
+  </li>
+  <li><code>retryAfter(string $key, float $now = -1.0): float</code>
+    <ul>
+      <li>Returns the number of seconds until the oldest request in the window expires (<code>0.0</code> if under the limit).</li>
+    </ul>
+  </li>
+  <li><code>reset(string $key): void</code>
+    <ul>
+      <li>Clears the tracked request log for <code>$key</code>.</li>
+    </ul>
+  </li>
+  <li><code>resetAll(): void</code>
+    <ul>
+      <li>Clears all tracked keys.</li>
+    </ul>
+  </li>
+</ul>
+<h3>Helper Functions</h3>
+<ul>
+  <li><code>ratelimit_token_bucket(float $capacity, float $refillRate): TokenBucket</code></li>
+  <li><code>ratelimit_sliding_window(int $limit, float $windowSeconds): SlidingWindowLimiter</code></li>
+</ul>
+
+<h2>Error Handling</h2>
+<p>All invalid configurations and arguments throw an <code>Exception</code> prefixed with <code>ratelimit:</code>:</p>
+<ul>
+  <li><code>ratelimit: capacity must be greater than 0</code></li>
+  <li><code>ratelimit: refillRate must be greater than 0</code></li>
+  <li><code>ratelimit: limit must be greater than 0</code></li>
+  <li><code>ratelimit: windowSeconds must be greater than 0</code></li>
+  <li><code>ratelimit: key must be a non-empty string</code></li>
+  <li><code>ratelimit: cost must be greater than 0</code></li>
+  <li><code>ratelimit: cost cannot exceed bucket capacity</code></li>
+</ul>
+</section>
+
+<section data-tab="examples">
+<article class="example" id="ex-01-quick-start">
+<h2><span class="example-num">01</span>Quick start</h2>
+<p>Bundled with the compiler — <code>import &quot;ratelimit&quot;;</code> works offline in any file, or add it to a project with <code>hphp install ratelimit</code>.</p>
+<pre><code class="hphp">import &quot;ratelimit&quot;;
+
+// Token bucket: capacity 5 tokens, refills at 1 token/second
+$bucket = new TokenBucket(5.0, 1.0);
+$now = 1000.0;
+
+if ($bucket-&gt;allow(&quot;user:42&quot;, $now)) {
+    println(&quot;Allowed! Remaining: &quot; . $bucket-&gt;remaining(&quot;user:42&quot;, $now));
+} else {
+    println(&quot;Rate limited. Retry after: &quot; . $bucket-&gt;retryAfter(&quot;user:42&quot;, $now) . &quot;s&quot;);
+}
+
+// Sliding window: max 3 requests per 10 seconds
+$limiter = new SlidingWindowLimiter(3, 10.0);
+$allowed = $limiter-&gt;allow(&quot;ip:127.0.0.1&quot;, $now);</code></pre>
+<div class="example-try"><span>Try it</span><pre><code class="bash">hphp install ratelimit
+hphp run main.hphp</code></pre></div>
+</article>
+<p class="example-intro">Covered by the official test suite in <code>tests/positive/lib_ratelimit.hphp</code>.</p>
+</section>
