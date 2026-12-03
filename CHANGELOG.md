@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 1.1.2 — 2026-12-03
+
 - Uncaught runtime errors and exceptions (for example "Array index out of
   bounds") now say where they happened, in the same format as compiler errors:
   `error: …`, `--> file:line:col`, the source line and a caret. Without a
