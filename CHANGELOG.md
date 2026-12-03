@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 1.1.1 — 2026-12-03
+
 - VS Code extension 0.3.4: picking a variable from the suggestions after typing
   `$meineVa` now gives `$meineVariable` instead of `$$meineVariable`.
 - VS Code extension 0.3.5: saving a `.hphp` file re-checks the other open
