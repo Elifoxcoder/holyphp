@@ -144,3 +144,13 @@ test("constants are not offered as calls", () => {
   assert.equal(green.snippet, false);
   assert.equal(green.insertText, "GREEN");
 });
+
+test("variable completion replaces from the typed $ (no $$)", () => {
+  const { replaceStart } = require("../lib/complete");
+  const t = "<?php\n$meineVariable = 1;\necho $meineVa";
+  assert.equal(t.slice(replaceStart(t, t.length)), "$meineVa");
+  const t2 = "<?php\necho $";
+  assert.equal(t2.slice(replaceStart(t2, t2.length)), "$");
+  const t3 = "<?php\necho meineVa";
+  assert.equal(t3.slice(replaceStart(t3, t3.length)), "meineVa");
+});

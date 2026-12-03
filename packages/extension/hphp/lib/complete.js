@@ -305,8 +305,18 @@ function buildItems(ctx, symbols, text, offset, model) {
   return items;
 }
 
+/* Offset where a completion should start replacing: the start of the name
+ * being typed, including its leading "$". Editors treat "$" as a word
+ * separator, so without this "$meineVa" + "$meineVariable" became
+ * "$$meineVariable". */
+function replaceStart(text, offset) {
+  const m = /\$?(?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*$|\$$/.exec(text.slice(0, offset));
+  return m ? offset - m[0].length : offset;
+}
+
 module.exports = {
   completionContext,
+  replaceStart,
   buildItems,
   classMembers,
   resolveReceiver,

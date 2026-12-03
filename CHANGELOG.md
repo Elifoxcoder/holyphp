@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- VS Code extension 0.3.4: picking a variable from the suggestions after typing
+  `$meineVa` now gives `$meineVariable` instead of `$$meineVariable`.
 - Promoted 50 libraries from the community registry to official bundled
   libraries shipped inside `hphp` (`ansi`, `base32`, `bitset`, `bloom`,
   `checksum`, `cipher`, `cliargs`, `collections`, `color`, `cron`, `csv`,

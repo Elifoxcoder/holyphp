@@ -6,7 +6,7 @@ const { TextDocument } = require("vscode-languageserver-textdocument");
 const data = require("./lib/data");
 const { collectSymbols, variableType, enclosingClass } = require("./lib/symbols");
 const { stripNonCode } = require("./lib/text");
-const { completionContext, buildItems } = require("./lib/complete");
+const { completionContext, buildItems, replaceStart } = require("./lib/complete");
 const { hoverFor } = require("./lib/hover");
 const { signatureAt } = require("./lib/signature");
 const { formatIndentation } = require("./lib/format");
@@ -81,10 +81,14 @@ connection.onCompletion(async (params) => {
     return (names || []).map((name) => ({ label: name, kind: CompletionItemKind.File, detail: "HolyPHP project module",
       textEdit: { range: { start, end: params.position }, newText: name }, insertText: name, sortText: name }));
   }
+  /* Variables carry their "$": replace from the typed "$" on, not only the word after it. */
+  const varRange = { start: doc.positionAt(replaceStart(text, offset)), end: params.position };
   return buildItems(completionContext(text, offset), symbols, text, offset).map((it) => ({
     label: it.label, kind: kindMap[it.kind] || CompletionItemKind.Text,
     detail: it.detail, documentation: it.documentation ? { kind: "markdown", value: it.documentation } : undefined,
     insertText: it.insertText, insertTextFormat: it.snippet ? 2 : 1, sortText: it.sortText,
+    ...(!it.snippet && it.insertText && it.insertText.startsWith("$")
+      ? { textEdit: { range: varRange, newText: it.insertText }, filterText: it.insertText } : {}),
   }));
 });
 connection.onHover((params) => {

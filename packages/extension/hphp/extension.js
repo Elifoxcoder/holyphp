@@ -25,7 +25,7 @@ const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 const data = require("./lib/data");
 const { collectSymbols } = require("./lib/symbols");
 const { parseCompilerOutput, rangeFor, samePath } = require("./lib/diagnostics");
-const { completionContext, buildItems } = require("./lib/complete");
+const { completionContext, buildItems, replaceStart } = require("./lib/complete");
 const { hoverFor } = require("./lib/hover");
 const { signatureAt } = require("./lib/signature");
 const { stripNonCode } = require("./lib/text");
@@ -67,7 +67,16 @@ function registerCompletion(ctx) {
           const offset = doc.offsetAt(pos);
           const symbols = collectSymbols(text);
           const context = completionContext(text, offset);
-          return buildItems(context, symbols, text, offset).map(toItem);
+          /* Variables carry their "$": replace from the typed "$" on. */
+          const range = new vscode.Range(doc.positionAt(replaceStart(text, offset)), pos);
+          return buildItems(context, symbols, text, offset).map((it) => {
+            const item = toItem(it);
+            if (!it.snippet && it.insertText && it.insertText.startsWith("$")) {
+              item.range = range;
+              item.filterText = it.insertText;
+            }
+            return item;
+          });
         },
       },
       "$", ">", ":"
