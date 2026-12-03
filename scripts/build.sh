@@ -127,7 +127,7 @@ if [[ "$(uname -s)" == MINGW* || "$(uname -s)" == *NT* || -n "${OS:-}" && "${OS:
     "$CRTDIR/crt2.o" "$GCCDIR/crtbegin.o" \
     -L"$GCCDIR" -L"$CRTDIR" \
     "${objs[@]}" \
-    -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt -lkernel32 -lpthread -ladvapi32 -lshell32 -luser32 -lws2_32 \
+    -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt -lkernel32 -lpthread -ladvapi32 -lshell32 -luser32 -lws2_32 -lwinhttp \
     -lgdi32 -lgdiplus -lcomctl32 -lcomdlg32 -lole32 -loleaut32 -luuid -lversion -lshlwapi -lwinmm \
     "$CRTDIR/default-manifest.o" "$GCCDIR/crtend.o" || { echo "link failed"; exit 1; }
 

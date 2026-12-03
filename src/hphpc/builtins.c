@@ -273,6 +273,7 @@ void builtins_init(void) {
     add("fread",         B_MISC,    ty_string, false, false);
     add("feof",          B_MISC,    ty_bool,   false, false);
     add("http_get",      B_STR1,    ty_mixed,  false, false);
+    add("https_get",     B_STR1,    ty_mixed,  false, false);
     add("http_request",  B_MISC,    ty_mixed,  false, false);
     /* sockets — the transport layer for library code (lib/websocket.hphp) */
     add("stream_socket_server", B_MISC, ty_mixed,  false, false);
@@ -385,6 +386,7 @@ void builtins_init(void) {
      * Every coordinate is a logical 96-dpi pixel, so an HTML/CSS engine can
      * lay out in one coordinate space and look the same at any display scale. */
     add("ui_font_new",     B_MISC,    ty_int,     false, false);
+    add("ui_font_family_exists", B_MISC, ty_bool, false, false);
     add("ui_font_width",   B_MISC,    ty_int,     false, false);
     add("ui_font_height",  B_MISC,    ty_int,     false, false);
     add("ui_draw_clear",   B_MISC,    ty_int,     false, false);
@@ -392,6 +394,8 @@ void builtins_init(void) {
     add("ui_draw_round",   B_MISC,    ty_int,     false, false);
     add("ui_draw_line",    B_MISC,    ty_int,     false, false);
     add("ui_draw_text",    B_MISC,    ty_int,     false, false);
+    add("ui_draw_image",   B_MISC,    ty_int,     false, false);
+    add("ui_image_size",   B_STR1,    type_array_of(ty_int), false, false);
     add("ui_draw_clip",    B_MISC,    ty_int,     false, false);
     add("ui_draw_unclip",  B_MISC,    ty_int,     false, false);
     add("ui_canvas_size",  B_MISC,    type_array_of(ty_int), false, false);

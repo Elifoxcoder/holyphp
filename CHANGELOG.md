@@ -14,6 +14,11 @@ behaves differently, what they have to change.
 - VS Code extension 0.3.5: saving a `.hphp` file re-checks the other open
   HolyPHP files, so a changed function signature in an imported file updates
   their errors without "Reload Window".
+- `HPHP_VERBOSE=1` now preserves GCC diagnostics on Windows, so generated C
+  compilation failures show their actual error instead of only reporting that
+  the backend could not produce an executable.
+- Nested array append assignments such as `$map["group"][] = $value` now compile
+  and update the owning array with copy-on-write semantics.
 - Promoted 50 libraries from the community registry to official bundled
   libraries shipped inside `hphp` (`ansi`, `base32`, `bitset`, `bloom`,
   `checksum`, `cipher`, `cliargs`, `collections`, `color`, `cron`, `csv`,

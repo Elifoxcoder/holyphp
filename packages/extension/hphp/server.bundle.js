@@ -9985,8 +9985,13 @@ var require_complete = __commonJS({
       }
       return items;
     }
+    function replaceStart2(text, offset) {
+      const m = /\$?(?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*$|\$$/.exec(text.slice(0, offset));
+      return m ? offset - m[0].length : offset;
+    }
     module2.exports = {
       completionContext: completionContext2,
+      replaceStart: replaceStart2,
       buildItems: buildItems2,
       classMembers,
       resolveReceiver,
@@ -10169,7 +10174,7 @@ var { TextDocument: TextDocument2 } = (init_main(), __toCommonJS(main_exports));
 var data = require_data();
 var { collectSymbols, variableType, enclosingClass } = require_symbols();
 var { stripNonCode } = require_text();
-var { completionContext, buildItems } = require_complete();
+var { completionContext, buildItems, replaceStart } = require_complete();
 var { hoverFor } = require_hover();
 var { signatureAt } = require_signature();
 var { formatIndentation } = require_format();
@@ -10257,6 +10262,7 @@ connection.onCompletion(async (params) => {
       sortText: name
     }));
   }
+  const varRange = { start: doc.positionAt(replaceStart(text, offset)), end: params.position };
   return buildItems(completionContext(text, offset), symbols, text, offset).map((it) => ({
     label: it.label,
     kind: kindMap[it.kind] || CompletionItemKind.Text,
@@ -10264,7 +10270,8 @@ connection.onCompletion(async (params) => {
     documentation: it.documentation ? { kind: "markdown", value: it.documentation } : void 0,
     insertText: it.insertText,
     insertTextFormat: it.snippet ? 2 : 1,
-    sortText: it.sortText
+    sortText: it.sortText,
+    ...!it.snippet && it.insertText && it.insertText.startsWith("$") ? { textEdit: { range: varRange, newText: it.insertText }, filterText: it.insertText } : {}
   }));
 });
 connection.onHover((params) => {

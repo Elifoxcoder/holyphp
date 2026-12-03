@@ -30,7 +30,7 @@ const CATS = [
   ["System & I/O", /^(file|fopen|fwrite|fread|fclose|fgets|feof|fgetc|file_get_contents|file_put_contents|unlink|rename|copy|mkdir|rmdir|is_dir|is_file|is_readable|is_writable|filesize|scandir|opendir|readdir|exec|system|shell_exec|passthru|proc_|readline|stream_|php_sapi|phpversion|php_uname|php_|getenv|putenv|memory_get|gc_|sys_|bindec|octdec|hexdec|getcwd|touch|realpath|dirname|basename|pathinfo)/,
    "Files (whole-file helpers plus fopen-style streaming), directories, process environment and external commands. The stream_* family is the raw TCP layer the registry server and WebSocket library are built on."],
   ["HTTP & MySQL", /^http_|parse_url|mysql_/,
-   "A small HTTP client (http:// only — no TLS in the runtime) and a native MySQL/MariaDB wire-protocol client. http_get/post return [\"status\", \"body\", \"contentType\"] maps or false on failure; mysql_query returns rows as maps."],
+   "HTTP clients: http_get/request support plain HTTP; https_get uses Windows WinHTTP with certificate verification, timeouts, no automatic redirects, and an 8 MiB response limit. A native MySQL/MariaDB wire-protocol client is also included."],
   ["Hash & encode", /^(md5|sha1|sha256|crc32|hash_|password_|base64_|urlencode|urldecode|rawurlencode|rawurldecode|random_bytes|random_int|crypt)/,
    "Checksums (crc32, md5, sha1 — legacy), real hashes (sha256), keyed signatures (hash_hmac) and password storage (password_hash/verify, PBKDF2-SHA256). Rule of thumb: password_hash for logins, sha256 for everything else, hash_equals for comparing secrets."],
   ["UI (desktop)", /^ui_/,

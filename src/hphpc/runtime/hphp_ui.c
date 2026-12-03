@@ -750,25 +750,138 @@ static COLORREF rgbv(int64_t v) {
 static COLORREF ov(COLORREF from, int64_t over) { return over >= 0 ? rgbv(over) : from; }
 
 /* ================= images =================
- * A decoded image is cached by path and shared: a browser asks for the same
- * favicon once per tab, and GDI+ decoding is far too expensive to repeat on
- * every paint. The cache lives until the process ends; favicons are a handful
- * of kilobytes each and the app has at most MAX_TABS of them. */
+ * A decoded image is cached by path and shared. The process-wide LRU cache has
+ * a hard decoded-pixel budget, so pages with large image sets cannot grow the
+ * native heap without bound. */
 
 typedef struct PicCache PicCache;
 struct PicCache {
     char      *path;
     void      *bmp;                    /* GpBitmap* */
     int        w, h;
+    size_t     bytes;
+    uint64_t   last_used;
     PicCache  *next;
 };
 
 static PicCache *g_pics = NULL;
+static size_t g_pic_bytes = 0;
+static uint64_t g_pic_clock = 0;
+#define HPUI_PIC_CACHE_MAX_BYTES (24u * 1024u * 1024u)
+
+static void pic_evict_oldest(void) {
+    PicCache **oldest_link = NULL;
+    uint64_t oldest_time = UINT64_MAX;
+    for (PicCache **link = &g_pics; *link; link = &(*link)->next) {
+        if ((*link)->last_used < oldest_time) {
+            oldest_time = (*link)->last_used;
+            oldest_link = link;
+        }
+    }
+    if (!oldest_link) return;
+    PicCache *victim = *oldest_link;
+    *oldest_link = victim->next;
+    if (victim->bmp) GdipDisposeImage((GpImage *)victim->bmp);
+    if (victim->path) free(victim->path);
+    g_pic_bytes -= victim->bytes;
+    free(victim);
+}
 
 static PicCache *pic_find(const char *path) {
     for (PicCache *c = g_pics; c; c = c->next)
         if (strcmp(c->path, path) == 0) return c;
     return NULL;
+}
+
+static uint32_t pic_be32(const unsigned char *p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static uint32_t pic_le32(const unsigned char *p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool pic_read(HANDLE file, void *buffer, DWORD bytes) {
+    DWORD read_bytes = 0;
+    return ReadFile(file, buffer, bytes, &read_bytes, NULL) && read_bytes == bytes;
+}
+
+/* Reject oversized or unknown image headers before GDI+ can allocate a decode
+ * surface. Formats with cheap, well-defined dimensions are deliberately
+ * whitelisted; the decoder never sees an unbounded pixel count. */
+static bool pic_probe_dimensions(const wchar_t *path, int *out_w, int *out_h) {
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
+        FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER file_size;
+    if (!GetFileSizeEx(file, &file_size) || file_size.QuadPart < 10 ||
+        file_size.QuadPart > 64LL * 1024LL * 1024LL) {
+        CloseHandle(file);
+        return false;
+    }
+    unsigned char header[32] = {0};
+    if (!pic_read(file, header, 10)) { CloseHandle(file); return false; }
+    uint32_t width = 0, height = 0;
+    static const unsigned char png_sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    if (memcmp(header, png_sig, 8) == 0) {
+        if (!pic_read(file, header + 10, 14) || memcmp(header + 12, "IHDR", 4) != 0) {
+            CloseHandle(file); return false;
+        }
+        width = pic_be32(header + 16);
+        height = pic_be32(header + 20);
+    } else if (memcmp(header, "GIF87a", 6) == 0 || memcmp(header, "GIF89a", 6) == 0) {
+        width = (uint32_t)header[6] | ((uint32_t)header[7] << 8);
+        height = (uint32_t)header[8] | ((uint32_t)header[9] << 8);
+    } else if (memcmp(header, "BM", 2) == 0) {
+        if (!pic_read(file, header + 10, 16)) { CloseHandle(file); return false; }
+        int32_t signed_width = (int32_t)pic_le32(header + 18);
+        int32_t signed_height = (int32_t)pic_le32(header + 22);
+        if (signed_width <= 0 || signed_height == 0 || signed_height == INT32_MIN) {
+            CloseHandle(file); return false;
+        }
+        width = (uint32_t)signed_width;
+        height = (uint32_t)(signed_height < 0 ? -signed_height : signed_height);
+    } else if (header[0] == 0xff && header[1] == 0xd8) {
+        LARGE_INTEGER start;
+        start.QuadPart = 2;
+        if (!SetFilePointerEx(file, start, NULL, FILE_BEGIN)) { CloseHandle(file); return false; }
+        for (int segments = 0; segments < 4096; segments++) {
+            unsigned char marker_prefix = 0, marker = 0;
+            do {
+                if (!pic_read(file, &marker_prefix, 1)) { CloseHandle(file); return false; }
+            } while (marker_prefix != 0xff);
+            do {
+                if (!pic_read(file, &marker, 1)) { CloseHandle(file); return false; }
+            } while (marker == 0xff);
+            if (marker == 0xd9 || marker == 0xda) break;
+            if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue;
+            unsigned char length_bytes[2];
+            if (!pic_read(file, length_bytes, 2)) { CloseHandle(file); return false; }
+            uint16_t segment_length = (uint16_t)(((uint16_t)length_bytes[0] << 8) | length_bytes[1]);
+            if (segment_length < 2) { CloseHandle(file); return false; }
+            bool is_frame = (marker >= 0xc0 && marker <= 0xc3) ||
+                (marker >= 0xc5 && marker <= 0xc7) || (marker >= 0xc9 && marker <= 0xcb) ||
+                (marker >= 0xcd && marker <= 0xcf);
+            if (is_frame) {
+                unsigned char frame[5];
+                if (segment_length < 7 || !pic_read(file, frame, 5)) { CloseHandle(file); return false; }
+                height = ((uint32_t)frame[1] << 8) | frame[2];
+                width = ((uint32_t)frame[3] << 8) | frame[4];
+                break;
+            }
+            LARGE_INTEGER skip;
+            skip.QuadPart = (LONGLONG)segment_length - 2;
+            if (!SetFilePointerEx(file, skip, NULL, FILE_CURRENT)) { CloseHandle(file); return false; }
+        }
+    }
+    CloseHandle(file);
+    if (width == 0 || height == 0 || width > 16384 || height > 16384 ||
+        (uint64_t)width * (uint64_t)height * 4u > HPUI_PIC_CACHE_MAX_BYTES) return false;
+    *out_w = (int)width;
+    *out_h = (int)height;
+    return true;
 }
 
 /* Only a path on this machine is ever loaded. A URL is not a file, and
@@ -778,27 +891,48 @@ static PicCache *pic_get(const char *path) {
     if (!path || !*path) return NULL;
     if (strstr(path, "://") || strncmp(path, "data:", 5) == 0) return NULL;
     PicCache *c = pic_find(path);
-    if (c) return c->bmp ? c : NULL;
+    if (c) { c->last_used = ++g_pic_clock; return c->bmp ? c : NULL; }
     int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
     if (n <= 1) return NULL;
     wchar_t *w = (wchar_t *)malloc(sizeof(wchar_t) * n);
     if (!w) return NULL;
     MultiByteToWideChar(CP_UTF8, 0, path, -1, w, n);
+    int probed_w = 0, probed_h = 0;
+    if (!pic_probe_dimensions(w, &probed_w, &probed_h)) { free(w); return NULL; }
     GpBitmap *bmp = NULL;
     if (GdipCreateBitmapFromFile(w, &bmp) != Ok || !bmp) { free(w); return NULL; }
     free(w);
     int iw = 0, ih = 0;
     GdipGetImageWidth((GpImage *)bmp, &iw);
     GdipGetImageHeight((GpImage *)bmp, &ih);
-    if (iw <= 0 || ih <= 0) { GdipDisposeImage((GpImage *)bmp); return NULL; }
+    if (iw <= 0 || ih <= 0 || iw != probed_w || ih != probed_h) {
+        GdipDisposeImage((GpImage *)bmp);
+        return NULL;
+    }
+    uint64_t decodedBytes64 = (uint64_t)(unsigned)iw * (uint64_t)(unsigned)ih * 4u;
+    if (decodedBytes64 > HPUI_PIC_CACHE_MAX_BYTES) {
+        GdipDisposeImage((GpImage *)bmp);
+        return NULL;
+    }
+    size_t decodedBytes = (size_t)decodedBytes64;
+    while (g_pics && g_pic_bytes > HPUI_PIC_CACHE_MAX_BYTES - decodedBytes)
+        pic_evict_oldest();
     c = (PicCache *)calloc(1, sizeof(PicCache));
     if (!c) { GdipDisposeImage((GpImage *)bmp); return NULL; }
     c->path = _strdup(path);
+    if (!c->path) {
+        GdipDisposeImage((GpImage *)bmp);
+        free(c);
+        return NULL;
+    }
     c->bmp = bmp;
     c->w = iw;
     c->h = ih;
+    c->bytes = decodedBytes;
+    c->last_used = ++g_pic_clock;
     c->next = g_pics;
     g_pics = c;
+    g_pic_bytes += decodedBytes;
     return c;
 }
 
@@ -3451,6 +3585,43 @@ static CvFont *cv_font_at(int64_t id) {
     return &g_cvf[id - 1];
 }
 
+typedef struct {
+    const wchar_t *wanted;
+    bool found;
+} HpuiFontFamilyQuery;
+
+static int CALLBACK hpui_font_family_enum(const LOGFONTW *font,
+                                           const TEXTMETRICW *metrics,
+                                           DWORD fontType, LPARAM context) {
+    (void)metrics;
+    (void)fontType;
+    HpuiFontFamilyQuery *query = (HpuiFontFamilyQuery *)context;
+    if (_wcsicmp(font->lfFaceName, query->wanted) == 0) {
+        query->found = true;
+        return 0;
+    }
+    return 1;
+}
+
+int64_t hpui_font_family_exists(const char *family) {
+    if (!family || !*family) return 0;
+    wchar_t face[LF_FACESIZE];
+    int chars = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                    family, -1, face, LF_FACESIZE);
+    if (chars <= 1 || chars > LF_FACESIZE) return 0;
+    LOGFONTW query;
+    memset(&query, 0, sizeof query);
+    query.lfCharSet = DEFAULT_CHARSET;
+    wcsncpy(query.lfFaceName, face, LF_FACESIZE - 1);
+    HDC dc = GetDC(NULL);
+    if (!dc) return 0;
+    HpuiFontFamilyQuery result = {face, false};
+    EnumFontFamiliesExW(dc, &query,
+        (FONTENUMPROCW)hpui_font_family_enum, (LPARAM)&result, 0);
+    ReleaseDC(NULL, dc);
+    return result.found;
+}
+
 /* Build (or find) a face. id is 1-based; 0 means "nothing" so a script can
  * use 0 as a sentinel without colliding with a real handle. */
 int64_t hpui_font_id(const char *family, int pt, bool bold, bool italic) {
@@ -3731,6 +3902,27 @@ int64_t hpui_draw_text(int64_t h, int x, int y, int w, int ht, const char *s,
     return 0;
 }
 
+int64_t hpui_draw_image(int64_t h, const char *path, int x, int y, int w, int ht) {
+    UiEntry *e = cv_of(h);
+    if (!e || !path || w <= 0 || ht <= 0 || w > 8192 || ht > 8192 ||
+        (uint64_t)(unsigned)w * (uint64_t)(unsigned)ht > 4u * 1024u * 1024u) return -1;
+    PicCache *image = pic_get(path);
+    if (!image) return -1;
+    RECT box = { sc(x), sc(y), sc(x + w), sc(y + ht) };
+    if (box.right <= box.left || box.bottom <= box.top) return 0;
+    pic_draw(e->cv_dc, &box, image, RGB(245, 246, 248));
+    return 0;
+}
+
+int64_t hpui_image_size(const char *path, int64_t *out_w, int64_t *out_h) {
+    if (!out_w || !out_h) return -1;
+    PicCache *image = pic_get(path);
+    if (!image) return -1;
+    *out_w = image->w;
+    *out_h = image->h;
+    return 0;
+}
+
 int64_t hpui_draw_clip(int64_t h, int x, int y, int w, int ht) {
     UiEntry *e = cv_of(h);
     if (!e) return -1;
@@ -3787,10 +3979,16 @@ int64_t hpui_canvas_size(int64_t h, int64_t *ow, int64_t *oh) {
     return 0;
 }
 
+static void cv_apply_cursor(UiEntry *e);
+
 int64_t hpui_cursor_set(int64_t h, int64_t shape) {
     UiEntry *e = tbl_find(h);
     if (!e) return -1;
     e->cv_cursor = (int)shape;
+    POINT cursor_pos;
+    if (e->hwnd && GetCursorPos(&cursor_pos) && WindowFromPoint(cursor_pos) == e->hwnd) {
+        cv_apply_cursor(e);
+    }
     return 0;
 }
 
@@ -4054,6 +4252,7 @@ int64_t hpui_textw(const char *t, int pt, bool b) {
 int64_t hpui_font_id(const char *f, int pt, bool b, bool it) {
     (void)f; (void)pt; (void)b; (void)it; return 0;
 }
+int64_t hpui_font_family_exists(const char *f) { (void)f; return 0; }
 int64_t hpui_font_w(int64_t id, const char *s) { (void)id; (void)s; return 0; }
 int64_t hpui_font_h(int64_t id) { (void)id; return 12; }
 int64_t hpui_draw_clear(int64_t h, int64_t rgb) { (void)h; (void)rgb; return -1; }
@@ -4073,6 +4272,12 @@ int64_t hpui_draw_text(int64_t h, int x, int y, int w, int ht, const char *s,
                        int64_t rgb, int64_t fontid, int flags) {
     (void)h; (void)x; (void)y; (void)w; (void)ht; (void)s; (void)rgb;
     (void)fontid; (void)flags; return -1;
+}
+int64_t hpui_draw_image(int64_t h, const char *p, int x, int y, int w, int ht) {
+    (void)h; (void)p; (void)x; (void)y; (void)w; (void)ht; return -1;
+}
+int64_t hpui_image_size(const char *p, int64_t *w, int64_t *ht) {
+    (void)p; if (w) *w = 0; if (ht) *ht = 0; return -1;
 }
 int64_t hpui_draw_clip(int64_t h, int x, int y, int w, int ht) {
     (void)h; (void)x; (void)y; (void)w; (void)ht; return -1;

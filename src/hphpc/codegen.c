@@ -1978,7 +1978,16 @@ static void emit_index(Codegen *g, Expr *e, Buf *dst) {
     else if (ot && ot->kind == TY_STRING) {
         /* PHP "char at": yields a 1-char string as an hval; the projection
          * below unboxes it when the consumer wants hstr*. */
-        buf_printf(&out, "hp_of_str(hp_str_char_at(%s, %s))", buf_take(&o), buf_take(&ix));
+        char *obj_text = buf_take(&o);
+        char *index_text = buf_take(&ix);
+        if (type_is_hval_slot(it))
+            buf_printf(&out, "hp_of_str(hp_str_char_at(%s, hp_val_to_int(hv(%s))))",
+                       obj_text, index_text);
+        else
+            buf_printf(&out, "hp_of_str(hp_str_char_at(%s, %s))",
+                       obj_text, index_text);
+        free(obj_text);
+        free(index_text);
     }
     else if ((ot && ot->kind == TY_MIXED) || (it && it->kind == TY_MIXED))
         /* container or index is mixed (PHP-style dynamic access):
@@ -2846,6 +2855,54 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
         return;
     }
     if (tgt->kind == EX_INDEX) {
+        /* `$root[$key][] = value` must update the root slot. Emitting a push
+         * on `hp_arr_get_v(...)` loses that updated child and also produces
+         * an invalid C assignment when the root is a dynamic value. */
+        if (e->u.assign.op.kind == T_ASSIGN && !tgt->u.index.idx &&
+            tgt->u.index.obj && tgt->u.index.obj->kind == EX_INDEX) {
+            PtrVec path = {0};
+            Expr *root = tgt->u.index.obj;
+            while (root && root->kind == EX_INDEX && root->u.index.idx) {
+                ptrvec_push(&path, root->u.index.idx);
+                root = root->u.index.obj;
+            }
+            if (root && root->kind == EX_VAR && root->u.var.sym && path.len > 0) {
+                VarSym *sym = (VarSym *)root->u.var.sym;
+                const char *name = var_name(sym);
+                const char *owner = name;
+                bool owner_box = sym->captured_byref || sym->is_program_global;
+                if (sym->captured_byref) owner = fmt("(*%s)", name);
+                Buf value; buf_init(&value);
+                emit_expr(g, e->u.assign.value, &value);
+                const char *vs = buf_take(&value);
+                const char *owned = fmt("hp_arg_keep_hval(hv(%s), %s)", vs,
+                    expr_is_borrowed_heap(e->u.assign.value) ? "true" : "false");
+                const bool dynamic_owner = sym->is_param_ref
+                    ? (!sym->type || sym->type->kind == TY_MIXED)
+                    : (owner_box || type_is_hval_slot(sym->type));
+                if (sym->is_param_ref) {
+                    buf_printf(dst, "%s(%s, (hval[]){",
+                        dynamic_owner ? "hp_arr_path_push_hval_owner_take" :
+                                       "hp_arr_path_push_owner_take", owner);
+                } else if (dynamic_owner) {
+                    buf_printf(dst, "hp_arr_path_push_hval_owner_take(&(%s), (hval[]){", owner);
+                } else {
+                    buf_printf(dst, "hp_arr_path_push_owner_take(&(%s), (hval[]){", owner);
+                }
+                for (size_t i = path.len; i > 0; --i) {
+                    if (i != path.len) buf_puts(dst, ", ");
+                    Buf ix; buf_init(&ix);
+                    emit_expr(g, (Expr *)path.items[i - 1], &ix);
+                    buf_printf(dst, "hv(%s)", buf_take(&ix));
+                    free(ix.data);
+                }
+                buf_printf(dst, "}, %zu, %s)", path.len, owned);
+                free((void *)name);
+                if (owner != name) free((void *)owner);
+                free((void *)owned); free((void *)vs);
+                return;
+            }
+        }
         /* Nested writes need to detach every array on the path. A plain
          * hp_arr_set on the leaf would mutate the shared child array. */
         if (e->u.assign.op.kind == T_ASSIGN && tgt->u.index.idx &&
@@ -2860,17 +2917,32 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
                 VarSym *sym = (VarSym *)root->u.var.sym;
                 Buf value; buf_init(&value); emit_expr(g, e->u.assign.value, &value);
                 const char *vs = buf_take(&value);
-                const char *owner = var_name(sym);
+                const char *owner_name = var_name(sym);
+                const char *owner = owner_name;
+                bool dynamic_owner = sym->is_param_ref
+                    ? (!sym->type || sym->type->kind == TY_MIXED)
+                    : (sym->captured_byref || sym->is_program_global ||
+                       type_is_hval_slot(sym->type));
+                if (sym->captured_byref) owner = fmt("(*%s)", owner);
                 const char *owned = fmt("hp_arg_keep_hval(hv(%s), %s)", vs,
                     expr_is_borrowed_heap(e->u.assign.value) ? "true" : "false");
-                buf_printf(dst, "hp_arr_path_set_owner_take(&(%s), (hval[]){", owner);
+                if (sym->is_param_ref)
+                    buf_printf(dst, "%s(%s, (hval[]){",
+                        dynamic_owner ? "hp_arr_path_set_hval_owner_take" :
+                                       "hp_arr_path_set_owner_take", owner);
+                else if (dynamic_owner)
+                    buf_printf(dst, "hp_arr_path_set_hval_owner_take(&(%s), (hval[]){", owner);
+                else
+                    buf_printf(dst, "hp_arr_path_set_owner_take(&(%s), (hval[]){", owner);
                 for (size_t i = path.len; i > 0; --i) {
                     if (i != path.len) buf_puts(dst, ", ");
                     Buf ix; buf_init(&ix); emit_expr(g, (Expr *)path.items[i - 1], &ix);
                     buf_printf(dst, "hv(%s)", buf_take(&ix)); free(ix.data);
                 }
                 buf_printf(dst, "}, %zu, %s)", path.len, owned);
-                free((void *)owned); free((void *)owner); free((void *)vs);
+                free((void *)owned);
+                if (owner != owner_name) free((void *)owner);
+                free((void *)owner_name); free((void *)vs);
                 return;
             }
         }

@@ -1,0 +1,30 @@
+// Nested append writes must propagate through every owning array slot.
+// In particular, copied roots must retain independent copy-on-write values.
+
+function check(bool $condition, string $message): void {
+    if (!$condition) {
+        echo "FAIL " . $message . "\n";
+        exit(1);
+    }
+    echo "OK   " . $message . "\n";
+}
+
+$document = [];
+$document["groups"][] = "first";
+$document["groups"][] = "second";
+check(count($document["groups"]) == 2, "nested append creates a missing child array");
+check($document["groups"][0] == "first" && $document["groups"][1] == "second",
+    "nested append preserves insertion order");
+
+$copy = $document;
+$copy["groups"][] = "copy only";
+check(count($copy["groups"]) == 3, "nested append updates the copied root");
+check(count($document["groups"]) == 2, "nested append preserves root copy-on-write semantics");
+
+$typed = ["items" => [1]];
+$typed["items"][] = 2;
+check(implode(",", $typed["items"]) == "1,2", "nested append updates an existing typed array");
+
+$dynamic = null;
+$dynamic["items"][] = "created";
+check($dynamic["items"][0] == "created", "nested append initializes a null dynamic root");

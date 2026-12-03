@@ -1812,6 +1812,68 @@ hval hp_arr_path_set_owner_take(harr **owner, const hval *path, size_t n, hval v
     return v;
 }
 
+hval hp_arr_path_set_hval_owner_take(hval *owner, const hval *path, size_t n, hval v) {
+    if (owner && n) {
+        if (owner->tag != HV_ARR || !owner->u.a) {
+            if (owner->tag != HV_NULL) {
+                hp_val_rc_dec(v);
+                return v;
+            }
+            *owner = hp_of_arr(hp_arr_new());
+        }
+        owner->u.a = hp_arr_cow(owner->u.a);
+        hp_arr_path_set(owner->u.a, path, n, v);
+    }
+    hp_val_rc_dec(v);
+    return v;
+}
+
+/* Append to an array nested under path while detaching each shared level.
+ * The final array is created lazily when its path key is absent or null. */
+static void hp_arr_path_push(harr *a, const hval *path, size_t n, hval v) {
+    if (!a) return;
+    if (!n) { hp_arr_push(a, v); return; }
+    int64_t i = hp_key_index(a, path[0]);
+    if (i < 0) {
+        harr *created = hp_arr_new();
+        hp_arr_set(a, path[0], hp_of_arr(created));
+        hp_rc_dec(created);
+        i = hp_key_index(a, path[0]);
+    }
+    if (i < 0) return;
+    hval childv = a->vals[i];
+    if (childv.tag != HV_ARR || !childv.u.a) {
+        hp_val_rc_dec(childv);
+        childv = hp_of_arr(hp_arr_new());
+    }
+    harr *child = hp_arr_cow(childv.u.a);
+    childv.u.a = child;
+    a->vals[i] = childv;
+    hp_arr_path_push(child, path + 1, n - 1, v);
+}
+
+hval hp_arr_path_push_owner_take(harr **owner, const hval *path, size_t n, hval v) {
+    if (owner) {
+        *owner = hp_arr_cow(*owner);
+        hp_arr_path_push(*owner, path, n, v);
+    }
+    hp_val_rc_dec(v);
+    return v;
+}
+
+hval hp_arr_path_push_hval_owner_take(hval *owner, const hval *path, size_t n, hval v) {
+    if (owner) {
+        if (owner->tag != HV_ARR || !owner->u.a) {
+            if (owner->tag != HV_NULL) { hp_val_rc_dec(v); return v; }
+            *owner = hp_of_arr(hp_arr_new());
+        }
+        owner->u.a = hp_arr_cow(owner->u.a);
+        hp_arr_path_push(owner->u.a, path, n, v);
+    }
+    hp_val_rc_dec(v);
+    return v;
+}
+
 void hp_arr_push_owner(harr **owner, hval v) {
     if (!owner) return;
     harr *a = hp_arr_cow(*owner);

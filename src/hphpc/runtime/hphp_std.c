@@ -63,6 +63,7 @@ static bool hp_num_like(hval v) {
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
+#include <winhttp.h>
 #include <direct.h>
 #define mkdir(p) _mkdir(p)
 typedef SOCKET hp_sock;
@@ -2952,6 +2953,10 @@ hval hpbi_ui_font_new(hval family, hval pt, hval bold, hval italic) {
                                   (int)hp_val_to_int(pt),
                                   hp_val_to_bool(bold), hp_val_to_bool(italic)));
 }
+hval hpbi_ui_font_family_exists(hval family) {
+    hstr *f = hp_val_to_str(family);
+    return hp_of_bool(hpui_font_family_exists(f ? f->data : ""));
+}
 hval hpbi_ui_font_width(hval font_id, hval text) {
     hstr *s = hp_val_to_str(text);
     return hp_of_int(hpui_font_w(hp_val_to_int(font_id), s ? s->data : ""));
@@ -2986,6 +2991,19 @@ hval hpbi_ui_draw_text(hval cv, hval x, hval y, hval w, hval h, hval text,
         (int)hp_val_to_int(y), (int)hp_val_to_int(w), (int)hp_val_to_int(h),
         s ? s->data : "", hp_val_to_int(rgb), hp_val_to_int(font_id),
         (int)hp_val_to_int(flags)));
+}
+hval hpbi_ui_draw_image(hval cv, hval path, hval x, hval y, hval w, hval h) {
+    hstr *imagePath = hp_val_to_str(path);
+    return hp_of_int(hpui_draw_image(hp_val_to_int(cv), imagePath ? imagePath->data : "",
+        (int)hp_val_to_int(x), (int)hp_val_to_int(y), (int)hp_val_to_int(w),
+        (int)hp_val_to_int(h)));
+}
+hval hpbi_ui_image_size(hval path) {
+    hstr *imagePath = hp_val_to_str(path);
+    int64_t width = 0, height = 0;
+    if (!imagePath || hpui_image_size(imagePath->data, &width, &height) != 0) return hp_null;
+    const hval dimensions[2] = {hp_of_int(width), hp_of_int(height)};
+    return hp_of_arr(hp_arr_of(2, dimensions));
 }
 hval hpbi_ui_draw_clip(hval cv, hval x, hval y, hval w, hval h) {
     return hp_of_int(hpui_draw_clip(hp_val_to_int(cv), (int)hp_val_to_int(x),
@@ -3655,6 +3673,168 @@ hval hpbi_http_get(hval url) {
     const char *path;
     if (!http_parse_url(u->data, host, sizeof host, &port, &path)) RETB(false);
     return http_perform(host, port, path, "GET", NULL, NULL);
+}
+hval hpbi_https_get(hval url) {
+#if defined(_WIN32)
+    hstr *address = hp_val_to_str(url);
+    if (!address || address->len == 0 || address->len > 16384 ||
+        memchr(address->data, 0, address->len) != NULL) RETB(false);
+    int wideLength = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+        address->data, (int)address->len, NULL, 0);
+    if (wideLength <= 0) RETB(false);
+    WCHAR *wideAddress = (WCHAR *)calloc((size_t)wideLength + 1, sizeof(WCHAR));
+    if (!wideAddress) RETB(false);
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, address->data,
+        (int)address->len, wideAddress, wideLength) != wideLength) {
+        free(wideAddress);
+        RETB(false);
+    }
+    URL_COMPONENTS parts;
+    memset(&parts, 0, sizeof(parts));
+    parts.dwStructSize = sizeof(parts);
+    parts.dwSchemeLength = (DWORD)-1;
+    parts.dwHostNameLength = (DWORD)-1;
+    parts.dwUserNameLength = (DWORD)-1;
+    parts.dwPasswordLength = (DWORD)-1;
+    parts.dwUrlPathLength = (DWORD)-1;
+    parts.dwExtraInfoLength = (DWORD)-1;
+    if (!WinHttpCrackUrl(wideAddress, (DWORD)wideLength, 0, &parts) ||
+        parts.nScheme != INTERNET_SCHEME_HTTPS || parts.dwHostNameLength == 0 ||
+        parts.dwUserNameLength != 0 || parts.dwPasswordLength != 0) {
+        free(wideAddress);
+        RETB(false);
+    }
+    WCHAR *requestPath = (WCHAR *)calloc((size_t)parts.dwUrlPathLength +
+        (size_t)parts.dwExtraInfoLength + 2, sizeof(WCHAR));
+    if (!requestPath) {
+        free(wideAddress);
+        RETB(false);
+    }
+    size_t pathLength = 0;
+    if (parts.dwUrlPathLength > 0) {
+        memcpy(requestPath, parts.lpszUrlPath,
+               (size_t)parts.dwUrlPathLength * sizeof(WCHAR));
+        pathLength = parts.dwUrlPathLength;
+    } else {
+        requestPath[pathLength++] = L'/';
+    }
+    if (parts.dwExtraInfoLength > 0) {
+        memcpy(requestPath + pathLength, parts.lpszExtraInfo,
+               (size_t)parts.dwExtraInfoLength * sizeof(WCHAR));
+        pathLength += parts.dwExtraInfoLength;
+    }
+    HINTERNET session = WinHttpOpen(L"HolyBrowser/0.1",
+        WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+        free(requestPath);
+        free(wideAddress);
+        RETB(false);
+    }
+    WinHttpSetTimeouts(session, 3000, 5000, 5000, 15000);
+    HINTERNET connection = WinHttpConnect(session, parts.lpszHostName,
+        parts.dwHostNameLength, parts.nPort);
+    HINTERNET request = connection ? WinHttpOpenRequest(connection, L"GET",
+        requestPath, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE) : NULL;
+    free(requestPath);
+    free(wideAddress);
+    if (!request) {
+        if (connection) WinHttpCloseHandle(connection);
+        WinHttpCloseHandle(session);
+        RETB(false);
+    }
+    DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY,
+        &redirectPolicy, sizeof(redirectPolicy));
+    BOOL sent = WinHttpSendRequest(request,
+        L"Accept: text/html,application/xhtml+xml\r\nAccept-Encoding: identity\r\n",
+        (DWORD)-1, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    BOOL received = sent && WinHttpReceiveResponse(request, NULL);
+    DWORD status = 0;
+    DWORD statusBytes = sizeof(status);
+    if (!received || !WinHttpQueryHeaders(request,
+        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_HEADER_NAME_BY_INDEX, &status, &statusBytes,
+        WINHTTP_NO_HEADER_INDEX)) {
+        WinHttpCloseHandle(request);
+        WinHttpCloseHandle(connection);
+        WinHttpCloseHandle(session);
+        RETB(false);
+    }
+    hstr *contentType = hp_str_lit("");
+    hstr *location = hp_str_lit("");
+    const DWORD headerQueries[2] = {WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_LOCATION};
+    hstr **headerValues[2] = {&contentType, &location};
+    for (int headerIndex = 0; headerIndex < 2; headerIndex++) {
+        DWORD headerBytes = 0;
+        WinHttpQueryHeaders(request, headerQueries[headerIndex],
+            WINHTTP_HEADER_NAME_BY_INDEX, NULL, &headerBytes,
+            WINHTTP_NO_HEADER_INDEX);
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || headerBytes < sizeof(WCHAR)) continue;
+        WCHAR *headerValue = (WCHAR *)calloc((size_t)headerBytes + sizeof(WCHAR), 1);
+        if (!headerValue) continue;
+        if (WinHttpQueryHeaders(request, headerQueries[headerIndex],
+            WINHTTP_HEADER_NAME_BY_INDEX, headerValue, &headerBytes,
+            WINHTTP_NO_HEADER_INDEX)) {
+            int valueLength = (int)(headerBytes / sizeof(WCHAR));
+            while (valueLength > 0 && headerValue[valueLength - 1] == 0) valueLength--;
+            int utf8Length = WideCharToMultiByte(CP_UTF8, 0, headerValue,
+                valueLength, NULL, 0, NULL, NULL);
+            if (utf8Length > 0 && utf8Length <= 8192) {
+                char *utf8Value = (char *)malloc((size_t)utf8Length);
+                if (utf8Value && WideCharToMultiByte(CP_UTF8, 0, headerValue,
+                    valueLength, utf8Value, utf8Length, NULL, NULL) == utf8Length) {
+                    *headerValues[headerIndex] = hp_str_new(utf8Value, (size_t)utf8Length);
+                }
+                free(utf8Value);
+            }
+        }
+        free(headerValue);
+    }
+    Buf responseBody;
+    buf_init(&responseBody);
+    char chunk[16384];
+    bool bodyOk = true;
+    for (;;) {
+        DWORD available = 0;
+        if (!WinHttpQueryDataAvailable(request, &available)) { bodyOk = false; break; }
+        if (available == 0) break;
+        if ((size_t)available > 8u * 1024u * 1024u - responseBody.len) {
+            bodyOk = false;
+            break;
+        }
+        while (available > 0) {
+            DWORD requested = available > sizeof(chunk) ? (DWORD)sizeof(chunk) : available;
+            DWORD bytesRead = 0;
+            if (!WinHttpReadData(request, chunk, requested, &bytesRead) || bytesRead == 0) {
+                bodyOk = false;
+                break;
+            }
+            hbuf_write(&responseBody, chunk, bytesRead);
+            available -= bytesRead;
+        }
+        if (!bodyOk) break;
+    }
+    WinHttpCloseHandle(request);
+    WinHttpCloseHandle(connection);
+    WinHttpCloseHandle(session);
+    if (!bodyOk) {
+        free(responseBody.data);
+        RETB(false);
+    }
+    hstr *body = hp_str_take_buf(&responseBody);
+    harr *result = hp_arr_new();
+    result->is_map = true;
+    hp_arr_set(result, hp_of_str(hp_str_lit("status")), hp_of_int(status));
+    hp_arr_set(result, hp_of_str(hp_str_lit("body")), hp_of_str(body));
+    hp_arr_set(result, hp_of_str(hp_str_lit("contentType")), hp_of_str(contentType));
+    hp_arr_set(result, hp_of_str(hp_str_lit("location")), hp_of_str(location));
+    return hp_of_arr(result);
+#else
+    (void)url;
+    RETB(false);
+#endif
 }
 hval hpbi_http_request(hval url, hval method, hval body, hval headers) {
     hstr *u = hp_val_to_str(url);

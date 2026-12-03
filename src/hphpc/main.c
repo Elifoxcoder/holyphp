@@ -305,10 +305,22 @@ static int run_parallel(char **cmds, int n) {
         PROCESS_INFORMATION pi;
         memset(&si, 0, sizeof si);
         si.cb = sizeof si;
-        HANDLE nul = CreateFileA("NUL", GENERIC_WRITE,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                  NULL, OPEN_EXISTING, 0, NULL);
+        HANDLE nul = INVALID_HANDLE_VALUE;
         BOOL inherit = FALSE;
+        if (verbose) {
+            /* In diagnostic mode, preserve GCC's output. Redirecting stderr
+             * to NUL here made HPHP_VERBOSE hide the very compiler error the
+             * user needed to diagnose. */
+            si.dwFlags = STARTF_USESTDHANDLES;
+            si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+            si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+            inherit = TRUE;
+        } else {
+            nul = CreateFileA("NUL", GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              NULL, OPEN_EXISTING, 0, NULL);
+        }
         if (nul != INVALID_HANDLE_VALUE) {
             si.dwFlags = STARTF_USESTDHANDLES;
             si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
@@ -962,7 +974,7 @@ static int cc_build_in_dir(const char *wd, const char *rt, const char *cpath,
                 "\"%s\" -m i386pep -Bdynamic -o %s %s %s "
                 "-L\"%s\" -L\"%s\" %s %s "
                 "-lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt -lkernel32 "
-                "-lws2_32 -lpthread -ladvapi32 -lshell32 -luser32 "
+                "-lws2_32 -lwinhttp -lpthread -ladvapi32 -lshell32 -luser32 "
                 "-lgdi32 -lgdiplus -lcomctl32 -lcomdlg32 -lole32 -loleaut32 -luuid "
                 "-lversion -lshlwapi -lwinmm \"%s\" \"%s\"",
                 ld, out, crt2, crtbegin, gccdir, crtdir, objlist,
@@ -977,7 +989,7 @@ static int cc_build_in_dir(const char *wd, const char *rt, const char *cpath,
         }
         if (rc != 0 || !file_nonempty(out_abs)) {
 #ifdef _WIN32
-            char *link = fmt("gcc %s %s %s %s -o %s -lm -lws2_32 "
+            char *link = fmt("gcc %s %s %s %s -o %s -lm -lws2_32 -lwinhttp "
                              "-lgdi32 -lgdiplus -lcomctl32 -lcomdlg32 -lole32 -loleaut32 "
                              "-luuid -lversion -lshlwapi -lwinmm",
                              opt, subsys, objlist, sqlite_lib ? sqlite_lib : "", out);

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ui_draw_image() — HolyPHP built-ins</title>
+<link rel="stylesheet" href="../assets/theme.css?v=2">
+</head>
+<body><main>
+  <div class="crumbs"><a href="../builtins.html">&larr; All built-ins</a> / ui_draw_image()</div>
+  <h1><span class="n">ui_draw_image</span>()</h1>
+  <div class="sig"><span class="n">ui_draw_image</span>(int $canvas, string $path, int $x, int $y, int $w, int $h): <span class="r">int</span></div>
+  <h2>Parameters</h2>
+  <table><tr><th>Name</th><th>Type</th><th>Description</th></tr>
+    <tr><td class="pn">$canvas</td><td class="pt">int</td><td>Canvas handle returned by <code>ui_add(..., 18, ...)</code>.</td></tr>
+    <tr><td class="pn">$path</td><td class="pt">string</td><td>Local PNG, GIF, BMP or JPEG file. URLs and data URLs are rejected.</td></tr>
+    <tr><td class="pn">$x</td><td class="pt">int</td><td>Left edge in logical 96-DPI pixels.</td></tr>
+    <tr><td class="pn">$y</td><td class="pt">int</td><td>Top edge in logical 96-DPI pixels.</td></tr>
+    <tr><td class="pn">$w</td><td class="pt">int</td><td>Maximum draw width.</td></tr>
+    <tr><td class="pn">$h</td><td class="pt">int</td><td>Maximum draw height.</td></tr>
+  </table>
+  <h2>Return value</h2><p class="ret">0 when the image is drawn; -1 for an invalid canvas, unsupported or unreadable image, or dimensions above the pixel limits. The image is fitted while preserving its aspect ratio.</p>
+  <h2>Memory limits</h2><p>Image headers are checked before GDI+ decoding. Files are limited to 64 MiB, decoded images to the shared 24 MiB LRU cache, and draw surfaces to 4 Mi pixels.</p>
+  <h2>Example</h2><pre>$window = ui_window("Image", -1, -1, 320, 240);
+$canvas = ui_add($window, 18, "", 0, 0, 320, 240);
+ui_draw_image($canvas, "photo.png", 16, 16, 288, 208);
+ui_run_main();</pre>
+  <p class="muted">The example expects a supported local image in the working directory.</p>
+  <div class="nav"><a href="ui_draw_text.html">&larr; ui_draw_text()</a><span class="mid">Canvas API</span><a href="ui_image_size.html">ui_image_size() &rarr;</a></div>
+</main><script src="../assets/theme.js?v=1"></script></body>
+</html>

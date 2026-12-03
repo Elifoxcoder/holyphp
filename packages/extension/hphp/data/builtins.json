@@ -6204,6 +6204,31 @@
    "authoredSignature": "string $url"
   },
   {
+   "name": "https_get",
+   "sig": "https_get(string $url): mixed",
+   "args": 1,
+   "desc": "https_get($url) — performs a certificate-validated HTTPS GET on Windows and returns [\"status\", \"body\", \"contentType\", \"location\"] or false. Redirects are not followed; response bodies are capped at 8 MiB.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$url",
+     "type": "string",
+     "description": "https:// URL; certificate validation is enabled",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "[\"status\", \"body\", \"contentType\", \"location\"] on success, false on failure. Response bodies are limited to 8 MiB; redirects are returned without following them.",
+   "example": "$r = https_get(\"https://localhost:1/unreachable\");\necho $r === false ? \"offline-safe\" : \"unexpected\";",
+   "exampleOutput": "offline-safe",
+   "seeAlso": [
+    "http_get",
+    "parse_url"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $url"
+  },
+  {
    "name": "http_request",
    "sig": "http_request(string $url, string $method[, string $body, array $headers]): mixed",
    "args": -2,
@@ -8691,6 +8716,31 @@
    "seeAlso": []
   },
   {
+   "name": "ui_font_family_exists",
+   "sig": "ui_font_family_exists(string $family): bool",
+   "args": -2,
+   "desc": "Checks whether a font family is installed on Windows, using the same family lookup as canvas font creation.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$family",
+     "type": "string",
+     "description": "font family name to look up",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "True when Windows reports an installed family with this name; false on unsupported platforms or when it is unavailable.",
+   "example": "echo ui_font_family_exists(\"Segoe UI\") ? \"available\" : \"missing\";",
+   "exampleOutput": "available",
+   "seeAlso": [
+    "ui_font_new",
+    "ui_font"
+   ],
+   "authoredNoCode": true,
+   "authoredSignature": "string $family"
+  },
+  {
    "name": "ui_font_width",
    "sig": "ui_font_width(...$args): int",
    "args": -2,
@@ -8773,6 +8823,91 @@
    "example": "",
    "exampleOutput": "",
    "seeAlso": []
+  },
+  {
+   "name": "ui_draw_image",
+   "sig": "ui_draw_image(int $canvas, string $path, int $x, int $y, int $w, int $h): int",
+   "args": -2,
+   "desc": "ui_draw_image($cv, $path, $x, $y, $w, $h) — draws a local image fitted into a canvas rectangle. Image URLs and data URLs are rejected.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$canvas",
+     "type": "int",
+     "description": "canvas handle returned by ui_add(..., 18, ...)",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$path",
+     "type": "string",
+     "description": "local PNG, GIF, BMP or JPEG path; URLs and data URLs are rejected",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$x",
+     "type": "int",
+     "description": "left edge in logical pixels",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$y",
+     "type": "int",
+     "description": "top edge in logical pixels",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$w",
+     "type": "int",
+     "description": "maximum drawing width in logical pixels",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$h",
+     "type": "int",
+     "description": "maximum drawing height in logical pixels",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "0 when drawing succeeds, or -1 when the canvas/image is invalid or exceeds image limits.",
+   "example": "$window = ui_window(\"Image\", -1, -1, 320, 240);\n$canvas = ui_add($window, 18, \"\", 0, 0, 320, 240);\nui_draw_image($canvas, \"photo.png\", 16, 16, 288, 208);\nui_run_main();",
+   "exampleOutput": "",
+   "seeAlso": [
+    "ui_image_size",
+    "ui_picture"
+   ],
+   "authoredNoCode": true,
+   "authoredSignature": "int $canvas, string $path, int $x, int $y, int $w, int $h"
+  },
+  {
+   "name": "ui_image_size",
+   "sig": "ui_image_size(string $path): mixed",
+   "args": 1,
+   "desc": "ui_image_size($path) — returns [intrinsic width, height] for a local image or null when it cannot be decoded. The shared decoded-image cache is capped at 24 MiB.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$path",
+     "type": "string",
+     "description": "local PNG, GIF, BMP or JPEG path",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "[intrinsic width, height] when the header and decoded image fit the limits; otherwise null.",
+   "example": "$size = ui_image_size(\"photo.png\");\nif ($size !== null) { echo $size[0], \"x\", $size[1]; }",
+   "exampleOutput": "",
+   "seeAlso": [
+    "ui_draw_image",
+    "ui_picture"
+   ],
+   "authoredNoCode": true,
+   "authoredSignature": "string $path"
   },
   {
    "name": "ui_draw_clip",
@@ -10111,7 +10246,7 @@
    "name": "arr_clear",
    "sig": "arr_clear(array $a): bool",
    "args": -2,
-   "desc": "Empties an array in place, keeping its allocated key/value storage.",
+   "desc": "Empties an array in place, keeping its allocated key/value storage. The elements are released (strings, arrays and objects no longer referenced elsewhere are freed).",
    "unsafe": false,
    "params": [
     {
@@ -10348,6 +10483,45 @@
    "seeAlso": []
   },
   {
+   "name": "bt_open_safe",
+   "sig": "bt_open_safe(int $db, string $name, bool $is_index): int",
+   "args": -2,
+   "desc": "Opens a cursor from a live database handle returned by sqlite_open_safe. It checks argument types; keep the native handle opaque and never forge or modify it.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$db",
+     "type": "int",
+     "description": "live SQLite database handle",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$name",
+     "type": "string",
+     "description": "table or index",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$is_index",
+     "type": "bool",
+     "description": "true for an index",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "An opaque cursor handle, or 0 when unavailable.",
+   "example": "// Requires a SQLite build with the internal B-tree cursor module.\n$db = sqlite_open_safe(\":memory:\");\n$cursor = bt_open_safe($db, \"items\", false);\necho $cursor != 0 ? \"opened\\n\" : \"unavailable\\n\";\nif ($cursor != 0) { bt_close($cursor); }\nsqlite_close($db);",
+   "exampleOutput": "unavailable",
+   "seeAlso": [
+    "sqlite_open_safe",
+    "bt_open"
+   ],
+   "authoredNoCode": true,
+   "authoredSignature": "int $db, string $name, bool $is_index"
+  },
+  {
    "name": "bt_page_release",
    "sig": "bt_page_release(...$args): bool",
    "args": -2,
@@ -10526,6 +10700,46 @@
    "example": "",
    "exampleOutput": "",
    "seeAlso": []
+  },
+  {
+   "name": "epoll_wait_iarr2_safe",
+   "sig": "epoll_wait_iarr2_safe(int $input, int $output, int $timeout_ms): bool",
+   "args": -2,
+   "desc": "Typed-array epoll wait for live handles returned by the matching constructors. It rejects null or wrongly typed arguments; keep native handles opaque and never forge or modify them.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$input",
+     "type": "int",
+     "description": "live epoll input handle",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$output",
+     "type": "int",
+     "description": "live typed output array",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$timeout_ms",
+     "type": "int",
+     "description": "wait timeout",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "true when the wait completes; false for invalid handles.",
+   "example": "// Requires live epoll and typed-array handles from their constructors.\n$ready = epoll_wait_iarr2_safe($epoll, $events, 0);",
+   "exampleOutput": "",
+   "seeAlso": [
+    "epoll_wait_iarr2",
+    "epoll_create",
+    "iarr_new"
+   ],
+   "authoredNoCode": true,
+   "authoredSignature": "int $input, int $output, int $timeout_ms"
   },
   {
    "name": "epoll_wait_into",
@@ -11556,6 +11770,31 @@
    "seeAlso": []
   },
   {
+   "name": "sqlite_open_safe",
+   "sig": "sqlite_open_safe(string $path): int",
+   "args": -2,
+   "desc": "Opens a SQLite database and returns an opaque handle (0 on failure). Use only with the matching SQLite/B-tree operations and close it with sqlite_close; do not forge or modify handles.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$path",
+     "type": "string",
+     "description": "database path or :memory:",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "An opaque database handle, or 0 on failure.",
+   "example": "$db = sqlite_open_safe(\":memory:\");\necho $db != 0 ? \"opened\\n\" : \"failed\\n\";\nsqlite_close($db);",
+   "exampleOutput": "opened",
+   "seeAlso": [
+    "sqlite_open",
+    "sqlite_prepare_safe"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $path"
+  },
+  {
    "name": "sqlite_open_vfs",
    "sig": "sqlite_open_vfs(...$args): int",
    "args": -2,
@@ -11578,6 +11817,38 @@
    "example": "",
    "exampleOutput": "",
    "seeAlso": []
+  },
+  {
+   "name": "sqlite_prepare_safe",
+   "sig": "sqlite_prepare_safe(int $db, string $sql): int",
+   "args": -2,
+   "desc": "Prepares one SQL statement from a live sqlite_open_safe handle and returns an opaque statement handle (0 on error). Use only with statement operations and finalize it once; do not forge or modify handles.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$db",
+     "type": "int",
+     "description": "live safe database handle",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$sql",
+     "type": "string",
+     "description": "one SQL statement",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "An opaque statement handle, or 0 on error.",
+   "example": "$db = sqlite_open_safe(\":memory:\");\n$st = sqlite_prepare_safe($db, \"SELECT 1\");\necho $st != 0 ? \"prepared\\n\" : \"failed\\n\";\nsqlite_finalize($st);\nsqlite_close($db);",
+   "exampleOutput": "prepared",
+   "seeAlso": [
+    "sqlite_open_safe",
+    "sqlite_prepare"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "int $db, string $sql"
   },
   {
    "name": "sqlite_reset",
@@ -12144,6 +12415,31 @@
    "authoredSignature": "int $h"
   },
   {
+   "name": "sb_take_safe",
+   "sig": "sb_take_safe(int $h): string",
+   "args": -2,
+   "desc": "Consumes a live builder returned by sb_new and returns its contents. It rejects null or wrongly typed handles; pass a real handle only once and do not forge or modify it.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$h",
+     "type": "int",
+     "description": "builder handle from sb_new",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "The contents as a string; the builder is released.",
+   "example": "$sb = sb_new();\nsb_put($sb, \"done\");\necho sb_take_safe($sb), \"\\n\";",
+   "exampleOutput": "done",
+   "seeAlso": [
+    "sb_new",
+    "sb_take"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "int $h"
+  },
+  {
    "name": "u8_at",
    "sig": "u8_at(int $p, int $off): int",
    "args": -2,
@@ -12174,6 +12470,38 @@
    ],
    "authoredNoCode": false,
    "authoredSignature": "int $p, int $off"
+  },
+  {
+   "name": "str_u8_at",
+   "sig": "str_u8_at(string $s, int $off): int",
+   "args": -2,
+   "desc": "Reads one unsigned byte from a string at a checked byte offset; throws when the offset is outside the string.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$s",
+     "type": "string",
+     "description": "byte string",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$off",
+     "type": "int",
+     "description": "byte offset",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "The unsigned byte at the offset.",
+   "example": "echo str_u8_at(\"ABC\", 1), \"\\n\";",
+   "exampleOutput": "66",
+   "seeAlso": [
+    "ord",
+    "u8_at"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $s, int $off"
   },
   {
    "name": "u8_set",
@@ -12244,6 +12572,38 @@
    ],
    "authoredNoCode": false,
    "authoredSignature": "int $p, int $off"
+  },
+  {
+   "name": "str_i64_at",
+   "sig": "str_i64_at(string $s, int $off): int",
+   "args": -2,
+   "desc": "Reads a native-endian signed 64-bit word from a string at a checked word index; throws unless all eight bytes are present.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$s",
+     "type": "string",
+     "description": "at least eight bytes",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$off",
+     "type": "int",
+     "description": "word index",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "The native-endian signed 64-bit word.",
+   "example": "$word = chr(42) . chr(0) . chr(0) . chr(0) . chr(0) . chr(0) . chr(0) . chr(0);\necho str_i64_at($word, 0), \"\\n\";",
+   "exampleOutput": "42",
+   "seeAlso": [
+    "str_u8_at",
+    "i64_at"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $s, int $off"
   },
   {
    "name": "i64_set",

@@ -19507,8 +19507,13 @@ var require_complete = __commonJS({
       }
       return items;
     }
+    function replaceStart2(text, offset) {
+      const m = /\$?(?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*$|\$$/.exec(text.slice(0, offset));
+      return m ? offset - m[0].length : offset;
+    }
     module2.exports = {
       completionContext: completionContext2,
+      replaceStart: replaceStart2,
       buildItems: buildItems2,
       classMembers,
       resolveReceiver,
@@ -19663,7 +19668,7 @@ var { LanguageClient, TransportKind } = require_node3();
 var data = require_data();
 var { collectSymbols } = require_symbols();
 var { parseCompilerOutput, rangeFor, samePath } = require_diagnostics();
-var { completionContext, buildItems } = require_complete();
+var { completionContext, buildItems, replaceStart } = require_complete();
 var { hoverFor } = require_hover2();
 var { signatureAt } = require_signature();
 var { stripNonCode } = require_text();
@@ -20064,9 +20069,25 @@ function registerDiagnostics(ctx, log) {
   status.show();
   ctx.subscriptions.push(status);
   const checker = new Checker(collection, status, log);
+  const recheckOthers = (changedUri) => {
+    const changed = changedUri ? changedUri.toString() : "";
+    for (const other of vscode.workspace.textDocuments) {
+      if (other.languageId === "holyphp" && other.uri.toString() !== changed) checker.schedule(other, true);
+    }
+  };
+  const watcher = vscode.workspace.createFileSystemWatcher("**/*.hphp");
+  ctx.subscriptions.push(
+    watcher,
+    watcher.onDidChange(recheckOthers),
+    watcher.onDidCreate(recheckOthers),
+    watcher.onDidDelete(recheckOthers)
+  );
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeTextDocument((e) => checker.schedule(e.document, false)),
-    vscode.workspace.onDidSaveTextDocument((doc) => checker.schedule(doc, true)),
+    vscode.workspace.onDidSaveTextDocument((doc) => {
+      checker.schedule(doc, true);
+      recheckOthers(doc.uri);
+    }),
     vscode.workspace.onDidOpenTextDocument((doc) => checker.schedule(doc, true)),
     vscode.workspace.onDidCloseTextDocument((doc) => checker.clear(doc)),
     vscode.window.onDidChangeActiveTextEditor(() => checker.updateStatus()),

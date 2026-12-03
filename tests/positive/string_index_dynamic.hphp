@@ -1,0 +1,11 @@
+// Dynamic string indices are stored in hval slots and must be converted
+// before calling the typed string-index runtime helper.
+function character_at(string $text, mixed $index): string {
+    return $text[$index];
+}
+
+if (character_at("browser", 3) !== "w") {
+    throw new Exception("mixed index should address a string byte");
+}
+
+echo "dynamic string index ok\n";

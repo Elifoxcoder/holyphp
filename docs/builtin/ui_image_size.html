@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ui_image_size() — HolyPHP built-ins</title>
+<link rel="stylesheet" href="../assets/theme.css?v=2">
+</head>
+<body><main>
+  <div class="crumbs"><a href="../builtins.html">&larr; All built-ins</a> / ui_image_size()</div>
+  <h1><span class="n">ui_image_size</span>()</h1>
+  <div class="sig"><span class="n">ui_image_size</span>(string $path): mixed</div>
+  <h2>Parameters</h2><table><tr><th>Name</th><th>Type</th><th>Description</th></tr>
+    <tr><td class="pn">$path</td><td class="pt">string</td><td>Local PNG, GIF, BMP or JPEG file.</td></tr>
+  </table>
+  <h2>Return value</h2><p class="ret">Returns <code>[intrinsicWidth, intrinsicHeight]</code> when the format header is supported and all file/pixel limits pass; otherwise returns null. The file must be readable by this process.</p>
+  <h2>Memory limits</h2><p>Header validation runs before image decoding. The file limit is 64 MiB, the decoded-image LRU cache is 24 MiB, and individual images are limited to 24 MiB of decoded pixels.</p>
+  <h2>Example</h2><pre>$size = ui_image_size("photo.png");
+if ($size !== null) {
+    echo $size[0], "x", $size[1];
+}</pre>
+  <div class="nav"><a href="ui_draw_image.html">&larr; ui_draw_image()</a><span class="mid">Canvas API</span><a href="ui_picture.html">ui_picture() &rarr;</a></div>
+</main><script src="../assets/theme.js?v=1"></script></body>
+</html>

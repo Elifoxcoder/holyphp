@@ -268,6 +268,9 @@ hval hp_arr_set_hval_owner(hval *owner, hval idx, hval v);
 hval hp_arr_set_owner_take(harr **owner, hval idx, hval v);
 hval hp_arr_set_hval_owner_take(hval *owner, hval idx, hval v);
 hval hp_arr_path_set_owner_take(harr **owner, const hval *path, size_t path_len, hval v);
+hval hp_arr_path_set_hval_owner_take(hval *owner, const hval *path, size_t path_len, hval v);
+hval hp_arr_path_push_owner_take(harr **owner, const hval *path, size_t path_len, hval v);
+hval hp_arr_path_push_hval_owner_take(hval *owner, const hval *path, size_t path_len, hval v);
 void hp_arr_push_owner(harr **owner, hval v);
 void hp_arr_push_hval_owner(hval *owner, hval v);
 hval hp_arr_push_owner_take(harr **owner, hval v);
@@ -910,6 +913,7 @@ int64_t hpui_text_lines(const char *text, int pt, bool bold, int maxw);
  * with hpui_canvas_flush(). Text is drawn with a font from the canvas font
  * table, whose id is what hpui_font_id() hands back. */
 int64_t hpui_font_id(const char *family, int pt, bool bold, bool italic);
+int64_t hpui_font_family_exists(const char *family);
 int64_t hpui_font_w(int64_t font_id, const char *text);
 int64_t hpui_font_h(int64_t font_id);
 int64_t hpui_draw_clear(int64_t canvas, int64_t rgb);
@@ -921,6 +925,8 @@ int64_t hpui_draw_line(int64_t canvas, int x1, int y1, int x2, int y2,
 /* flags: 1 ellipsis, 2 centre vertically, 4 right align, 8 no clipping */
 int64_t hpui_draw_text(int64_t canvas, int x, int y, int w, int h,
                        const char *text, int64_t rgb, int64_t font_id, int flags);
+int64_t hpui_draw_image(int64_t canvas, const char *path, int x, int y, int w, int h);
+int64_t hpui_image_size(const char *path, int64_t *out_w, int64_t *out_h);
 int64_t hpui_draw_clip(int64_t canvas, int x, int y, int w, int h);
 int64_t hpui_draw_unclip(int64_t canvas);
 int64_t hpui_canvas_size(int64_t canvas, int64_t *out_w, int64_t *out_h);
@@ -1120,10 +1126,12 @@ hval hpbi_fread(hval fh, hval n);
 hval hpbi_feof(hval fh);
 /* http client (http:// only) */
 hval hpbi_http_get(hval url);
+hval hpbi_https_get(hval url);
 hval hpbi_http_request(hval url, hval method, hval body, hval headers);
 
 /* canvas builtins (canvas surface, drawing, fonts, input) */
 hval hpbi_ui_font_new(hval family, hval pt, hval bold, hval italic);
+hval hpbi_ui_font_family_exists(hval family);
 hval hpbi_ui_font_width(hval font_id, hval text);
 hval hpbi_ui_font_height(hval font_id);
 hval hpbi_ui_draw_clear(hval cv, hval rgb);
@@ -1133,6 +1141,8 @@ hval hpbi_ui_draw_round(hval cv, hval x, hval y, hval w, hval h, hval radius,
 hval hpbi_ui_draw_line(hval cv, hval x1, hval y1, hval x2, hval y2, hval rgb, hval w);
 hval hpbi_ui_draw_text(hval cv, hval x, hval y, hval w, hval h, hval text,
                        hval rgb, hval font_id, hval flags);
+hval hpbi_ui_draw_image(hval cv, hval path, hval x, hval y, hval w, hval h);
+hval hpbi_ui_image_size(hval path);
 hval hpbi_ui_draw_clip(hval cv, hval x, hval y, hval w, hval h);
 hval hpbi_ui_draw_unclip(hval cv);
 hval hpbi_ui_canvas_size(hval cv);

@@ -3327,6 +3327,13 @@ module.exports = {
     out: "offline-safe",
     see: ["http_post", "http_request", "parse_url"],
   },
+  https_get: {
+    params: [{ n: "url", t: "string", d: "https:// URL; certificate validation is enabled" }],
+    ret: "[\"status\", \"body\", \"contentType\", \"location\"] on success, false on failure. Response bodies are limited to 8 MiB; redirects are returned without following them.",
+    ex: '$r = https_get("https://localhost:1/unreachable");\necho $r === false ? "offline-safe" : "unexpected";',
+    out: "offline-safe",
+    see: ["http_get", "parse_url"],
+  },
   http_post: {
     params: [{
         n: "url",
@@ -4236,6 +4243,18 @@ module.exports = {
     nocode: true,
     see: ["ui_bg", "ui_fg"],
   },
+  ui_font_family_exists: {
+    params: [{
+      n: "family",
+      t: "string",
+      d: "font family name to look up"
+    }],
+    ret: "True when Windows reports an installed family with this name; false on unsupported platforms or when it is unavailable.",
+    ex: 'echo ui_font_family_exists("Segoe UI") ? "available" : "missing";',
+    out: "available",
+    nocode: true,
+    see: ["ui_font_new", "ui_font"],
+  },
   ui_menu: {
     params: [{
         n: "win",
@@ -4946,6 +4965,27 @@ module.exports = {
     out: "",
     nocode: true,
     see: ["epoll_wait_iarr2", "epoll_create", "iarr_new"],
+  },
+  ui_draw_image: {
+    params: [
+      { n: "canvas", t: "int", d: "canvas handle returned by ui_add(..., 18, ...)" },
+      { n: "path", t: "string", d: "local PNG, GIF, BMP or JPEG path; URLs and data URLs are rejected" },
+      { n: "x", t: "int", d: "left edge in logical pixels" },
+      { n: "y", t: "int", d: "top edge in logical pixels" },
+      { n: "w", t: "int", d: "maximum drawing width in logical pixels" },
+      { n: "h", t: "int", d: "maximum drawing height in logical pixels" },
+    ],
+    ret: "0 when drawing succeeds, or -1 when the canvas/image is invalid or exceeds image limits.",
+    ex: '$window = ui_window("Image", -1, -1, 320, 240);\n$canvas = ui_add($window, 18, "", 0, 0, 320, 240);\nui_draw_image($canvas, "photo.png", 16, 16, 288, 208);\nui_run_main();',
+    nocode: true,
+    see: ["ui_image_size", "ui_picture"],
+  },
+  ui_image_size: {
+    params: [{ n: "path", t: "string", d: "local PNG, GIF, BMP or JPEG path" }],
+    ret: "[intrinsic width, height] when the header and decoded image fit the limits; otherwise null.",
+    ex: '$size = ui_image_size("photo.png");\nif ($size !== null) { echo $size[0], "x", $size[1]; }',
+    nocode: true,
+    see: ["ui_draw_image", "ui_picture"],
   },
   u8_at: {
     params: [{ n: "p", t: "int", d: "address" }, { n: "off", t: "int", d: "byte offset" }],
