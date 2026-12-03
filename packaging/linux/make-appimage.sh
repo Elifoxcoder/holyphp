@@ -23,8 +23,14 @@ APPDIR=packaging/linux/AppDir
 OUT=packaging/linux/out/HolyPHP-$VERSION-$ARCH.AppImage
 TOOL=build/appimagetool-$ARCH.AppImage
 
-[ -x ./hphp ] || bash packaging/linux/build-linux.sh
-[ -x ./hphp ] || { echo "error: Linux build failed"; exit 1; }
+# Rebuild unless ./hphp is a Linux build of exactly this version: a stale
+# binary left in the repo root once shipped 1.1.0 inside the 1.1.1/1.1.2
+# packages.
+if ! { [ -x ./hphp ] && ./hphp --version 2>/dev/null | grep -qF "$VERSION"; }; then
+    rm -f ./hphp
+    bash packaging/linux/build-linux.sh
+fi
+./hphp --version 2>/dev/null | grep -qF "$VERSION" || { echo "error: Linux build failed or is not $VERSION"; exit 1; }
 
 # fetch appimagetool once
 if [ ! -x "$TOOL" ]; then

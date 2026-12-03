@@ -171,7 +171,7 @@ DEB="packaging/linux/out/holyphp_${VERSION}_amd64.deb"
 APPIMG="packaging/linux/out/HolyPHP-${VERSION}-x86_64.AppImage"
 if [[ $LINUX -eq 1 ]]; then
   wsl_dir=$(wsl.exe -d "$WSL_DISTRO" wslpath -a "$(pwd -W)" | tr -d '\r')
-  wsl.exe -d "$WSL_DISTRO" -- bash -lc "cd '$wsl_dir' && bash packaging/linux/make-deb.sh && bash packaging/linux/make-appimage.sh"
+  wsl.exe -d "$WSL_DISTRO" -- bash -lc "cd '$wsl_dir' && rm -f hphp && bash packaging/linux/make-deb.sh && bash packaging/linux/make-appimage.sh"
   [[ -f "$DEB" && -f "$APPIMG" ]] || die "linux packages not produced ($DEB, $APPIMG)"
 else
   echo "  skipped (--no-linux): the release will have no Linux packages"

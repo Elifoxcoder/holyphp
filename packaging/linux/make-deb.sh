@@ -21,8 +21,14 @@ VERSION=1.1.2
 STAGE=/tmp/holyphp-deb-stage
 OUT=packaging/linux/out/holyphp_${VERSION}_amd64.deb
 
-[ -x ./hphp ] || bash packaging/linux/build-linux.sh
-[ -x ./hphp ] || { echo "error: Linux build failed"; exit 1; }
+# Rebuild unless ./hphp is a Linux build of exactly this version: a stale
+# binary left in the repo root once shipped 1.1.0 inside the 1.1.1/1.1.2
+# packages.
+if ! { [ -x ./hphp ] && ./hphp --version 2>/dev/null | grep -qF "$VERSION"; }; then
+    rm -f ./hphp
+    bash packaging/linux/build-linux.sh
+fi
+./hphp --version 2>/dev/null | grep -qF "$VERSION" || { echo "error: Linux build failed or is not $VERSION"; exit 1; }
 command -v dpkg-deb >/dev/null || { echo "error: dpkg-deb not found (need Debian/Ubuntu/WSL)"; exit 1; }
 
 rm -rf "$STAGE"
