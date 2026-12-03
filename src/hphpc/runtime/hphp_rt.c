@@ -28,6 +28,8 @@
 #include <pthread.h>
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <unistd.h>
 #endif
 
 /* ---------------- allocation ---------------- */
@@ -2372,14 +2374,90 @@ void hp_cleanup_pop_to_slow(void *mark) {
     }
 }
 
+int hp_loc;
+const hp_srcloc *hp_loc_table;
+int hp_loc_count;
+
+/* Line `line` of `file` (1-based) into buf, without the newline; 0 if absent. */
+static int hp_read_src_line(const char *file, unsigned line, char *buf, size_t cap) {
+    FILE *f = fopen(file, "rb");
+    if (!f) return 0;
+    unsigned cur = 1;
+    size_t n = 0;
+    int c, found = 0;
+    while ((c = fgetc(f)) != EOF) {
+        if (cur == line) {
+            found = 1;
+            if (c == '\n') break;
+            if (c != '\r' && n + 1 < cap) buf[n++] = (char)c;
+        } else if (c == '\n' && ++cur > line) {
+            break;
+        }
+    }
+    fclose(f);
+    buf[n] = 0;
+    return found;
+}
+
+/* An uncaught exception or runtime error, in the compiler's diagnostic
+ * format: "error: msg", "--> file:line:col", the source line and a caret.
+ * Without a terminal: one "file:line:col: error: msg" line, like hphp check. */
+static void hp_report_uncaught(const char *msg, size_t len) {
+    fflush(stdout);
+    const hp_srcloc *at = (hp_loc_table && hp_loc > 0 && hp_loc < hp_loc_count)
+        ? &hp_loc_table[hp_loc] : NULL;
+    int tty = 0;
+#ifdef _WIN32
+    {
+        HANDLE h = GetStdHandle(STD_ERROR_HANDLE);
+        DWORD mode;
+        if (h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode))
+            tty = SetConsoleMode(h, mode | 0x0004 /* ENABLE_VIRTUAL_TERMINAL_PROCESSING */) != 0;
+    }
+#else
+    tty = isatty(2);
+#endif
+    if (getenv("NO_COLOR")) tty = 0;
+    const char *red = tty ? "\033[1;31m" : "", *bold = tty ? "\033[1m" : "";
+    const char *blue = tty ? "\033[1;34m" : "", *reset = tty ? "\033[0m" : "";
+    if (at && !tty) {
+        fprintf(stderr, "%s:%u:%u: error: Uncaught exception: %.*s\n",
+                at->file, at->line, at->col, (int)len, msg);
+        return;
+    }
+    fprintf(stderr, "%serror%s%s: Uncaught exception: %.*s%s\n",
+            red, reset, bold, (int)len, msg, reset);
+    if (!at) return;
+    char src[512];
+    int have = hp_read_src_line(at->file, at->line, src, sizeof src);
+    int w = snprintf(NULL, 0, "%u", at->line);
+    fprintf(stderr, "%*s%s-->%s %s:%u:%u\n", w, "", blue, reset, at->file, at->line, at->col);
+    if (!have) return;
+    fprintf(stderr, "%*s %s|%s\n", w, "", blue, reset);
+    fprintf(stderr, "%s%*u |%s ", blue, w, at->line, reset);
+    for (const char *p = src; *p; p++) {
+        if (*p == '\t') fputs("    ", stderr);
+        else fputc(*p, stderr);
+    }
+    fputc('\n', stderr);
+    fprintf(stderr, "%*s %s|%s ", w, "", blue, reset);
+    unsigned pad = 0;
+    for (unsigned i = 0; i + 1 < at->col && src[i]; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '\t') pad += 4;
+        else if ((c & 0xC0) != 0x80) pad++;
+    }
+    for (unsigned i = 0; i < pad; i++) fputc(' ', stderr);
+    fprintf(stderr, "%s^%s\n", red, reset);
+}
+
 void hp_throw(hval v) {
     /* Takes one owned value; generated throws retain borrowed expressions. */
     hp_val_rc_dec(hp_exception);
     hp_exception = v;
     if (!hp_cur_try) {
         hstr *m = hp_val_to_str(hp_exception);
-        fprintf(stderr, "PHP Fatal error: Uncaught exception: %.*s\n",
-                (int)m->len, m->data);
+        hp_report_uncaught(m->data, m->len);
         hp_cleanup_pop_to(NULL);
         exit(255);
     }

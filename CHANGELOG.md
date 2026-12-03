@@ -9,6 +9,14 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- Uncaught runtime errors and exceptions (for example "Array index out of
+  bounds") now say where they happened, in the same format as compiler errors:
+  `error: …`, `--> file:line:col`, the source line and a caret. Without a
+  terminal (or with `NO_COLOR`) it is one line, `file:line:col: error: …`. The
+  old "PHP Fatal error:" prefix is gone.
+- `isset($a[$i][$j])` no longer throws "Array index out of bounds" when an
+  outer level (here `$a[$i]`) is missing; like PHP, it is simply `false`.
+
 ## 1.1.1 — 2026-12-03
 
 - VS Code extension 0.3.4: picking a variable from the suggestions after typing

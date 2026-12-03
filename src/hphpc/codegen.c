@@ -44,6 +44,8 @@ struct Codegen {
     Expr *cur_assign;     /* assignment currently emitted (destructuring) */
     void *bounds_array_sym; /* array proven stable in canonical for loop */
     void *bounds_index_sym; /* induction variable proven in [0, count(array)) */
+    Buf locs;             /* hp_srcloc initializers, index = hp_loc value */
+    int loc_count;        /* entries in locs (entry 0 is "unknown") */
 };
 
 static void emit_stmt(Codegen *g, Stmt *s);
@@ -1025,6 +1027,22 @@ static void emit_builtin_call(Codegen *g, const char *name, PtrVec args,
     free(code);
 }
 
+
+/* The container of an isset() index. In PHP, `isset($a[$x][$y])` is false
+ * when any level is missing; it never throws. So the outer levels of a chain
+ * are read with hpbi_isset_step (missing -> null) instead of a normal index
+ * read, which throws "Array index out of bounds" on a list. */
+static void emit_isset_base(Codegen *g, Expr *e, Buf *dst) {
+    if (e->kind == EX_INDEX && e->u.index.idx) {
+        Buf base, ix;
+        buf_init(&base); buf_init(&ix);
+        emit_isset_base(g, e->u.index.obj, &base);
+        emit_expr(g, e->u.index.idx, &ix);
+        buf_printf(dst, "hpbi_isset_step(%s, hv(%s))", buf_take(&base), buf_take(&ix));
+        return;
+    }
+    to_hval(g, e, dst);
+}
 static void emit_builtin_call_body(Codegen *g, const char *name, PtrVec args,
                                    const Type *ret, Buf *dst) {
     /* arr_free consumes its argument. When the caller passes a local owner,
@@ -1314,7 +1332,7 @@ static void emit_builtin_call_body(Codegen *g, const char *name, PtrVec args,
             } else if (arg->kind == EX_INDEX) {
                 Buf base, ix;
                 buf_init(&base); buf_init(&ix);
-                to_hval(g, arg->u.index.obj, &base);
+                emit_isset_base(g, arg->u.index.obj, &base);
                 if (arg->u.index.idx) emit_expr(g, arg->u.index.idx, &ix);
                 else buf_puts(&ix, "(int64_t)0");
                 buf_printf(dst, "hpbi_isset_index(%s, hv(%s))", buf_take(&base), buf_take(&ix));
@@ -4136,7 +4154,20 @@ static bool prove_for_bounds(Stmt *s, void **array_out, void **index_out,
     return true;
 }
 
+/* Record the statement's source position so an uncaught runtime error can
+ * point at it (hp_report_uncaught). One int store per statement. */
+static void emit_stmt_loc(Codegen *g, Stmt *s) {
+    if (s->kind == ST_GLOBAL || s->kind == ST_BLOCK || s->kind == ST_UNSAFE_BLOCK) return;
+    if (!s->tok.file || !s->tok.line) return;
+    if (!g->loc_count) { buf_puts(&g->locs, "    {0, 0, 0},\n"); g->loc_count = 1; }
+    buf_puts(&g->locs, "    {");
+    emit_c_string(s->tok.file, strlen(s->tok.file), &g->locs);
+    buf_printf(&g->locs, ", %zu, %zu},\n", s->tok.line, s->tok.col);
+    line(g, "hp_loc = %d;", g->loc_count++);
+}
+
 static void emit_stmt(Codegen *g, Stmt *s) {
+    emit_stmt_loc(g, s);
     switch (s->kind) {
     case ST_GLOBAL:
         /* `global` only binds names to file-scope slots in sema/codegen
@@ -6109,8 +6140,17 @@ void codegen_emit(Program *prog, Buf *out) {
     g.depth--;
     line(&g, "}");
     line(&g, "");
+    if (g.loc_count) {
+        buf_puts(g.out, "static const hp_srcloc _hp_locs[] = {\n");
+        buf_write(g.out, g.locs.data, g.locs.len);
+        buf_puts(g.out, "};\n\n");
+    }
     line(&g, "int main(int argc, char** argv) {");
     g.depth++;
+    if (g.loc_count) {
+        line(&g, "hp_loc_table = _hp_locs;");
+        line(&g, "hp_loc_count = %d;", g.loc_count);
+    }
     line(&g, "hp_argc = argc;");
     line(&g, "hp_argv = hp_argv_from_c(argc, argv);");
     line(&g, "extern harr *hp_argv_from_c(int argc, char **argv);");

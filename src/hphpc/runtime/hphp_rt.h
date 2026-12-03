@@ -427,6 +427,14 @@ typedef struct hp_try_frame {
 #define HP_THREAD_QUAL __thread
 extern HP_THREAD_QUAL hp_try_frame *hp_cur_try;
 extern HP_THREAD_QUAL hval hp_exception;
+/* Source location of the statement being executed, for uncaught runtime
+ * errors. Generated code stores an index into hp_loc_table (set by main)
+ * before each statement; 0 means unknown. A plain global, not thread-local:
+ * one store per statement must stay cheap (MinGW TLS is a function call). */
+typedef struct { const char *file; unsigned line, col; } hp_srcloc;
+extern int hp_loc;
+extern const hp_srcloc *hp_loc_table;
+extern int hp_loc_count;
 void hp_try_push(hp_try_frame *f);
 void hp_try_pop(hp_try_frame *f);
 /* Scope marks are taken and popped around nearly every block, mostly with
@@ -653,6 +661,7 @@ hval hpbi_isset(hval v);
 hval hpbi_isset_raw(harr **slot, hval key);
 hval hpbi_isset_val(hval *slot, hval key);
 hval hpbi_isset_index(hval container, hval key);
+hval hpbi_isset_step(hval container, hval key);
 hval hpbi_range(hval lo, hval hi);
 hval hpbi_array_map(hval fn, hval a);
 hval hpbi_array_filter(hval a, hval fn);

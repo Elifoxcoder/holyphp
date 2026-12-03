@@ -1,0 +1,17 @@
+<?php
+// isset() over a chain of indexes must not throw when an outer level is
+// missing, like PHP: only the whole chain decides true/false.
+$m = [[1, 2], [3, 4]];
+$ok = true;
+if (isset($m[5][0])) { $ok = false; }
+if (isset($m[-1][0])) { $ok = false; }
+if (isset($m[1][7])) { $ok = false; }
+if (!isset($m[1][1])) { $ok = false; }
+$i = 1; $d = 3;
+if (isset($m[$i + $d][$i + $d])) { $ok = false; }
+$map = ["a" => ["b" => ["c" => 1]]];
+if (!isset($map["a"]["b"]["c"])) { $ok = false; }
+if (isset($map["x"]["b"]["c"])) { $ok = false; }
+if (isset($map["a"]["y"]["c"])) { $ok = false; }
+if (!$ok) { throw new Exception("isset nested chain wrong"); }
+echo "ok\n";

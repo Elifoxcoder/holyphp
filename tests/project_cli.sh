@@ -161,5 +161,13 @@ out=$("$HPHP" test 2>&1)
 [ $? -ne 0 ] && has "project commands need hphp.yaml" "$out" "hphp create" \
     || bad "project commands need hphp.yaml" "$out"
 
+# --- uncaught runtime errors name the source line ----------------------------
+printf '<?php\nfunction pick(array $xs, int $i): int {\n    return $xs[$i];\n}\necho pick([1, 2], 5);\n' > rterr.hphp
+out=$(NO_COLOR=1 "$HPHP" run rterr.hphp 2>&1)
+[ $? -eq 255 ] && has "runtime error points at file:line" "$out" \
+    "rterr.hphp:3:5: error: Uncaught exception: Array index out of bounds" \
+    || bad "runtime error points at file:line" "$out"
+case "$out" in *"PHP Fatal error"*) bad "runtime error has no PHP prefix" "$out" ;; *) ok "runtime error has no PHP prefix" ;; esac
+
 echo "== project: $pass passed, $fail failed =="
 [ "$fail" -eq 0 ]

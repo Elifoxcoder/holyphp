@@ -385,6 +385,13 @@ hval hpbi_isset_val(hval *slot, hval key) {
     RETB(hp_arr_get(slot->u.a, key).tag != HV_NULL);
 }
 
+/* One level of an isset() chain: the element, or null when it is missing
+ * (never throws). Borrowed, like hp_arr_get. */
+hval hpbi_isset_step(hval container, hval key) {
+    if (container.tag == HV_ARR) return hp_arr_get(container.u.a, key);
+    return hp_null;
+}
+
 hval hpbi_isset_index(hval container, hval key) {
     if (container.tag == HV_ARR) RETB(hp_arr_has(container.u.a, key));
     if (container.tag == HV_STR && key.tag == HV_INT && container.u.s &&
