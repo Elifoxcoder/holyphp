@@ -616,9 +616,27 @@ function registerDiagnostics(ctx, log) {
 
   const checker = new Checker(collection, status, log);
 
+  /* A file's diagnostics depend on the files it imports, which the checker
+   * reads from disk. When one .hphp file is saved, created, deleted or changed
+   * outside the editor, re-check every other open HolyPHP document too, so a
+   * changed signature in day1.hphp updates main.hphp without a window reload. */
+  const recheckOthers = (changedUri) => {
+    const changed = changedUri ? changedUri.toString() : "";
+    for (const other of vscode.workspace.textDocuments) {
+      if (other.languageId === "holyphp" && other.uri.toString() !== changed) checker.schedule(other, true);
+    }
+  };
+  const watcher = vscode.workspace.createFileSystemWatcher("**/*.hphp");
+  ctx.subscriptions.push(
+    watcher,
+    watcher.onDidChange(recheckOthers),
+    watcher.onDidCreate(recheckOthers),
+    watcher.onDidDelete(recheckOthers)
+  );
+
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeTextDocument((e) => checker.schedule(e.document, false)),
-    vscode.workspace.onDidSaveTextDocument((doc) => checker.schedule(doc, true)),
+    vscode.workspace.onDidSaveTextDocument((doc) => { checker.schedule(doc, true); recheckOthers(doc.uri); }),
     vscode.workspace.onDidOpenTextDocument((doc) => checker.schedule(doc, true)),
     vscode.workspace.onDidCloseTextDocument((doc) => checker.clear(doc)),
     vscode.window.onDidChangeActiveTextEditor(() => checker.updateStatus()),

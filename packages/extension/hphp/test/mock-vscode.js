@@ -50,6 +50,7 @@ class Uri {
 
 const registrations = { completion: [], hover: [], signature: [], symbols: [], definition: [] };
 const commands = [];
+const handlers = { save: [], watch: [] };
 const clients = [];
 let statusBar = null;
 
@@ -99,12 +100,12 @@ const vscode = {
     textDocuments: [],
     getConfiguration: () => ({ get: (key, def) => def }),
     onDidChangeTextDocument: () => ({ dispose() {} }),
-    onDidSaveTextDocument: () => ({ dispose() {} }),
+    onDidSaveTextDocument: (fn) => { handlers.save.push(fn); return { dispose() {} }; },
     onDidOpenTextDocument: () => ({ dispose() {} }),
     onDidCloseTextDocument: () => ({ dispose() {} }),
     onDidChangeConfiguration: () => ({ dispose() {} }),
     createFileSystemWatcher: () => ({
-      onDidChange: () => ({ dispose() {} }), onDidCreate: () => ({ dispose() {} }),
+      onDidChange: (fn) => { handlers.watch.push(fn); return { dispose() {} }; }, onDidCreate: () => ({ dispose() {} }),
       onDidDelete: () => ({ dispose() {} }), dispose() {},
     }),
     findFiles: async () => [],
@@ -139,4 +140,4 @@ function install() {
   return vscode;
 }
 
-module.exports = { vscode, registrations, commands, clients, install, getStatusBar: () => statusBar, Uri, Range, Position };
+module.exports = { vscode, registrations, commands, clients, handlers, install, getStatusBar: () => statusBar, Uri, Range, Position };
