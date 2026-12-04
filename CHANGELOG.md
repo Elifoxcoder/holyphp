@@ -9,6 +9,10 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- `hphp run`/`hphp build` without gcc installed now say "gcc was not found on
+  PATH" and how to install it, instead of only "backend failed to produce an
+  executable". Other backend failures point to `HPHP_VERBOSE=1`.
+
 ## 1.1.2 — 2026-12-03
 
 - Uncaught runtime errors and exceptions (for example "Array index out of

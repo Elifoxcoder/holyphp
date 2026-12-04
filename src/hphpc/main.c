@@ -515,6 +515,45 @@ static char *path_dir_of(const char *p) {
 /* embedded runtime: hphp.exe carries its own standard runtime         */
 /* ------------------------------------------------------------------ */
 
+/* Is gcc on PATH? hphp compiles programs to C and needs gcc for the last
+ * step; without it the build fails with no useful gcc output at all. */
+static bool gcc_on_path(void) {
+    const char *pathenv = getenv("PATH");
+    if (!pathenv) return false;
+    char *paths = xstrdup(pathenv);
+    bool found = false;
+#ifdef _WIN32
+    const char *sep = ";";
+    const char *exe = "gcc.exe";
+#else
+    const char *sep = ":";
+    const char *exe = "gcc";
+#endif
+    for (char *tok = strtok(paths, sep); tok && !found; tok = strtok(NULL, sep)) {
+        if (!*tok) continue;
+        char *cand = fmt("%s/%s", tok, exe);
+        FILE *f = fopen(cand, "rb");
+        if (f) { fclose(f); found = true; }
+    }
+    free(paths);
+    return found;
+}
+
+static void explain_missing_gcc(void) {
+    fprintf(stderr,
+        "hphp: gcc was not found on PATH.\n"
+        "  HolyPHP translates your program to C and needs gcc to turn it into an executable.\n"
+#ifdef _WIN32
+        "  Install it, then open a new terminal:\n"
+        "    winget install MSYS2.MSYS2\n"
+        "    C:\\msys64\\usr\\bin\\bash.exe -lc \"pacman -S --noconfirm mingw-w64-ucrt-x86_64-gcc\"\n"
+        "  and add C:\\msys64\\ucrt64\\bin to PATH.\n"
+#else
+        "  Install it with your package manager, e.g.:  sudo apt install gcc\n"
+#endif
+    );
+}
+
 /* Locate this very executable (argv[0] can be relative or bare). */
 static char *find_compiler(const char *argv0) {
 #ifdef _WIN32
@@ -2034,7 +2073,13 @@ int main(int argc, char **argv) {
 
     if (cc_build_in_dir(wd, rt, cpath, exepath, gui, no_cache ? NULL : cache_key,
                         no_cache ? NULL : rt_key, dev, tag) != 0) {
+        if (!gcc_on_path()) {
+            explain_missing_gcc();
+            return 1;
+        }
         fprintf(stderr, "hphp: backend failed to produce an executable\n");
+        if (!getenv("HPHP_VERBOSE"))
+            fprintf(stderr, "  run again with HPHP_VERBOSE=1 to see the gcc output\n");
         return 1;
     }
 
