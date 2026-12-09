@@ -9,6 +9,16 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- The HolyPHP compiler is now self-hosted in HolyPHP (`src/hphp/`) with a
+  native x86-64 backend that emits ELF64 object files directly and links
+  against prebuilt runtime archives (`build/runtime-lib/`), removing the GCC
+  and GNU assembler (`as`) dependency when compiling user programs.
+- Compiling user programs is now 3.4x–6.1x faster with smaller executables
+  (e.g. `hello.hphp` compiles in ~61 ms to a 26 KB binary) and faster runtime
+  performance across all 7 benchmark workloads, while bootstrapping the full
+  self-hosted compiler bit-for-bit (`stage2 == stage3`) in ~6.3 seconds via
+  `scripts/build-selfhost.sh`.
+
 ## 1.1.3 — 2026-12-04
 
 - `hphp run`/`hphp build` without gcc installed now say "gcc was not found on
