@@ -1,0 +1,1105 @@
+// src/hphp/frontend/ast.hphp — AST, Type, and VarSym model for the self-hosted compiler.
+// Prefix: ast_ / TY_ / EX_ / ST_ / DK_ / VIS_ / Ast*.
+// 1-to-1 parity with src/hphpc/ast.h + VarSym from src/hphpc/sema.h + lowering annotations.
+// Requires: frontend/token.hphp imported before this file.
+
+// =====================================================================
+// Tag constants (1-to-1 with ast.h)
+// =====================================================================
+
+// ---- TypeKind ----
+fn TY_ERROR(): int { return 0; }
+fn TY_INT(): int { return 1; }
+fn TY_I8(): int { return 2; }
+fn TY_I16(): int { return 3; }
+fn TY_I32(): int { return 4; }
+fn TY_I64(): int { return 5; }
+fn TY_I128(): int { return 6; }
+fn TY_FLOAT(): int { return 7; }
+fn TY_F32(): int { return 8; }
+fn TY_F64(): int { return 9; }
+fn TY_BOOL(): int { return 10; }
+fn TY_STRING(): int { return 11; }
+fn TY_VOID(): int { return 12; }
+fn TY_MIXED(): int { return 13; }
+fn TY_ARRAY(): int { return 14; }
+fn TY_VEC(): int { return 15; }
+fn TY_MAP(): int { return 16; }
+fn TY_SET(): int { return 17; }
+fn TY_REF(): int { return 18; }
+fn TY_MUTREF(): int { return 19; }
+fn TY_PTR(): int { return 20; }
+fn TY_OWN(): int { return 21; }
+fn TY_RC(): int { return 22; }
+fn TY_STRUCT(): int { return 23; }
+fn TY_CLASS(): int { return 24; }
+fn TY_INTERFACE(): int { return 25; }
+fn TY_ENUM(): int { return 26; }
+fn TY_FN(): int { return 27; }
+fn TY_TUPLE(): int { return 28; }
+fn TY_OPTION(): int { return 29; }
+fn TY_RESULT(): int { return 30; }
+fn TY_NULL(): int { return 31; }
+fn TY_NULLABLE(): int { return 32; }
+fn TY_UNION(): int { return 33; }
+fn TY_SELF(): int { return 34; }
+
+// ---- ExprKind ----
+fn EX_INT(): int { return 0; }
+fn EX_FLOAT(): int { return 1; }
+fn EX_STR(): int { return 2; }
+fn EX_TPL(): int { return 3; }
+fn EX_BOOL(): int { return 4; }
+fn EX_NULL(): int { return 5; }
+fn EX_VAR(): int { return 6; }
+fn EX_INDEX(): int { return 7; }
+fn EX_FIELD(): int { return 8; }
+fn EX_CALL(): int { return 9; }
+fn EX_METHOD(): int { return 10; }
+fn EX_STATIC(): int { return 11; }
+fn EX_NEW(): int { return 12; }
+fn EX_BIN(): int { return 13; }
+fn EX_UN(): int { return 14; }
+fn EX_ASSIGN(): int { return 15; }
+fn EX_TERNARY(): int { return 16; }
+fn EX_MATCH(): int { return 17; }
+fn EX_CLOSURE(): int { return 18; }
+fn EX_ARRAY_LIT(): int { return 19; }
+fn EX_MAP_LIT(): int { return 20; }
+fn EX_TUPLE_LIT(): int { return 21; }
+fn EX_BORROW(): int { return 22; }
+fn EX_MUTBORROW(): int { return 23; }
+fn EX_DEREF(): int { return 24; }
+fn EX_CAST(): int { return 25; }
+fn EX_IS(): int { return 26; }
+fn EX_ELLIPSIS(): int { return 27; }
+
+// ---- StmtKind ----
+fn ST_EXPR(): int { return 0; }
+fn ST_LET(): int { return 1; }
+fn ST_RETURN(): int { return 2; }
+fn ST_ECHO(): int { return 3; }
+fn ST_PRINT(): int { return 4; }
+fn ST_IF(): int { return 5; }
+fn ST_WHILE(): int { return 6; }
+fn ST_FOR(): int { return 7; }
+fn ST_FOREACH(): int { return 8; }
+fn ST_BREAK(): int { return 9; }
+fn ST_CONTINUE(): int { return 10; }
+fn ST_BLOCK(): int { return 11; }
+fn ST_UNSAFE_BLOCK(): int { return 12; }
+fn ST_GLOBAL(): int { return 13; }
+fn ST_TRY(): int { return 14; }
+fn ST_THROW(): int { return 15; }
+fn ST_SWITCH(): int { return 16; }
+fn ST_DO(): int { return 17; }
+
+// ---- DeclKind ----
+fn DK_FN(): int { return 0; }
+fn DK_CLASS(): int { return 1; }
+fn DK_TRAIT(): int { return 2; }
+fn DK_INTERFACE(): int { return 3; }
+fn DK_ENUM(): int { return 4; }
+fn DK_STRUCT(): int { return 5; }
+
+// ---- Visibility ----
+fn VIS_PUBLIC(): int { return 0; }
+fn VIS_PRIVATE(): int { return 1; }
+fn VIS_PROTECTED(): int { return 2; }
+
+// =====================================================================
+// Core AST & Sema/Borrow/Lowering Classes
+// =====================================================================
+
+fn ast_empty_arr(): array {
+    global $g_ast_empty_arr;
+    if ($g_ast_empty_arr === null) {
+        $g_ast_empty_arr = [];
+    }
+    return $g_ast_empty_arr;
+}
+
+class AstType {
+    public int $kind;
+    public AstType $elem;
+    public AstType $key;
+    public AstType $val;
+    public AstType $ok;
+    public AstType $err;
+    public string $name;
+    public AstClass $decl;
+    public array $members;          // [AstType] for TY_UNION / TY_TUPLE
+    public AstFn $closure_fn;
+    public bool $thread_safe_callback;
+    public array $fn_params;        // [AstType] for TY_FN
+    public AstType $fn_ret;
+    public bool $fn_variadic;
+
+    public function __construct(int $kind) {
+        $this->kind = $kind;
+        $this->elem = null;
+        $this->key = null;
+        $this->val = null;
+        $this->ok = null;
+        $this->err = null;
+        $this->name = "";
+        $this->decl = null;
+        $ea = ast_empty_arr();
+        $this->members = ($kind == TY_UNION() || $kind == TY_TUPLE()) ? [] : $ea;
+        $this->closure_fn = null;
+        $this->thread_safe_callback = false;
+        $this->fn_params = ($kind == TY_FN()) ? [] : $ea;
+        $this->fn_ret = null;
+        $this->fn_variadic = false;
+    }
+}
+
+class AstVarSym {
+    public string $name;
+    public AstType $type;
+    public Token $tok;
+    public bool $is_mut;
+    public bool $is_param;
+    public int $scope_depth;
+    public bool $is_param_ref;
+    public bool $captured;
+    public bool $is_auto;
+    public bool $is_undeclared_write;
+    public bool $is_preg_out;
+    public bool $captured_byref;
+    public bool $is_global_alias;
+    public bool $is_program_global;
+    public int $uid;
+    public int $decl_seq;
+    public int $write_seq;
+    public AstVarSym $borrow_origin;
+    public AstVarSym $borrow_parent;
+    public AstExpr $borrow_place;
+    public AstVarSym $alias_origin;
+    public bool $alias_unknown;
+    public bool $shared_alias;
+    public bool $captured_heap_alias;
+    public bool $region_local;
+    public AstStmt $region_loop;
+    public AstFn $owner_fn;
+    public bool $borrow_mut;
+    public bool $borrow_pending;
+    public bool $borrow_scope_error_reported;
+
+    public function __construct(string $name, AstType $type, Token $tok, bool $is_mut, int $uid) {
+        $this->name = $name;
+        $this->type = $type;
+        $this->tok = $tok;
+        $this->is_mut = $is_mut;
+        $this->is_param = false;
+        $this->scope_depth = 0;
+        $this->is_param_ref = false;
+        $this->captured = false;
+        $this->is_auto = false;
+        $this->is_undeclared_write = false;
+        $this->is_preg_out = false;
+        $this->captured_byref = false;
+        $this->is_global_alias = false;
+        $this->is_program_global = false;
+        $this->uid = $uid;
+        $this->decl_seq = 0;
+        $this->write_seq = 0;
+        $this->borrow_origin = null;
+        $this->borrow_parent = null;
+        $this->borrow_place = null;
+        $this->alias_origin = null;
+        $this->alias_unknown = false;
+        $this->shared_alias = false;
+        $this->captured_heap_alias = false;
+        $this->region_local = false;
+        $this->region_loop = null;
+        $this->owner_fn = null;
+        $this->borrow_mut = false;
+        $this->borrow_pending = false;
+        $this->borrow_scope_error_reported = false;
+    }
+}
+
+class AstMatchCase {
+    public array $patterns;   // [AstExpr]
+    public AstExpr $body;
+
+    public function __construct() {
+        $this->patterns = [];
+        $this->body = null;
+    }
+}
+
+class AstSwitchCase {
+    public array $patterns;   // [AstExpr]
+    public array $body;       // [AstStmt]
+    public bool $is_default;
+
+    public function __construct() {
+        $this->patterns = [];
+        $this->body = [];
+        $this->is_default = false;
+    }
+}
+
+class AstCatchClause {
+    public AstType $type;
+    public string $var_name;
+    public Token $var_tok;
+    public array $body;       // [AstStmt]
+    public AstVarSym $sym;
+
+    public function __construct() {
+        $this->type = null;
+        $this->var_name = "";
+        $this->var_tok = null;
+        $this->body = [];
+        $this->sym = null;
+    }
+}
+
+class AstExpr {
+    public int $kind;
+    public Token $tok;
+    public AstType $type;            // filled by sema
+    public AstType $narrowed_type;   // flow-sensitive narrowed type if different
+    public bool $is_stmt_value;
+    public bool $is_move_source;
+    public bool $is_slice;
+    public bool $is_nullcoal;
+    public bool $discard;
+    public string $builtin;
+
+    // Literals
+    public int $ival;
+    public int $ival_hi;
+    public bool $is_wide;
+    public string $ival_str;
+    public float $fval;
+    public string $sval;
+    public bool $bval;
+
+    // Template strings (EX_TPL)
+    public array $tpl_strs;          // [string]
+    public array $tpl_exprs;         // [AstExpr]
+
+    // Variables / names / members / calls
+    public string $name;
+    public Token $name_tok;
+    public AstVarSym $sym;
+    public bool $is_global;
+    public bool $bare_name;
+    public bool $is_static;
+    public bool $is_virtual;         // lowering: true if method call needs virtual dispatch
+
+    // Sub-expressions
+    public AstExpr $obj;             // index/field/method receiver
+    public AstExpr $idx;             // index expr
+    public AstExpr $callee;          // EX_CALL fn expr
+    public AstExpr $left;            // EX_BIN left / EX_ASSIGN target / EX_TERNARY cond / EX_MATCH subject
+    public AstExpr $right;           // EX_BIN right / EX_ASSIGN value / EX_TERNARY then
+    public AstExpr $third;           // EX_TERNARY els / EX_BIN slice_hi / EX_MATCH dflt
+    public AstExpr $operand;         // EX_UN / EX_BORROW / EX_DEREF / EX_CAST / EX_IS / EX_ELLIPSIS
+    public Token $op;                // EX_BIN / EX_UN / EX_ASSIGN operator token
+    public bool $postfix;            // EX_UN
+
+    // Collections / lists
+    public array $args;              // [AstExpr] EX_CALL / EX_METHOD / EX_STATIC / EX_NEW
+    public array $elems;             // [AstExpr|null] EX_ARRAY_LIT / EX_TUPLE_LIT
+    public array $keys;              // [AstExpr] EX_MAP_LIT / keyed EX_ARRAY_LIT
+    public array $vals;              // [AstExpr] EX_MAP_LIT / keyed EX_ARRAY_LIT
+    public array $cases;             // [AstMatchCase] EX_MATCH
+
+    // Types / declarations / resolutions
+    public AstType $ann;             // EX_ASSIGN type annotation
+    public AstType $target_type;     // EX_CAST / EX_IS target type
+    public Token $ty_tok;
+    public string $cls_name;         // EX_STATIC / EX_NEW class name
+    public AstFn $target_fn;         // resolved AstFn for EX_CALL / EX_METHOD / EX_STATIC / EX_CLOSURE
+    public AstClass $cls_res;        // resolved AstClass for EX_NEW / EX_STATIC / EX_FIELD vcls
+    public AstField $field_res;      // resolved AstField for EX_FIELD / callable EX_METHOD
+    public AstType $field_owner;
+    public int $case_index;          // resolved enum case index
+
+    // Borrow annotations (sema -> borrow -> lower)
+    public AstVarSym $borrow_origin;
+    public AstVarSym $borrow_parent;
+    public AstExpr $borrow_place;
+    public int $borrow_param_index;
+    public bool $has_borrow_param;
+    public bool $has_borrow_receiver;
+    public bool $borrow_lifetime_deferred;
+
+    public function __construct(int $kind, Token $tok) {
+        $this->kind = $kind;
+        $this->tok = $tok;
+        $this->type = null;
+        $this->narrowed_type = null;
+        $this->is_stmt_value = false;
+        $this->is_move_source = false;
+        $this->is_slice = false;
+        $this->is_nullcoal = false;
+        $this->discard = false;
+        $this->builtin = "";
+        $this->ival = 0;
+        $this->ival_hi = 0;
+        $this->is_wide = false;
+        $this->ival_str = "";
+        $this->fval = 0.0;
+        $this->sval = "";
+        $this->bval = false;
+        $ea = ast_empty_arr();
+        if ($kind == EX_TPL()) {
+            $this->tpl_strs = [];
+            $this->tpl_exprs = [];
+        } else {
+            $this->tpl_strs = $ea;
+            $this->tpl_exprs = $ea;
+        }
+        $this->name = "";
+        $this->name_tok = null;
+        $this->sym = null;
+        $this->is_global = false;
+        $this->bare_name = false;
+        $this->is_static = false;
+        $this->is_virtual = false;
+        $this->obj = null;
+        $this->idx = null;
+        $this->callee = null;
+        $this->left = null;
+        $this->right = null;
+        $this->third = null;
+        $this->operand = null;
+        $this->op = null;
+        $this->postfix = false;
+        $this->args = ($kind == EX_CALL() || $kind == EX_METHOD() || $kind == EX_NEW() || $kind == EX_STATIC()) ? [] : $ea;
+        if ($kind == EX_ARRAY_LIT() || $kind == EX_MAP_LIT() || $kind == EX_TUPLE_LIT()) {
+            $this->elems = [];
+            $this->keys = [];
+            $this->vals = [];
+        } else {
+            $this->elems = $ea;
+            $this->keys = $ea;
+            $this->vals = $ea;
+        }
+        $this->cases = ($kind == EX_MATCH()) ? [] : $ea;
+        $this->ann = null;
+        $this->target_type = null;
+        $this->ty_tok = null;
+        $this->cls_name = "";
+        $this->target_fn = null;
+        $this->cls_res = null;
+        $this->field_res = null;
+        $this->field_owner = null;
+        $this->case_index = -1;
+        $this->borrow_origin = null;
+        $this->borrow_parent = null;
+        $this->borrow_place = null;
+        $this->borrow_param_index = -1;
+        $this->has_borrow_param = false;
+        $this->has_borrow_receiver = false;
+        $this->borrow_lifetime_deferred = false;
+    }
+}
+
+class AstStmt {
+    public int $kind;
+    public Token $tok;
+    public int $region_id;
+    public bool $has_region_locals;
+
+    // Expression / condition / value
+    public AstExpr $expr;            // ST_EXPR / ST_LET init / ST_RETURN / ST_PRINT / ST_IF cond / ST_WHILE / ST_FOR cond / ST_FOREACH iter / ST_THROW / ST_SWITCH / ST_DO
+    public bool $discard;
+
+    // ST_LET
+    public string $name;
+    public Token $name_tok;
+    public bool $is_mut;
+    public bool $is_own;
+    public AstType $ann;
+    public AstVarSym $sym;
+
+    // ST_FOREACH
+    public string $kvar;
+    public AstVarSym $vsym;
+    public AstVarSym $ksym;
+
+    // ST_BREAK / ST_CONTINUE
+    public int $depth;
+
+    // Statement lists & clauses
+    public array $exprs;             // [AstExpr] ST_ECHO
+    public array $body;              // [AstStmt] ST_IF then / ST_WHILE / ST_FOR / ST_FOREACH / ST_BLOCK / ST_UNSAFE_BLOCK / ST_TRY body / ST_DO
+    public array $els;               // [AstStmt] ST_IF els / ST_TRY finally
+    public array $for_init;          // [AstStmt] ST_FOR init
+    public array $for_step;          // [AstStmt] ST_FOR step
+    public array $catches;           // [AstCatchClause] ST_TRY
+    public array $switch_cases;      // [AstSwitchCase] ST_SWITCH
+    public array $global_names;      // [string] ST_GLOBAL
+    public array $global_toks;       // [Token] ST_GLOBAL
+    public array $global_syms;       // [AstVarSym] ST_GLOBAL
+
+    public function __construct(int $kind, Token $tok) {
+        $this->kind = $kind;
+        $this->tok = $tok;
+        $this->region_id = 0;
+        $this->has_region_locals = false;
+        $this->expr = null;
+        $this->discard = false;
+        $this->name = "";
+        $this->name_tok = null;
+        $this->is_mut = false;
+        $this->is_own = false;
+        $this->ann = null;
+        $this->sym = null;
+        $this->kvar = "";
+        $this->vsym = null;
+        $this->ksym = null;
+        $this->depth = 1;
+        $ea = ast_empty_arr();
+        $this->exprs = ($kind == ST_ECHO()) ? [] : $ea;
+        $this->body = ($kind == ST_IF() || $kind == ST_WHILE() || $kind == ST_FOR() ||
+                       $kind == ST_FOREACH() || $kind == ST_BLOCK() || $kind == ST_UNSAFE_BLOCK() ||
+                       $kind == ST_TRY() || $kind == ST_DO()) ? [] : $ea;
+        $this->els = ($kind == ST_IF() || $kind == ST_TRY()) ? [] : $ea;
+        if ($kind == ST_FOR()) {
+            $this->for_init = [];
+            $this->for_step = [];
+        } else {
+            $this->for_init = $ea;
+            $this->for_step = $ea;
+        }
+        $this->catches = ($kind == ST_TRY()) ? [] : $ea;
+        $this->switch_cases = ($kind == ST_SWITCH()) ? [] : $ea;
+        if ($kind == ST_GLOBAL()) {
+            $this->global_names = [];
+            $this->global_toks = [];
+            $this->global_syms = [];
+        } else {
+            $this->global_names = $ea;
+            $this->global_toks = $ea;
+            $this->global_syms = $ea;
+        }
+    }
+}
+
+class AstParam {
+    public string $name;
+    public AstType $type;
+    public bool $by_ref;
+    public bool $is_mut;
+    public bool $is_own;
+    public bool $variadic;
+    public AstExpr $dflt;
+    public Token $name_tok;
+    public AstType $resolved;
+    public AstVarSym $sym;
+    public bool $captures_heap_alias;
+    public bool $mutates_heap_alias;
+    public bool $borrow_only;
+
+    public function __construct(string $name, Token $name_tok) {
+        $this->name = $name;
+        $this->name_tok = $name_tok;
+        $this->type = null;
+        $this->by_ref = false;
+        $this->is_mut = false;
+        $this->is_own = false;
+        $this->variadic = false;
+        $this->dflt = null;
+        $this->resolved = null;
+        $this->sym = null;
+        $this->captures_heap_alias = false;
+        $this->mutates_heap_alias = false;
+        $this->borrow_only = false;
+    }
+}
+
+class AstField {
+    public string $name;
+    public AstType $type;
+    public int $vis;
+    public bool $is_mut;
+    public bool $is_static;
+    public bool $is_weak;
+    public AstExpr $dflt;
+    public Token $name_tok;
+    public int $index;
+    public int $byte_offset;         // filled by lowering
+    public AstClass $cls;            // defining class
+
+    public function __construct(string $name, Token $name_tok) {
+        $this->name = $name;
+        $this->name_tok = $name_tok;
+        $this->type = null;
+        $this->vis = VIS_PUBLIC();
+        $this->is_mut = false;
+        $this->is_static = false;
+        $this->is_weak = false;
+        $this->dflt = null;
+        $this->index = 0;
+        $this->byte_offset = 0;
+        $this->cls = null;
+    }
+}
+
+class AstFn {
+    public string $name;
+    public Token $name_tok;
+    public int $fn_id;               // deterministic sequential id for closures/mangling
+    public array $params;            // [AstParam]
+    public array $use_vars;          // [AstParam]
+    public AstType $ret;
+    public bool $ret_inferred;
+    public array $body;              // [AstStmt]
+    public bool $is_method;
+    public bool $is_static;
+    public bool $is_abstract;
+    public bool $is_pub;
+    public bool $has_body;
+    public bool $is_closure;
+    public bool $is_unsafe;
+    public bool $is_ctor;
+    public bool $thread_worker;
+    public bool $enforce_memory_safety;
+    public int $vis;
+    public AstClass $cls;
+    public AstType $ftype;
+    public array $captures;          // [AstVarSym]
+    public array $thread_moves;      // [AstVarSym]
+    public array $borrow_global_writes;  // [AstVarSym]
+    public array $borrow_global_escapes; // [AstVarSym]
+    public array $borrow_heap_escapes;   // [AstType]
+    public bool $borrow_unknown_global_write;
+    public AstVarSym $borrow_return_global;
+    public AstExpr $borrow_return_place;
+    public bool $borrow_return_place_resolved;
+    public bool $borrow_mutates_receiver;
+    public AstVarSym $this_sym;
+    public bool $uses_this;
+    public AstClass $owner_cls;
+
+    public function __construct(string $name, Token $name_tok) {
+        $this->name = $name;
+        $this->name_tok = $name_tok;
+        $this->fn_id = 0;
+        $this->params = [];
+        $this->use_vars = [];
+        $this->ret = null;
+        $this->ret_inferred = false;
+        $this->body = [];
+        $this->is_method = false;
+        $this->is_static = false;
+        $this->is_abstract = false;
+        $this->is_pub = false;
+        $this->has_body = false;
+        $this->is_closure = false;
+        $this->is_unsafe = false;
+        $this->is_ctor = false;
+        $this->thread_worker = false;
+        $this->enforce_memory_safety = false;
+        $this->vis = VIS_PUBLIC();
+        $this->cls = null;
+        $this->ftype = null;
+        $this->captures = [];
+        $this->thread_moves = [];
+        $this->borrow_global_writes = [];
+        $this->borrow_global_escapes = [];
+        $this->borrow_heap_escapes = [];
+        $this->borrow_unknown_global_write = false;
+        $this->borrow_return_global = null;
+        $this->borrow_return_place = null;
+        $this->borrow_return_place_resolved = false;
+        $this->borrow_mutates_receiver = false;
+        $this->this_sym = null;
+        $this->uses_this = false;
+        $this->owner_cls = null;
+    }
+}
+
+class AstClass {
+    public string $name;
+    public Token $name_tok;
+    public int $class_id;            // deterministic runtime __cls id (1..N)
+    public string $extends_name;
+    public array $interfaces;        // [string]
+    public array $fields;            // [AstField]
+    public array $methods;           // [AstFn]
+    public bool $is_interface;
+    public bool $is_trait;
+    public bool $is_struct;
+    public AstClass $base;
+    public int $instance_size;       // filled by lowering
+    public array $all_fields;        // flattened inherited + own fields (lowering)
+
+    public function __construct(string $name, Token $name_tok) {
+        $this->name = $name;
+        $this->name_tok = $name_tok;
+        $this->class_id = 0;
+        $this->extends_name = "";
+        $this->interfaces = [];
+        $this->fields = [];
+        $this->methods = [];
+        $this->is_interface = false;
+        $this->is_trait = false;
+        $this->is_struct = false;
+        $this->base = null;
+        $this->instance_size = 0;
+        $this->all_fields = [];
+    }
+}
+
+class AstEnumCase {
+    public string $name;
+    public Token $name_tok;
+    public AstExpr $value;
+    public int $ival;
+    public bool $has_value;
+    public int $index;
+
+    public function __construct(string $name, Token $name_tok, int $index) {
+        $this->name = $name;
+        $this->name_tok = $name_tok;
+        $this->value = null;
+        $this->ival = $index;
+        $this->has_value = false;
+        $this->index = $index;
+    }
+}
+
+class AstEnum {
+    public string $name;
+    public Token $name_tok;
+    public AstType $backing;
+    public array $cases;             // [AstEnumCase]
+
+    public function __construct(string $name, Token $name_tok) {
+        $this->name = $name;
+        $this->name_tok = $name_tok;
+        $this->backing = null;
+        $this->cases = [];
+    }
+}
+
+class AstDecl {
+    public int $kind;
+    public Token $tok;
+    public int $vis;
+    public string $name;
+    public AstFn $fn_decl;
+    public AstClass $cls_decl;
+    public AstEnum $enum_decl;
+
+    public function __construct(int $kind, Token $tok, string $name) {
+        $this->kind = $kind;
+        $this->tok = $tok;
+        $this->vis = VIS_PUBLIC();
+        $this->name = $name;
+        $this->fn_decl = null;
+        $this->cls_decl = null;
+        $this->enum_decl = null;
+    }
+}
+
+class AstImport {
+    public string $path;
+    public Token $tok;
+
+    public function __construct(string $path, Token $tok) {
+        $this->path = $path;
+        $this->tok = $tok;
+    }
+}
+
+class AstProgram {
+    public array $imports;           // [AstImport]
+    public array $decls;             // [AstDecl]
+    public array $stmts;             // [AstStmt]
+    public array $program_globals;   // [AstVarSym] filled by sema
+    public array $closures;          // [AstFn] deterministic closure list (sema/lower)
+    public string $file;
+    public bool $enforce_memory_safety;
+
+    public function __construct(string $file) {
+        $this->imports = [];
+        $this->decls = [];
+        $this->stmts = [];
+        $this->program_globals = [];
+        $this->closures = [];
+        $this->file = $file;
+        $this->enforce_memory_safety = false;
+    }
+}
+
+// =====================================================================
+// Constructors & Primitive Type Singletons
+// =====================================================================
+
+fn ast_type_new(int $kind): AstType {
+    return new AstType($kind);
+}
+
+fn ast_expr_new(int $kind, Token $tok): AstExpr {
+    return new AstExpr($kind, $tok);
+}
+
+fn ast_stmt_new(int $kind, Token $tok): AstStmt {
+    return new AstStmt($kind, $tok);
+}
+
+fn ast_varsym_new(string $name, AstType $type, Token $tok, bool $is_mut, int $uid): AstVarSym {
+    return new AstVarSym($name, $type, $tok, $is_mut, $uid);
+}
+
+fn ast_program_new(string $file): AstProgram {
+    return new AstProgram($file);
+}
+
+fn ast_prim_singletons(): array {
+    global $g_ast_prims;
+    if ($g_ast_prims === null) {
+        $p = [];
+        $p[TY_ERROR()] = ast_type_new(TY_ERROR());
+        $p[TY_INT()] = ast_type_new(TY_INT());
+        $p[TY_I8()] = ast_type_new(TY_I8());
+        $p[TY_I16()] = ast_type_new(TY_I16());
+        $p[TY_I32()] = ast_type_new(TY_I32());
+        $p[TY_I64()] = ast_type_new(TY_I64());
+        $p[TY_I128()] = ast_type_new(TY_I128());
+        $p[TY_FLOAT()] = ast_type_new(TY_FLOAT());
+        $p[TY_F32()] = ast_type_new(TY_F32());
+        $p[TY_F64()] = ast_type_new(TY_F64());
+        $p[TY_BOOL()] = ast_type_new(TY_BOOL());
+        $p[TY_STRING()] = ast_type_new(TY_STRING());
+        $p[TY_VOID()] = ast_type_new(TY_VOID());
+        $p[TY_MIXED()] = ast_type_new(TY_MIXED());
+        $p[TY_NULL()] = ast_type_new(TY_NULL());
+        $g_ast_prims = $p;
+    }
+    return $g_ast_prims;
+}
+
+fn ast_ty_error(): AstType { $p = ast_prim_singletons(); return $p[TY_ERROR()]; }
+fn ast_ty_int(): AstType { $p = ast_prim_singletons(); return $p[TY_INT()]; }
+fn ast_ty_i8(): AstType { $p = ast_prim_singletons(); return $p[TY_I8()]; }
+fn ast_ty_i16(): AstType { $p = ast_prim_singletons(); return $p[TY_I16()]; }
+fn ast_ty_i32(): AstType { $p = ast_prim_singletons(); return $p[TY_I32()]; }
+fn ast_ty_i64(): AstType { $p = ast_prim_singletons(); return $p[TY_I64()]; }
+fn ast_ty_i128(): AstType { $p = ast_prim_singletons(); return $p[TY_I128()]; }
+fn ast_ty_float(): AstType { $p = ast_prim_singletons(); return $p[TY_FLOAT()]; }
+fn ast_ty_f32(): AstType { $p = ast_prim_singletons(); return $p[TY_F32()]; }
+fn ast_ty_f64(): AstType { $p = ast_prim_singletons(); return $p[TY_F64()]; }
+fn ast_ty_bool(): AstType { $p = ast_prim_singletons(); return $p[TY_BOOL()]; }
+fn ast_ty_string(): AstType { $p = ast_prim_singletons(); return $p[TY_STRING()]; }
+fn ast_ty_void(): AstType { $p = ast_prim_singletons(); return $p[TY_VOID()]; }
+fn ast_ty_mixed(): AstType { $p = ast_prim_singletons(); return $p[TY_MIXED()]; }
+fn ast_ty_null(): AstType { $p = ast_prim_singletons(); return $p[TY_NULL()]; }
+
+fn ast_type_array_of(AstType $elem): AstType {
+    $t = ast_type_new(TY_ARRAY());
+    $t->elem = $elem;
+    return $t;
+}
+
+fn ast_type_nullable_of(AstType $elem): AstType {
+    $t = ast_type_new(TY_NULLABLE());
+    $t->elem = $elem;
+    return $t;
+}
+
+// =====================================================================
+// Type Predicates & Narrowing Helpers (1-to-1 with src/hphpc/ast.c)
+// =====================================================================
+
+fn ast_type_is_ref(int $k): bool {
+    return $k == TY_REF() || $k == TY_MUTREF();
+}
+
+fn ast_type_is_numeric(int $k): bool {
+    return ($k >= TY_INT() && $k <= TY_F64());
+}
+
+fn ast_type_is_integral(int $k): bool {
+    return ($k >= TY_INT() && $k <= TY_I128()) || $k == TY_BOOL();
+}
+
+fn ast_type_is_pointerish(int $k): bool {
+    return $k == TY_REF() || $k == TY_MUTREF() || $k == TY_PTR();
+}
+
+fn ast_type_is_smart_ptr(int $k): bool {
+    return $k == TY_OWN() || $k == TY_RC();
+}
+
+fn ast_type_is_value(int $k): bool {
+    return ($k >= TY_INT() && $k <= TY_BOOL()) || $k == TY_ENUM();
+}
+
+fn ast_type_is_nullable(int $k): bool {
+    return $k == TY_NULLABLE();
+}
+
+fn ast_type_is_union(int $k): bool {
+    return $k == TY_UNION();
+}
+
+fn ast_type_same_member(AstType $a, AstType $b): bool {
+    if ($a == null || $b == null) {
+        return false;
+    }
+    if ($a->kind != $b->kind) {
+        return false;
+    }
+    $k = $a->kind;
+    if ($k == TY_CLASS() || $k == TY_STRUCT() || $k == TY_INTERFACE() ||
+        $k == TY_ENUM() || $k == TY_FN()) {
+        return strlen($a->name) > 0 && $a->name === $b->name;
+    }
+    return true;
+}
+
+fn ast_type_without_member(AstType $t, int $drop): AstType {
+    if ($t == null) {
+        return null;
+    }
+    if ($t->kind == TY_NULL()) {
+        if ($drop == TY_NULL()) {
+            return null;
+        }
+        return $t;
+    }
+    if ($t->kind == TY_NULLABLE()) {
+        if ($t->elem == null) {
+            return $t;
+        }
+        if ($t->elem->kind == $drop) {
+            return ast_ty_null();
+        }
+        if ($drop == TY_NULL()) {
+            return $t->elem;
+        }
+        return $t;
+    }
+    if ($t->kind != TY_UNION()) {
+        return $t;
+    }
+    $kept = [];
+    $nm = count($t->members);
+    for ($i = 0; $i < $nm; $i++) {
+        $m: AstType = $t->members[$i];
+        if ($m != null && $m->kind == $drop) {
+            continue;
+        }
+        array_push($kept, $m);
+    }
+    $nk = count($kept);
+    if ($nk == 0) {
+        return ast_ty_null();
+    }
+    if ($nk == 1) {
+        return $kept[0];
+    }
+    $u = ast_type_new(TY_UNION());
+    $u->members = $kept;
+    return $u;
+}
+
+fn ast_type_without_null(AstType $t): AstType {
+    return ast_type_without_member($t, TY_NULL());
+}
+
+fn ast_type_without_type(AstType $t, AstType $drop): AstType {
+    if ($t == null || $drop == null) {
+        return $t;
+    }
+    if ($t->kind == TY_NULL()) {
+        if ($drop->kind == TY_NULL()) {
+            return null;
+        }
+        return $t;
+    }
+    if ($t->kind == TY_NULLABLE()) {
+        if ($t->elem == null) {
+            return $t;
+        }
+        if (ast_type_same_member($t->elem, $drop)) {
+            return ast_ty_null();
+        }
+        if ($drop->kind == TY_NULL()) {
+            return $t->elem;
+        }
+        return $t;
+    }
+    if ($t->kind != TY_UNION()) {
+        return $t;
+    }
+    $kept = [];
+    $nm = count($t->members);
+    for ($i = 0; $i < $nm; $i++) {
+        $m: AstType = $t->members[$i];
+        if ($m != null && ast_type_same_member($m, $drop)) {
+            continue;
+        }
+        array_push($kept, $m);
+    }
+    $nk = count($kept);
+    if ($nk == 0) {
+        return ast_ty_null();
+    }
+    if ($nk == 1) {
+        return $kept[0];
+    }
+    $u = ast_type_new(TY_UNION());
+    $u->members = $kept;
+    return $u;
+}
+
+// =====================================================================
+// Type & Expression Formatting
+// =====================================================================
+
+fn ast_type_kind_name(int $k): string {
+    switch ($k) {
+        case 0: return "<error>";
+        case 1: return "int";
+        case 2: return "i8";
+        case 3: return "i16";
+        case 4: return "i32";
+        case 5: return "i64";
+        case 6: return "i128";
+        case 7: return "float";
+        case 8: return "f32";
+        case 9: return "f64";
+        case 10: return "bool";
+        case 11: return "string";
+        case 12: return "void";
+        case 13: return "mixed";
+        case 14: return "array";
+        case 15: return "Vec";
+        case 16: return "Map";
+        case 17: return "Set";
+        case 18: return "&";
+        case 19: return "&mut";
+        case 20: return "*";
+        case 21: return "own";
+        case 22: return "Rc";
+        case 23: return "struct";
+        case 24: return "class";
+        case 25: return "interface";
+        case 26: return "enum";
+        case 27: return "fn";
+        case 28: return "tuple";
+        case 29: return "Option";
+        case 30: return "Result";
+        case 31: return "null";
+        case 32: return "nullable";
+        case 33: return "union";
+        case 34: return "self";
+        default: return "?";
+    }
+}
+
+fn ast_type_to_string(AstType $t): string {
+    if ($t == null) {
+        return "?";
+    }
+    $k = $t->kind;
+    if ($k == TY_ARRAY()) {
+        return "[" . ast_type_to_string($t->elem) . "]";
+    }
+    if ($k == TY_VEC()) {
+        return "Vec<" . ast_type_to_string($t->elem) . ">";
+    }
+    if ($k == TY_MAP()) {
+        return "Map<" . ast_type_to_string($t->key) . ", " . ast_type_to_string($t->val) . ">";
+    }
+    if ($k == TY_SET()) {
+        return "Set<" . ast_type_to_string($t->elem) . ">";
+    }
+    if ($k == TY_REF()) {
+        return "&" . ast_type_to_string($t->elem);
+    }
+    if ($k == TY_MUTREF()) {
+        return "&mut " . ast_type_to_string($t->elem);
+    }
+    if ($k == TY_PTR()) {
+        $el = $t->elem != null ? ast_type_to_string($t->elem) : "u8";
+        return "*" . $el;
+    }
+    if ($k == TY_OWN()) {
+        return "own " . ast_type_to_string($t->elem);
+    }
+    if ($k == TY_RC()) {
+        return "Rc<" . ast_type_to_string($t->elem) . ">";
+    }
+    if ($k == TY_OPTION()) {
+        return "Option<" . ast_type_to_string($t->elem) . ">";
+    }
+    if ($k == TY_RESULT()) {
+        return "Result<" . ast_type_to_string($t->ok) . ", " . ast_type_to_string($t->err) . ">";
+    }
+    if ($k == TY_NULL()) {
+        return "null";
+    }
+    if ($k == TY_NULLABLE()) {
+        return "?" . ast_type_to_string($t->elem);
+    }
+    if ($k == TY_UNION()) {
+        $parts = [];
+        $nm = count($t->members);
+        for ($i = 0; $i < $nm; $i++) {
+            array_push($parts, ast_type_to_string($t->members[$i]));
+        }
+        return implode("|", $parts);
+    }
+    if ($k == TY_FN()) {
+        $parts = [];
+        $np = count($t->fn_params);
+        for ($i = 0; $i < $np; $i++) {
+            array_push($parts, ast_type_to_string($t->fn_params[$i]));
+        }
+        $s = "fn(" . implode(", ", $parts) . ")";
+        if ($t->fn_ret != null && $t->fn_ret->kind != TY_VOID()) {
+            $s = $s . " -> " . ast_type_to_string($t->fn_ret);
+        }
+        return $s;
+    }
+    if ($k == TY_STRUCT() || $k == TY_CLASS() || $k == TY_INTERFACE() || $k == TY_ENUM()) {
+        return strlen($t->name) > 0 ? $t->name : "?";
+    }
+    return ast_type_kind_name($k);
+}
+
+fn ast_expr_kind_name(int $k): string {
+    switch ($k) {
+        case 0: return "int";
+        case 1: return "float";
+        case 2: return "string";
+        case 3: return "string interpolation";
+        case 4: return "bool";
+        case 5: return "null";
+        case 6: return "variable";
+        case 7: return "index";
+        case 8: return "field access";
+        case 9: return "function call";
+        case 10: return "method call";
+        case 11: return "static call";
+        case 12: return "new";
+        case 13: return "binary";
+        case 14: return "unary";
+        case 15: return "assignment";
+        case 16: return "ternary";
+        case 17: return "match";
+        case 18: return "closure";
+        case 19: return "array literal";
+        case 20: return "map literal";
+        case 21: return "tuple";
+        case 22: return "borrow";
+        case 23: return "mutable borrow";
+        case 24: return "dereference";
+        case 25: return "cast";
+        case 26: return "is";
+        default: return "expression";
+    }
+}

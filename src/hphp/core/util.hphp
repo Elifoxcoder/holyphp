@@ -1,0 +1,756 @@
+// src/hphp/core/util.hphp — Core utilities for the self-hosted HolyPHP compiler.
+// Prefix: util_ / ByteBuf / IntVec / StrIntern.
+// Rules: No top-level statements, no enum/Class::CONST, no ?Class prefix fields,
+// <40 locals per function, use intdiv() for integer division.
+
+// =====================================================================
+// ByteBuf — fast binary-safe growable byte buffer with O(1) patching
+// =====================================================================
+class ByteBuf {
+    public int $sb;
+    public int $scratch;
+    public bool $alive;
+
+    public function __construct(int $reserve = 256) {
+        $this->sb = sb_new();
+        if ($reserve > 0) {
+            sb_reserve($this->sb, $reserve);
+        }
+        unsafe {
+            $this->scratch = malloc(8);
+        }
+        $this->alive = true;
+    }
+
+    public function len(): int {
+        return sb_len($this->sb);
+    }
+
+    public function put_u8(int $b): void {
+        unsafe {
+            u8_set($this->scratch, 0, $b & 0xFF);
+            sb_bytes($this->sb, $this->scratch, 1);
+        }
+    }
+
+    public function put_u16_le(int $v): void {
+        unsafe {
+            u8_set($this->scratch, 0, $v & 0xFF);
+            u8_set($this->scratch, 1, ($v >> 8) & 0xFF);
+            sb_bytes($this->sb, $this->scratch, 2);
+        }
+    }
+
+    public function put_u32_le(int $v): void {
+        unsafe {
+            u8_set($this->scratch, 0, $v & 0xFF);
+            u8_set($this->scratch, 1, ($v >> 8) & 0xFF);
+            u8_set($this->scratch, 2, ($v >> 16) & 0xFF);
+            u8_set($this->scratch, 3, ($v >> 24) & 0xFF);
+            sb_bytes($this->sb, $this->scratch, 4);
+        }
+    }
+
+    public function put_i32_le(int $v): void {
+        $this->put_u32_le($v);
+    }
+
+    public function put_u64_le(int $v): void {
+        unsafe {
+            i64_set($this->scratch, 0, $v);
+            sb_bytes($this->sb, $this->scratch, 8);
+        }
+    }
+
+    public function put_i64_le(int $v): void {
+        $this->put_u64_le($v);
+    }
+
+    public function put_str(string $s): void {
+        if (strlen($s) > 0) {
+            sb_put($this->sb, $s);
+        }
+    }
+
+    public function put_bytes(string $s): void {
+        if (strlen($s) > 0) {
+            sb_put($this->sb, $s);
+        }
+    }
+
+    public function put_cstr(string $s): void {
+        if (strlen($s) > 0) {
+            sb_put($this->sb, $s);
+        }
+        $this->put_u8(0);
+    }
+
+    public function put_zeros(int $count): void {
+        if ($count <= 0) {
+            return;
+        }
+        unsafe {
+            i64_set($this->scratch, 0, 0);
+            $rem = $count;
+            while ($rem >= 8) {
+                sb_bytes($this->sb, $this->scratch, 8);
+                $rem = $rem - 8;
+            }
+            if ($rem > 0) {
+                sb_bytes($this->sb, $this->scratch, $rem);
+            }
+        }
+    }
+
+    public function align_to(int $align): void {
+        if ($align <= 1) {
+            return;
+        }
+        $cur = sb_len($this->sb);
+        $rem = $cur % $align;
+        if ($rem != 0) {
+            $this->put_zeros($align - $rem);
+        }
+    }
+
+    public function get_u8(int $off): int {
+        $n = sb_len($this->sb);
+        if ($off < 0 || $off >= $n) {
+            return 0;
+        }
+        $v = 0;
+        unsafe {
+            $p = sb_data_ptr($this->sb);
+            $v = u8_at($p, $off);
+        }
+        return $v;
+    }
+
+    public function patch_u8(int $off, int $b): void {
+        $n = sb_len($this->sb);
+        if ($off < 0 || $off >= $n) {
+            return;
+        }
+        unsafe {
+            $p = sb_data_ptr($this->sb);
+            u8_set($p, $off, $b & 0xFF);
+        }
+    }
+
+    public function patch_u16_le(int $off, int $v): void {
+        $n = sb_len($this->sb);
+        if ($off < 0 || $off + 2 > $n) {
+            return;
+        }
+        unsafe {
+            $p = sb_data_ptr($this->sb);
+            u8_set($p, $off, $v & 0xFF);
+            u8_set($p, $off + 1, ($v >> 8) & 0xFF);
+        }
+    }
+
+    public function patch_u32_le(int $off, int $v): void {
+        $n = sb_len($this->sb);
+        if ($off < 0 || $off + 4 > $n) {
+            return;
+        }
+        unsafe {
+            $p = sb_data_ptr($this->sb);
+            u8_set($p, $off, $v & 0xFF);
+            u8_set($p, $off + 1, ($v >> 8) & 0xFF);
+            u8_set($p, $off + 2, ($v >> 16) & 0xFF);
+            u8_set($p, $off + 3, ($v >> 24) & 0xFF);
+        }
+    }
+
+    public function patch_u64_le(int $off, int $v): void {
+        $n = sb_len($this->sb);
+        if ($off < 0 || $off + 8 > $n) {
+            return;
+        }
+        unsafe {
+            $p = sb_data_ptr($this->sb);
+            u8_set($p, $off, $v & 0xFF);
+            u8_set($p, $off + 1, ($v >> 8) & 0xFF);
+            u8_set($p, $off + 2, ($v >> 16) & 0xFF);
+            u8_set($p, $off + 3, ($v >> 24) & 0xFF);
+            u8_set($p, $off + 4, ($v >> 32) & 0xFF);
+            u8_set($p, $off + 5, ($v >> 40) & 0xFF);
+            u8_set($p, $off + 6, ($v >> 48) & 0xFF);
+            u8_set($p, $off + 7, ($v >> 56) & 0xFF);
+        }
+    }
+
+    public function to_string(): string {
+        $n = sb_len($this->sb);
+        if ($n <= 0) {
+            return "";
+        }
+        $res = "";
+        unsafe {
+            $p = sb_data_ptr($this->sb);
+            $res = str_from_bytes($p, $n);
+        }
+        return $res;
+    }
+
+    public function write_file(string $path): bool {
+        $data = $this->to_string();
+        $r = file_put_contents($path, $data);
+        return $r !== false;
+    }
+
+    public function dispose(): void {
+        if (!$this->alive) {
+            return;
+        }
+        $this->alive = false;
+        unsafe {
+            sb_discard($this->sb);
+            free($this->scratch);
+        }
+        $this->sb = 0;
+        $this->scratch = 0;
+    }
+}
+
+fn util_bytebuf_new(int $reserve = 256): ByteBuf {
+    return new ByteBuf($reserve);
+}
+
+// =====================================================================
+// IntVec — growable flat int64 vector wrapping iarr_*
+// =====================================================================
+class IntVec {
+    public int $handle;
+    public int $len;
+    public int $cap;
+
+    public function __construct(int $init_cap = 16) {
+        $c = $init_cap;
+        if ($c < 8) {
+            $c = 8;
+        }
+        $this->handle = iarr_new($c);
+        $this->len = 0;
+        $this->cap = $c;
+    }
+
+    public function ensure_cap(int $need): void {
+        if ($need <= $this->cap) {
+            return;
+        }
+        $ncap = $this->cap * 2;
+        while ($ncap < $need) {
+            $ncap = $ncap * 2;
+        }
+        $nh = iarr_new($ncap);
+        $old = $this->handle;
+        $n = $this->len;
+        for ($i = 0; $i < $n; $i++) {
+            iarr_set($nh, $i, iarr_get($old, $i));
+        }
+        $this->handle = $nh;
+        $this->cap = $ncap;
+        unsafe {
+            iarr_release($old);
+        }
+    }
+
+    public function push(int $v): void {
+        if ($this->len >= $this->cap) {
+            $this->ensure_cap($this->len + 1);
+        }
+        iarr_set($this->handle, $this->len, $v);
+        $this->len = $this->len + 1;
+    }
+
+    public function get(int $i): int {
+        if ($i < 0 || $i >= $this->len) {
+            return 0;
+        }
+        return iarr_get($this->handle, $i);
+    }
+
+    public function set(int $i, int $v): void {
+        if ($i < 0 || $i >= $this->len) {
+            return;
+        }
+        iarr_set($this->handle, $i, $v);
+    }
+
+    public function pop(): int {
+        if ($this->len <= 0) {
+            return 0;
+        }
+        $this->len = $this->len - 1;
+        return iarr_get($this->handle, $this->len);
+    }
+
+    public function clear(): void {
+        $this->len = 0;
+    }
+
+    public function size(): int {
+        return $this->len;
+    }
+
+    public function clone(): IntVec {
+        $c = new IntVec($this->cap);
+        $n = $this->len;
+        for ($i = 0; $i < $n; $i++) {
+            iarr_set($c->handle, $i, iarr_get($this->handle, $i));
+        }
+        $c->len = $n;
+        return $c;
+    }
+
+    public function dispose(): void {
+        if ($this->handle != 0) {
+            $old = $this->handle;
+            $this->handle = 0;
+            $this->len = 0;
+            $this->cap = 0;
+            unsafe {
+                iarr_release($old);
+            }
+        }
+    }
+}
+
+fn util_intvec_new(int $init_cap = 16): IntVec {
+    return new IntVec($init_cap);
+}
+
+// =====================================================================
+// StrIntern — deterministic sequential string interner (IDs start at 1)
+// =====================================================================
+class StrIntern {
+    public array $str_to_id;
+    public array $id_to_str;
+    public int $next_id;
+
+    public function __construct() {
+        $this->str_to_id = [];
+        $this->id_to_str = [""];
+        $this->next_id = 1;
+    }
+
+    public function intern(string $s): int {
+        // Prefix key so numeric strings like "0" or "42" stay string keys.
+        $k = "s:" . $s;
+        if (array_key_exists($k, $this->str_to_id)) {
+            return intval($this->str_to_id[$k]);
+        }
+        $id = $this->next_id;
+        $this->next_id = $id + 1;
+        $this->str_to_id[$k] = $id;
+        array_push($this->id_to_str, $s);
+        return $id;
+    }
+
+    public function has(string $s): bool {
+        return array_key_exists("s:" . $s, $this->str_to_id);
+    }
+
+    public function lookup(int $id): string {
+        if ($id <= 0 || $id >= $this->next_id) {
+            return "";
+        }
+        return strval($this->id_to_str[$id]);
+    }
+
+    public function count(): int {
+        return $this->next_id - 1;
+    }
+}
+
+fn util_intern_new(): StrIntern {
+    return new StrIntern();
+}
+
+// =====================================================================
+// Hashing & IEEE-754 float64 bit encoding
+// =====================================================================
+
+// Exact match to hp_str_hash() in src/hphpc/runtime/hphp_rt.c:
+// FNV-1a 32-bit, returning 1 when the raw 32-bit digest is 0.
+fn util_fnv1a_32_nonzero(string $s): int {
+    $h = 2166136261;
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $b = str_u8_at($s, $i);
+        $h = (($h ^ $b) * 16777619) & 0xFFFFFFFF;
+    }
+    if ($h == 0) {
+        return 1;
+    }
+    return $h;
+}
+
+// 64-bit sign bit (-2^63) without triggering C literal overflow warnings.
+fn util_i64_sign_bit(): int {
+    return -9223372036854775807 - 1;
+}
+
+// Pure-HolyPHP IEEE-754 binary64 bit pattern of $x as signed 64-bit int.
+fn util_f64_to_bits(float $x): int {
+    $sign_bit = util_i64_sign_bit();
+    if (is_nan($x)) {
+        return 0x7FF8000000000000;
+    }
+    if (is_infinite($x)) {
+        if ($x < 0.0) {
+            return $sign_bit | 0x7FF0000000000000;
+        }
+        return 0x7FF0000000000000;
+    }
+    if ($x == 0.0) {
+        // Distinguish -0.0 from +0.0 via atan2(+-0.0, -1.0) = +-pi.
+        if (atan2($x, -1.0) < 0.0) {
+            return $sign_bit;
+        }
+        return 0;
+    }
+
+    $sign = 0;
+    $ax = $x;
+    if ($ax < 0.0) {
+        $sign = $sign_bit;
+        $ax = -$ax;
+    }
+
+    // Smallest positive normal IEEE-754 binary64 is 2^-1022.
+    $min_normal = pow(2.0, -1022.0);
+    if ($ax < $min_normal) {
+        // Subnormal: value = mant * 2^-1074. Multiply in two steps so pow() stays finite.
+        $s1 = pow(2.0, 537.0);
+        $scaled = ($ax * $s1) * $s1;
+        $mant = intval(floor($scaled + 0.5));
+        if ($mant >= 4503599627370496) {
+            // Rounded up to smallest normal.
+            return $sign | (1 << 52);
+        }
+        return $sign | ($mant & 0x000FFFFFFFFFFFFF);
+    }
+
+    // Normal number: ax = (1 + frac) * 2^exp, exp in [-1022, 1023].
+    $exp = intval(floor(log2($ax)));
+    if ($exp < -1022) {
+        $exp = -1022;
+    }
+    if ($exp > 1023) {
+        $exp = 1023;
+    }
+    $norm = $ax * pow(2.0, -$exp);
+    if ($norm >= 2.0) {
+        $norm = $norm * 0.5;
+        $exp = $exp + 1;
+    } elseif ($norm < 1.0) {
+        $norm = $norm * 2.0;
+        $exp = $exp - 1;
+    }
+
+    $mant = intval(floor(($norm - 1.0) * 4503599627370496.0 + 0.5));
+    if ($mant >= 4503599627370496) {
+        $mant = 0;
+        $exp = $exp + 1;
+    }
+    $biased = $exp + 1023;
+    if ($biased >= 2047) {
+        return $sign | 0x7FF0000000000000;
+    }
+    return $sign | (($biased & 0x7FF) << 52) | ($mant & 0x000FFFFFFFFFFFFF);
+}
+
+// =====================================================================
+// Stderr I/O helpers
+// =====================================================================
+
+fn util_stderr_handle(): int {
+    global $g_util_stderr_fh;
+    if ($g_util_stderr_fh === null || intval($g_util_stderr_fh) <= 0) {
+        $fh = fopen("/dev/stderr", "wb");
+        if ($fh === false) {
+            $g_util_stderr_fh = 0;
+            return 0;
+        }
+        $g_util_stderr_fh = intval($fh);
+    }
+    return intval($g_util_stderr_fh);
+}
+
+fn util_eprint(string $s): void {
+    if (strlen($s) == 0) {
+        return;
+    }
+    $fh = util_stderr_handle();
+    if ($fh > 0) {
+        fwrite($fh, $s);
+    }
+}
+
+fn util_eprintln(string $s): void {
+    util_eprint($s . "\n");
+}
+
+// =====================================================================
+// Path & filesystem helpers
+// =====================================================================
+
+fn util_path_is_abs(string $p): bool {
+    return strlen($p) > 0 && str_u8_at($p, 0) == 47;
+}
+
+fn util_path_join(string $a, string $b): string {
+    if (strlen($a) == 0) {
+        return $b;
+    }
+    if (strlen($b) == 0) {
+        return $a;
+    }
+    if (util_path_is_abs($b)) {
+        return $b;
+    }
+    $last = str_u8_at($a, strlen($a) - 1);
+    if ($last == 47) {
+        return $a . $b;
+    }
+    return $a . "/" . $b;
+}
+
+fn util_path_dirname(string $p): string {
+    $n = strlen($p);
+    while ($n > 1 && str_u8_at($p, $n - 1) == 47) {
+        $n = $n - 1;
+    }
+    $cut = -1;
+    for ($i = $n - 1; $i >= 0; $i--) {
+        if (str_u8_at($p, $i) == 47) {
+            $cut = $i;
+            break;
+        }
+    }
+    if ($cut < 0) {
+        return ".";
+    }
+    if ($cut == 0) {
+        return "/";
+    }
+    return substr($p, 0, $cut);
+}
+
+fn util_path_basename(string $p): string {
+    $n = strlen($p);
+    while ($n > 1 && str_u8_at($p, $n - 1) == 47) {
+        $n = $n - 1;
+    }
+    $cut = -1;
+    for ($i = $n - 1; $i >= 0; $i--) {
+        if (str_u8_at($p, $i) == 47) {
+            $cut = $i;
+            break;
+        }
+    }
+    if ($cut < 0) {
+        return substr($p, 0, $n);
+    }
+    return substr($p, $cut + 1, $n - $cut - 1);
+}
+
+fn util_path_stem(string $p): string {
+    $base = util_path_basename($p);
+    $n = strlen($base);
+    for ($i = $n - 1; $i > 0; $i--) {
+        if (str_u8_at($base, $i) == 46) {
+            return substr($base, 0, $i);
+        }
+    }
+    return $base;
+}
+
+fn util_path_normalize(string $p): string {
+    if (strlen($p) == 0) {
+        return ".";
+    }
+    $abs = util_path_is_abs($p);
+    $parts = explode("/", $p);
+    $stack = [];
+    $np = count($parts);
+    for ($i = 0; $i < $np; $i++) {
+        $seg = strval($parts[$i]);
+        if ($seg === "" || $seg === ".") {
+            continue;
+        }
+        if ($seg === "..") {
+            $slen = count($stack);
+            if ($slen > 0 && strval($stack[$slen - 1]) !== "..") {
+                array_pop($stack);
+            } elseif (!$abs) {
+                array_push($stack, "..");
+            }
+            continue;
+        }
+        array_push($stack, $seg);
+    }
+    $joined = implode("/", $stack);
+    if ($abs) {
+        return "/" . $joined;
+    }
+    if (strlen($joined) == 0) {
+        return ".";
+    }
+    return $joined;
+}
+
+fn util_read_file_soft(string $path): ?string {
+    if (!file_exists($path) || is_dir($path)) {
+        return null;
+    }
+    try {
+        $data = file_get_contents($path);
+        if ($data === false) {
+            return null;
+        }
+        return strval($data);
+    } catch ($e) {
+        return null;
+    }
+}
+
+fn util_mkdir_p(string $dir): bool {
+    if (strlen($dir) == 0 || is_dir($dir)) {
+        return true;
+    }
+    return mkdir($dir, 1);
+}
+
+// =====================================================================
+// Process execution helpers
+// =====================================================================
+
+fn util_shell_quote(string $s): string {
+    $sb = sb_new();
+    sb_put($sb, "'");
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($s, $i);
+        if ($c == 39) {
+            sb_put($sb, "'\\''");
+        } else {
+            sb_put($sb, substr($s, $i, 1));
+        }
+    }
+    sb_put($sb, "'");
+    return sb_take_safe($sb);
+}
+
+// Run command via proc_start, capturing stdout, stderr, and exact exit code.
+// Returns ["code" => int, "stdout" => string, "stderr" => string].
+fn util_exec_capture(string $cmd, string $cwd = "."): Map<string, mixed> {
+    $p = proc_start($cmd, $cwd);
+    if ($p == 0) {
+        return ["code" => 127, "stdout" => "", "stderr" => ""];
+    }
+    $out_sb = sb_new();
+    $err_sb = sb_new();
+    while (proc_alive($p)) {
+        $o = proc_read($p, 65536);
+        $e = proc_read_err($p, 65536);
+        if (strlen($o) > 0) {
+            sb_put($out_sb, $o);
+        }
+        if (strlen($e) > 0) {
+            sb_put($err_sb, $e);
+        }
+        if (strlen($o) == 0 && strlen($e) == 0) {
+            usleep(1000);
+        }
+    }
+    // Drain any trailing bytes after child exit.
+    for ($k = 0; $k < 64; $k++) {
+        $o = proc_read($p, 65536);
+        $e = proc_read_err($p, 65536);
+        if (strlen($o) > 0) {
+            sb_put($out_sb, $o);
+        }
+        if (strlen($e) > 0) {
+            sb_put($err_sb, $e);
+        }
+        if (strlen($o) == 0 && strlen($e) == 0) {
+            break;
+        }
+    }
+    $rc = proc_exit($p);
+    proc_close($p);
+    return [
+        "code" => $rc,
+        "stdout" => sb_take_safe($out_sb),
+        "stderr" => sb_take_safe($err_sb),
+    ];
+}
+
+// Run command forwarding stdout & stderr live and returning the exact exit code.
+// Note on HolyPHP runtime builtins: passthru() discards exit status and
+// proc_start() uses pipes for stdin/stdout/stderr; therefore this helper pumps
+// stdout/stderr live while preserving exact exit codes (Stage 1+ can optionally
+// call a runtime system() wrapper when interactive TTY stdin is required).
+fn util_exec_inherit(string $cmd, string $cwd = "."): int {
+    $p = proc_start($cmd, $cwd);
+    if ($p == 0) {
+        return 127;
+    }
+    while (proc_alive($p)) {
+        $o = proc_read($p, 65536);
+        $e = proc_read_err($p, 65536);
+        if (strlen($o) > 0) {
+            echo $o;
+        }
+        if (strlen($e) > 0) {
+            util_eprint($e);
+        }
+        if (strlen($o) == 0 && strlen($e) == 0) {
+            usleep(1000);
+        }
+    }
+    for ($k = 0; $k < 64; $k++) {
+        $o = proc_read($p, 65536);
+        $e = proc_read_err($p, 65536);
+        if (strlen($o) > 0) {
+            echo $o;
+        }
+        if (strlen($e) > 0) {
+            util_eprint($e);
+        }
+        if (strlen($o) == 0 && strlen($e) == 0) {
+            break;
+        }
+    }
+    $rc = proc_exit($p);
+    proc_close($p);
+    return $rc;
+}
+
+// =====================================================================
+// ASCII character classification helpers (byte values 0..255)
+// =====================================================================
+
+fn util_is_alpha(int $c): bool {
+    return ($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122) || $c == 95;
+}
+
+fn util_is_digit(int $c): bool {
+    return $c >= 48 && $c <= 57;
+}
+
+fn util_is_alnum(int $c): bool {
+    return util_is_alpha($c) || util_is_digit($c);
+}
+
+fn util_is_xdigit(int $c): bool {
+    return ($c >= 48 && $c <= 57) || ($c >= 65 && $c <= 70) || ($c >= 97 && $c <= 102);
+}
+
+fn util_is_space(int $c): bool {
+    return $c == 32 || $c == 9 || $c == 13 || $c == 10;
+}

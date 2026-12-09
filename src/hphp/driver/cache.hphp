@@ -1,0 +1,219 @@
+// src/hphp/driver/cache.hphp — Content-hash build cache for self-hosted HolyPHP.
+// Prefix: cache_.
+// Requires: core/util.hphp imported before this file.
+// Rules: No top-level statements, no enum/Class::CONST, no ?Class prefix fields,
+// <40 locals per function, use intdiv(), no param reassignment.
+
+fn cache_compiler_version(): string {
+    return "1.1.3";
+}
+
+fn cache_is_disabled(): bool {
+    $v = getenv("HPHP_NO_CACHE");
+    if (strlen($v) == 0 || $v === "0") {
+        return false;
+    }
+    return true;
+}
+
+fn cache_mkdir_p(string $dir): bool {
+    if (strlen($dir) == 0 || is_dir($dir)) {
+        return true;
+    }
+    return mkdir($dir, 1);
+}
+
+fn cache_dir(): string {
+    $xdg = getenv("XDG_CACHE_HOME");
+    if (strlen($xdg) > 0) {
+        $d = util_path_join($xdg, "hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $local = getenv("LOCALAPPDATA");
+    if (strlen($local) > 0) {
+        $d = util_path_join($local, ".hphp/cache");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $home = getenv("HOME");
+    if (strlen($home) > 0) {
+        $d = util_path_join($home, ".hphp/cache");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $fallback = ".hphp/cache";
+    cache_mkdir_p($fallback);
+    return $fallback;
+}
+
+fn cache_file_is_elf(string $path): bool {
+    if (!file_exists($path) || is_dir($path)) {
+        return false;
+    }
+    $fh = fopen($path, "rb");
+    if ($fh === false) {
+        return false;
+    }
+    $hdr = fread($fh, 4);
+    fclose($fh);
+    if (strlen($hdr) < 4) {
+        return false;
+    }
+    $b0 = str_u8_at($hdr, 0);
+    $b1 = str_u8_at($hdr, 1);
+    $b2 = str_u8_at($hdr, 2);
+    $b3 = str_u8_at($hdr, 3);
+    return $b0 == 127 && $b1 == 69 && $b2 == 76 && $b3 == 70;
+}
+
+fn cache_chmod_exec(string $path): void {
+    $q = util_shell_quote($path);
+    $bin = "/bin/chmod";
+    if (!file_exists($bin)) {
+        $bin = "/usr/bin/chmod";
+    }
+    if (!file_exists($bin)) {
+        $bin = "chmod";
+    }
+    util_exec_capture($bin . " 0755 " . $q, ".");
+}
+
+fn cache_hash_file_entry(string $path): string {
+    $data = util_read_file_soft($path);
+    if ($data === null) {
+        return $path . ":missing;";
+    }
+    $len = strlen($data);
+    $dig = sha256($data);
+    return $path . ":" . $len . ":" . $dig . ";";
+}
+
+// Hash the compiler binary + precompiled runtime archives so updating the
+// compiler or runtime immediately invalidates stale cached executables.
+fn cache_rt_hash(string $rt_dir): string {
+    $sb = sb_new();
+    sb_put($sb, "ver=" . cache_compiler_version() . ";");
+    $self = realpath("/proc/self/exe");
+    if ($self !== false) {
+        sb_put($sb, cache_hash_file_entry(strval($self)));
+    }
+    if (strlen($rt_dir) > 0) {
+        $libs = [
+            "libhphp_std.a",
+            "libhphp_rt_st.a",
+            "libhphp_rt_mt.a",
+            "libhphp_uring.a",
+            "libhphp_sqlite.a",
+        ];
+        $nl = count($libs);
+        for ($i = 0; $i < $nl; $i++) {
+            $lp = util_path_join($rt_dir, strval($libs[$i]));
+            if (file_exists($lp)) {
+                sb_put($sb, cache_hash_file_entry($lp));
+            }
+        }
+    }
+    return substr(sha256(sb_take_safe($sb)), 0, 16);
+}
+
+// Compute a deterministic cache key from input source file paths + build mode
+// (e.g. "dev|gui=0|rt=..." or "opt|opt=2|gui=0|rt=...").
+fn cache_key(array $files, string $mode): string {
+    $sb = sb_new();
+    sb_put($sb, "hphp-cache-v1:" . cache_compiler_version() . "|mode:" . $mode . "|");
+    $n = count($files);
+    for ($i = 0; $i < $n; $i++) {
+        $p = strval($files[$i]);
+        sb_put($sb, cache_hash_file_entry($p));
+    }
+    $digest = sha256(sb_take_safe($sb));
+    return "cache_" . substr($digest, 0, 24);
+}
+
+fn cache_exe_path(string $key): string {
+    return util_path_join(cache_dir(), $key . "_bin");
+}
+
+// Return path to cached ELF executable if present and valid, else "".
+fn cache_get_exe(string $key): string {
+    if (cache_is_disabled() || strlen($key) == 0) {
+        return "";
+    }
+    $path = cache_exe_path($key);
+    if (cache_file_is_elf($path)) {
+        return $path;
+    }
+    return "";
+}
+
+// Store compiled executable into cache atomically (copy -> chmod 0755 -> rename).
+fn cache_put_exe(string $key, string $exe_path): void {
+    if (cache_is_disabled() || strlen($key) == 0) {
+        return;
+    }
+    if (!cache_file_is_elf($exe_path)) {
+        return;
+    }
+    $dir = cache_dir();
+    cache_mkdir_p($dir);
+    $dst = util_path_join($dir, $key . "_bin");
+    $tmp = util_path_join($dir, $key . "_tmp_" . time() . "_" . rand(1000, 999999));
+    if (strlen(getenv("HPHP_VERBOSE")) > 0) {
+        util_eprintln("[cache] put exe " . $exe_path . " -> " . $dst);
+    }
+    $ok = copy($exe_path, $tmp);
+    if ($ok === false) {
+        return;
+    }
+    cache_chmod_exec($tmp);
+    if (!rename($tmp, $dst)) {
+        if (file_exists($dst)) {
+            unlink($dst);
+        }
+        if (!rename($tmp, $dst)) {
+            if (file_exists($tmp)) {
+                unlink($tmp);
+            }
+        }
+    }
+}
+
+// Copy an executable file and ensure executable permission bits are preserved.
+fn cache_copy_exe(string $src, string $dst): bool {
+    $parent = util_path_dirname($dst);
+    if (strlen($parent) > 0 && $parent !== ".") {
+        cache_mkdir_p($parent);
+    }
+    if (file_exists($dst)) {
+        unlink($dst);
+    }
+    $ok = copy($src, $dst);
+    if ($ok === false) {
+        return false;
+    }
+    cache_chmod_exec($dst);
+    return cache_file_is_elf($dst);
+}
+
+// Move an executable file onto dst (rename with cross-device copy fallback).
+fn cache_move_exe(string $src, string $dst): bool {
+    $parent = util_path_dirname($dst);
+    if (strlen($parent) > 0 && $parent !== ".") {
+        cache_mkdir_p($parent);
+    }
+    if (file_exists($dst)) {
+        unlink($dst);
+    }
+    if (rename($src, $dst)) {
+        cache_chmod_exec($dst);
+        return cache_file_is_elf($dst);
+    }
+    if (!cache_copy_exe($src, $dst)) {
+        return false;
+    }
+    if (file_exists($src)) {
+        unlink($src);
+    }
+    return true;
+}

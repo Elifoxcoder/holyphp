@@ -1,0 +1,1001 @@
+// src/hphp/frontend/builtins.hphp — Builtin function registry for self-hosted HolyPHP.
+// Prefix: bi_ / BI_SHAPE_ / BuiltinDef.
+// 1-to-1 parity with src/hphpc/builtins.c (558 builtins), codegen.c fast-path twins (61),
+// optional C-padding arities, C symbol aliases, and runtime module tags (core/thr/uring/sqlite).
+// Requires: frontend/ast.hphp imported before this file.
+
+// =====================================================================
+// BuiltinShape tags (1-to-1 with BuiltinShape in src/hphpc/builtins.h)
+// =====================================================================
+fn BI_SHAPE_STR1(): int { return 0; }
+fn BI_SHAPE_ZERO(): int { return 1; }
+fn BI_SHAPE_STR2(): int { return 2; }
+fn BI_SHAPE_INT_STR(): int { return 3; }
+fn BI_SHAPE_STR_INT(): int { return 4; }
+fn BI_SHAPE_LEN(): int { return 5; }
+fn BI_SHAPE_CMP(): int { return 6; }
+fn BI_SHAPE_PRINT(): int { return 7; }
+fn BI_SHAPE_ARRAY(): int { return 8; }
+fn BI_SHAPE_MAXMIN(): int { return 9; }
+fn BI_SHAPE_ABS(): int { return 10; }
+fn BI_SHAPE_INT_INT(): int { return 11; }
+fn BI_SHAPE_JSON(): int { return 12; }
+fn BI_SHAPE_SPLIT(): int { return 13; }
+fn BI_SHAPE_JOIN(): int { return 14; }
+fn BI_SHAPE_KEYS(): int { return 15; }
+fn BI_SHAPE_VALUES(): int { return 16; }
+fn BI_SHAPE_SORTISH(): int { return 17; }
+fn BI_SHAPE_RANGE(): int { return 18; }
+fn BI_SHAPE_SORT(): int { return 19; }
+fn BI_SHAPE_MISC(): int { return 20; }
+fn BI_SHAPE_PRINTF_COLOR(): int { return 21; }
+fn BI_SHAPE_PRINTLN_COLOR(): int { return 22; }
+fn BI_SHAPE_READLINE_COLOR(): int { return 23; }
+
+// =====================================================================
+// BuiltinDef & Registry
+// =====================================================================
+class BuiltinDef {
+    public string $name;
+    public int $shape;
+    public int $min_arity;
+    public int $max_arity;       // -1 = unbounded / shape-loose
+    public [AstType] $params;
+    public AstType $ret;
+    public bool $is_unsafe;
+    public bool $is_variadic;
+    public string $c_name;       // generic runtime symbol (e.g. hpbi_strlen)
+    public int $c_min_args;      // codegen builtin_min_args (for hp_null padding)
+    public int $c_max_args;      // codegen builtin_max_args (-1 = no padding)
+    public string $fast_name;    // typed fast-path C twin (e.g. hp_sb_put_t) or ""
+    public string $fast_params;  // 'i'/'s' descriptor per arg or ""
+    public string $fast_ret;     // 'i'/'b' or ""
+    public string $module;       // "core" | "thr" | "uring" | "sqlite"
+
+    public function __construct(string $name, int $shape, AstType $ret, bool $is_unsafe, bool $is_variadic, string $module) {
+        $this->name = $name;
+        $this->shape = $shape;
+        $this->min_arity = 0;
+        $this->max_arity = -1;
+        $this->params = [];
+        $this->ret = $ret;
+        $this->is_unsafe = $is_unsafe;
+        $this->is_variadic = $is_variadic;
+        $this->c_name = "hpbi_" . $name;
+        $this->c_min_args = 0;
+        $this->c_max_args = -1;
+        $this->fast_name = "";
+        $this->fast_params = "";
+        $this->fast_ret = "";
+        $this->module = $module;
+    }
+}
+
+class BiRegistry {
+    public [BuiltinDef] $all;
+    public array $by_name;       // "b:" . name => int index into $all
+    public bool $initialized;
+
+    public function __construct() {
+        $this->all = [];
+        $this->by_name = [];
+        $this->initialized = false;
+    }
+}
+
+fn bi_reg(): BiRegistry {
+    global $g_bi_reg;
+    if ($g_bi_reg == null) {
+        $g_bi_reg = new BiRegistry();
+    }
+    return $g_bi_reg;
+}
+
+fn bi_shape_apply_defaults(BuiltinDef $d): void {
+    $sh = $d->shape;
+    if ($sh == BI_SHAPE_ZERO()) {
+        $d->min_arity = 0;
+        $d->max_arity = 0;
+        return;
+    }
+    if ($sh == BI_SHAPE_STR1()) {
+        $d->min_arity = 1;
+        $d->max_arity = 1;
+        $d->params = [ast_ty_string()];
+        return;
+    }
+    if ($sh == BI_SHAPE_STR2() || $sh == BI_SHAPE_CMP() || $sh == BI_SHAPE_SPLIT()) {
+        $d->min_arity = 2;
+        $d->max_arity = 2;
+        $d->params = [ast_ty_string(), ast_ty_string()];
+        return;
+    }
+    if ($sh == BI_SHAPE_INT_STR()) {
+        $d->min_arity = 2;
+        $d->max_arity = 2;
+        $d->params = [ast_ty_string(), ast_ty_int()];
+        return;
+    }
+    if ($sh == BI_SHAPE_STR_INT()) {
+        $d->min_arity = 1;
+        $d->max_arity = -1;
+        $d->params = [ast_ty_string()];
+        return;
+    }
+    if ($sh == BI_SHAPE_LEN() || $sh == BI_SHAPE_ABS() || $sh == BI_SHAPE_SORT()) {
+        $d->min_arity = 1;
+        $d->max_arity = 1;
+        $d->params = [ast_ty_mixed()];
+        return;
+    }
+    if ($sh == BI_SHAPE_INT_INT()) {
+        $d->min_arity = 1;
+        $d->max_arity = 1;
+        $d->params = [ast_ty_int()];
+        return;
+    }
+    if ($sh == BI_SHAPE_MAXMIN()) {
+        $d->min_arity = 1;
+        $d->max_arity = -1;
+        return;
+    }
+    if ($sh == BI_SHAPE_PRINTF_COLOR() || $sh == BI_SHAPE_PRINTLN_COLOR() || $sh == BI_SHAPE_READLINE_COLOR()) {
+        $d->min_arity = 1;
+        $d->max_arity = 2;
+        $d->params = [ast_ty_string(), ast_ty_int()];
+        return;
+    }
+    if ($sh == BI_SHAPE_RANGE()) {
+        $d->min_arity = 2;
+        $d->max_arity = 3;
+        $d->params = [ast_ty_int(), ast_ty_int()];
+        return;
+    }
+}
+
+fn bi_add(BiRegistry $r, string $name, int $shape, AstType $ret, bool $is_unsafe, bool $is_variadic, string $module): void {
+    $d = new BuiltinDef($name, $shape, $ret, $is_unsafe, $is_variadic, $module);
+    bi_shape_apply_defaults($d);
+    $idx = count($r->all);
+    array_push($r->all, $d);
+    $r->by_name["b:" . $name] = $idx;
+}
+
+fn bi_set_twin(BiRegistry $r, string $name, string $fast_name, string $fast_params, string $fast_ret): void {
+    $k = "b:" . $name;
+    if (!array_key_exists($k, $r->by_name)) {
+        return;
+    }
+    $idx = intval($r->by_name[$k]);
+    $d: BuiltinDef = $r->all[$idx];
+    $d->fast_name = $fast_name;
+    $d->fast_params = $fast_params;
+    $d->fast_ret = $fast_ret;
+}
+
+fn bi_set_c_meta(BiRegistry $r, string $name, string $c_name, int $c_min, int $c_max): void {
+    $k = "b:" . $name;
+    if (!array_key_exists($k, $r->by_name)) {
+        return;
+    }
+    $idx = intval($r->by_name[$k]);
+    $d: BuiltinDef = $r->all[$idx];
+    if (strlen($c_name) > 0) {
+        $d->c_name = $c_name;
+    }
+    $d->c_min_args = $c_min;
+    $d->c_max_args = $c_max;
+    if ($d->shape == BI_SHAPE_MISC()) {
+        if ($c_min > 0) {
+            $d->min_arity = $c_min;
+        }
+        if ($c_max >= 0) {
+            $d->max_arity = $c_max;
+        }
+    }
+}
+
+fn bi_init_chunk_0(BiRegistry $r): void {
+    $t_int = ast_ty_int();
+    $t_flt = ast_ty_float();
+    $t_bool = ast_ty_bool();
+    $t_str = ast_ty_string();
+    $t_void = ast_ty_void();
+    $t_mix = ast_ty_mixed();
+    $t_ai = ast_type_array_of($t_int);
+    $t_as = ast_type_array_of($t_str);
+    $t_am = ast_type_array_of($t_mix);
+    bi_add($r, "strlen", BI_SHAPE_LEN(), $t_int, false, false, "core");
+    bi_add($r, "count", BI_SHAPE_LEN(), $t_int, false, false, "core");
+    bi_add($r, "sizeof", BI_SHAPE_LEN(), $t_int, false, false, "core");
+    bi_add($r, "strtoupper", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "strtolower", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "ucfirst", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "lcfirst", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "trim", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "ltrim", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "rtrim", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "chop", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "strrev", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "str_repeat", BI_SHAPE_INT_STR(), $t_str, false, false, "core");
+    bi_add($r, "str_pad", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "str_replace", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "substr", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "strstr", BI_SHAPE_STR2(), $t_mix, false, false, "core");
+    bi_add($r, "strchr", BI_SHAPE_STR2(), $t_mix, false, false, "core");
+    bi_add($r, "strpos", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "str_contains", BI_SHAPE_STR2(), $t_bool, false, false, "core");
+    bi_add($r, "str_starts_with", BI_SHAPE_STR2(), $t_bool, false, false, "core");
+    bi_add($r, "str_ends_with", BI_SHAPE_STR2(), $t_bool, false, false, "core");
+    bi_add($r, "strcmp", BI_SHAPE_CMP(), $t_int, false, false, "core");
+    bi_add($r, "strncmp", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "strncasecmp", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "strcasecmp", BI_SHAPE_CMP(), $t_int, false, false, "core");
+    bi_add($r, "explode", BI_SHAPE_STR2(), $t_as, false, false, "core");
+    bi_add($r, "split", BI_SHAPE_STR2(), $t_as, false, false, "core");
+    bi_add($r, "implode", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "join", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "nl2br", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "number_format", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "unset", BI_SHAPE_MISC(), $t_void, false, false, "core");
+    bi_add($r, "json_encode", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "json_encode_pretty", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "json_decode", BI_SHAPE_STR_INT(), $t_mix, false, false, "core");
+    bi_add($r, "preg_match", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "preg_match_all", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "preg_replace", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "preg_split", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "preg_grep", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "sha256", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "hash_hmac", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "password_hash", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "password_verify", BI_SHAPE_STR2(), $t_bool, false, false, "core");
+    bi_add($r, "random_bytes", BI_SHAPE_INT_INT(), $t_str, false, false, "core");
+    bi_add($r, "hash_equals", BI_SHAPE_STR2(), $t_bool, false, false, "core");
+    bi_add($r, "mktime", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "strtotime", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "http_post", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "parse_url", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "http_build_query", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "mysql_connect", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "mysql_query", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "mysql_exec", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "mysql_insert_id", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "mysql_close", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "mysql_escape", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "md5", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "sha1", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "crc32", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "base64_encode", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "base64_decode", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "urlencode", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "urldecode", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "htmlentities", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "htmlspecialchars", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "sprintf", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "printf", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "vsprintf", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "ord", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "chr", BI_SHAPE_INT_INT(), $t_str, false, false, "core");
+    bi_add($r, "bin2hex", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "hex2bin", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "str_split", BI_SHAPE_MISC(), $t_as, false, false, "core");
+    bi_add($r, "ucwords", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "wordwrap", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "similar_text", BI_SHAPE_STR2(), $t_int, false, false, "core");
+    bi_add($r, "levenshtein", BI_SHAPE_STR2(), $t_int, false, false, "core");
+    bi_add($r, "array", BI_SHAPE_ARRAY(), $t_mix, false, true, "core");
+}
+
+fn bi_init_chunk_1(BiRegistry $r): void {
+    $t_int = ast_ty_int();
+    $t_flt = ast_ty_float();
+    $t_bool = ast_ty_bool();
+    $t_str = ast_ty_string();
+    $t_void = ast_ty_void();
+    $t_mix = ast_ty_mixed();
+    $t_ai = ast_type_array_of($t_int);
+    $t_as = ast_type_array_of($t_str);
+    $t_am = ast_type_array_of($t_mix);
+    bi_add($r, "array_keys", BI_SHAPE_KEYS(), $t_mix, false, false, "core");
+    bi_add($r, "array_values", BI_SHAPE_VALUES(), $t_mix, false, false, "core");
+    bi_add($r, "array_merge", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_slice", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_reverse", BI_SHAPE_SORTISH(), $t_mix, false, false, "core");
+    bi_add($r, "array_sum", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_product", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_unique", BI_SHAPE_SORTISH(), $t_mix, false, false, "core");
+    bi_add($r, "in_array", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "array_key_exists", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "isset", BI_SHAPE_MISC(), $t_bool, false, true, "core");
+    bi_add($r, "range", BI_SHAPE_RANGE(), $t_mix, false, false, "core");
+    bi_add($r, "compact", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_column", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_chunk", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_pad", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_replace", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_fill_keys", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_key_first", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_key_last", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "usort", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "uasort", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "uksort", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "array_walk", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "array_walk_recursive", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "substr_count", BI_SHAPE_STR2(), $t_int, false, false, "core");
+    bi_add($r, "str_shuffle", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "strip_tags", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "html_entity_decode", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "array_map", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_filter", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_reduce", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_flip", BI_SHAPE_SORTISH(), $t_mix, false, false, "core");
+    bi_add($r, "array_fill", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_combine", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_diff", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_intersect", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_push", BI_SHAPE_MISC(), $t_int, false, true, "core");
+    bi_add($r, "array_pop", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_shift", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_unshift", BI_SHAPE_MISC(), $t_int, false, true, "core");
+    bi_add($r, "array_splice", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "shuffle", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "sort", BI_SHAPE_SORT(), $t_bool, false, false, "core");
+    bi_add($r, "rsort", BI_SHAPE_SORT(), $t_bool, false, false, "core");
+    bi_add($r, "ksort", BI_SHAPE_SORT(), $t_bool, false, false, "core");
+    bi_add($r, "krsort", BI_SHAPE_SORT(), $t_bool, false, false, "core");
+    bi_add($r, "asort", BI_SHAPE_SORT(), $t_bool, false, false, "core");
+    bi_add($r, "array_search", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "end", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "reset", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "max", BI_SHAPE_MAXMIN(), $t_mix, false, true, "core");
+    bi_add($r, "min", BI_SHAPE_MAXMIN(), $t_mix, false, true, "core");
+    bi_add($r, "rand", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "mt_rand", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "srand", BI_SHAPE_MISC(), $t_void, false, false, "core");
+    bi_add($r, "mt_srand", BI_SHAPE_MISC(), $t_void, false, false, "core");
+    bi_add($r, "random_int", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "fgetc", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "abs", BI_SHAPE_ABS(), $t_mix, false, false, "core");
+    bi_add($r, "round", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "floor", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "ceil", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "sqrt", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "pow", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "intdiv", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "fmod", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "sin", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "cos", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "tan", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "atan", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "atan2", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "asin", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "acos", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "log", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "log2", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "log10", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "exp", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "is_nan", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_finite", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+}
+
+fn bi_init_chunk_2(BiRegistry $r): void {
+    $t_int = ast_ty_int();
+    $t_flt = ast_ty_float();
+    $t_bool = ast_ty_bool();
+    $t_str = ast_ty_string();
+    $t_void = ast_ty_void();
+    $t_mix = ast_ty_mixed();
+    $t_ai = ast_type_array_of($t_int);
+    $t_as = ast_type_array_of($t_str);
+    $t_am = ast_type_array_of($t_mix);
+    bi_add($r, "is_infinite", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "pi", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "M_PI", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "deg2rad", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "rad2deg", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "hypot", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "lcg_value", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "is_int", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_integer", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_float", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_string", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_bool", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_array", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_null", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "is_numeric", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "intval", BI_SHAPE_ABS(), $t_int, false, false, "core");
+    bi_add($r, "floatval", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "doubleval", BI_SHAPE_ABS(), $t_flt, false, false, "core");
+    bi_add($r, "strval", BI_SHAPE_ABS(), $t_str, false, false, "core");
+    bi_add($r, "boolval", BI_SHAPE_ABS(), $t_bool, false, false, "core");
+    bi_add($r, "gettype", BI_SHAPE_ABS(), $t_str, false, false, "core");
+    bi_add($r, "var_dump", BI_SHAPE_MISC(), $t_void, false, true, "core");
+    bi_add($r, "print_r", BI_SHAPE_MISC(), $t_str, false, true, "core");
+    bi_add($r, "var_export", BI_SHAPE_MISC(), $t_str, false, true, "core");
+    bi_add($r, "serialize", BI_SHAPE_ABS(), $t_str, false, false, "core");
+    bi_add($r, "unserialize", BI_SHAPE_ABS(), $t_mix, false, false, "core");
+    bi_add($r, "readline", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "file_get_contents", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "file_put_contents", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "file_exists", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "is_dir", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "filesize", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "mkdir", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "rmdir", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "unlink", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "rename", BI_SHAPE_STR2(), $t_bool, false, false, "core");
+    bi_add($r, "copy", BI_SHAPE_STR2(), $t_mix, false, false, "core");
+    bi_add($r, "fgets", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "fwrite", BI_SHAPE_STR2(), $t_int, false, false, "core");
+    bi_add($r, "fopen", BI_SHAPE_STR2(), $t_mix, false, false, "core");
+    bi_add($r, "fclose", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "scandir", BI_SHAPE_STR1(), $t_as, false, false, "core");
+    bi_add($r, "dirname", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "basename", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "pathinfo", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "realpath", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "is_file", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "is_readable", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "is_writable", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "touch", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "glob", BI_SHAPE_STR1(), $t_as, false, false, "core");
+    bi_add($r, "sys_get_temp_dir", BI_SHAPE_ZERO(), $t_str, false, false, "core");
+    bi_add($r, "checkdate", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "fread", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "feof", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "http_get", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "https_get", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "http_request", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "stream_socket_server", BI_SHAPE_MISC(), $t_mix, false, false, "uring");
+    bi_add($r, "stream_socket_client", BI_SHAPE_MISC(), $t_mix, false, false, "uring");
+    bi_add($r, "stream_socket_accept", BI_SHAPE_MISC(), $t_mix, false, false, "uring");
+    bi_add($r, "stream_socket_accept2", BI_SHAPE_MISC(), $t_mix, false, false, "uring");
+    bi_add($r, "stream_set_blocking", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "stream_ready", BI_SHAPE_MISC(), $t_am, false, false, "uring");
+    bi_add($r, "stream_recv", BI_SHAPE_MISC(), $t_str, false, false, "uring");
+    bi_add($r, "stream_send", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "stream_eof", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "stream_peer", BI_SHAPE_MISC(), $t_str, false, false, "uring");
+    bi_add($r, "stream_close", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "getcwd", BI_SHAPE_ZERO(), $t_str, false, false, "core");
+    bi_add($r, "decbin", BI_SHAPE_INT_INT(), $t_str, false, false, "core");
+    bi_add($r, "decoct", BI_SHAPE_INT_INT(), $t_str, false, false, "core");
+    bi_add($r, "dechex", BI_SHAPE_INT_INT(), $t_str, false, false, "core");
+    bi_add($r, "bindec", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "octdec", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "hexdec", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "getenv", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "putenv", BI_SHAPE_STR1(), $t_bool, false, false, "core");
+    bi_add($r, "php_uname", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "phpversion", BI_SHAPE_MISC(), $t_str, false, false, "core");
+}
+
+fn bi_init_chunk_3(BiRegistry $r): void {
+    $t_int = ast_ty_int();
+    $t_flt = ast_ty_float();
+    $t_bool = ast_ty_bool();
+    $t_str = ast_ty_string();
+    $t_void = ast_ty_void();
+    $t_mix = ast_ty_mixed();
+    $t_ai = ast_type_array_of($t_int);
+    $t_as = ast_type_array_of($t_str);
+    $t_am = ast_type_array_of($t_mix);
+    bi_add($r, "php_sapi_name", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "microtime", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "hrtime", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "memory_get_usage", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "memory_get_peak_usage", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "gc_collect_cycles", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "sys_getloadavg", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "php_logo_guid", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "date", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "time", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "usleep", BI_SHAPE_INT_INT(), $t_void, false, false, "core");
+    bi_add($r, "sleep", BI_SHAPE_INT_INT(), $t_int, false, false, "core");
+    bi_add($r, "exit", BI_SHAPE_MISC(), $t_void, false, false, "core");
+    bi_add($r, "die", BI_SHAPE_MISC(), $t_void, false, false, "core");
+    bi_add($r, "php_sapi", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "ui_dispatch", BI_SHAPE_INT_INT(), $t_int, false, false, "core");
+    bi_add($r, "ui_run_main", BI_SHAPE_ZERO(), $t_void, false, false, "core");
+    bi_add($r, "ui_quit", BI_SHAPE_ZERO(), $t_void, false, false, "core");
+    bi_add($r, "ui_window", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_show", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_title", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_size", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_pos", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_close", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_alive", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "ui_add", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_set", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_get", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "ui_enable", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_move", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_focus", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_select_all", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_items", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_remove", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_clear", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_ctrl_show", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_selected", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_select", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_item_text", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "ui_check_get", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_check_set", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_progress", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_slider_get", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_slider_set", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_bg", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_fg", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_font", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_menu", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_menu_item", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_menu_sep", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_menu_check", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_on", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_timer", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_msg", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_open_file", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "ui_save_file", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "ui_pick_folder", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "ui_pick_color", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "ui_clip_set", BI_SHAPE_STR1(), $t_int, false, false, "core");
+    bi_add($r, "ui_clip_get", BI_SHAPE_ZERO(), $t_str, false, false, "core");
+    bi_add($r, "ui_theme", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_style", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_accent", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_radius", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_range", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_repaint", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_input_margin", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_raise", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_svg", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_picture", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_text_px", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_text_lines", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_enabled", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "ui_rect", BI_SHAPE_MISC(), $t_ai, false, false, "core");
+    bi_add($r, "ui_client_size", BI_SHAPE_MISC(), $t_ai, false, false, "core");
+    bi_add($r, "ui_scroll", BI_SHAPE_MISC(), $t_ai, false, false, "core");
+    bi_add($r, "ui_count", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_progress_get", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_hwnd", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_font_new", BI_SHAPE_MISC(), $t_int, false, false, "core");
+}
+
+fn bi_init_chunk_4(BiRegistry $r): void {
+    $t_int = ast_ty_int();
+    $t_flt = ast_ty_float();
+    $t_bool = ast_ty_bool();
+    $t_str = ast_ty_string();
+    $t_void = ast_ty_void();
+    $t_mix = ast_ty_mixed();
+    $t_ai = ast_type_array_of($t_int);
+    $t_as = ast_type_array_of($t_str);
+    $t_am = ast_type_array_of($t_mix);
+    bi_add($r, "ui_font_family_exists", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "ui_font_width", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_font_height", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_draw_clear", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_draw_rect", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_draw_round", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_draw_line", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_draw_text", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_draw_image", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_image_size", BI_SHAPE_STR1(), $t_ai, false, false, "core");
+    bi_add($r, "ui_draw_clip", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_draw_unclip", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_canvas_size", BI_SHAPE_MISC(), $t_ai, false, false, "core");
+    bi_add($r, "ui_canvas_pixel", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_canvas_invalidate", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_canvas_flush", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_cursor", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "shell_exec", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "exec", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "passthru", BI_SHAPE_STR1(), $t_void, false, false, "core");
+    bi_add($r, "RESET", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BLACK", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "RED", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "GREEN", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "YELLOW", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BLUE", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "MAGENTA", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "CYAN", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "WHITE", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_BLACK", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_RED", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_GREEN", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_YELLOW", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_BLUE", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_MAGENTA", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_CYAN", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "BRIGHT_WHITE", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "print", BI_SHAPE_PRINTF_COLOR(), $t_void, false, true, "core");
+    bi_add($r, "println", BI_SHAPE_PRINTLN_COLOR(), $t_void, false, true, "core");
+    bi_add($r, "input", BI_SHAPE_READLINE_COLOR(), $t_str, false, true, "core");
+    bi_add($r, "proc_open", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "proc_get_status", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "proc_start", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "proc_read", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "proc_read_err", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "proc_write", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "proc_alive", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "proc_exit", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "proc_close", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "proc_kill", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_ready", BI_SHAPE_ZERO(), $t_bool, false, false, "core");
+    bi_add($r, "ui_browser_loader", BI_SHAPE_ZERO(), $t_str, false, false, "core");
+    bi_add($r, "ui_browser_new", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_free", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_fit", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_go", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_html", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_back", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_forward", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_reload", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_stop", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_can_back", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "ui_browser_can_forward", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "ui_browser_url", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "ui_browser_favicon", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "ui_browser_title", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "ui_browser_zoom", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_zoom_get", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "ui_browser_devtools", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_devtools_fit", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_devtools_ready", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_print", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_post", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_on", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_key", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "ui_browser_visible", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "thr_spawn", BI_SHAPE_MISC(), $t_mix, false, false, "thr");
+    bi_add($r, "thr_join", BI_SHAPE_MISC(), $t_mix, false, false, "thr");
+    bi_add($r, "thr_current", BI_SHAPE_ZERO(), $t_int, false, false, "thr");
+    bi_add($r, "thr_id", BI_SHAPE_ZERO(), $t_int, false, false, "thr");
+}
+
+fn bi_init_chunk_5(BiRegistry $r): void {
+    $t_int = ast_ty_int();
+    $t_flt = ast_ty_float();
+    $t_bool = ast_ty_bool();
+    $t_str = ast_ty_string();
+    $t_void = ast_ty_void();
+    $t_mix = ast_ty_mixed();
+    $t_ai = ast_type_array_of($t_int);
+    $t_as = ast_type_array_of($t_str);
+    $t_am = ast_type_array_of($t_mix);
+    bi_add($r, "thr_sleep_ms", BI_SHAPE_INT_INT(), $t_void, false, false, "thr");
+    bi_add($r, "thr_cpu_count", BI_SHAPE_ZERO(), $t_int, false, false, "thr");
+    bi_add($r, "thr_parallel_map", BI_SHAPE_MISC(), $t_mix, false, false, "thr");
+    bi_add($r, "chan_new", BI_SHAPE_INT_INT(), $t_int, false, false, "thr");
+    bi_add($r, "chan_send", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "chan_recv", BI_SHAPE_MISC(), $t_mix, false, false, "thr");
+    bi_add($r, "chan_try_send", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "chan_try_recv", BI_SHAPE_MISC(), $t_mix, false, false, "thr");
+    bi_add($r, "chan_close", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "mutex_new", BI_SHAPE_ZERO(), $t_int, false, false, "thr");
+    bi_add($r, "mutex_lock", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "mutex_trylock", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "mutex_unlock", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "mutex_free", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "barrier_new", BI_SHAPE_INT_INT(), $t_int, false, false, "thr");
+    bi_add($r, "barrier_wait", BI_SHAPE_MISC(), $t_int, false, false, "thr");
+    bi_add($r, "atomic_new", BI_SHAPE_MISC(), $t_int, false, false, "thr");
+    bi_add($r, "atomic_get", BI_SHAPE_MISC(), $t_int, false, false, "thr");
+    bi_add($r, "atomic_set", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "atomic_add", BI_SHAPE_MISC(), $t_int, false, false, "thr");
+    bi_add($r, "atomic_cas", BI_SHAPE_MISC(), $t_bool, false, false, "thr");
+    bi_add($r, "malloc", BI_SHAPE_INT_INT(), $t_mix, true, false, "core");
+    bi_add($r, "free", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "memcpy", BI_SHAPE_MISC(), $t_mix, true, false, "core");
+    bi_add($r, "memset", BI_SHAPE_MISC(), $t_mix, true, false, "core");
+    bi_add($r, "ffi_load", BI_SHAPE_STR1(), $t_mix, true, false, "core");
+    bi_add($r, "ffi_call", BI_SHAPE_MISC(), $t_mix, true, true, "core");
+    bi_add($r, "heap_dump", BI_SHAPE_MISC(), $t_str, true, false, "core");
+    bi_add($r, "accept_emfile", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "arr_clear", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "arr_free", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "bt_close", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "bt_col_int", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_col_int_at", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_col_len", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_col_off", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_cols", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_count_key", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_count_range", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_first", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_last", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_multi_keys", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_multi_payloads", BI_SHAPE_MISC(), $t_bool, true, false, "sqlite");
+    bi_add($r, "bt_multi_release", BI_SHAPE_MISC(), $t_bool, true, false, "sqlite");
+    bi_add($r, "bt_multi_seek", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_next", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_open", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_open_safe", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_page_release", BI_SHAPE_MISC(), $t_bool, true, false, "sqlite");
+    bi_add($r, "bt_payload_pin", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_payload_ptr", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_payload_size", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_prev", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_read", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_root", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_rowid", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_seek", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_tail", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "epoll_add", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "epoll_del", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "epoll_mod", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "epoll_wait2", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "epoll_wait_iarr2", BI_SHAPE_MISC(), $t_bool, true, false, "uring");
+    bi_add($r, "epoll_wait_iarr2_safe", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "epoll_wait_into", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "http_request_bounds", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "iarr_data_ptr", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "iarr_get", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "iarr_get_fast", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "iarr_len", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "iarr_new", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "iarr_new_uninit", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "iarr_release", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "iarr_set", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "iarr_set_fast", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "int_digits", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "json_num_field", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "json_str_field", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "jwt_verifier_new", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "jwt_verify", BI_SHAPE_MISC(), $t_str, false, false, "core");
+}
+
+fn bi_init_chunk_6(BiRegistry $r): void {
+    $t_int = ast_ty_int();
+    $t_flt = ast_ty_float();
+    $t_bool = ast_ty_bool();
+    $t_str = ast_ty_string();
+    $t_void = ast_ty_void();
+    $t_mix = ast_ty_mixed();
+    $t_ai = ast_type_array_of($t_int);
+    $t_as = ast_type_array_of($t_str);
+    $t_am = ast_type_array_of($t_mix);
+    bi_add($r, "jwt_verify_prepared", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "live_allocs", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "live_bytes", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "nofile_limit", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "object_free", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "runtime_diag_write", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "runtime_stats", BI_SHAPE_MISC(), $t_str, false, false, "uring");
+    bi_add($r, "sb_bytes", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "sb_data_ptr", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "sb_discard", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "sb_int", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "sb_json", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "sb_json_str", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "sb_len", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "sb_new", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "sb_prepend", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "sb_put", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "sb_reserve", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "scalar_binop", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "scope_begin", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "scope_end", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "sqlite_bg_checkpoint_active", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
+    bi_add($r, "sqlite_bg_checkpoint_hold", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
+    bi_add($r, "sqlite_bg_checkpoint_start", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
+    bi_add($r, "sqlite_bg_checkpoint_tick", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
+    bi_add($r, "sqlite_bind_int", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_bind_text", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_busy_timeout", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_changes", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "sqlite_clear_bindings", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_close", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
+    bi_add($r, "sqlite_column_int", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "sqlite_column_text", BI_SHAPE_MISC(), $t_str, false, false, "sqlite");
+    bi_add($r, "sqlite_errmsg", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
+    bi_add($r, "sqlite_exec", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_extended_errcode", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "sqlite_finalize", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_is_lock_error", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_last_insert_rowid", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "sqlite_open", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "sqlite_open_safe", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "sqlite_open_vfs", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "sqlite_prepare", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "sqlite_prepare_safe", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "sqlite_reset", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "sqlite_status", BI_SHAPE_MISC(), $t_str, false, false, "sqlite");
+    bi_add($r, "sqlite_step", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "str_at_eq", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "str_find_range", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "str_free", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "str_from_bytes", BI_SHAPE_MISC(), $t_str, true, false, "core");
+    bi_add($r, "str_int_range", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "str_persist", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "str_pos_ci", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "str_prefix_ci", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "str_to_int", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "str_to_int_range", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "str_trim_range", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "stream_ready_into", BI_SHAPE_MISC(), $t_bool, true, false, "uring");
+    bi_add($r, "stream_recv_release", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "stream_send2", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "stream_send2_nb", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "stream_send_nb", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "stream_send_sb", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "stream_set_nodelay", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "stream_set_socket_buffers", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "stream_socket_server_reuseport", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "uring_active", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "uring_direct", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
+    bi_add($r, "uring_direct_slots", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "sb_take", BI_SHAPE_MISC(), $t_str, true, false, "core");
+    bi_add($r, "sb_take_safe", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "u8_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "str_u8_at", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "u8_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "i64_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "str_i64_at", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "i64_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
+}
+
+fn bi_init_twins(BiRegistry $r): void {
+    bi_set_twin($r, "iarr_len", "hp_iarr_len_t", "i", "i");
+    bi_set_twin($r, "iarr_new", "hp_iarr_new_t", "i", "i");
+    bi_set_twin($r, "iarr_new_uninit", "hp_iarr_new_uninit_t", "i", "i");
+    bi_set_twin($r, "iarr_release", "hp_iarr_release_t", "i", "b");
+    bi_set_twin($r, "iarr_get", "hp_iarr_get_t", "ii", "i");
+    bi_set_twin($r, "iarr_set", "hp_iarr_set_t", "iii", "b");
+    bi_set_twin($r, "iarr_get_fast", "hp_iarr_get_fast_t", "ii", "i");
+    bi_set_twin($r, "iarr_set_fast", "hp_iarr_set_fast_t", "iii", "b");
+    bi_set_twin($r, "iarr_data_ptr", "hp_iarr_data_ptr_t", "i", "i");
+    bi_set_twin($r, "epoll_wait_iarr2", "hp_epoll_wait_iarr2_t", "iii", "b");
+    bi_set_twin($r, "epoll_mod", "hp_epoll_mod_t", "ii", "b");
+    bi_set_twin($r, "sb_new", "hp_sb_new_t", "", "i");
+    bi_set_twin($r, "sb_reserve", "hp_sb_reserve_t", "ii", "b");
+    bi_set_twin($r, "sb_len", "hp_sb_len_t", "i", "i");
+    bi_set_twin($r, "sb_data_ptr", "hp_sb_data_ptr_t", "i", "i");
+    bi_set_twin($r, "sb_discard", "hp_sb_discard_t", "i", "b");
+    bi_set_twin($r, "sb_prepend", "hp_sb_prepend_t", "is", "b");
+    bi_set_twin($r, "sb_put", "hp_sb_put_t", "is", "b");
+    bi_set_twin($r, "sb_bytes", "hp_sb_bytes_t", "iii", "b");
+    bi_set_twin($r, "sb_int", "hp_sb_int_t", "ii", "b");
+    bi_set_twin($r, "sb_json", "hp_sb_json_t", "iii", "b");
+    bi_set_twin($r, "sb_json_str", "hp_sb_json_str_t", "is", "b");
+    bi_set_twin($r, "stream_send_sb", "hp_stream_send_sb_t", "ii", "i");
+    bi_set_twin($r, "stream_send_nb", "hp_stream_send_nb_t", "is", "i");
+    bi_set_twin($r, "stream_send2_nb", "hp_stream_send2_nb_t", "iss", "i");
+    bi_set_twin($r, "stream_recv_release", "hp_stream_recv_release_t", "i", "i");
+    bi_set_twin($r, "int_digits", "hp_int_digits_t", "i", "i");
+    bi_set_twin($r, "json_num_field", "hp_json_num_field_t", "ss", "i");
+    bi_set_twin($r, "bt_last", "hp_bt_last_t", "i", "i");
+    bi_set_twin($r, "bt_first", "hp_bt_first_t", "i", "i");
+    bi_set_twin($r, "bt_prev", "hp_bt_prev_t", "i", "i");
+    bi_set_twin($r, "bt_next", "hp_bt_next_t", "i", "i");
+    bi_set_twin($r, "bt_seek", "hp_bt_seek_t", "ii", "i");
+    bi_set_twin($r, "bt_multi_seek", "hp_bt_multi_seek_t", "iii", "i");
+    bi_set_twin($r, "bt_tail", "hp_bt_tail_t", "ii", "i");
+    bi_set_twin($r, "bt_multi_payloads", "hp_bt_multi_payloads_t", "ii", "b");
+    bi_set_twin($r, "bt_multi_keys", "hp_bt_multi_keys_t", "ii", "i");
+    bi_set_twin($r, "bt_multi_release", "hp_bt_multi_release_t", "i", "b");
+    bi_set_twin($r, "bt_rowid", "hp_bt_rowid_t", "i", "i");
+    bi_set_twin($r, "bt_payload_ptr", "hp_bt_payload_ptr_t", "i", "i");
+    bi_set_twin($r, "bt_payload_size", "hp_bt_payload_size_t", "i", "i");
+    bi_set_twin($r, "bt_payload_pin", "hp_bt_payload_pin_t", "i", "i");
+    bi_set_twin($r, "bt_page_release", "hp_bt_page_release_t", "i", "b");
+    bi_set_twin($r, "bt_cols", "hp_bt_cols_t", "i", "i");
+    bi_set_twin($r, "bt_col_off", "hp_bt_col_off_t", "i", "i");
+    bi_set_twin($r, "bt_col_len", "hp_bt_col_len_t", "i", "i");
+    bi_set_twin($r, "bt_col_int", "hp_bt_col_int_t", "i", "i");
+    bi_set_twin($r, "bt_col_int_at", "hp_bt_col_int_at_t", "ii", "i");
+    bi_set_twin($r, "bt_read", "hp_bt_read_t", "iii", "i");
+    bi_set_twin($r, "str_at_eq", "hp_str_at_eq_t", "siis", "b");
+    bi_set_twin($r, "str_to_int", "hp_str_to_int_t", "s", "i");
+    bi_set_twin($r, "str_to_int_range", "hp_str_to_int_range_t", "sii", "i");
+    bi_set_twin($r, "http_request_bounds", "hp_http_request_bounds_t", "s", "i");
+    bi_set_twin($r, "str_find_range", "hp_str_find_range_t", "ssi", "i");
+    bi_set_twin($r, "sqlite_bind_int", "hp_sqlite_bind_int_t", "iii", "b");
+    bi_set_twin($r, "sqlite_bind_text", "hp_sqlite_bind_text_t", "iis", "b");
+    bi_set_twin($r, "sqlite_step", "hp_sqlite_step_t", "i", "i");
+    bi_set_twin($r, "sqlite_reset", "hp_sqlite_reset_t", "i", "i");
+    bi_set_twin($r, "sqlite_clear_bindings", "hp_sqlite_clear_bindings_t", "i", "b");
+    bi_set_twin($r, "sqlite_column_int", "hp_sqlite_column_int_t", "ii", "i");
+    bi_set_twin($r, "sqlite_changes", "hp_sqlite_changes_t", "i", "i");
+}
+
+fn bi_init_c_meta(BiRegistry $r): void {
+    bi_set_c_meta($r, "array_chunk", "", 0, 3);
+    bi_set_c_meta($r, "array_column", "", 0, 3);
+    bi_set_c_meta($r, "array_diff", "", 1, 4);
+    bi_set_c_meta($r, "array_filter", "", 0, 2);
+    bi_set_c_meta($r, "array_intersect", "", 1, 4);
+    bi_set_c_meta($r, "array_map", "", 2, -1);
+    bi_set_c_meta($r, "array_merge", "", 1, 4);
+    bi_set_c_meta($r, "array_pad", "", 0, 3);
+    bi_set_c_meta($r, "array_replace", "", 1, 4);
+    bi_set_c_meta($r, "array_slice", "", 0, 3);
+    bi_set_c_meta($r, "array_splice", "", 0, 4);
+    bi_set_c_meta($r, "array_walk", "", 0, 3);
+    bi_set_c_meta($r, "array_walk_recursive", "", 0, 3);
+    bi_set_c_meta($r, "basename", "", 0, 2);
+    bi_set_c_meta($r, "compact", "", 1, 4);
+    bi_set_c_meta($r, "date", "hpbi_date2", 0, 2);
+    bi_set_c_meta($r, "exec", "hpbi_exec_call", 0, -1);
+    bi_set_c_meta($r, "file_put_contents", "", 2, 3);
+    bi_set_c_meta($r, "fopen", "", 0, 2);
+    bi_set_c_meta($r, "fread", "", 0, 2);
+    bi_set_c_meta($r, "hash_hmac", "", 3, 4);
+    bi_set_c_meta($r, "heap_dump", "", 0, 1);
+    bi_set_c_meta($r, "hrtime", "", 0, 1);
+    bi_set_c_meta($r, "http_post", "", 2, 3);
+    bi_set_c_meta($r, "http_request", "", 0, 4);
+    bi_set_c_meta($r, "implode", "", 1, 2);
+    bi_set_c_meta($r, "input", "hpbi_readline_color", 1, 2);
+    bi_set_c_meta($r, "json_decode", "hpbi_json_decode2", 0, 2);
+    bi_set_c_meta($r, "json_encode", "hpbi_json_encode2", 0, 2);
+    bi_set_c_meta($r, "json_encode_pretty", "hpbi_json_encode2", 0, 2);
+    bi_set_c_meta($r, "log", "", 0, 2);
+    bi_set_c_meta($r, "ltrim", "", 1, 2);
+    bi_set_c_meta($r, "md5", "", 1, 2);
+    bi_set_c_meta($r, "mkdir", "", 0, 3);
+    bi_set_c_meta($r, "mktime", "", 6, 6);
+    bi_set_c_meta($r, "mysql_connect", "", 1, 5);
+    bi_set_c_meta($r, "mysql_exec", "", 0, 2);
+    bi_set_c_meta($r, "mysql_query", "", 0, 2);
+    bi_set_c_meta($r, "number_format", "", 1, 4);
+    bi_set_c_meta($r, "pathinfo", "", 0, 2);
+    bi_set_c_meta($r, "preg_grep", "", 0, 2);
+    bi_set_c_meta($r, "preg_match", "", 0, 2);
+    bi_set_c_meta($r, "preg_match_all", "", 0, 2);
+    bi_set_c_meta($r, "preg_replace", "", 0, 3);
+    bi_set_c_meta($r, "preg_split", "", 0, 2);
+    bi_set_c_meta($r, "print", "hpbi_print_color", 1, 2);
+    bi_set_c_meta($r, "println", "hpbi_println_color", 1, 2);
+    bi_set_c_meta($r, "round", "", 1, 3);
+    bi_set_c_meta($r, "rtrim", "", 1, 2);
+    bi_set_c_meta($r, "sha1", "", 1, 2);
+    bi_set_c_meta($r, "str_replace", "", 2, 3);
+    bi_set_c_meta($r, "str_split", "", 0, 2);
+    bi_set_c_meta($r, "strip_tags", "", 0, 2);
+    bi_set_c_meta($r, "substr", "", 2, 3);
+    bi_set_c_meta($r, "ui_browser_devtools", "", 0, 2);
+    bi_set_c_meta($r, "ui_browser_devtools_fit", "", 0, 5);
+    bi_set_c_meta($r, "ui_browser_fit", "", 0, 3);
+    bi_set_c_meta($r, "var_export", "", 0, 2);
+}
+
+fn bi_init(): void {
+    $r = bi_reg();
+    if ($r->initialized) {
+        return;
+    }
+    $r->initialized = true;
+    bi_init_chunk_0($r);
+    bi_init_chunk_1($r);
+    bi_init_chunk_2($r);
+    bi_init_chunk_3($r);
+    bi_init_chunk_4($r);
+    bi_init_chunk_5($r);
+    bi_init_chunk_6($r);
+    bi_init_twins($r);
+    bi_init_c_meta($r);
+}
+
+fn bi_lookup(string $name): BuiltinDef {
+    $r = bi_reg();
+    if (!$r->initialized) {
+        bi_init();
+    }
+    $k = "b:" . $name;
+    if (!array_key_exists($k, $r->by_name)) {
+        return null;
+    }
+    $idx = intval($r->by_name[$k]);
+    return $r->all[$idx];
+}
+
+fn bi_all(): [BuiltinDef] {
+    $r = bi_reg();
+    if (!$r->initialized) {
+        bi_init();
+    }
+    return $r->all;
+}

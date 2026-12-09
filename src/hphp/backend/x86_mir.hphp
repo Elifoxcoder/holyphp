@@ -1,0 +1,549 @@
+<?php
+/* backend/x86_mir.hphp — x86-64 Machine IR data structures & register/opcode constants.
+ *
+ * Prefix: x86_  (classes: X86*)
+ * Obeys all Stage 0 bootstrap rules:
+ *   - No enum / Class::CONST
+ *   - No prefix nullable class fields (?Class)
+ *   - <40 locals per function
+ *   - No top-level statements
+ */
+
+/* ---------------- Physical Register IDs ----------------
+ * GP regs 0..15 match x86-64 hardware encoding:
+ *   low 3 bits = ModRM/opcode reg field, bit 3 = REX R/B/X bit.
+ * XMM regs 16..31 match hardware encoding (id - 16).
+ * Virtual regs are >= 32.
+ */
+fn x86_rax(): int { return 0; }
+fn x86_rcx(): int { return 1; }
+fn x86_rdx(): int { return 2; }
+fn x86_rbx(): int { return 3; }
+fn x86_rsp(): int { return 4; }
+fn x86_rbp(): int { return 5; }
+fn x86_rsi(): int { return 6; }
+fn x86_rdi(): int { return 7; }
+fn x86_r8(): int  { return 8; }
+fn x86_r9(): int  { return 9; }
+fn x86_r10(): int { return 10; } /* dedicated scratch 0 */
+fn x86_r11(): int { return 11; } /* dedicated scratch 1 */
+fn x86_r12(): int { return 12; }
+fn x86_r13(): int { return 13; }
+fn x86_r14(): int { return 14; }
+fn x86_r15(): int { return 15; }
+
+fn x86_xmm(int $n): int { return 16 + $n; } /* 16..31 (xmm14=30, xmm15=31 scratch) */
+fn x86_vreg_base(): int { return 32; }
+
+fn x86_rc_gp(): int  { return 0; }
+fn x86_rc_xmm(): int { return 1; }
+
+fn x86_is_phys_gp(int $r): bool  { return $r >= 0 && $r <= 15; }
+fn x86_is_phys_xmm(int $r): bool { return $r >= 16 && $r <= 31; }
+fn x86_is_vreg(int $r): bool     { return $r >= 32; }
+
+fn x86_gp_arg_reg(int $idx): int {
+    if ($idx == 0) { return 7; } /* rdi */
+    if ($idx == 1) { return 6; } /* rsi */
+    if ($idx == 2) { return 2; } /* rdx */
+    if ($idx == 3) { return 1; } /* rcx */
+    if ($idx == 4) { return 8; } /* r8  */
+    if ($idx == 5) { return 9; } /* r9  */
+    return -1;
+}
+
+fn x86_reg_name64(int $r): string {
+    if ($r == 0)  { return "%rax"; }
+    if ($r == 1)  { return "%rcx"; }
+    if ($r == 2)  { return "%rdx"; }
+    if ($r == 3)  { return "%rbx"; }
+    if ($r == 4)  { return "%rsp"; }
+    if ($r == 5)  { return "%rbp"; }
+    if ($r == 6)  { return "%rsi"; }
+    if ($r == 7)  { return "%rdi"; }
+    if ($r == 8)  { return "%r8"; }
+    if ($r == 9)  { return "%r9"; }
+    if ($r == 10) { return "%r10"; }
+    if ($r == 11) { return "%r11"; }
+    if ($r == 12) { return "%r12"; }
+    if ($r == 13) { return "%r13"; }
+    if ($r == 14) { return "%r14"; }
+    if ($r == 15) { return "%r15"; }
+    if ($r >= 16 && $r <= 31) { return "%xmm" . ($r - 16); }
+    return "%v" . ($r - 32);
+}
+
+fn x86_reg_name32(int $r): string {
+    if ($r == 0)  { return "%eax"; }
+    if ($r == 1)  { return "%ecx"; }
+    if ($r == 2)  { return "%edx"; }
+    if ($r == 3)  { return "%ebx"; }
+    if ($r == 4)  { return "%esp"; }
+    if ($r == 5)  { return "%ebp"; }
+    if ($r == 6)  { return "%esi"; }
+    if ($r == 7)  { return "%edi"; }
+    if ($r == 8)  { return "%r8d"; }
+    if ($r == 9)  { return "%r9d"; }
+    if ($r == 10) { return "%r10d"; }
+    if ($r == 11) { return "%r11d"; }
+    if ($r == 12) { return "%r12d"; }
+    if ($r == 13) { return "%r13d"; }
+    if ($r == 14) { return "%r14d"; }
+    if ($r == 15) { return "%r15d"; }
+    return "%v" . ($r - 32) . "d";
+}
+
+fn x86_reg_name8(int $r): string {
+    if ($r == 0)  { return "%al"; }
+    if ($r == 1)  { return "%cl"; }
+    if ($r == 2)  { return "%dl"; }
+    if ($r == 3)  { return "%bl"; }
+    if ($r == 4)  { return "%spl"; }
+    if ($r == 5)  { return "%bpl"; }
+    if ($r == 6)  { return "%sil"; }
+    if ($r == 7)  { return "%dil"; }
+    if ($r == 8)  { return "%r8b"; }
+    if ($r == 9)  { return "%r9b"; }
+    if ($r == 10) { return "%r10b"; }
+    if ($r == 11) { return "%r11b"; }
+    if ($r == 12) { return "%r12b"; }
+    if ($r == 13) { return "%r13b"; }
+    if ($r == 14) { return "%r14b"; }
+    if ($r == 15) { return "%r15b"; }
+    return "%v" . ($r - 32) . "b";
+}
+
+/* ---------------- Condition Codes (match x86-64 low nibble 0x0..0xF) ---------------- */
+fn x86_cc_b(): int  { return 2; }  /* below (unsigned <)     0x2 */
+fn x86_cc_ae(): int { return 3; }  /* above/eq (unsigned >=) 0x3 */
+fn x86_cc_e(): int  { return 4; }  /* equal                  0x4 */
+fn x86_cc_ne(): int { return 5; }  /* not equal              0x5 */
+fn x86_cc_be(): int { return 6; }  /* below/eq (unsigned <=) 0x6 */
+fn x86_cc_a(): int  { return 7; }  /* above (unsigned >)     0x7 */
+fn x86_cc_p(): int  { return 10; } /* parity (NaN)           0xA */
+fn x86_cc_np(): int { return 11; } /* no parity (ordered)    0xB */
+fn x86_cc_l(): int  { return 12; } /* less (signed <)        0xC */
+fn x86_cc_ge(): int { return 13; } /* greater/eq (signed >=) 0xD */
+fn x86_cc_le(): int { return 14; } /* less/eq (signed <=)    0xE */
+fn x86_cc_g(): int  { return 15; } /* greater (signed >)     0xF */
+
+fn x86_cc_name(int $cc): string {
+    if ($cc == 2)  { return "b"; }
+    if ($cc == 3)  { return "ae"; }
+    if ($cc == 4)  { return "e"; }
+    if ($cc == 5)  { return "ne"; }
+    if ($cc == 6)  { return "be"; }
+    if ($cc == 7)  { return "a"; }
+    if ($cc == 10) { return "p"; }
+    if ($cc == 11) { return "np"; }
+    if ($cc == 12) { return "l"; }
+    if ($cc == 13) { return "ge"; }
+    if ($cc == 14) { return "le"; }
+    if ($cc == 15) { return "g"; }
+    return "e";
+}
+
+/* ---------------- Machine Opcodes ---------------- */
+/* Data movement */
+fn x86_op_mov_rr(): int      { return 1; }  /* movq src(r2), dst(r1) */
+fn x86_op_mov_ri(): int      { return 2; }  /* movq/movabs $imm, dst(r1) */
+fn x86_op_mov_rm(): int      { return 3; }  /* movq [base+idx*sc+disp], dst(r1) */
+fn x86_op_mov_mr(): int      { return 4; }  /* movq src(r1), [base+idx*sc+disp] */
+fn x86_op_mov32_rm(): int    { return 5; }  /* movl [mem], dst32(r1) (zero-ext to 64) */
+fn x86_op_mov32_mr(): int    { return 6; }  /* movl src32(r1), [mem] */
+fn x86_op_movzx8_rm(): int   { return 7; }  /* movzbq [mem], dst(r1) */
+fn x86_op_mov8_mr(): int     { return 8; }  /* movb src8(r1), [mem] */
+fn x86_op_lea_rm(): int      { return 9; }  /* leaq [base+idx*sc+disp], dst(r1) */
+fn x86_op_lea_rip(): int     { return 10; } /* leaq sym+disp(%rip), dst(r1) */
+fn x86_op_mov_rrip(): int    { return 11; } /* movq sym+disp(%rip), dst(r1) */
+fn x86_op_mov_ripr(): int    { return 12; } /* movq src(r1), sym+disp(%rip) */
+fn x86_op_mov32_ripr(): int  { return 13; } /* movl src32(r1), sym+disp(%rip) */
+fn x86_op_mov32_ripi(): int  { return 14; } /* movl $imm, sym(%rip) */
+fn x86_op_push_r(): int      { return 15; } /* pushq r1 */
+fn x86_op_pop_r(): int       { return 16; } /* popq r1 */
+fn x86_op_leave(): int       { return 17; } /* leave */
+fn x86_op_movzx8_rr(): int   { return 18; } /* movzbq src8(r2), dst(r1) */
+
+/* Integer ALU (r1 = r1 op r2 / imm) */
+fn x86_op_add_rr(): int      { return 20; }
+fn x86_op_add_ri(): int      { return 21; }
+fn x86_op_sub_rr(): int      { return 22; }
+fn x86_op_sub_ri(): int      { return 23; }
+fn x86_op_imul_rr(): int     { return 24; } /* imulq r2, r1 */
+fn x86_op_imul_rri(): int    { return 25; } /* imulq $imm32, r2, r1 */
+fn x86_op_mul_r(): int       { return 26; } /* mulq r1 (rdx:rax = rax * r1) */
+fn x86_op_adc_rr(): int      { return 27; } /* adcq r2, r1 */
+fn x86_op_adc_ri(): int      { return 28; } /* adcq $imm32, r1 */
+fn x86_op_sbb_rr(): int      { return 29; } /* sbbq r2, r1 */
+fn x86_op_cqo(): int         { return 30; } /* cqo (sign-ext rax -> rdx:rax) */
+fn x86_op_idiv_r(): int      { return 31; } /* idivq r1 (rax=q, rdx=r) */
+fn x86_op_neg_r(): int       { return 32; } /* negq r1 */
+fn x86_op_not_r(): int       { return 33; } /* notq r1 */
+fn x86_op_and_rr(): int      { return 34; }
+fn x86_op_and_ri(): int      { return 35; }
+fn x86_op_or_rr(): int       { return 36; }
+fn x86_op_or_ri(): int       { return 37; }
+fn x86_op_xor_rr(): int      { return 38; }
+fn x86_op_xor_ri(): int      { return 39; }
+fn x86_op_shl_cl(): int      { return 40; } /* shlq %cl, r1 */
+fn x86_op_shl_ri(): int      { return 41; } /* shlq $imm8, r1 */
+fn x86_op_sar_cl(): int      { return 42; } /* sarq %cl, r1 */
+fn x86_op_sar_ri(): int      { return 43; } /* sarq $imm8, r1 */
+fn x86_op_shr_cl(): int      { return 44; } /* shrq %cl, r1 */
+fn x86_op_shr_ri(): int      { return 45; } /* shrq $imm8, r1 */
+fn x86_op_shld_cl(): int     { return 46; } /* shldq %cl, r2, r1 */
+fn x86_op_shrd_cl(): int     { return 47; } /* shrdq %cl, r2, r1 */
+
+/* Compare / Setcc / Cmov */
+fn x86_op_cmp_rr(): int      { return 50; } /* cmpq r2, r1  (flags = r1 - r2) */
+fn x86_op_cmp_ri(): int      { return 51; } /* cmpq $imm32, r1 */
+fn x86_op_test_rr(): int     { return 52; } /* testq r2, r1 */
+fn x86_op_setcc(): int       { return 53; } /* set<cc> r1_8 + movzbq r1_8, r1 */
+fn x86_op_cmovcc(): int      { return 54; } /* cmov<cc>q r2, r1 */
+
+/* SSE2 / XMM double */
+fn x86_op_movsd_xx(): int    { return 60; } /* movsd x2, x1 */
+fn x86_op_movsd_xm(): int    { return 61; } /* movsd [mem], x1 */
+fn x86_op_movsd_mx(): int    { return 62; } /* movsd x1, [mem] */
+fn x86_op_movsd_xrip(): int  { return 63; } /* movsd sym(%rip), x1 */
+fn x86_op_movq_xr(): int     { return 64; } /* movq gp(r2), xmm(r1) */
+fn x86_op_movq_rx(): int     { return 65; } /* movq xmm(r2), gp(r1) */
+fn x86_op_addsd_xx(): int    { return 66; } /* addsd x2, x1 */
+fn x86_op_subsd_xx(): int    { return 67; } /* subsd x2, x1 */
+fn x86_op_mulsd_xx(): int    { return 68; } /* mulsd x2, x1 */
+fn x86_op_divsd_xx(): int    { return 69; } /* divsd x2, x1 */
+fn x86_op_xorpd_xx(): int    { return 70; } /* xorpd x2, x1 */
+fn x86_op_ucomisd_xx(): int  { return 71; } /* ucomisd x2, x1 (flags = x1 - x2) */
+fn x86_op_cvtsi2sd(): int    { return 72; } /* cvtsi2sdq gp(r2), xmm(r1) */
+fn x86_op_cvttsd2si(): int   { return 73; } /* cvttsd2siq xmm(r2), gp(r1) */
+
+/* Control flow & labels */
+fn x86_op_label(): int       { return 80; } /* local label definition (label_id) */
+fn x86_op_jmp(): int         { return 81; } /* jmp label_id */
+fn x86_op_jcc(): int         { return 82; } /* j<cc> label_id */
+fn x86_op_call_sym(): int    { return 83; } /* call sym (PLT32) */
+fn x86_op_call_r(): int      { return 84; } /* call *r1 */
+fn x86_op_ret(): int         { return 85; } /* ret (rewritten to epilogue by regalloc) */
+fn x86_op_ud2(): int         { return 86; } /* ud2 */
+
+/* TLS fast path */
+fn x86_op_tls_load(): int    { return 90; } /* movq %fs:sym@tpoff, dst(r1) */
+
+/* ---------------- Relocation Kinds (ELF64 x86-64) ---------------- */
+fn x86_rel_abs64(): int   { return 1; }  /* R_X86_64_64 */
+fn x86_rel_pc32(): int    { return 2; }  /* R_X86_64_PC32 */
+fn x86_rel_plt32(): int   { return 4; }  /* R_X86_64_PLT32 */
+fn x86_rel_tpoff32(): int { return 23; } /* R_X86_64_TPOFF32 */
+
+/* ---------------- Data Classes ---------------- */
+
+class X86Inst {
+    public int $op;
+    public int $r1;      /* primary reg (dst or src for stores/pushes/cmps) */
+    public int $r2;      /* secondary reg (src for RR ops) */
+    public int $base;    /* memory base reg (-1 if none) */
+    public int $index;   /* memory index reg (-1 if none) */
+    public int $scale;   /* 1, 2, 4, or 8 */
+    public int $disp;    /* memory/rip displacement */
+    public int $imm;     /* 64-bit immediate */
+    public int $cc;      /* condition code (for setcc / cmovcc / jcc) */
+    public int $label;   /* target or defined local label ID */
+    public string $sym;  /* symbol name for rip/call/tls */
+}
+
+class X86Block {
+    public int $id;
+    public int $label_id;
+    public string $name;
+    public [X86Inst] $insts;
+    public [int] $succs;
+    public [int] $preds;
+}
+
+class X86Func {
+    public string $name;
+    public bool $is_exported;
+    public [X86Block] $blocks;
+    public int $next_vreg;      /* starts at 32 */
+    public [int] $vreg_class;   /* indexed by (vreg - 32): 0=GP, 1=XMM */
+    public int $next_label;     /* local label allocator within func */
+    public int $alloca_bytes;   /* stack bytes reserved for IR allocas */
+    public int $max_out_bytes;  /* max outgoing call stack arg bytes */
+    public int $frame_size;     /* final 16B-aligned frame size set by regalloc */
+    public [int] $used_callee;  /* callee-saved GP regs saved by prologue */
+}
+
+class X86DataItem {
+    public string $sym;
+    public bool $is_local;
+    public int $section; /* 0=.rodata, 1=.data, 2=.bss */
+    public int $align;
+    public string $bytes; /* raw bytes (for .rodata/.data) */
+    public int $bss_size; /* size for .bss */
+}
+
+class X86DataReloc {
+    public int $section; /* 0=.rodata, 1=.data */
+    public int $offset;  /* offset within section */
+    public string $sym;
+    public int $rel_type;/* x86_rel_abs64 etc. */
+    public int $addend;
+}
+
+class X86Module {
+    public [X86Func] $funcs;
+    public [X86DataItem] $data_items;
+    public [X86DataReloc] $data_relocs;
+    public array $f64_map;  /* map<string, string> hex_bits -> .rodata sym */
+    public int $f64_count;
+    public bool $has_div0_err;
+    public bool $has_mod0_err;
+    public bool $has_neg_mask;
+}
+
+/* ---------------- Constructors & Helpers ---------------- */
+
+fn x86_module_new(): X86Module {
+    $m = new X86Module();
+    $m->funcs = [];
+    $m->data_items = [];
+    $m->data_relocs = [];
+    $m->f64_map = [];
+    $m->f64_count = 0;
+    $m->has_div0_err = false;
+    $m->has_mod0_err = false;
+    $m->has_neg_mask = false;
+    return $m;
+}
+
+fn x86_func_new(string $name, bool $is_exported): X86Func {
+    $f = new X86Func();
+    $f->name = $name;
+    $f->is_exported = $is_exported;
+    $f->blocks = [];
+    $f->next_vreg = x86_vreg_base();
+    $f->vreg_class = [];
+    $f->next_label = 0;
+    $f->alloca_bytes = 0;
+    $f->max_out_bytes = 0;
+    $f->frame_size = 0;
+    $f->used_callee = [];
+    return $f;
+}
+
+fn x86_func_new_vreg(X86Func $f, int $rclass): int {
+    $r = $f->next_vreg;
+    $f->next_vreg = $r + 1;
+    array_push($f->vreg_class, $rclass);
+    return $r;
+}
+
+fn x86_func_vreg_class(X86Func $f, int $r): int {
+    if ($r >= 0 && $r <= 15) { return x86_rc_gp(); }
+    if ($r >= 16 && $r <= 31) { return x86_rc_xmm(); }
+    $idx = $r - 32;
+    if ($idx >= 0 && $idx < count($f->vreg_class)) {
+        return $f->vreg_class[$idx];
+    }
+    return x86_rc_gp();
+}
+
+fn x86_func_new_label(X86Func $f): int {
+    $id = $f->next_label;
+    $f->next_label = $id + 1;
+    return $id;
+}
+
+fn x86_func_new_block(X86Func $f, string $name): X86Block {
+    $b = new X86Block();
+    $b->id = count($f->blocks);
+    $b->label_id = x86_func_new_label($f);
+    $b->name = $name;
+    $b->insts = [];
+    $b->succs = [];
+    $b->preds = [];
+    array_push($f->blocks, $b);
+    return $b;
+}
+
+fn x86_func_alloc_stack(X86Func $f, int $bytes): int {
+    $sz = $bytes;
+    if ($sz < 8) { $sz = 8; }
+    $rem = $sz % 8;
+    if ($rem != 0) { $sz = $sz + (8 - $rem); }
+    $f->alloca_bytes = $f->alloca_bytes + $sz;
+    return -$f->alloca_bytes; /* negative offset from rbp */
+}
+
+class X86InstList {
+    public [X86Inst] $items;
+}
+
+fn x86_inst_list_new(): [X86Inst] {
+    $l = new X86InstList();
+    $l->items = [];
+    return $l->items;
+}
+
+fn x86_inst_new(int $op): X86Inst {
+    $ins = new X86Inst();
+    $ins->op = $op;
+    $ins->r1 = -1;
+    $ins->r2 = -1;
+    $ins->base = -1;
+    $ins->index = -1;
+    $ins->scale = 1;
+    $ins->disp = 0;
+    $ins->imm = 0;
+    $ins->cc = 0;
+    $ins->label = -1;
+    $ins->sym = "";
+    return $ins;
+}
+
+fn x86_emit(X86Block $b, X86Inst $ins): void {
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_rr(X86Block $b, int $op, int $r1, int $r2): void {
+    $ins = x86_inst_new($op);
+    $ins->r1 = $r1;
+    $ins->r2 = $r2;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_ri(X86Block $b, int $op, int $r1, int $imm): void {
+    $ins = x86_inst_new($op);
+    $ins->r1 = $r1;
+    $ins->imm = $imm;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_r(X86Block $b, int $op, int $r1): void {
+    $ins = x86_inst_new($op);
+    $ins->r1 = $r1;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_mem(X86Block $b, int $op, int $r1, int $base, int $index, int $scale, int $disp): void {
+    $ins = x86_inst_new($op);
+    $ins->r1 = $r1;
+    $ins->base = $base;
+    $ins->index = $index;
+    $ins->scale = $scale;
+    $ins->disp = $disp;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_rip(X86Block $b, int $op, int $r1, string $sym, int $disp): void {
+    $ins = x86_inst_new($op);
+    $ins->r1 = $r1;
+    $ins->sym = $sym;
+    $ins->disp = $disp;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_jmp(X86Block $b, int $label_id): void {
+    $ins = x86_inst_new(x86_op_jmp());
+    $ins->label = $label_id;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_jcc(X86Block $b, int $cc, int $label_id): void {
+    $ins = x86_inst_new(x86_op_jcc());
+    $ins->cc = $cc;
+    $ins->label = $label_id;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_setcc(X86Block $b, int $r1, int $cc): void {
+    $ins = x86_inst_new(x86_op_setcc());
+    $ins->r1 = $r1;
+    $ins->cc = $cc;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_imul_rri(X86Block $b, int $r1, int $r2, int $imm): void {
+    $ins = x86_inst_new(x86_op_imul_rri());
+    $ins->r1 = $r1;
+    $ins->r2 = $r2;
+    $ins->imm = $imm;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_label(X86Block $b, int $label_id): void {
+    $ins = x86_inst_new(x86_op_label());
+    $ins->label = $label_id;
+    array_push($b->insts, $ins);
+}
+
+fn x86_emit_call_sym(X86Block $b, string $sym): void {
+    $ins = x86_inst_new(x86_op_call_sym());
+    $ins->sym = $sym;
+    array_push($b->insts, $ins);
+}
+
+fn x86_add_data(X86Module $m, string $sym, bool $is_local, int $section, int $align, string $bytes, int $bss_size): void {
+    $it = new X86DataItem();
+    $it->sym = $sym;
+    $it->is_local = $is_local;
+    $it->section = $section;
+    $it->align = $align;
+    $it->bytes = $bytes;
+    $it->bss_size = $bss_size;
+    array_push($m->data_items, $it);
+}
+
+fn x86_intern_f64(X86Module $m, float $val): string {
+    $bits = util_f64_to_bits($val);
+    $key = "f:" . $bits;
+    if (array_key_exists($key, $m->f64_map)) {
+        return strval($m->f64_map[$key]);
+    }
+    $sym = ".Lhp_f64_" . $m->f64_count;
+    $m->f64_count = $m->f64_count + 1;
+    $bb = util_bytebuf_new(8);
+    $bb->put_u64_le($bits);
+    $raw = $bb->to_string();
+    $bb->dispose();
+    x86_add_data($m, $sym, true, 0, 8, $raw, 0);
+    $m->f64_map[$key] = $sym;
+    return $sym;
+}
+
+fn x86_ensure_neg_mask(X86Module $m): string {
+    if (!$m->has_neg_mask) {
+        $m->has_neg_mask = true;
+        $bb = util_bytebuf_new(16);
+        $bb->put_u64_le(util_i64_sign_bit());
+        $bb->put_u64_le(0);
+        $raw = $bb->to_string();
+        $bb->dispose();
+        x86_add_data($m, ".Lhp_f64_negmask", true, 0, 16, $raw, 0);
+    }
+    return ".Lhp_f64_negmask";
+}
+
+fn x86_ensure_div0_err(X86Module $m): string {
+    if (!$m->has_div0_err) {
+        $m->has_div0_err = true;
+        $bb = util_bytebuf_new(24);
+        $bb->put_cstr("Division by zero");
+        $raw = $bb->to_string();
+        $bb->dispose();
+        x86_add_data($m, ".Lhp_err_div0", true, 0, 1, $raw, 0);
+    }
+    return ".Lhp_err_div0";
+}
+
+fn x86_ensure_mod0_err(X86Module $m): string {
+    if (!$m->has_mod0_err) {
+        $m->has_mod0_err = true;
+        $bb = util_bytebuf_new(24);
+        $bb->put_cstr("Modulo by zero");
+        $raw = $bb->to_string();
+        $bb->dispose();
+        x86_add_data($m, ".Lhp_err_mod0", true, 0, 1, $raw, 0);
+    }
+    return ".Lhp_err_mod0";
+}

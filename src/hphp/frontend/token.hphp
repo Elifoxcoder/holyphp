@@ -1,0 +1,378 @@
+// src/hphp/frontend/token.hphp — Lexical tokens for the self-hosted HolyPHP compiler.
+// Prefix: tok_ / TOK_ / Token.
+// 1-to-1 parity with src/hphpc/token.h.
+// Rules: No top-level statements, no enum/Class::CONST, no ?Class prefix fields, <40 locals/fn.
+
+// ---- Token kind tags (1-to-1 with TokKind in src/hphpc/token.h) ----
+fn TOK_EOF(): int { return 0; }
+fn TOK_ERROR(): int { return 1; }
+fn TOK_IDENT(): int { return 2; }
+fn TOK_VAR(): int { return 3; }
+fn TOK_INT(): int { return 4; }
+fn TOK_FLOAT(): int { return 5; }
+fn TOK_STR(): int { return 6; }
+fn TOK_TPL(): int { return 7; }
+
+// Keywords
+fn TOK_KW_FN(): int { return 8; }
+fn TOK_KW_LET(): int { return 9; }
+fn TOK_KW_MUT(): int { return 10; }
+fn TOK_KW_OWN(): int { return 11; }
+fn TOK_KW_WEAK(): int { return 12; }
+fn TOK_KW_UNSAFE(): int { return 13; }
+fn TOK_KW_MATCH(): int { return 14; }
+fn TOK_KW_IF(): int { return 15; }
+fn TOK_KW_ELSE(): int { return 16; }
+fn TOK_KW_ELSEIF(): int { return 17; }
+fn TOK_KW_WHILE(): int { return 18; }
+fn TOK_KW_FOR(): int { return 19; }
+fn TOK_KW_FOREACH(): int { return 20; }
+fn TOK_KW_AS(): int { return 21; }
+fn TOK_KW_IN(): int { return 22; }
+fn TOK_KW_RETURN(): int { return 23; }
+fn TOK_KW_ECHO(): int { return 24; }
+fn TOK_KW_PRINT(): int { return 25; }
+fn TOK_KW_BREAK(): int { return 26; }
+fn TOK_KW_CONTINUE(): int { return 27; }
+fn TOK_KW_CLASS(): int { return 28; }
+fn TOK_KW_EXTENDS(): int { return 29; }
+fn TOK_KW_IMPLEMENTS(): int { return 30; }
+fn TOK_KW_INTERFACE(): int { return 31; }
+fn TOK_KW_TRAIT(): int { return 32; }
+fn TOK_KW_NEW(): int { return 33; }
+fn TOK_KW_THIS(): int { return 34; }
+fn TOK_KW_SELF(): int { return 35; }
+fn TOK_KW_PARENT(): int { return 36; }
+fn TOK_KW_PUBLIC(): int { return 37; }
+fn TOK_KW_PROTECTED(): int { return 38; }
+fn TOK_KW_PRIVATE(): int { return 39; }
+fn TOK_KW_STATIC(): int { return 40; }
+fn TOK_KW_ABSTRACT(): int { return 41; }
+fn TOK_KW_FINAL(): int { return 42; }
+fn TOK_KW_CONST(): int { return 43; }
+fn TOK_KW_ENUM(): int { return 44; }
+fn TOK_KW_IMPORT(): int { return 45; }
+fn TOK_KW_EXPORT(): int { return 46; }
+fn TOK_KW_USE(): int { return 47; }
+fn TOK_KW_FUNCTION(): int { return 48; }
+fn TOK_KW_GLOBAL(): int { return 49; }
+fn TOK_KW_TRY(): int { return 50; }
+fn TOK_KW_THROW(): int { return 51; }
+fn TOK_KW_CATCH(): int { return 52; }
+fn TOK_KW_FINALLY(): int { return 53; }
+fn TOK_KW_YIELD(): int { return 54; }
+fn TOK_KW_SWITCH(): int { return 55; }
+fn TOK_KW_CASE(): int { return 56; }
+fn TOK_KW_DEFAULT(): int { return 57; }
+fn TOK_KW_DO(): int { return 58; }
+fn TOK_KW_ARROW(): int { return 59; }
+fn TOK_TRUE(): int { return 60; }
+fn TOK_FALSE(): int { return 61; }
+fn TOK_NULL(): int { return 62; }
+
+// Delimiters & punctuation
+fn TOK_LPAREN(): int { return 63; }
+fn TOK_RPAREN(): int { return 64; }
+fn TOK_LBRACE(): int { return 65; }
+fn TOK_RBRACE(): int { return 66; }
+fn TOK_LBRACKET(): int { return 67; }
+fn TOK_RBRACKET(): int { return 68; }
+fn TOK_COMMA(): int { return 69; }
+fn TOK_SEMI(): int { return 70; }
+fn TOK_COLON(): int { return 71; }
+fn TOK_COLONCOLON(): int { return 72; }
+fn TOK_ARROW(): int { return 73; }
+fn TOK_DOUBLEARROW(): int { return 74; }
+fn TOK_FATARROW(): int { return 75; }
+
+// Arithmetic & assignment operators
+fn TOK_PLUS(): int { return 76; }
+fn TOK_MINUS(): int { return 77; }
+fn TOK_STAR(): int { return 78; }
+fn TOK_SLASH(): int { return 79; }
+fn TOK_PERCENT(): int { return 80; }
+fn TOK_POW(): int { return 81; }
+fn TOK_ASSIGN(): int { return 82; }
+fn TOK_PLUSASSIGN(): int { return 83; }
+fn TOK_MINUSASSIGN(): int { return 84; }
+fn TOK_STARASSIGN(): int { return 85; }
+fn TOK_SLASHASSIGN(): int { return 86; }
+fn TOK_PERCENTASSIGN(): int { return 87; }
+fn TOK_DOTASSIGN(): int { return 88; }
+fn TOK_POWASSIGN(): int { return 89; }
+fn TOK_SHLASSIGN(): int { return 90; }
+fn TOK_SHRASSIGN(): int { return 91; }
+fn TOK_SHL(): int { return 92; }
+fn TOK_SHR(): int { return 93; }
+
+// Comparison, logical, bitwise & misc operators
+fn TOK_EQ(): int { return 94; }
+fn TOK_NEQ(): int { return 95; }
+fn TOK_EQ2(): int { return 96; }
+fn TOK_NEQ2(): int { return 97; }
+fn TOK_SPACESHIP(): int { return 98; }
+fn TOK_LT(): int { return 99; }
+fn TOK_GT(): int { return 100; }
+fn TOK_LE(): int { return 101; }
+fn TOK_GE(): int { return 102; }
+fn TOK_ANDAND(): int { return 103; }
+fn TOK_OROR(): int { return 104; }
+fn TOK_NOT(): int { return 105; }
+fn TOK_AMP(): int { return 106; }
+fn TOK_PIPE(): int { return 107; }
+fn TOK_CARET(): int { return 108; }
+fn TOK_TILDE(): int { return 109; }
+fn TOK_QUESTION(): int { return 110; }
+fn TOK_QUESTIONQUESTION(): int { return 111; }
+fn TOK_QUESTIONCOLON(): int { return 112; }
+fn TOK_QQASSIGN(): int { return 113; }
+fn TOK_DOT(): int { return 114; }
+fn TOK_INCR(): int { return 115; }
+fn TOK_DECR(): int { return 116; }
+fn TOK_AT(): int { return 117; }
+fn TOK_ELLIPSIS(): int { return 118; }
+fn TOK_HASH(): int { return 119; }
+fn TOK_BACKSLASH(): int { return 120; }
+fn TOK_NEWLINE(): int { return 121; }
+fn TOK_ANNOTATION(): int { return 122; }
+
+// =====================================================================
+// Token class
+// =====================================================================
+fn tok_empty_arr(): array {
+    global $g_tok_empty_arr;
+    if ($g_tok_empty_arr === null) {
+        $g_tok_empty_arr = [];
+    }
+    return $g_tok_empty_arr;
+}
+
+class Token {
+    public int $kind;
+    public int $line;
+    public int $col;
+    public int $pos;
+    public string $file;
+    public string $text;
+    public int $len;
+    public int $ival;
+    public int $ival_hi;       // Upper 64 bits for i128 literals
+    public bool $ival_big;     // True if literal exceeds signed int64 range
+    public string $ival_str;   // Clean decimal/raw digits for i128 literals
+    public float $fval;
+    public array $tpl_strs;    // [string] literal chunks for TOK_TPL
+    public array $tpl_exprs;   // [string] embedded expr source strings for TOK_TPL
+    public string $error;
+    public string $raw;
+
+    public function __construct(int $kind, string $file, int $line, int $col, int $pos, string $text) {
+        $this->kind = $kind;
+        $this->file = $file;
+        $this->line = $line;
+        $this->col = $col;
+        $this->pos = $pos;
+        $this->text = $text;
+        $this->len = strlen($text);
+        $this->ival = 0;
+        $this->ival_hi = 0;
+        $this->ival_big = false;
+        $this->ival_str = "";
+        $this->fval = 0.0;
+        $ea = tok_empty_arr();
+        $this->tpl_strs = $ea;
+        $this->tpl_exprs = $ea;
+        $this->error = "";
+        $this->raw = $text;
+    }
+}
+
+fn tok_new(int $kind, string $file, int $line, int $col, int $pos, string $text): Token {
+    return new Token($kind, $file, $line, $col, $pos, $text);
+}
+
+fn tok_clone(Token $t): Token {
+    $c = new Token($t->kind, $t->file, $t->line, $t->col, $t->pos, $t->text);
+    $c->len = $t->len;
+    $c->ival = $t->ival;
+    $c->ival_hi = $t->ival_hi;
+    $c->ival_big = $t->ival_big;
+    $c->ival_str = $t->ival_str;
+    $c->fval = $t->fval;
+    $c->tpl_strs = $t->tpl_strs;
+    $c->tpl_exprs = $t->tpl_exprs;
+    $c->error = $t->error;
+    $c->raw = $t->raw;
+    return $c;
+}
+
+fn tok_kw_lookup(string $s): int {
+    $n = strlen($s);
+    if ($n < 2 || $n > 10) {
+        return TOK_IDENT();
+    }
+    $c0 = str_u8_at($s, 0);
+    switch ($n) {
+        case 2:
+            if ($c0 == 105) { // 'i'
+                if ($s === "if") { return TOK_KW_IF(); }
+                if ($s === "in") { return TOK_KW_IN(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 102 && $s === "fn") { return TOK_KW_FN(); }
+            if ($c0 == 97 && $s === "as") { return TOK_KW_AS(); }
+            if ($c0 == 100 && $s === "do") { return TOK_KW_DO(); }
+            return TOK_IDENT();
+        case 3:
+            if ($c0 == 102 && $s === "for") { return TOK_KW_FOR(); }
+            if ($c0 == 108 && $s === "let") { return TOK_KW_LET(); }
+            if ($c0 == 109 && $s === "mut") { return TOK_KW_MUT(); }
+            if ($c0 == 110 && $s === "new") { return TOK_KW_NEW(); }
+            if ($c0 == 111 && $s === "own") { return TOK_KW_OWN(); }
+            if ($c0 == 116 && $s === "try") { return TOK_KW_TRY(); }
+            if ($c0 == 117 && $s === "use") { return TOK_KW_USE(); }
+            return TOK_IDENT();
+        case 4:
+            if ($c0 == 101) { // 'e'
+                if ($s === "else") { return TOK_KW_ELSE(); }
+                if ($s === "echo") { return TOK_KW_ECHO(); }
+                if ($s === "enum") { return TOK_KW_ENUM(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 116) { // 't'
+                if ($s === "true") { return TOK_TRUE(); }
+                if ($s === "this") { return TOK_KW_THIS(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 110 && $s === "null") { return TOK_NULL(); }
+            if ($c0 == 99 && $s === "case") { return TOK_KW_CASE(); }
+            if ($c0 == 115 && $s === "self") { return TOK_KW_SELF(); }
+            if ($c0 == 119 && $s === "weak") { return TOK_KW_WEAK(); }
+            if ($c0 == 84 && $s === "TRUE") { return TOK_TRUE(); }
+            if ($c0 == 78 && $s === "NULL") { return TOK_NULL(); }
+            return TOK_IDENT();
+        case 5:
+            if ($c0 == 102) { // 'f'
+                if ($s === "false") { return TOK_FALSE(); }
+                if ($s === "final") { return TOK_KW_FINAL(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 99) { // 'c'
+                if ($s === "class") { return TOK_KW_CLASS(); }
+                if ($s === "const") { return TOK_KW_CONST(); }
+                if ($s === "catch") { return TOK_KW_CATCH(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 116) { // 't'
+                if ($s === "throw") { return TOK_KW_THROW(); }
+                if ($s === "trait") { return TOK_KW_TRAIT(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 119 && $s === "while") { return TOK_KW_WHILE(); }
+            if ($c0 == 98 && $s === "break") { return TOK_KW_BREAK(); }
+            if ($c0 == 109 && $s === "match") { return TOK_KW_MATCH(); }
+            if ($c0 == 112 && $s === "print") { return TOK_KW_PRINT(); }
+            if ($c0 == 121 && $s === "yield") { return TOK_KW_YIELD(); }
+            if ($c0 == 70 && $s === "FALSE") { return TOK_FALSE(); }
+            return TOK_IDENT();
+        case 6:
+            if ($c0 == 114 && $s === "return") { return TOK_KW_RETURN(); }
+            if ($c0 == 112) { // 'p'
+                if ($s === "public") { return TOK_KW_PUBLIC(); }
+                if ($s === "parent") { return TOK_KW_PARENT(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 101) { // 'e'
+                if ($s === "elseif") { return TOK_KW_ELSEIF(); }
+                if ($s === "export") { return TOK_KW_EXPORT(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 115) { // 's'
+                if ($s === "static") { return TOK_KW_STATIC(); }
+                if ($s === "switch") { return TOK_KW_SWITCH(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 105 && $s === "import") { return TOK_KW_IMPORT(); }
+            if ($c0 == 103 && $s === "global") { return TOK_KW_GLOBAL(); }
+            if ($c0 == 117 && $s === "unsafe") { return TOK_KW_UNSAFE(); }
+            return TOK_IDENT();
+        case 7:
+            if ($c0 == 102) { // 'f'
+                if ($s === "foreach") { return TOK_KW_FOREACH(); }
+                if ($s === "finally") { return TOK_KW_FINALLY(); }
+                return TOK_IDENT();
+            }
+            if ($c0 == 100 && $s === "default") { return TOK_KW_DEFAULT(); }
+            if ($c0 == 101 && $s === "extends") { return TOK_KW_EXTENDS(); }
+            if ($c0 == 112 && $s === "private") { return TOK_KW_PRIVATE(); }
+            return TOK_IDENT();
+        case 8:
+            if ($c0 == 102 && $s === "function") { return TOK_KW_FUNCTION(); }
+            if ($c0 == 99 && $s === "continue") { return TOK_KW_CONTINUE(); }
+            if ($c0 == 97 && $s === "abstract") { return TOK_KW_ABSTRACT(); }
+            return TOK_IDENT();
+        case 9:
+            if ($c0 == 105 && $s === "interface") { return TOK_KW_INTERFACE(); }
+            if ($c0 == 112 && $s === "protected") { return TOK_KW_PROTECTED(); }
+            return TOK_IDENT();
+        case 10:
+            if ($c0 == 105 && $s === "implements") { return TOK_KW_IMPLEMENTS(); }
+            return TOK_IDENT();
+        default:
+            return TOK_IDENT();
+    }
+}
+
+fn tok_kind_name(int $k): string {
+    switch ($k) {
+        case 0: return "end of file";
+        case 2: return "identifier";
+        case 3: return "variable";
+        case 4: return "integer";
+        case 5: return "float";
+        case 6: return "string literal";
+        case 7: return "string with interpolation";
+        case 63: return "'('";
+        case 64: return "')'";
+        case 65: return "'{'";
+        case 66: return "'}'";
+        case 67: return "'['";
+        case 68: return "']'";
+        case 69: return "','";
+        case 70: return "';'";
+        case 71: return "':'";
+        case 72: return "'::'";
+        case 73: return "'->'";
+        case 74: return "'=>'";
+        case 76: return "'+'";
+        case 77: return "'-'";
+        case 78: return "'*'";
+        case 79: return "'/'";
+        case 80: return "'%'";
+        case 81: return "'**'";
+        case 82: return "'='";
+        case 92: return "'<<'";
+        case 93: return "'>>'";
+        case 94: return "'=='";
+        case 95: return "'!='";
+        case 96: return "'==='";
+        case 97: return "'!=='";
+        case 98: return "'<=>'";
+        case 99: return "'<'";
+        case 100: return "'>'";
+        case 101: return "'<='";
+        case 102: return "'>='";
+        case 103: return "'&&'";
+        case 104: return "'||'";
+        case 105: return "'!'";
+        case 106: return "'&'";
+        case 107: return "'|'";
+        case 108: return "'^'";
+        case 109: return "'~'";
+        case 110: return "'?'";
+        case 111: return "'??'";
+        case 114: return "'.'";
+        case 115: return "'++'";
+        case 116: return "'--'";
+        default: return "token";
+    }
+}

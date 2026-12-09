@@ -1,0 +1,1885 @@
+<?php
+/* backend/x86_isel.hphp — IR -> x86-64 Machine IR instruction selection.
+ *
+ * Prefix: isel_
+ * Follows src/hphp/ABI.md strictly (SysV AMD64 ABI).
+ * Depends on: core/util.hphp, middle/ir.hphp, backend/x86_mir.hphp.
+ *
+ * Key optimizations:
+ * - Compare + conditional branch fusion (cmp/test/ucomisd + jcc, exact IEEE-754 NaN)
+ * - Immediate operand folding (add/sub/cmp/imul/and/or/xor/shifts/call/box/ret)
+ * - 3-address LEA lowering for add/sub-imm, add-rr, mul-{2,3,5,9}, and base+(idx<<k)
+ * - Direct [rbp+off] addressing & call-arg rematerialization for allocas
+ * - Primitive iarr-backed IselCtx (zero GC-graph fields -> no O(N^2) GC walks)
+ */
+
+class IselCtx {
+    public int $lo_map;      /* iarr: ir_vreg -> x86 vreg (or tag/lo for hval/i128) */
+    public int $hi_map;      /* iarr: ir_vreg -> x86 vreg (payload/hi, or -1) */
+    public int $vreg_types;  /* iarr: ir_vreg -> IR type */
+    public int $blk_labels;  /* iarr: ir block id -> x86 label id */
+    public int $blk_has_phi; /* iarr: ir block id -> 0/1 */
+    public int $use_cnt;     /* iarr: ir_vreg -> total uses */
+    public int $fold_cnt;    /* iarr: ir_vreg -> folded uses */
+    public int $def_kind;    /* iarr: 0=none, 1=const_i, 2=alloca, 3=shl_scale */
+    public int $def_val;     /* iarr: const_i value / alloca_off / scale (2,4,8) */
+    public int $def_src;     /* iarr: for shl_scale: source ir_vreg */
+    public int $def_blk;     /* iarr: defining block id */
+    public int $opt_level;
+    public int $num_vregs;
+    public int $num_blocks;
+}
+
+/* ---------------- Module-Level Flat Globals (GC-safe) ---------------- */
+
+fn isel_str_label(int $str_id): string {
+    global $g_isel_str_labels;
+    return strval($g_isel_str_labels[$str_id]);
+}
+
+fn isel_ensure_neg_mask_sym(): string {
+    global $g_isel_has_neg_mask;
+    if (!$g_isel_has_neg_mask) {
+        global $g_isel_xmod;
+        $g_isel_has_neg_mask = true;
+        x86_ensure_neg_mask($g_isel_xmod);
+    }
+    return ".Lhp_f64_negmask";
+}
+
+fn isel_ensure_div0_sym(): string {
+    global $g_isel_has_div0;
+    if (!$g_isel_has_div0) {
+        global $g_isel_xmod;
+        $g_isel_has_div0 = true;
+        x86_ensure_div0_err($g_isel_xmod);
+    }
+    return ".Lhp_err_div0";
+}
+
+fn isel_ensure_mod0_sym(): string {
+    global $g_isel_has_mod0;
+    if (!$g_isel_has_mod0) {
+        global $g_isel_xmod;
+        $g_isel_has_mod0 = true;
+        x86_ensure_mod0_err($g_isel_xmod);
+    }
+    return ".Lhp_err_mod0";
+}
+
+fn isel_intern_f64_sym(float $val): string {
+    global $g_isel_f64_map;
+    $bits = util_f64_to_bits($val);
+    $key = "f:" . $bits;
+    if (array_key_exists($key, $g_isel_f64_map)) {
+        return strval($g_isel_f64_map[$key]);
+    }
+    global $g_isel_xmod;
+    $sym = x86_intern_f64($g_isel_xmod, $val);
+    $g_isel_f64_map[$key] = $sym;
+    return $sym;
+}
+
+fn isel_is_pair_ty(int $ty): bool {
+    return $ty == 5 || $ty == 6; /* ir_ty_hval() || ir_ty_i128() */
+}
+
+fn isel_fits_i32(int $v): bool {
+    return $v >= -2147483648 && $v <= 2147483647;
+}
+
+fn isel_is_const_i32(IselCtx $c, int $v): bool {
+    if ($v < 0) { return false; }
+    if (iarr_get($c->def_kind, $v) != 1) { return false; }
+    return isel_fits_i32(iarr_get($c->def_val, $v));
+}
+
+fn isel_is_const_i(IselCtx $c, int $v): bool {
+    if ($v < 0) { return false; }
+    return iarr_get($c->def_kind, $v) == 1;
+}
+
+fn isel_is_alloca(IselCtx $c, int $v): bool {
+    if ($v < 0) { return false; }
+    return iarr_get($c->def_kind, $v) == 2;
+}
+
+fn isel_cmp_op_cc(int $op): int {
+    if ($op == 39 || $op == 51) { return 4; }  /* eq -> e */
+    if ($op == 40 || $op == 52) { return 5; }  /* ne -> ne */
+    if ($op == 41) { return 12; }              /* lt -> l */
+    if ($op == 42) { return 14; }              /* le -> le */
+    if ($op == 43) { return 15; }              /* gt -> g */
+    return 13;                                 /* ge -> ge */
+}
+
+fn isel_cc_swap_operands(int $cc): int {
+    if ($cc == 12) { return 15; } /* l  <-> g */
+    if ($cc == 15) { return 12; } /* g  <-> l */
+    if ($cc == 14) { return 13; } /* le <-> ge */
+    if ($cc == 13) { return 14; } /* ge <-> le */
+    return $cc;                   /* e, ne unchanged */
+}
+
+/* ---------------- Module-Level Data Emission (.rodata / .data / .bss) ---------------- */
+
+fn isel_emit_rodata_strings(IrModule $ir_mod, X86Module $xmod): void {
+    $ns = count($ir_mod->str_lits);
+    $i = 0;
+    while ($i < $ns) {
+        $lit = $ir_mod->str_lits[$i];
+        $bb = util_bytebuf_new(32 + $lit->byte_len);
+        $bb->put_u64_le($lit->byte_len);      /* +0: len */
+        $bb->put_u64_le(0);                   /* +8: cap = 0 (literal) */
+        $bb->put_u32_le($lit->hash_u32);      /* +16: precomputed FNV-1a-32 */
+        $bb->put_u32_le(4294967295);          /* +20: rc = UINT32_MAX */
+        $bb->put_bytes($lit->bytes);          /* +24: data */
+        $bb->put_u8(0);                       /* NUL terminator */
+        $raw = $bb->to_string();
+        $bb->dispose();
+        x86_add_data($xmod, $lit->label, true, 0, 8, $raw, 0);
+        $i = $i + 1;
+    }
+}
+
+fn isel_emit_globals(IrModule $ir_mod, X86Module $xmod): void {
+    $ng = count($ir_mod->globals);
+    $i = 0;
+    while ($i < $ng) {
+        $g = $ir_mod->globals[$i];
+        $sz = $g->size;
+        if ($sz < 8) { $sz = 8; }
+        $al = $g->align;
+        if ($al < 8) { $al = 8; }
+        if ($g->init_i == 0 && $g->init_f == 0.0 && $g->init_str_id < 0 && !$g->is_const) {
+            x86_add_data($xmod, $g->name, false, 2, $al, "", $sz);
+        } else {
+            $bb = util_bytebuf_new($sz);
+            if ($g->ty == ir_ty_f64()) {
+                $bb->put_u64_le(util_f64_to_bits($g->init_f));
+            } else if ($g->ty == ir_ty_hval()) {
+                $bb->put_u64_le(0);
+                $bb->put_u64_le(0);
+            } else {
+                $bb->put_u64_le($g->init_i);
+            }
+            while ($bb->len() < $sz) { $bb->put_u8(0); }
+            $raw = $bb->to_string();
+            $bb->dispose();
+            $sec = $g->is_const ? 0 : 1;
+            x86_add_data($xmod, $g->name, false, $sec, $al, $raw, 0);
+        }
+        $i = $i + 1;
+    }
+}
+
+fn isel_emit_srclocs(IrModule $ir_mod, X86Module $xmod): void {
+    $n = count($ir_mod->srclocs);
+    if ($n <= 1) { return; }
+    $file_map = [];
+    $fcount = 0;
+    $tbl_bb = util_bytebuf_new($n * 16);
+    $i = 0;
+    while ($i < $n) {
+        $loc = $ir_mod->srclocs[$i];
+        $fk = "f:" . $loc->file;
+        $fsym = "";
+        if (array_key_exists($fk, $file_map)) {
+            $fsym = strval($file_map[$fk]);
+        } else {
+            $fsym = ".Lhp_locfile_" . $fcount;
+            $fcount = $fcount + 1;
+            $file_map[$fk] = $fsym;
+            $fbb = util_bytebuf_new(strlen($loc->file) + 1);
+            $fbb->put_cstr($loc->file);
+            $fraw = $fbb->to_string();
+            $fbb->dispose();
+            x86_add_data($xmod, $fsym, true, 0, 1, $fraw, 0);
+        }
+        $rel = new X86DataReloc();
+        $rel->section = 1;
+        $rel->offset = $i * 16;
+        $rel->sym = $fsym;
+        $rel->rel_type = x86_rel_abs64();
+        $rel->addend = 0;
+        array_push($xmod->data_relocs, $rel);
+        $tbl_bb->put_u64_le(0);
+        $tbl_bb->put_u32_le($loc->line);
+        $tbl_bb->put_u32_le($loc->col);
+        $i = $i + 1;
+    }
+    $raw = $tbl_bb->to_string();
+    $tbl_bb->dispose();
+    x86_add_data($xmod, "_hp_locs", true, 1, 8, $raw, 0);
+}
+
+/* ---------------- Reusable Flat Scratch Pool ---------------- */
+
+fn isel_ctx_ensure_vcap(IselCtx $c, int $need): void {
+    global $g_isel_vcap;
+    $n = $need < 64 ? 64 : $need;
+    if ($g_isel_vcap < $n) {
+        $nc = $g_isel_vcap > 0 ? ($g_isel_vcap * 2) : 256;
+        while ($nc < $n) { $nc = $nc * 2; }
+        global $g_isel_lo; global $g_isel_hi; global $g_isel_vty;
+        global $g_isel_ucnt; global $g_isel_fcnt; global $g_isel_dk;
+        global $g_isel_dv; global $g_isel_ds; global $g_isel_db;
+        if ($g_isel_vcap > 0) {
+            unsafe {
+                iarr_release($g_isel_lo); iarr_release($g_isel_hi); iarr_release($g_isel_vty);
+                iarr_release($g_isel_ucnt); iarr_release($g_isel_fcnt); iarr_release($g_isel_dk);
+                iarr_release($g_isel_dv); iarr_release($g_isel_ds); iarr_release($g_isel_db);
+            }
+        }
+        $g_isel_lo = iarr_new($nc); $g_isel_hi = iarr_new($nc); $g_isel_vty = iarr_new($nc);
+        $g_isel_ucnt = iarr_new($nc); $g_isel_fcnt = iarr_new($nc); $g_isel_dk = iarr_new($nc);
+        $g_isel_dv = iarr_new($nc); $g_isel_ds = iarr_new($nc); $g_isel_db = iarr_new($nc);
+        $g_isel_vcap = $nc;
+    }
+    global $g_isel_lo; global $g_isel_hi; global $g_isel_vty;
+    global $g_isel_ucnt; global $g_isel_fcnt; global $g_isel_dk;
+    global $g_isel_dv; global $g_isel_ds; global $g_isel_db;
+    $c->lo_map = $g_isel_lo; $c->hi_map = $g_isel_hi; $c->vreg_types = $g_isel_vty;
+    $c->use_cnt = $g_isel_ucnt; $c->fold_cnt = $g_isel_fcnt; $c->def_kind = $g_isel_dk;
+    $c->def_val = $g_isel_dv; $c->def_src = $g_isel_ds; $c->def_blk = $g_isel_db;
+}
+
+fn isel_ctx_ensure_bcap(IselCtx $c, int $need): void {
+    global $g_isel_bcap;
+    $n = $need < 32 ? 32 : $need;
+    if ($g_isel_bcap < $n) {
+        $nc = $g_isel_bcap > 0 ? ($g_isel_bcap * 2) : 128;
+        while ($nc < $n) { $nc = $nc * 2; }
+        global $g_isel_blbl; global $g_isel_bphi;
+        if ($g_isel_bcap > 0) {
+            unsafe { iarr_release($g_isel_blbl); iarr_release($g_isel_bphi); }
+        }
+        $g_isel_blbl = iarr_new($nc);
+        $g_isel_bphi = iarr_new($nc);
+        $g_isel_bcap = $nc;
+    }
+    global $g_isel_blbl; global $g_isel_bphi;
+    $c->blk_labels = $g_isel_blbl;
+    $c->blk_has_phi = $g_isel_bphi;
+}
+
+fn isel_ensure_argloc(int $need): int {
+    global $g_isel_alcap;
+    global $g_isel_argloc;
+    $n = $need < 32 ? 32 : $need;
+    if ($g_isel_alcap < $n) {
+        $nc = $g_isel_alcap > 0 ? ($g_isel_alcap * 2) : 32;
+        while ($nc < $n) { $nc = $nc * 2; }
+        if ($g_isel_alcap > 0) {
+            unsafe { iarr_release($g_isel_argloc); }
+        }
+        $g_isel_argloc = iarr_new($nc);
+        $g_isel_alcap = $nc;
+    }
+    return $g_isel_argloc;
+}
+
+fn isel_pool_release(): void {
+    global $g_isel_vcap; global $g_isel_bcap; global $g_isel_alcap;
+    if ($g_isel_vcap > 0) {
+        global $g_isel_lo; global $g_isel_hi; global $g_isel_vty;
+        global $g_isel_ucnt; global $g_isel_fcnt; global $g_isel_dk;
+        global $g_isel_dv; global $g_isel_ds; global $g_isel_db;
+        unsafe {
+            iarr_release($g_isel_lo); iarr_release($g_isel_hi); iarr_release($g_isel_vty);
+            iarr_release($g_isel_ucnt); iarr_release($g_isel_fcnt); iarr_release($g_isel_dk);
+            iarr_release($g_isel_dv); iarr_release($g_isel_ds); iarr_release($g_isel_db);
+        }
+        $g_isel_vcap = 0;
+    }
+    if ($g_isel_bcap > 0) {
+        global $g_isel_blbl; global $g_isel_bphi;
+        unsafe { iarr_release($g_isel_blbl); iarr_release($g_isel_bphi); }
+        $g_isel_bcap = 0;
+    }
+    if ($g_isel_alcap > 0) {
+        global $g_isel_argloc;
+        unsafe { iarr_release($g_isel_argloc); }
+        $g_isel_alcap = 0;
+    }
+}
+
+/* ---------------- Pre-Scan: Uses, Constants, Allocas & Fold Counting ---------------- */
+
+fn isel_can_fuse_scale_in_block(IrBlock $ib, IselCtx $c, int $v, int $bi, int $use_idx): bool {
+    if ($v < 0) { return false; }
+    if (iarr_get($c->def_kind, $v) != 3) { return false; }
+    if (iarr_get($c->def_blk, $v) != $bi) { return false; }
+    $src = iarr_get($c->def_src, $v);
+    $j = $use_idx - 1;
+    $steps = 0;
+    while ($j >= 0 && $steps < 32) {
+        $ins = $ib->insts[$j];
+        if ($ins->dst == $v) { return true; }
+        if ($ins->dst == $src) { return false; }
+        $j = $j - 1;
+        $steps = $steps + 1;
+    }
+    return false;
+}
+
+fn isel_find_fused_br_def(IrBlock $ib, IselCtx $c, int $bi): int {
+    $ni = count($ib->insts);
+    if ($ni < 2) { return -1; }
+    $term = $ib->insts[$ni - 1];
+    if ($term->op != 82) { return -1; } /* ir_op_br_cond */
+    $cond = $term->a;
+    if ($cond < 0) { return -1; }
+    if (iarr_get($c->use_cnt, $cond) != 1) { return -1; }
+    if (iarr_get($c->def_blk, $cond) != $bi) { return -1; }
+    $i = $ni - 2;
+    while ($i >= 0) {
+        $def = $ib->insts[$i];
+        if ($def->dst == $cond) {
+            $dop = $def->op;
+            if (!(($dop >= 39 && $dop <= 53) || $dop == 56)) { return -1; }
+            $da = $def->a;
+            $db = $def->b;
+            $j = $i + 1;
+            while ($j < $ni - 1) {
+                $mid = $ib->insts[$j];
+                if ($mid->dst >= 0 && ($mid->dst == $da || ($db >= 0 && $mid->dst == $db))) {
+                    return -1;
+                }
+                $j = $j + 1;
+            }
+            return $i;
+        }
+        $i = $i - 1;
+    }
+    return -1;
+}
+
+fn isel_bump_fold(int $fcnt, int $v): void {
+    iarr_set($fcnt, $v, iarr_get($fcnt, $v) + 1);
+}
+
+fn isel_prescan_fold_inst(IselCtx $c, IrInst $ins): void {
+    $op = $ins->op;
+    $fcnt = $c->fold_cnt;
+    $a = $ins->a;
+    $b = $ins->b;
+
+    /* Integer ALU & shifts */
+    if ($op == 12) { /* add.i (scale fusion already checked by caller) */
+        if (isel_is_const_i32($c, $b)) { isel_bump_fold($fcnt, $b); return; }
+        if (isel_is_const_i32($c, $a)) { isel_bump_fold($fcnt, $a); return; }
+        return;
+    }
+    if ($op == 13) { /* sub.i */
+        if (isel_is_const_i32($c, $b)) { isel_bump_fold($fcnt, $b); }
+        return;
+    }
+    if ($op == 14) { /* mul.i */
+        if (isel_is_const_i32($c, $b)) {
+            isel_bump_fold($fcnt, $b);
+            $mv = iarr_get($c->def_val, $b);
+            if (($mv == 2 || $mv == 4 || $mv == 8) && $ins->dst >= 0 &&
+                iarr_get($c->use_cnt, $ins->dst) == 1 && !isel_is_const_i($c, $a)) {
+                iarr_set($c->def_kind, $ins->dst, 3);
+                iarr_set($c->def_val, $ins->dst, $mv);
+                iarr_set($c->def_src, $ins->dst, $a);
+            }
+            return;
+        }
+        if (isel_is_const_i32($c, $a)) {
+            isel_bump_fold($fcnt, $a);
+            $mv = iarr_get($c->def_val, $a);
+            if (($mv == 2 || $mv == 4 || $mv == 8) && $ins->dst >= 0 &&
+                iarr_get($c->use_cnt, $ins->dst) == 1 && !isel_is_const_i($c, $b)) {
+                iarr_set($c->def_kind, $ins->dst, 3);
+                iarr_set($c->def_val, $ins->dst, $mv);
+                iarr_set($c->def_src, $ins->dst, $b);
+            }
+        }
+        return;
+    }
+    if ($op == 15 || $op == 16) { /* div.i / mod.i */
+        if (isel_is_const_i($c, $b) && iarr_get($c->def_val, $b) == 1) {
+            isel_bump_fold($fcnt, $b);
+        }
+        return;
+    }
+    if ($op == 18 || $op == 19 || $op == 20) { /* and.i / or.i / xor.i */
+        if (isel_is_const_i32($c, $b)) { isel_bump_fold($fcnt, $b); return; }
+        if (isel_is_const_i32($c, $a)) { isel_bump_fold($fcnt, $a); }
+        return;
+    }
+    if ($op == 22 || $op == 23 || $op == 24) { /* shl.i / shr.i / ushr.i */
+        if (isel_is_const_i($c, $b)) {
+            isel_bump_fold($fcnt, $b);
+            if ($op == 22 && $ins->dst >= 0 && iarr_get($c->use_cnt, $ins->dst) == 1 && !isel_is_const_i($c, $a)) {
+                $sh = iarr_get($c->def_val, $b);
+                if ($sh == 1 || $sh == 2 || $sh == 3) {
+                    iarr_set($c->def_kind, $ins->dst, 3);
+                    iarr_set($c->def_val, $ins->dst, 1 << $sh);
+                    iarr_set($c->def_src, $ins->dst, $a);
+                }
+            }
+        }
+        return;
+    }
+    /* Integer & pointer comparisons */
+    if (($op >= 39 && $op <= 44) || $op == 51 || $op == 52) {
+        if (isel_is_const_i32($c, $b)) { isel_bump_fold($fcnt, $b); return; }
+        if (isel_is_const_i32($c, $a)) { isel_bump_fold($fcnt, $a); }
+        return;
+    }
+    /* Box non-f64 const_i32 */
+    if ($op == 60) { /* ir_op_box */
+        if ($ins->imm_i != 0 && $a >= 0 && iarr_get($c->vreg_types, $a) != 2 && isel_is_const_i32($c, $a)) {
+            isel_bump_fold($fcnt, $a);
+        }
+        return;
+    }
+    /* Memory load/store with direct alloca [rbp+off] */
+    if ($op == 64 || $op == 65 || $op == 71 || $op == 72) {
+        if (isel_is_alloca($c, $a) && isel_fits_i32(iarr_get($c->def_val, $a) + $ins->imm_i)) {
+            isel_bump_fold($fcnt, $a);
+        }
+        return;
+    }
+    /* GEP with direct alloca base */
+    if ($op == 70) {
+        $sc = $ins->imm_i;
+        if (isel_is_alloca($c, $a) && ($sc == 1 || $sc == 2 || $sc == 4 || $sc == 8) &&
+            isel_fits_i32(iarr_get($c->def_val, $a) + $ins->imm_i2)) {
+            isel_bump_fold($fcnt, $a);
+        }
+        return;
+    }
+    /* Call register args folding (const_i32 or alloca) */
+    if ($op == 79 || $op == 80) {
+        $na = count($ins->args);
+        $gp_idx = 0;
+        $k = 0;
+        while ($k < $na) {
+            $at = $ins->arg_types[$k];
+            if ($at == 2) { /* f64 */
+            } else if ($at == 5 || $at == 6) {
+                if ($gp_idx + 2 <= 6) { $gp_idx = $gp_idx + 2; }
+            } else {
+                if ($gp_idx < 6) {
+                    $av = $ins->args[$k];
+                    if (isel_is_const_i32($c, $av) || isel_is_alloca($c, $av)) {
+                        isel_bump_fold($fcnt, $av);
+                    }
+                    $gp_idx = $gp_idx + 1;
+                }
+            }
+            $k = $k + 1;
+        }
+        return;
+    }
+    /* Return non-f64/non-pair const_i32 */
+    if ($op == 83) {
+        if ($a >= 0 && $ins->ty != 0 && $ins->ty != 2 && !isel_is_pair_ty($ins->ty) && isel_is_const_i32($c, $a)) {
+            isel_bump_fold($fcnt, $a);
+        }
+    }
+}
+
+fn isel_prescan_func(IrFunc $fn, X86Func $xf, IselCtx $c): void {
+    $nv = $c->num_vregs;
+    $nb = $c->num_blocks;
+    $ucnt = $c->use_cnt;
+    $fcnt = $c->fold_cnt;
+    $dk = $c->def_kind;
+    $dv = $c->def_val;
+    $ds = $c->def_src;
+    $db = $c->def_blk;
+
+    $v = 0;
+    while ($v < $nv) {
+        iarr_set($ucnt, $v, 0);
+        iarr_set($fcnt, $v, 0);
+        iarr_set($dk, $v, 0);
+        iarr_set($dv, $v, 0);
+        iarr_set($ds, $v, -1);
+        iarr_set($db, $v, -1);
+        $v = $v + 1;
+    }
+
+    /* Scan 1: count all uses, record const_i / alloca defs, and allocate alloca stack slots */
+    $bi = 0;
+    while ($bi < $nb) {
+        $ib = $fn->blocks[$bi];
+        $ni = count($ib->insts);
+        iarr_set($c->blk_has_phi, $bi, ($ni > 0 && $ib->insts[0]->op == 11) ? 1 : 0);
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $ib->insts[$ii];
+            $op = $ins->op;
+            if ($ins->a >= 0) { iarr_set($ucnt, $ins->a, iarr_get($ucnt, $ins->a) + 1); }
+            if ($ins->b >= 0) { iarr_set($ucnt, $ins->b, iarr_get($ucnt, $ins->b) + 1); }
+            if ($ins->c >= 0) { iarr_set($ucnt, $ins->c, iarr_get($ucnt, $ins->c) + 1); }
+            if ($op == 11 || $op == 79 || $op == 80) {
+                $na = count($ins->args);
+                $k = 0;
+                while ($k < $na) {
+                    $av = $ins->args[$k];
+                    if ($av >= 0) { iarr_set($ucnt, $av, iarr_get($ucnt, $av) + 1); }
+                    $k = $k + 1;
+                }
+            }
+            $d = $ins->dst;
+            if ($d >= 0) {
+                iarr_set($db, $d, $bi);
+                if ($op == 1 || $op == 3) { /* const.i64 / const.bool */
+                    iarr_set($dk, $d, 1);
+                    iarr_set($dv, $d, $ins->imm_i);
+                } else if ($op == 4 && $ins->ty != 5) { /* const.null (non-hval) */
+                    iarr_set($dk, $d, 1);
+                    iarr_set($dv, $d, 0);
+                } else if ($op == 63) { /* alloca */
+                    $off = x86_func_alloc_stack($xf, $ins->imm_i);
+                    iarr_set($dk, $d, 2);
+                    iarr_set($dv, $d, $off);
+                }
+            }
+            $ii = $ii + 1;
+        }
+        $bi = $bi + 1;
+    }
+
+    /* Scan 2: count folded uses (matches emission decisions 1-to-1) */
+    $bi = 0;
+    while ($bi < $nb) {
+        $ib = $fn->blocks[$bi];
+        $ni = count($ib->insts);
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $ib->insts[$ii];
+            $op = $ins->op;
+            if ($op == 64 || $op == 65 || $op == 71 || $op == 72) {
+                $a = $ins->a;
+                if ($a >= 0 && iarr_get($dk, $a) == 2 && isel_fits_i32(iarr_get($dv, $a) + $ins->imm_i)) {
+                    iarr_set($fcnt, $a, iarr_get($fcnt, $a) + 1);
+                }
+            } else if ($op == 12) {
+                if ($ins->b >= 0 && iarr_get($dk, $ins->b) == 3 && isel_can_fuse_scale_in_block($ib, $c, $ins->b, $bi, $ii)) {
+                    iarr_set($fcnt, $ins->b, iarr_get($fcnt, $ins->b) + 1);
+                } else if ($ins->a >= 0 && iarr_get($dk, $ins->a) == 3 && isel_can_fuse_scale_in_block($ib, $c, $ins->a, $bi, $ii)) {
+                    iarr_set($fcnt, $ins->a, iarr_get($fcnt, $ins->a) + 1);
+                } else {
+                    isel_prescan_fold_inst($c, $ins);
+                }
+            } else if (($op >= 13 && $op <= 24 && $op != 17 && $op != 21) ||
+                       ($op >= 39 && $op <= 44) || $op == 51 || $op == 52 ||
+                       $op == 60 || $op == 70 || $op == 79 || $op == 80 || $op == 83) {
+                isel_prescan_fold_inst($c, $ins);
+            }
+            $ii = $ii + 1;
+        }
+        $bi = $bi + 1;
+    }
+}
+
+/* ---------------- Parameter Prologue ---------------- */
+
+fn isel_emit_params(IrFunc $fn, IselCtx $c, X86Block $entry): void {
+    $gp_idx = 0;
+    $xmm_idx = 0;
+    $stk_off = 16;
+    $np = count($fn->params);
+    $lo_map = $c->lo_map;
+    $hi_map = $c->hi_map;
+    $i = 0;
+    while ($i < $np) {
+        $p = $fn->params[$i];
+        $ty = $p->ty;
+        $lo = iarr_get($lo_map, $p->vreg);
+        if ($ty == 2) {
+            if ($xmm_idx < 8) {
+                x86_emit_rr($entry, 60, $lo, 16 + $xmm_idx);
+                $xmm_idx = $xmm_idx + 1;
+            } else {
+                x86_emit_mem($entry, 61, $lo, 5, -1, 1, $stk_off);
+                $stk_off = $stk_off + 8;
+            }
+        } else if ($ty == 5 || $ty == 6) {
+            $hi = iarr_get($hi_map, $p->vreg);
+            if ($gp_idx + 2 <= 6) {
+                x86_emit_rr($entry, 1, $lo, x86_gp_arg_reg($gp_idx));
+                x86_emit_rr($entry, 1, $hi, x86_gp_arg_reg($gp_idx + 1));
+                $gp_idx = $gp_idx + 2;
+            } else {
+                x86_emit_mem($entry, 3, $lo, 5, -1, 1, $stk_off);
+                x86_emit_mem($entry, 3, $hi, 5, -1, 1, $stk_off + 8);
+                $stk_off = $stk_off + 16;
+            }
+        } else if ($ty == 3) {
+            if ($gp_idx < 6) {
+                x86_emit_rr($entry, 18, $lo, x86_gp_arg_reg($gp_idx));
+                $gp_idx = $gp_idx + 1;
+            } else {
+                x86_emit_mem($entry, 7, $lo, 5, -1, 1, $stk_off);
+                $stk_off = $stk_off + 8;
+            }
+        } else {
+            if ($gp_idx < 6) {
+                x86_emit_rr($entry, 1, $lo, x86_gp_arg_reg($gp_idx));
+                $gp_idx = $gp_idx + 1;
+            } else {
+                x86_emit_mem($entry, 3, $lo, 5, -1, 1, $stk_off);
+                $stk_off = $stk_off + 8;
+            }
+        }
+        $i = $i + 1;
+    }
+}
+
+/* ---------------- Phi Parallel Copy Lowering ---------------- */
+
+fn isel_emit_phi_copies(IrFunc $fn, X86Func $xf, IselCtx $c, X86Block $xb, int $pred_id, int $succ_id): void {
+    if ($succ_id < 0 || $succ_id >= $c->num_blocks) { return; }
+    if (iarr_get($c->blk_has_phi, $succ_id) == 0) { return; }
+    $sb = $fn->blocks[$succ_id];
+    $lo_map = $c->lo_map;
+    $hi_map = $c->hi_map;
+    $dsts = [];
+    $srcs = [];
+    $tys = [];
+    $ni = count($sb->insts);
+    $ii = 0;
+    while ($ii < $ni) {
+        $ins = $sb->insts[$ii];
+        if ($ins->op != 11) { break; }
+        $na = count($ins->args);
+        $k = 0;
+        while ($k < $na) {
+            if ($ins->phi_blocks[$k] == $pred_id) {
+                array_push($dsts, $ins->dst);
+                array_push($srcs, $ins->args[$k]);
+                array_push($tys, $ins->ty);
+                break;
+            }
+            $k = $k + 1;
+        }
+        $ii = $ii + 1;
+    }
+    $nc = count($dsts);
+    if ($nc == 0) { return; }
+    /* Stage 1: copy all sources into fresh temp vregs (prevents cycle clobbers) */
+    $tmp_lo = [];
+    $tmp_hi = [];
+    $i = 0;
+    while ($i < $nc) {
+        $ty = intval($tys[$i]);
+        $sv = intval($srcs[$i]);
+        if ($ty == 2) {
+            $tl = x86_func_new_vreg($xf, 1);
+            x86_emit_rr($xb, 60, $tl, iarr_get($lo_map, $sv));
+            array_push($tmp_lo, $tl);
+            array_push($tmp_hi, -1);
+        } else if ($ty == 5 || $ty == 6) {
+            $tl = x86_func_new_vreg($xf, 0);
+            $th = x86_func_new_vreg($xf, 0);
+            x86_emit_rr($xb, 1, $tl, iarr_get($lo_map, $sv));
+            x86_emit_rr($xb, 1, $th, iarr_get($hi_map, $sv));
+            array_push($tmp_lo, $tl);
+            array_push($tmp_hi, $th);
+        } else {
+            $tl = x86_func_new_vreg($xf, 0);
+            x86_emit_rr($xb, 1, $tl, iarr_get($lo_map, $sv));
+            array_push($tmp_lo, $tl);
+            array_push($tmp_hi, -1);
+        }
+        $i = $i + 1;
+    }
+    /* Stage 2: copy temps into phi destinations */
+    $i = 0;
+    while ($i < $nc) {
+        $ty = intval($tys[$i]);
+        $dv = intval($dsts[$i]);
+        $tl = intval($tmp_lo[$i]);
+        if ($ty == 2) {
+            x86_emit_rr($xb, 60, iarr_get($lo_map, $dv), $tl);
+        } else if ($ty == 5 || $ty == 6) {
+            x86_emit_rr($xb, 1, iarr_get($lo_map, $dv), $tl);
+            x86_emit_rr($xb, 1, iarr_get($hi_map, $dv), intval($tmp_hi[$i]));
+        } else {
+            x86_emit_rr($xb, 1, iarr_get($lo_map, $dv), $tl);
+        }
+        $i = $i + 1;
+    }
+}
+
+/* ---------------- Integer Div / Mod / Shift Helpers ---------------- */
+
+fn isel_emit_int_divmod(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins, bool $is_mod): void {
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    $va = iarr_get($c->lo_map, $ins->a);
+    $b_is_c = isel_is_const_i($c, $ins->b);
+    $b_imm = $b_is_c ? iarr_get($c->def_val, $ins->b) : 0;
+
+    if ($b_is_c && $b_imm == 1) {
+        if ($is_mod) { x86_emit_ri($xb, 2, $dst, 0); }
+        else { x86_emit_rr($xb, 1, $dst, $va); }
+        return;
+    }
+
+    $vb = iarr_get($c->lo_map, $ins->b);
+    $known_nz = (($ins->flags & 1) != 0) || ($b_is_c && $b_imm != 0);
+    if (!$known_nz) {
+        $ok_lbl = x86_func_new_label($xf);
+        x86_emit_rr($xb, 52, $vb, $vb);
+        x86_emit_jcc($xb, 5, $ok_lbl);
+        $err_sym = $is_mod ? isel_ensure_mod0_sym() : isel_ensure_div0_sym();
+        x86_emit_rip($xb, 10, 7, $err_sym, 0);
+        x86_emit_call_sym($xb, "hp_throw_str");
+        x86_emit_label($xb, $ok_lbl);
+    }
+    if ($b_is_c && $b_imm != -1) {
+        /* Divisor proven != -1: skip INT64_MIN / -1 guard */
+        x86_emit_rr($xb, 1, 0, $va);
+        x86_emit($xb, x86_inst_new(30)); /* cqo */
+        x86_emit_r($xb, 31, $vb);        /* idiv */
+        x86_emit_rr($xb, 1, $dst, $is_mod ? 2 : 0);
+        return;
+    }
+    /* Guard INT64_MIN / -1 (avoids hardware #DE SIGFPE) */
+    $do_div = x86_func_new_label($xf);
+    $done_lbl = x86_func_new_label($xf);
+    x86_emit_ri($xb, 51, $vb, -1);
+    x86_emit_jcc($xb, 5, $do_div);
+    $tmin = x86_func_new_vreg($xf, 0);
+    x86_emit_ri($xb, 2, $tmin, util_i64_sign_bit());
+    x86_emit_rr($xb, 50, $va, $tmin);
+    x86_emit_jcc($xb, 5, $do_div);
+    if ($is_mod) {
+        x86_emit_ri($xb, 2, $dst, 0);
+    } else {
+        x86_emit_rr($xb, 1, $dst, $tmin);
+    }
+    x86_emit_jmp($xb, $done_lbl);
+
+    x86_emit_label($xb, $do_div);
+    x86_emit_rr($xb, 1, 0, $va);
+    x86_emit($xb, x86_inst_new(30));
+    x86_emit_r($xb, 31, $vb);
+    x86_emit_rr($xb, 1, $dst, $is_mod ? 2 : 0);
+    x86_emit_label($xb, $done_lbl);
+}
+
+fn isel_emit_shift_i(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins, int $kind): void {
+    /* kind: 0 = shl, 1 = sar (signed), 2 = shr (unsigned) */
+    if ($kind == 0 && iarr_get($c->def_kind, $ins->dst) == 3 &&
+        iarr_get($c->fold_cnt, $ins->dst) >= iarr_get($c->use_cnt, $ins->dst)) {
+        return; /* folded into add -> lea */
+    }
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    $va = iarr_get($c->lo_map, $ins->a);
+
+    if (isel_is_const_i($c, $ins->b)) {
+        $k = iarr_get($c->def_val, $ins->b);
+        if ($k < 0) {
+            x86_emit_ri($xb, 2, $dst, 0);
+            return;
+        }
+        if ($k == 0) {
+            x86_emit_rr($xb, 1, $dst, $va);
+            return;
+        }
+        if ($k >= 64) {
+            if ($kind == 1) {
+                x86_emit_rr($xb, 1, $dst, $va);
+                x86_emit_ri($xb, 43, $dst, 63);
+            } else {
+                x86_emit_ri($xb, 2, $dst, 0);
+            }
+            return;
+        }
+        if ($kind == 0 && $k == 1) {
+            x86_emit_mem($xb, 9, $dst, $va, $va, 1, 0); /* leaq (va,va,1), dst */
+            return;
+        }
+        x86_emit_rr($xb, 1, $dst, $va);
+        if ($kind == 0) { x86_emit_ri($xb, 41, $dst, $k); }
+        else if ($kind == 1) { x86_emit_ri($xb, 43, $dst, $k); }
+        else { x86_emit_ri($xb, 45, $dst, $k); }
+        return;
+    }
+
+    $vb = iarr_get($c->lo_map, $ins->b);
+    $done_lbl = x86_func_new_label($xf);
+    $in_range = x86_func_new_label($xf);
+    $zero_lbl = x86_func_new_label($xf);
+
+    x86_emit_ri($xb, 51, $vb, 0);
+    x86_emit_jcc($xb, 12, $zero_lbl);
+    x86_emit_ri($xb, 51, $vb, 64);
+    x86_emit_jcc($xb, 12, $in_range);
+    if ($kind == 1) {
+        x86_emit_rr($xb, 1, $dst, $va);
+        x86_emit_ri($xb, 43, $dst, 63);
+        x86_emit_jmp($xb, $done_lbl);
+    }
+    x86_emit_label($xb, $zero_lbl);
+    x86_emit_ri($xb, 2, $dst, 0);
+    x86_emit_jmp($xb, $done_lbl);
+
+    x86_emit_label($xb, $in_range);
+    x86_emit_rr($xb, 1, $dst, $va);
+    x86_emit_rr($xb, 1, 1, $vb); /* rcx = vb */
+    if ($kind == 0) { x86_emit_r($xb, 40, $dst); }
+    else if ($kind == 1) { x86_emit_r($xb, 42, $dst); }
+    else { x86_emit_r($xb, 44, $dst); }
+    x86_emit_label($xb, $done_lbl);
+}
+
+/* ---------------- Float Helpers ---------------- */
+
+fn isel_emit_float_op(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    $va = iarr_get($c->lo_map, $ins->a);
+    if ($op == 29) { /* neg_f */
+        $mask_sym = isel_ensure_neg_mask_sym();
+        $mtmp = x86_func_new_vreg($xf, 1);
+        x86_emit_rip($xb, 63, $mtmp, $mask_sym, 0);
+        x86_emit_rr($xb, 60, $dst, $va);
+        x86_emit_rr($xb, 70, $dst, $mtmp);
+        return;
+    }
+    $vb = iarr_get($c->lo_map, $ins->b);
+    if ($op == 28 && ($ins->flags & 1) == 0) {
+        $ok_lbl = x86_func_new_label($xf);
+        $z = x86_func_new_vreg($xf, 1);
+        x86_emit_rr($xb, 70, $z, $z);
+        x86_emit_rr($xb, 71, $vb, $z);
+        x86_emit_jcc($xb, 10, $ok_lbl);
+        x86_emit_jcc($xb, 5, $ok_lbl);
+        $err_sym = isel_ensure_div0_sym();
+        x86_emit_rip($xb, 10, 7, $err_sym, 0);
+        x86_emit_call_sym($xb, "hp_throw_str");
+        x86_emit_label($xb, $ok_lbl);
+    }
+    x86_emit_rr($xb, 60, $dst, $va);
+    if ($op == 25) { x86_emit_rr($xb, 66, $dst, $vb); }
+    else if ($op == 26) { x86_emit_rr($xb, 67, $dst, $vb); }
+    else if ($op == 27) { x86_emit_rr($xb, 68, $dst, $vb); }
+    else if ($op == 28) { x86_emit_rr($xb, 69, $dst, $vb); }
+}
+
+fn isel_emit_float_cmp(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    $va = iarr_get($c->lo_map, $ins->a);
+    $vb = iarr_get($c->lo_map, $ins->b);
+    if ($op == 45) { /* eq_f */
+        $t = x86_func_new_vreg($xf, 0);
+        x86_emit_rr($xb, 71, $va, $vb);
+        x86_emit_setcc($xb, $dst, 4);
+        x86_emit_setcc($xb, $t, 11);
+        x86_emit_rr($xb, 34, $dst, $t);
+    } else if ($op == 46) { /* ne_f */
+        $t = x86_func_new_vreg($xf, 0);
+        x86_emit_rr($xb, 71, $va, $vb);
+        x86_emit_setcc($xb, $dst, 5);
+        x86_emit_setcc($xb, $t, 10);
+        x86_emit_rr($xb, 36, $dst, $t);
+    } else if ($op == 49) { /* gt_f */
+        x86_emit_rr($xb, 71, $va, $vb);
+        x86_emit_setcc($xb, $dst, 7);
+    } else if ($op == 50) { /* ge_f */
+        x86_emit_rr($xb, 71, $va, $vb);
+        x86_emit_setcc($xb, $dst, 3);
+    } else if ($op == 47) { /* lt_f */
+        x86_emit_rr($xb, 71, $vb, $va);
+        x86_emit_setcc($xb, $dst, 7);
+    } else if ($op == 48) { /* le_f */
+        x86_emit_rr($xb, 71, $vb, $va);
+        x86_emit_setcc($xb, $dst, 3);
+    }
+}
+
+/* ---------------- 128-bit Integer Helpers ---------------- */
+
+fn isel_emit_i128_shift(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins, bool $is_shr): void {
+    $dlo = iarr_get($c->lo_map, $ins->dst);
+    $dhi = iarr_get($c->hi_map, $ins->dst);
+    $alo = iarr_get($c->lo_map, $ins->a);
+    $ahi = iarr_get($c->hi_map, $ins->a);
+    $cnt = iarr_get($c->lo_map, $ins->b);
+
+    $lbl_zero = x86_func_new_label($xf);
+    $lbl_big = x86_func_new_label($xf);
+    $lbl_small = x86_func_new_label($xf);
+    $lbl_done = x86_func_new_label($xf);
+
+    x86_emit_ri($xb, 51, $cnt, 0);
+    x86_emit_jcc($xb, 12, $lbl_zero);
+    x86_emit_ri($xb, 51, $cnt, 64);
+    x86_emit_jcc($xb, 12, $lbl_small);
+    x86_emit_ri($xb, 51, $cnt, 128);
+    x86_emit_jcc($xb, 12, $lbl_big);
+
+    if ($is_shr) {
+        x86_emit_rr($xb, 1, $dhi, $ahi);
+        x86_emit_ri($xb, 43, $dhi, 63);
+        x86_emit_rr($xb, 1, $dlo, $dhi);
+        x86_emit_jmp($xb, $lbl_done);
+    }
+    x86_emit_label($xb, $lbl_zero);
+    x86_emit_ri($xb, 2, $dlo, 0);
+    x86_emit_ri($xb, 2, $dhi, 0);
+    x86_emit_jmp($xb, $lbl_done);
+
+    x86_emit_label($xb, $lbl_big);
+    x86_emit_rr($xb, 1, 1, $cnt);
+    x86_emit_ri($xb, 23, 1, 64);
+    if ($is_shr) {
+        x86_emit_rr($xb, 1, $dlo, $ahi);
+        x86_emit_r($xb, 42, $dlo);
+        x86_emit_rr($xb, 1, $dhi, $ahi);
+        x86_emit_ri($xb, 43, $dhi, 63);
+    } else {
+        x86_emit_rr($xb, 1, $dhi, $alo);
+        x86_emit_r($xb, 40, $dhi);
+        x86_emit_ri($xb, 2, $dlo, 0);
+    }
+    x86_emit_jmp($xb, $lbl_done);
+
+    x86_emit_label($xb, $lbl_small);
+    x86_emit_rr($xb, 1, $dlo, $alo);
+    x86_emit_rr($xb, 1, $dhi, $ahi);
+    x86_emit_rr($xb, 1, 1, $cnt);
+    if ($is_shr) {
+        x86_emit_rr($xb, 47, $dlo, $dhi);
+        x86_emit_r($xb, 42, $dhi);
+    } else {
+        x86_emit_rr($xb, 46, $dhi, $dlo);
+        x86_emit_r($xb, 40, $dlo);
+    }
+    x86_emit_label($xb, $lbl_done);
+}
+
+fn isel_emit_i128_op(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    $alo = iarr_get($c->lo_map, $ins->a);
+    $ahi = iarr_get($c->hi_map, $ins->a);
+    if ($op == 35) { /* neg_i128 */
+        $dlo = iarr_get($c->lo_map, $ins->dst);
+        $dhi = iarr_get($c->hi_map, $ins->dst);
+        x86_emit_ri($xb, 2, $dlo, 0);
+        x86_emit_ri($xb, 2, $dhi, 0);
+        x86_emit_rr($xb, 22, $dlo, $alo);
+        x86_emit_rr($xb, 29, $dhi, $ahi);
+        return;
+    }
+    if ($op == 36) { isel_emit_i128_shift($xf, $c, $xb, $ins, false); return; }
+    if ($op == 37) { isel_emit_i128_shift($xf, $c, $xb, $ins, true); return; }
+
+    $blo = iarr_get($c->lo_map, $ins->b);
+    $bhi = iarr_get($c->hi_map, $ins->b);
+    if ($op == 38) { /* cmp_i128 */
+        $dst = iarr_get($c->lo_map, $ins->dst);
+        $lbl_lt = x86_func_new_label($xf);
+        $lbl_gt = x86_func_new_label($xf);
+        $lbl_eq = x86_func_new_label($xf);
+        $lbl_done = x86_func_new_label($xf);
+        x86_emit_rr($xb, 50, $ahi, $bhi);
+        x86_emit_jcc($xb, 12, $lbl_lt);
+        x86_emit_jcc($xb, 15, $lbl_gt);
+        x86_emit_rr($xb, 50, $alo, $blo);
+        x86_emit_jcc($xb, 2, $lbl_lt);
+        x86_emit_jcc($xb, 7, $lbl_gt);
+        x86_emit_label($xb, $lbl_eq);
+        x86_emit_ri($xb, 2, $dst, 0);
+        x86_emit_jmp($xb, $lbl_done);
+        x86_emit_label($xb, $lbl_lt);
+        x86_emit_ri($xb, 2, $dst, -1);
+        x86_emit_jmp($xb, $lbl_done);
+        x86_emit_label($xb, $lbl_gt);
+        x86_emit_ri($xb, 2, $dst, 1);
+        x86_emit_label($xb, $lbl_done);
+        return;
+    }
+    $dlo = iarr_get($c->lo_map, $ins->dst);
+    $dhi = iarr_get($c->hi_map, $ins->dst);
+    if ($op == 30) {
+        x86_emit_rr($xb, 1, $dlo, $alo);
+        x86_emit_rr($xb, 1, $dhi, $ahi);
+        x86_emit_rr($xb, 20, $dlo, $blo);
+        x86_emit_rr($xb, 27, $dhi, $bhi);
+    } else if ($op == 31) {
+        x86_emit_rr($xb, 1, $dlo, $alo);
+        x86_emit_rr($xb, 1, $dhi, $ahi);
+        x86_emit_rr($xb, 22, $dlo, $blo);
+        x86_emit_rr($xb, 29, $dhi, $bhi);
+    } else if ($op == 32) {
+        $t1 = x86_func_new_vreg($xf, 0);
+        $t2 = x86_func_new_vreg($xf, 0);
+        x86_emit_rr($xb, 1, $t1, $alo);
+        x86_emit_rr($xb, 24, $t1, $bhi);
+        x86_emit_rr($xb, 1, $t2, $ahi);
+        x86_emit_rr($xb, 24, $t2, $blo);
+        x86_emit_rr($xb, 20, $t1, $t2);
+        x86_emit_rr($xb, 1, 0, $alo);
+        x86_emit_r($xb, 26, $blo);
+        x86_emit_rr($xb, 20, 2, $t1);
+        x86_emit_rr($xb, 1, $dlo, 0);
+        x86_emit_rr($xb, 1, $dhi, 2);
+    } else if ($op == 33 || $op == 34) {
+        x86_emit_rr($xb, 1, 7, $alo);
+        x86_emit_rr($xb, 1, 6, $ahi);
+        x86_emit_rr($xb, 1, 2, $blo);
+        x86_emit_rr($xb, 1, 1, $bhi);
+        x86_emit_call_sym($xb, ($op == 33) ? "hp_i128_div_rt" : "hp_i128_mod_rt");
+        x86_emit_rr($xb, 1, $dlo, 0);
+        x86_emit_rr($xb, 1, $dhi, 2);
+    }
+}
+
+/* ---------------- Calls (Full SysV AMD64 ABI) ---------------- */
+
+fn isel_emit_call(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $na = count($ins->args);
+    $lo_map = $c->lo_map;
+    $hi_map = $c->hi_map;
+    $arg_loc = isel_ensure_argloc($na); /* >=0: phys reg id (or gp_idx for pair); <0: -(stk_off + 1) */
+    $gp_idx = 0;
+    $xmm_idx = 0;
+    $out_off = 0;
+    $i = 0;
+    while ($i < $na) {
+        $at = $ins->arg_types[$i];
+        if ($at == 2) {
+            if ($xmm_idx < 8) {
+                iarr_set($arg_loc, $i, 16 + $xmm_idx);
+                $xmm_idx = $xmm_idx + 1;
+            } else {
+                iarr_set($arg_loc, $i, -($out_off + 1));
+                $out_off = $out_off + 8;
+            }
+        } else if ($at == 5 || $at == 6) {
+            if ($gp_idx + 2 <= 6) {
+                iarr_set($arg_loc, $i, $gp_idx);
+                $gp_idx = $gp_idx + 2;
+            } else {
+                iarr_set($arg_loc, $i, -($out_off + 1));
+                $out_off = $out_off + 16;
+            }
+        } else {
+            if ($gp_idx < 6) {
+                iarr_set($arg_loc, $i, x86_gp_arg_reg($gp_idx));
+                $gp_idx = $gp_idx + 1;
+            } else {
+                iarr_set($arg_loc, $i, -($out_off + 1));
+                $out_off = $out_off + 8;
+            }
+        }
+        $i = $i + 1;
+    }
+    if ($out_off > $xf->max_out_bytes) {
+        $xf->max_out_bytes = $out_off;
+    }
+
+    /* Pass 2: store stack-spilled args first at [rsp + off] */
+    if ($out_off > 0) {
+        $i = 0;
+        while ($i < $na) {
+            $loc = iarr_get($arg_loc, $i);
+            if ($loc < 0) {
+                $off = (-$loc) - 1;
+                $av = $ins->args[$i];
+                $at = $ins->arg_types[$i];
+                if ($at == 2) {
+                    x86_emit_mem($xb, 62, iarr_get($lo_map, $av), 4, -1, 1, $off);
+                } else if ($at == 5 || $at == 6) {
+                    x86_emit_mem($xb, 4, iarr_get($lo_map, $av), 4, -1, 1, $off);
+                    x86_emit_mem($xb, 4, iarr_get($hi_map, $av), 4, -1, 1, $off + 8);
+                } else {
+                    x86_emit_mem($xb, 4, iarr_get($lo_map, $av), 4, -1, 1, $off);
+                }
+            }
+            $i = $i + 1;
+        }
+    }
+
+    /* Pass 3a: load non-folded register args first (shorter vreg overlap with ABI defs) */
+    $has_folded = false;
+    $i = 0;
+    while ($i < $na) {
+        $loc = iarr_get($arg_loc, $i);
+        if ($loc >= 0) {
+            $av = $ins->args[$i];
+            $at = $ins->arg_types[$i];
+            if ($at == 2) {
+                x86_emit_rr($xb, 60, $loc, iarr_get($lo_map, $av));
+            } else if ($at == 5 || $at == 6) {
+                x86_emit_rr($xb, 1, x86_gp_arg_reg($loc), iarr_get($lo_map, $av));
+                x86_emit_rr($xb, 1, x86_gp_arg_reg($loc + 1), iarr_get($hi_map, $av));
+            } else if (isel_is_const_i32($c, $av) || isel_is_alloca($c, $av)) {
+                $has_folded = true;
+            } else {
+                x86_emit_rr($xb, 1, $loc, iarr_get($lo_map, $av));
+            }
+        }
+        $i = $i + 1;
+    }
+
+    /* Pass 3b: rematerialize folded const_i32 & alloca GP register args directly */
+    if ($has_folded) {
+        $i = 0;
+        while ($i < $na) {
+            $loc = iarr_get($arg_loc, $i);
+            if ($loc >= 0) {
+                $at = $ins->arg_types[$i];
+                if ($at != 2 && $at != 5 && $at != 6) {
+                    $av = $ins->args[$i];
+                    if (isel_is_const_i32($c, $av)) {
+                        x86_emit_ri($xb, 2, $loc, iarr_get($c->def_val, $av));
+                    } else if (isel_is_alloca($c, $av)) {
+                        x86_emit_mem($xb, 9, $loc, 5, -1, 1, iarr_get($c->def_val, $av));
+                    }
+                }
+            }
+            $i = $i + 1;
+        }
+    }
+
+    if (($ins->flags & 2) != 0) { /* variadic */
+        x86_emit_ri($xb, 2, 0, $xmm_idx);
+    }
+
+    if ($ins->op == 79) {
+        x86_emit_call_sym($xb, $ins->sym);
+    } else {
+        x86_emit_r($xb, 84, iarr_get($lo_map, $ins->a));
+    }
+
+    /* Unpack return value */
+    if ($ins->dst >= 0 && $ins->ty != 0) {
+        $rty = $ins->ty;
+        if ($rty == 2) {
+            x86_emit_rr($xb, 60, iarr_get($lo_map, $ins->dst), 16);
+        } else if ($rty == 5 || $rty == 6) {
+            x86_emit_rr($xb, 1, iarr_get($lo_map, $ins->dst), 0);
+            x86_emit_rr($xb, 1, iarr_get($hi_map, $ins->dst), 2);
+        } else if ($rty == 3) {
+            x86_emit_rr($xb, 18, iarr_get($lo_map, $ins->dst), 0);
+        } else {
+            x86_emit_rr($xb, 1, iarr_get($lo_map, $ins->dst), 0);
+        }
+    }
+}
+
+/* ---------------- Memory & Intrinsics Helpers ---------------- */
+
+fn isel_emit_mem_load(IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $off = $ins->imm_i;
+    $ptr = 5; /* rbp */
+    if (isel_is_alloca($c, $ins->a) && isel_fits_i32(iarr_get($c->def_val, $ins->a) + $off)) {
+        $off = iarr_get($c->def_val, $ins->a) + $off;
+    } else {
+        $ptr = iarr_get($c->lo_map, $ins->a);
+    }
+    $ty = $ins->ty;
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    if ($ty == 2) {
+        x86_emit_mem($xb, 61, $dst, $ptr, -1, 1, $off);
+    } else if ($ty == 3) {
+        x86_emit_mem($xb, 7, $dst, $ptr, -1, 1, $off);
+    } else if ($ty == 5 || $ty == 6) {
+        x86_emit_mem($xb, 3, $dst, $ptr, -1, 1, $off);
+        x86_emit_mem($xb, 3, iarr_get($c->hi_map, $ins->dst), $ptr, -1, 1, $off + 8);
+    } else {
+        x86_emit_mem($xb, 3, $dst, $ptr, -1, 1, $off);
+    }
+}
+
+fn isel_emit_mem_store(IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $off = $ins->imm_i;
+    $ptr = 5; /* rbp */
+    if (isel_is_alloca($c, $ins->a) && isel_fits_i32(iarr_get($c->def_val, $ins->a) + $off)) {
+        $off = iarr_get($c->def_val, $ins->a) + $off;
+    } else {
+        $ptr = iarr_get($c->lo_map, $ins->a);
+    }
+    $ty = $ins->ty;
+    $val = iarr_get($c->lo_map, $ins->b);
+    if ($ty == 2) {
+        x86_emit_mem($xb, 62, $val, $ptr, -1, 1, $off);
+    } else if ($ty == 3) {
+        x86_emit_mem($xb, 8, $val, $ptr, -1, 1, $off);
+    } else if ($ty == 5 || $ty == 6) {
+        x86_emit_mem($xb, 4, $val, $ptr, -1, 1, $off);
+        x86_emit_mem($xb, 4, iarr_get($c->hi_map, $ins->b), $ptr, -1, 1, $off + 8);
+    } else {
+        x86_emit_mem($xb, 4, $val, $ptr, -1, 1, $off);
+    }
+}
+
+fn isel_emit_raw_mem(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    $base = iarr_get($c->lo_map, $ins->a);
+    $idx = iarr_get($c->lo_map, $ins->b);
+    $unchecked = ($ins->flags & 1) != 0;
+    if ($op == 66 || $op == 68) {
+        $dst = iarr_get($c->lo_map, $ins->dst);
+        $sc = ($op == 66) ? 1 : 8;
+        $mop = ($op == 66) ? 7 : 3;
+        if ($unchecked) {
+            x86_emit_mem($xb, $mop, $dst, $base, $idx, $sc, 0);
+        } else {
+            $done = x86_func_new_label($xf);
+            x86_emit_ri($xb, 2, $dst, 0);
+            x86_emit_rr($xb, 52, $base, $base);
+            x86_emit_jcc($xb, 4, $done);
+            x86_emit_mem($xb, $mop, $dst, $base, $idx, $sc, 0);
+            x86_emit_label($xb, $done);
+        }
+    } else {
+        $val = iarr_get($c->lo_map, $ins->c);
+        $sc = ($op == 67) ? 1 : 8;
+        $mop = ($op == 67) ? 8 : 4;
+        if ($unchecked) {
+            x86_emit_mem($xb, $mop, $val, $base, $idx, $sc, 0);
+        } else {
+            $done = x86_func_new_label($xf);
+            x86_emit_rr($xb, 52, $base, $base);
+            x86_emit_jcc($xb, 4, $done);
+            x86_emit_mem($xb, $mop, $val, $base, $idx, $sc, 0);
+            x86_emit_label($xb, $done);
+        }
+        if ($ins->dst >= 0) {
+            x86_emit_rr($xb, 1, iarr_get($c->lo_map, $ins->dst), $val);
+        }
+    }
+}
+
+fn isel_emit_intrinsic(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    if ($op == 73 || $op == 74) {
+        $dst = iarr_get($c->lo_map, $ins->dst);
+        $ptr = iarr_get($c->lo_map, $ins->a);
+        $done = x86_func_new_label($xf);
+        x86_emit_ri($xb, 2, $dst, 0);
+        x86_emit_rr($xb, 52, $ptr, $ptr);
+        x86_emit_jcc($xb, 4, $done);
+        x86_emit_mem($xb, 3, $dst, $ptr, -1, 1, 0);
+        x86_emit_label($xb, $done);
+    } else if ($op == 75) {
+        $arr = iarr_get($c->lo_map, $ins->a);
+        $idx = iarr_get($c->lo_map, $ins->b);
+        $vals = x86_func_new_vreg($xf, 0);
+        $off = x86_func_new_vreg($xf, 0);
+        x86_emit_mem($xb, 3, $vals, $arr, -1, 1, 32);
+        x86_emit_rr($xb, 1, $off, $idx);
+        x86_emit_ri($xb, 41, $off, 4);
+        x86_emit_mem($xb, 3, iarr_get($c->lo_map, $ins->dst), $vals, $off, 1, 0);
+        x86_emit_mem($xb, 3, iarr_get($c->hi_map, $ins->dst), $vals, $off, 1, 8);
+    } else if ($op == 76) {
+        $dst = iarr_get($c->lo_map, $ins->dst);
+        if ($c->opt_level >= 1) {
+            $tl = x86_inst_new(90);
+            $tl->r1 = $dst;
+            $tl->sym = "hp_cleanup_len";
+            x86_emit($xb, $tl);
+        } else {
+            x86_emit_call_sym($xb, "hp_cleanup_mark_rt");
+            x86_emit_rr($xb, 1, $dst, 0);
+        }
+    } else if ($op == 77) {
+        $mark = iarr_get($c->lo_map, $ins->a);
+        if ($c->opt_level >= 1) {
+            $cur = x86_func_new_vreg($xf, 0);
+            $skip = x86_func_new_label($xf);
+            $tl = x86_inst_new(90);
+            $tl->r1 = $cur;
+            $tl->sym = "hp_cleanup_len";
+            x86_emit($xb, $tl);
+            x86_emit_rr($xb, 50, $cur, $mark);
+            x86_emit_jcc($xb, 4, $skip);
+            x86_emit_rr($xb, 1, 7, $mark);
+            x86_emit_call_sym($xb, "hp_cleanup_pop_to_slow");
+            x86_emit_label($xb, $skip);
+        } else {
+            x86_emit_rr($xb, 1, 7, $mark);
+            x86_emit_call_sym($xb, "hp_cleanup_pop_to_rt");
+        }
+    } else if ($op == 78) {
+        $si = x86_inst_new(14);
+        $si->sym = "hp_loc";
+        $si->imm = $ins->imm_i;
+        x86_emit($xb, $si);
+    }
+}
+
+/* ---------------- Integer Compare Flags Helper (Shared by Setcc & Fused BrCond) ---------------- */
+
+fn isel_emit_int_cmp_flags(IselCtx $c, X86Block $xb, IrInst $ins): int {
+    $cc = isel_cmp_op_cc($ins->op);
+    $a = $ins->a;
+    $b = $ins->b;
+    if (isel_is_const_i32($c, $b)) {
+        $va = iarr_get($c->lo_map, $a);
+        $imm = iarr_get($c->def_val, $b);
+        if ($imm == 0) { x86_emit_rr($xb, 52, $va, $va); }
+        else { x86_emit_ri($xb, 51, $va, $imm); }
+        return $cc;
+    }
+    if (isel_is_const_i32($c, $a)) {
+        $vb = iarr_get($c->lo_map, $b);
+        $imm = iarr_get($c->def_val, $a);
+        if ($imm == 0) { x86_emit_rr($xb, 52, $vb, $vb); }
+        else { x86_emit_ri($xb, 51, $vb, $imm); }
+        return isel_cc_swap_operands($cc);
+    }
+    x86_emit_rr($xb, 50, iarr_get($c->lo_map, $a), iarr_get($c->lo_map, $b));
+    return $cc;
+}
+
+/* ---------------- Fused Compare + Conditional Branch ---------------- */
+
+fn isel_emit_br_single_cc(IrFunc $fn, X86Func $xf, IselCtx $c, X86Block $xb, int $bi, int $cc, int $t_blk, int $e_blk): void {
+    $has_phi = iarr_get($c->blk_has_phi, $t_blk) != 0 || iarr_get($c->blk_has_phi, $e_blk) != 0;
+    if (!$has_phi) {
+        x86_emit_jcc($xb, $cc, iarr_get($c->blk_labels, $t_blk));
+        x86_emit_jmp($xb, iarr_get($c->blk_labels, $e_blk));
+    } else {
+        $then_edge = x86_func_new_label($xf);
+        x86_emit_jcc($xb, $cc, $then_edge);
+        isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $e_blk);
+        x86_emit_jmp($xb, iarr_get($c->blk_labels, $e_blk));
+        x86_emit_label($xb, $then_edge);
+        isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $t_blk);
+        x86_emit_jmp($xb, iarr_get($c->blk_labels, $t_blk));
+    }
+}
+
+fn isel_emit_fused_br_cond(IrFunc $fn, X86Func $xf, IselCtx $c, X86Block $xb, int $bi, IrInst $def, IrInst $br): void {
+    $dop = $def->op;
+    $t_blk = $br->target;
+    $e_blk = $br->target_else;
+
+    /* Integer & pointer comparisons */
+    if (($dop >= 39 && $dop <= 44) || $dop == 51 || $dop == 52) {
+        $cc = isel_emit_int_cmp_flags($c, $xb, $def);
+        isel_emit_br_single_cc($fn, $xf, $c, $xb, $bi, $cc, $t_blk, $e_blk);
+        return;
+    }
+    /* not.b / i2b */
+    if ($dop == 53 || $dop == 56) {
+        $va = iarr_get($c->lo_map, $def->a);
+        x86_emit_rr($xb, 52, $va, $va);
+        $cc = ($dop == 53) ? 4 : 5; /* not.b -> je, i2b -> jne */
+        isel_emit_br_single_cc($fn, $xf, $c, $xb, $bi, $cc, $t_blk, $e_blk);
+        return;
+    }
+    /* Float comparisons (exact IEEE-754 NaN handling: ucomisd sets ZF=PF=CF=1 on NaN) */
+    $va = iarr_get($c->lo_map, $def->a);
+    $vb = iarr_get($c->lo_map, $def->b);
+    if ($dop == 49) { /* gt.f: va > vb -> ucomisd(va, vb) + ja (false on NaN) */
+        x86_emit_rr($xb, 71, $va, $vb);
+        isel_emit_br_single_cc($fn, $xf, $c, $xb, $bi, 7, $t_blk, $e_blk);
+        return;
+    }
+    if ($dop == 50) { /* ge.f: va >= vb -> ucomisd(va, vb) + jae (false on NaN) */
+        x86_emit_rr($xb, 71, $va, $vb);
+        isel_emit_br_single_cc($fn, $xf, $c, $xb, $bi, 3, $t_blk, $e_blk);
+        return;
+    }
+    if ($dop == 47) { /* lt.f: va < vb <=> vb > va -> ucomisd(vb, va) + ja (false on NaN) */
+        x86_emit_rr($xb, 71, $vb, $va);
+        isel_emit_br_single_cc($fn, $xf, $c, $xb, $bi, 7, $t_blk, $e_blk);
+        return;
+    }
+    if ($dop == 48) { /* le.f: va <= vb <=> vb >= va -> ucomisd(vb, va) + jae (false on NaN) */
+        x86_emit_rr($xb, 71, $vb, $va);
+        isel_emit_br_single_cc($fn, $xf, $c, $xb, $bi, 3, $t_blk, $e_blk);
+        return;
+    }
+    /* eq.f (45) and ne.f (46) need PF check for NaN */
+    x86_emit_rr($xb, 71, $va, $vb);
+    $has_phi = iarr_get($c->blk_has_phi, $t_blk) != 0 || iarr_get($c->blk_has_phi, $e_blk) != 0;
+    if ($dop == 45) { /* eq.f: false if PF==1 (NaN) or ZF==0 */
+        if (!$has_phi) {
+            $e_lbl = iarr_get($c->blk_labels, $e_blk);
+            x86_emit_jcc($xb, 10, $e_lbl); /* jp else */
+            x86_emit_jcc($xb, 5, $e_lbl);  /* jne else */
+            x86_emit_jmp($xb, iarr_get($c->blk_labels, $t_blk));
+        } else {
+            $else_edge = x86_func_new_label($xf);
+            x86_emit_jcc($xb, 10, $else_edge);
+            x86_emit_jcc($xb, 5, $else_edge);
+            isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $t_blk);
+            x86_emit_jmp($xb, iarr_get($c->blk_labels, $t_blk));
+            x86_emit_label($xb, $else_edge);
+            isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $e_blk);
+            x86_emit_jmp($xb, iarr_get($c->blk_labels, $e_blk));
+        }
+    } else { /* ne.f (46): true if PF==1 (NaN) or ZF==0 */
+        if (!$has_phi) {
+            $t_lbl = iarr_get($c->blk_labels, $t_blk);
+            x86_emit_jcc($xb, 10, $t_lbl); /* jp then */
+            x86_emit_jcc($xb, 5, $t_lbl);  /* jne then */
+            x86_emit_jmp($xb, iarr_get($c->blk_labels, $e_blk));
+        } else {
+            $then_edge = x86_func_new_label($xf);
+            x86_emit_jcc($xb, 10, $then_edge);
+            x86_emit_jcc($xb, 5, $then_edge);
+            isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $e_blk);
+            x86_emit_jmp($xb, iarr_get($c->blk_labels, $e_blk));
+            x86_emit_label($xb, $then_edge);
+            isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $t_blk);
+            x86_emit_jmp($xb, iarr_get($c->blk_labels, $t_blk));
+        }
+    }
+}
+
+/* ---------------- Single Instruction Dispatch ---------------- */
+
+fn isel_emit_const_or_copy(IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    $d = $ins->dst;
+    $dst = iarr_get($c->lo_map, $d);
+    if ($op == 1 || $op == 3) {
+        if (iarr_get($c->fold_cnt, $d) >= iarr_get($c->use_cnt, $d)) { return; }
+        x86_emit_ri($xb, 2, $dst, $ins->imm_i);
+    } else if ($op == 2) {
+        $sym = isel_intern_f64_sym($ins->imm_f);
+        x86_emit_rip($xb, 63, $dst, $sym, 0);
+    } else if ($op == 4) {
+        if ($ins->ty == 5) {
+            x86_emit_ri($xb, 2, $dst, 0);
+            x86_emit_ri($xb, 2, iarr_get($c->hi_map, $d), 0);
+        } else {
+            if (iarr_get($c->fold_cnt, $d) >= iarr_get($c->use_cnt, $d)) { return; }
+            x86_emit_ri($xb, 2, $dst, 0);
+        }
+    } else if ($op == 5) {
+        x86_emit_rip($xb, 10, $dst, isel_str_label($ins->imm_i), 0);
+    } else if ($op == 6) {
+        x86_emit_rip($xb, 10, $dst, isel_str_label($ins->imm_i), 24);
+    } else if ($op == 7) {
+        x86_emit_ri($xb, 2, $dst, $ins->imm_i);
+        x86_emit_ri($xb, 2, iarr_get($c->hi_map, $d), $ins->imm_i2);
+    } else if ($op == 8 || $op == 9) {
+        x86_emit_rip($xb, 10, $dst, $ins->sym, 0);
+    } else if ($op == 10) {
+        if ($ins->ty == 2) {
+            x86_emit_rr($xb, 60, $dst, iarr_get($c->lo_map, $ins->a));
+        } else if ($ins->ty == 5 || $ins->ty == 6) {
+            x86_emit_rr($xb, 1, $dst, iarr_get($c->lo_map, $ins->a));
+            x86_emit_rr($xb, 1, iarr_get($c->hi_map, $d), iarr_get($c->hi_map, $ins->a));
+        } else {
+            x86_emit_rr($xb, 1, $dst, iarr_get($c->lo_map, $ins->a));
+        }
+    }
+}
+
+fn isel_emit_mul_imm(X86Block $xb, int $dst, int $vsrc, int $imm): void {
+    if ($imm == 0) { x86_emit_ri($xb, 2, $dst, 0); return; }
+    if ($imm == 1) { x86_emit_rr($xb, 1, $dst, $vsrc); return; }
+    if ($imm == 2) { x86_emit_mem($xb, 9, $dst, $vsrc, $vsrc, 1, 0); return; }
+    if ($imm == 3) { x86_emit_mem($xb, 9, $dst, $vsrc, $vsrc, 2, 0); return; }
+    if ($imm == 5) { x86_emit_mem($xb, 9, $dst, $vsrc, $vsrc, 4, 0); return; }
+    if ($imm == 9) { x86_emit_mem($xb, 9, $dst, $vsrc, $vsrc, 8, 0); return; }
+    x86_emit_imul_rri($xb, $dst, $vsrc, $imm);
+}
+
+fn isel_emit_int_alu_fast(IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    $a = $ins->a;
+    $va = iarr_get($c->lo_map, $a);
+    if ($op == 17) { x86_emit_rr($xb, 1, $dst, $va); x86_emit_r($xb, 32, $dst); return; }
+    if ($op == 21) { x86_emit_rr($xb, 1, $dst, $va); x86_emit_r($xb, 33, $dst); return; }
+
+    $b = $ins->b;
+    $vb = iarr_get($c->lo_map, $b);
+
+    if ($op == 12) { /* add.i (scale fusion already checked by caller when def_kind==3) */
+        if (isel_is_const_i32($c, $b)) {
+            $imm = iarr_get($c->def_val, $b);
+            if ($imm == 0) { x86_emit_rr($xb, 1, $dst, $va); }
+            else { x86_emit_mem($xb, 9, $dst, $va, -1, 1, $imm); }
+            return;
+        }
+        if (isel_is_const_i32($c, $a)) {
+            $imm = iarr_get($c->def_val, $a);
+            if ($imm == 0) { x86_emit_rr($xb, 1, $dst, $vb); }
+            else { x86_emit_mem($xb, 9, $dst, $vb, -1, 1, $imm); }
+            return;
+        }
+        x86_emit_mem($xb, 9, $dst, $va, $vb, 1, 0);
+        return;
+    }
+
+    if ($op == 13) { /* sub.i */
+        if (isel_is_const_i32($c, $b)) {
+            $imm = iarr_get($c->def_val, $b);
+            if ($imm == 0) {
+                x86_emit_rr($xb, 1, $dst, $va);
+            } else if ($imm > -2147483648) {
+                x86_emit_mem($xb, 9, $dst, $va, -1, 1, -$imm);
+            } else {
+                x86_emit_rr($xb, 1, $dst, $va);
+                x86_emit_ri($xb, 23, $dst, $imm);
+            }
+            return;
+        }
+        x86_emit_rr($xb, 1, $dst, $va);
+        x86_emit_rr($xb, 22, $dst, $vb);
+        return;
+    }
+
+    if ($op == 14) { /* mul.i */
+        if (iarr_get($c->def_kind, $ins->dst) == 3 &&
+            iarr_get($c->fold_cnt, $ins->dst) >= iarr_get($c->use_cnt, $ins->dst)) {
+            return;
+        }
+        if (isel_is_const_i32($c, $b)) {
+            isel_emit_mul_imm($xb, $dst, $va, iarr_get($c->def_val, $b));
+            return;
+        }
+        if (isel_is_const_i32($c, $a)) {
+            isel_emit_mul_imm($xb, $dst, $vb, iarr_get($c->def_val, $a));
+            return;
+        }
+        x86_emit_rr($xb, 1, $dst, $va);
+        x86_emit_rr($xb, 24, $dst, $vb);
+        return;
+    }
+
+    /* Bitwise and.i (18), or.i (19), xor.i (20) */
+    $ri_op = ($op == 18) ? 35 : (($op == 19) ? 37 : 39);
+    $rr_op = ($op == 18) ? 34 : (($op == 19) ? 36 : 38);
+    if (isel_is_const_i32($c, $b)) {
+        $imm = iarr_get($c->def_val, $b);
+        if ($op == 18 && $imm == 0) { x86_emit_ri($xb, 2, $dst, 0); return; }
+        if ($op == 18 && $imm == -1) { x86_emit_rr($xb, 1, $dst, $va); return; }
+        if ($op == 19 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $va); return; }
+        if ($op == 19 && $imm == -1) { x86_emit_ri($xb, 2, $dst, -1); return; }
+        if ($op == 20 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $va); return; }
+        x86_emit_rr($xb, 1, $dst, $va);
+        x86_emit_ri($xb, $ri_op, $dst, $imm);
+        return;
+    }
+    if (isel_is_const_i32($c, $a)) {
+        $imm = iarr_get($c->def_val, $a);
+        if ($op == 18 && $imm == 0) { x86_emit_ri($xb, 2, $dst, 0); return; }
+        if ($op == 18 && $imm == -1) { x86_emit_rr($xb, 1, $dst, $vb); return; }
+        if ($op == 19 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $vb); return; }
+        if ($op == 19 && $imm == -1) { x86_emit_ri($xb, 2, $dst, -1); return; }
+        if ($op == 20 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $vb); return; }
+        x86_emit_rr($xb, 1, $dst, $vb);
+        x86_emit_ri($xb, $ri_op, $dst, $imm);
+        return;
+    }
+    x86_emit_rr($xb, 1, $dst, $va);
+    x86_emit_rr($xb, $rr_op, $dst, $vb);
+}
+
+fn isel_emit_cmp_or_conv_fast(IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $op = $ins->op;
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    $a = $ins->a;
+    if (($op >= 39 && $op <= 44) || $op == 51 || $op == 52) {
+        $cc = isel_emit_int_cmp_flags($c, $xb, $ins);
+        x86_emit_setcc($xb, $dst, $cc);
+        return;
+    }
+    $va = ($a >= 0) ? iarr_get($c->lo_map, $a) : -1;
+    if ($op == 53) {
+        x86_emit_rr($xb, 52, $va, $va);
+        x86_emit_setcc($xb, $dst, 4);
+    } else if ($op == 54) {
+        x86_emit_rr($xb, 72, $dst, $va);
+    } else if ($op == 55) {
+        x86_emit_rr($xb, 73, $dst, $va);
+    } else if ($op == 56) {
+        x86_emit_rr($xb, 52, $va, $va);
+        x86_emit_setcc($xb, $dst, 5);
+    } else if ($op == 57) {
+        x86_emit_rr($xb, 1, $dst, $va);
+        x86_emit_ri($xb, 35, $dst, 1);
+    } else if ($op == 58) {
+        $dhi = iarr_get($c->hi_map, $ins->dst);
+        x86_emit_rr($xb, 1, $dst, $va);
+        x86_emit_rr($xb, 1, $dhi, $va);
+        x86_emit_ri($xb, 43, $dhi, 63);
+    } else if ($op == 59) {
+        x86_emit_rr($xb, 1, $dst, $va);
+    } else if ($op == 60) {
+        $dhi = iarr_get($c->hi_map, $ins->dst);
+        x86_emit_ri($xb, 2, $dst, $ins->imm_i);
+        if ($ins->imm_i == 0 || $a < 0) {
+            x86_emit_ri($xb, 2, $dhi, 0);
+        } else if (iarr_get($c->vreg_types, $a) == 2) {
+            x86_emit_rr($xb, 65, $dhi, $va);
+        } else if (isel_is_const_i32($c, $a)) {
+            $cv = iarr_get($c->def_val, $a);
+            if ($ins->imm_i == 3) { $cv = $cv & 255; }
+            x86_emit_ri($xb, 2, $dhi, $cv);
+        } else if ($ins->imm_i == 3) {
+            x86_emit_rr($xb, 18, $dhi, $va);
+        } else {
+            x86_emit_rr($xb, 1, $dhi, $va);
+        }
+    } else if ($op == 61) {
+        $src_hi = iarr_get($c->hi_map, $a);
+        if ($ins->ty == 2) {
+            x86_emit_rr($xb, 64, $dst, $src_hi);
+        } else if ($ins->ty == 3) {
+            x86_emit_rr($xb, 18, $dst, $src_hi);
+        } else {
+            x86_emit_rr($xb, 1, $dst, $src_hi);
+        }
+    } else if ($op == 62) {
+        x86_emit_rr($xb, 1, $dst, $va);
+    }
+}
+
+fn isel_emit_ret(IselCtx $c, X86Block $xb, IrInst $ins): void {
+    if ($ins->a >= 0 && $ins->ty != 0) {
+        if ($ins->ty == 2) {
+            x86_emit_rr($xb, 60, 16, iarr_get($c->lo_map, $ins->a));
+        } else if ($ins->ty == 5 || $ins->ty == 6) {
+            x86_emit_rr($xb, 1, 0, iarr_get($c->lo_map, $ins->a));
+            x86_emit_rr($xb, 1, 2, iarr_get($c->hi_map, $ins->a));
+        } else if (isel_is_const_i32($c, $ins->a)) {
+            x86_emit_ri($xb, 2, 0, iarr_get($c->def_val, $ins->a));
+        } else {
+            x86_emit_rr($xb, 1, 0, iarr_get($c->lo_map, $ins->a));
+        }
+    }
+    x86_emit($xb, x86_inst_new(85));
+}
+
+fn isel_emit_gep(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $dst = iarr_get($c->lo_map, $ins->dst);
+    $idx = iarr_get($c->lo_map, $ins->b);
+    $sc = $ins->imm_i;
+    if ($sc == 1 || $sc == 2 || $sc == 4 || $sc == 8) {
+        if (isel_is_alloca($c, $ins->a) && isel_fits_i32(iarr_get($c->def_val, $ins->a) + $ins->imm_i2)) {
+            x86_emit_mem($xb, 9, $dst, 5, $idx, $sc, iarr_get($c->def_val, $ins->a) + $ins->imm_i2);
+        } else {
+            x86_emit_mem($xb, 9, $dst, iarr_get($c->lo_map, $ins->a), $idx, $sc, $ins->imm_i2);
+        }
+    } else {
+        $tmp = x86_func_new_vreg($xf, 0);
+        x86_emit_imul_rri($xb, $tmp, $idx, $sc);
+        x86_emit_mem($xb, 9, $dst, iarr_get($c->lo_map, $ins->a), $tmp, 1, $ins->imm_i2);
+    }
+}
+
+/* ---------------- Function & Module Lowering ---------------- */
+
+fn isel_lower_block(IrFunc $fn, IrBlock $ib, X86Func $xf, IselCtx $c, X86Block $xb, int $bi): void {
+    $ni = count($ib->insts);
+    $fused_idx = isel_find_fused_br_def($ib, $c, $bi);
+    $dk = $c->def_kind;
+    $ii = 0;
+    while ($ii < $ni) {
+        if ($ii == $fused_idx) { $ii = $ii + 1; continue; }
+        $ins = $ib->insts[$ii];
+        if ($ii == $ni - 1 && $fused_idx >= 0) {
+            isel_emit_fused_br_cond($fn, $xf, $c, $xb, $bi, $ib->insts[$fused_idx], $ins);
+            $ii = $ii + 1;
+            continue;
+        }
+        $op = $ins->op;
+        if ($op == 11) {
+            /* phi */
+        } else if ($op >= 1 && $op <= 10) {
+            isel_emit_const_or_copy($c, $xb, $ins);
+        } else if ($op == 64 || $op == 71) {
+            isel_emit_mem_load($c, $xb, $ins);
+        } else if ($op == 65 || $op == 72) {
+            isel_emit_mem_store($c, $xb, $ins);
+        } else if ($op == 78) {
+            $si = x86_inst_new(14);
+            $si->sym = "hp_loc";
+            $si->imm = $ins->imm_i;
+            x86_emit($xb, $si);
+        } else if ($op == 79 || $op == 80) {
+            isel_emit_call($xf, $c, $xb, $ins);
+        } else if ($op == 63) {
+            if (iarr_get($c->fold_cnt, $ins->dst) < iarr_get($c->use_cnt, $ins->dst)) {
+                x86_emit_mem($xb, 9, iarr_get($c->lo_map, $ins->dst), 5, -1, 1, iarr_get($c->def_val, $ins->dst));
+            }
+        } else if ($op >= 12 && $op <= 24) {
+            if ($op == 15) { isel_emit_int_divmod($xf, $c, $xb, $ins, false); }
+            else if ($op == 16) { isel_emit_int_divmod($xf, $c, $xb, $ins, true); }
+            else if ($op == 22) { isel_emit_shift_i($xf, $c, $xb, $ins, 0); }
+            else if ($op == 23) { isel_emit_shift_i($xf, $c, $xb, $ins, 1); }
+            else if ($op == 24) { isel_emit_shift_i($xf, $c, $xb, $ins, 2); }
+            else if ($op == 12 && $ins->b >= 0 && iarr_get($dk, $ins->b) == 3 &&
+                     isel_can_fuse_scale_in_block($ib, $c, $ins->b, $bi, $ii)) {
+                $idx = iarr_get($c->lo_map, iarr_get($c->def_src, $ins->b));
+                x86_emit_mem($xb, 9, iarr_get($c->lo_map, $ins->dst), iarr_get($c->lo_map, $ins->a), $idx, iarr_get($c->def_val, $ins->b), 0);
+            } else if ($op == 12 && $ins->a >= 0 && iarr_get($dk, $ins->a) == 3 &&
+                       isel_can_fuse_scale_in_block($ib, $c, $ins->a, $bi, $ii)) {
+                $idx = iarr_get($c->lo_map, iarr_get($c->def_src, $ins->a));
+                x86_emit_mem($xb, 9, iarr_get($c->lo_map, $ins->dst), iarr_get($c->lo_map, $ins->b), $idx, iarr_get($c->def_val, $ins->a), 0);
+            } else {
+                isel_emit_int_alu_fast($c, $xb, $ins);
+            }
+        } else if ($op >= 39 && $op <= 62) {
+            if ($op >= 45 && $op <= 50) { isel_emit_float_cmp($xf, $c, $xb, $ins); }
+            else { isel_emit_cmp_or_conv_fast($c, $xb, $ins); }
+        } else if ($op == 81) {
+            if (iarr_get($c->blk_has_phi, $ins->target) != 0) {
+                isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $ins->target);
+            }
+            x86_emit_jmp($xb, iarr_get($c->blk_labels, $ins->target));
+        } else if ($op == 82) {
+            $cond = iarr_get($c->lo_map, $ins->a);
+            x86_emit_rr($xb, 52, $cond, $cond);
+            isel_emit_br_single_cc($fn, $xf, $c, $xb, $bi, 5, $ins->target, $ins->target_else);
+        } else if ($op == 83) {
+            isel_emit_ret($c, $xb, $ins);
+        } else if ($op == 84) {
+            x86_emit($xb, x86_inst_new(86));
+        } else if ($op >= 25 && $op <= 29) {
+            isel_emit_float_op($xf, $c, $xb, $ins);
+        } else if ($op >= 30 && $op <= 38) {
+            isel_emit_i128_op($xf, $c, $xb, $ins);
+        } else if ($op >= 66 && $op <= 69) {
+            isel_emit_raw_mem($xf, $c, $xb, $ins);
+        } else if ($op == 70) {
+            isel_emit_gep($xf, $c, $xb, $ins);
+        } else if ($op >= 73 && $op <= 77) {
+            isel_emit_intrinsic($xf, $c, $xb, $ins);
+        }
+        $ii = $ii + 1;
+    }
+}
+
+fn isel_lower_func(IrFunc $fn, int $opt_level): X86Func {
+    $nb = count($fn->blocks);
+    if ($nb > 1) {
+        ir_compute_cfg($fn);
+    } else if ($nb == 1) {
+        $ni0 = count($fn->blocks[0]->insts);
+        if ($ni0 > 0) {
+            $top0 = $fn->blocks[0]->insts[$ni0 - 1]->op;
+            if ($top0 == 81 || $top0 == 82) { ir_compute_cfg($fn); }
+        }
+    }
+    $xf = x86_func_new($fn->name, $fn->is_exported);
+    $nv = $fn->next_vreg;
+    $c = new IselCtx();
+    $c->opt_level = $opt_level;
+    $c->num_vregs = $nv;
+    $c->num_blocks = $nb;
+    isel_ctx_ensure_vcap($c, $nv);
+    isel_ctx_ensure_bcap($c, $nb);
+
+    /* Inline vreg pre-allocation (avoids 260K calls passing X86Func) */
+    $lo_map = $c->lo_map;
+    $hi_map = $c->hi_map;
+    $vty = $c->vreg_types;
+    $vcls = $xf->vreg_class;
+    $next_vr = $xf->next_vreg;
+    $v = 0;
+    while ($v < $nv) {
+        $ty = $fn->vreg_types[$v];
+        iarr_set($vty, $v, $ty);
+        if ($ty == 2) {
+            iarr_set($lo_map, $v, $next_vr);
+            $next_vr = $next_vr + 1;
+            array_push($vcls, 1);
+            iarr_set($hi_map, $v, -1);
+        } else if ($ty == 5 || $ty == 6) {
+            iarr_set($lo_map, $v, $next_vr);
+            iarr_set($hi_map, $v, $next_vr + 1);
+            $next_vr = $next_vr + 2;
+            array_push($vcls, 0);
+            array_push($vcls, 0);
+        } else {
+            iarr_set($lo_map, $v, $next_vr);
+            $next_vr = $next_vr + 1;
+            array_push($vcls, 0);
+            iarr_set($hi_map, $v, -1);
+        }
+        $v = $v + 1;
+    }
+    $xf->next_vreg = $next_vr;
+
+    /* Pre-create X86 blocks & copy CFG edges */
+    $blbl = $c->blk_labels;
+    $bi = 0;
+    while ($bi < $nb) {
+        $ib = $fn->blocks[$bi];
+        $xb = x86_func_new_block($xf, $ib->name);
+        $xb->preds = $ib->preds;
+        $xb->succs = $ib->succs;
+        iarr_set($blbl, $bi, $xb->label_id);
+        $bi = $bi + 1;
+    }
+
+    isel_prescan_func($fn, $xf, $c);
+
+    if ($nb > 0) {
+        isel_emit_params($fn, $c, $xf->blocks[0]);
+    }
+    $bi = 0;
+    while ($bi < $nb) {
+        isel_lower_block($fn, $fn->blocks[$bi], $xf, $c, $xf->blocks[$bi], $bi);
+        $bi = $bi + 1;
+    }
+    return $xf;
+}
+
+fn isel_module(IrModule $ir_mod, int $opt_level): X86Module {
+    global $g_isel_xmod;
+    global $g_isel_str_labels;
+    global $g_isel_f64_map;
+    global $g_isel_has_neg_mask;
+    global $g_isel_has_div0;
+    global $g_isel_has_mod0;
+    global $g_isel_vcap;
+    global $g_isel_bcap;
+    global $g_isel_alcap;
+
+    $g_isel_vcap = 0;
+    $g_isel_bcap = 0;
+    $g_isel_alcap = 0;
+    $xmod = x86_module_new();
+    $g_isel_xmod = $xmod;
+    $g_isel_f64_map = [];
+    $g_isel_has_neg_mask = false;
+    $g_isel_has_div0 = false;
+    $g_isel_has_mod0 = false;
+
+    /* Extract flat string label table so hot isel never retains/releases IrModule */
+    $str_labels = [];
+    $ns = count($ir_mod->str_lits);
+    $si = 0;
+    while ($si < $ns) {
+        array_push($str_labels, $ir_mod->str_lits[$si]->label);
+        $si = $si + 1;
+    }
+    $g_isel_str_labels = $str_labels;
+
+    /* Emit srclocs FIRST so _hp_locs sits at offset 0 in .data (relocs are exact!) */
+    isel_emit_srclocs($ir_mod, $xmod);
+    isel_emit_rodata_strings($ir_mod, $xmod);
+    isel_emit_globals($ir_mod, $xmod);
+
+    $nf = count($ir_mod->funcs);
+    $fi = 0;
+    while ($fi < $nf) {
+        $fn = $ir_mod->funcs[$fi];
+        if (!$fn->is_external) {
+            $xf = isel_lower_func($fn, $opt_level);
+            array_push($xmod->funcs, $xf);
+        }
+        $fi = $fi + 1;
+    }
+
+    isel_pool_release();
+    $g_isel_str_labels = [];
+    $g_isel_f64_map = [];
+    return $xmod;
+}

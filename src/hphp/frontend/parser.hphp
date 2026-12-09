@@ -1,0 +1,1737 @@
+// src/hphp/frontend/parser.hphp — Recursive-descent parser for HolyPHP.
+// Prefix: parse_ / Parser.
+// 1-to-1 parity with src/hphpc/parser.c.
+// Requires: core/util.hphp, core/diag.hphp, frontend/token.hphp, frontend/ast.hphp, frontend/lexer.hphp.
+
+fn parse_max_depth(): int {
+    return 400;
+}
+
+class Parser {
+    public int $idx;
+    public int $ntoks;
+    public Token $cur_tok;
+    public int $cur_kind;
+    public string $file;
+    public int $loop_depth;
+    public bool $enforce_memory_safety;
+    public int $depth;
+    public bool $had_error;
+
+    public function __construct([Token] $toks, string $file) {
+        global $g_parse_toks;
+        $g_parse_toks = $toks;
+        $this->idx = 0;
+        $this->ntoks = count($toks);
+        $this->cur_tok = $this->ntoks > 0 ? $toks[0] : tok_new(0, $file, 1, 1, 0, "");
+        $this->cur_kind = $this->cur_tok->kind;
+        $this->file = $file;
+        $this->loop_depth = 0;
+        $this->enforce_memory_safety = false;
+        $this->depth = 0;
+        $this->had_error = false;
+    }
+
+    public function peek(): Token {
+        return $this->cur_tok;
+    }
+
+    public function peek2(): Token {
+        global $g_parse_toks;
+        $i = $this->idx + 1;
+        if ($i < $this->ntoks) {
+            return $g_parse_toks[$i];
+        }
+        return $g_parse_toks[$this->ntoks - 1];
+    }
+
+    public function peek3(): Token {
+        global $g_parse_toks;
+        $i = $this->idx + 2;
+        if ($i < $this->ntoks) {
+            return $g_parse_toks[$i];
+        }
+        return $g_parse_toks[$this->ntoks - 1];
+    }
+
+    public function adv(): Token {
+        global $g_parse_toks;
+        $t = $this->cur_tok;
+        if ($this->idx < $this->ntoks - 1) {
+            $ni = $this->idx + 1;
+            $this->idx = $ni;
+            $nt: Token = $g_parse_toks[$ni];
+            $this->cur_tok = $nt;
+            $this->cur_kind = $nt->kind;
+        }
+        return $t;
+    }
+
+    public function check(int $k): bool {
+        return $this->cur_kind == $k;
+    }
+
+    public function match_tok(int $k): bool {
+        if ($this->cur_kind == $k) {
+            $this->adv();
+            return true;
+        }
+        return false;
+    }
+
+    public function error_at(Token $t, string $msg): void {
+        if (!$this->had_error) {
+            diag_error($t->file, $t->line, $t->col, $t->len > 0 ? $t->len : 1, $msg);
+            $this->had_error = true;
+        }
+    }
+
+    public function expect(int $k, string $what): Token {
+        $t = $this->cur_tok;
+        if ($this->cur_kind != $k) {
+            $this->error_at($t, "expected " . tok_kind_name($k) . " (" . $what . "), found '" . $t->text . "'");
+            return $t;
+        }
+        return $this->adv();
+    }
+
+    public function skip_nl(): void {
+        while ($this->cur_kind == 121) {
+            $this->adv();
+        }
+    }
+
+    public function expect_nl_or_semi(): void {
+        while ($this->cur_kind == 121) {
+            $this->adv();
+        }
+        if ($this->cur_kind == 70) {
+            $this->adv();
+            while ($this->cur_kind == 121) {
+                $this->adv();
+            }
+        }
+    }
+
+    public function enter(): bool {
+        $this->depth = $this->depth + 1;
+        if ($this->depth > 400) {
+            $this->error_at($this->cur_tok, "nesting too deep (limit 400)");
+            return false;
+        }
+        return true;
+    }
+
+    public function leave(): void {
+        $this->depth = $this->depth - 1;
+    }
+
+    public function at_ident(string $kw): bool {
+        return $this->cur_kind == 2 && $this->cur_tok->text === $kw;
+    }
+
+    public function eat_ident(string $kw): bool {
+        if ($this->cur_kind == 2 && $this->cur_tok->text === $kw) {
+            $this->adv();
+            return true;
+        }
+        return false;
+    }
+
+    public function eat_ident_or_kw(string $kw, int $k): bool {
+        if ($this->cur_kind == $k || ($this->cur_kind == 2 && $this->cur_tok->text === $kw)) {
+            $this->adv();
+            return true;
+        }
+        return false;
+    }
+}
+
+fn parse_skip_attr(Parser $p): void {
+    while ($p->match_tok(TOK_ANNOTATION())) {
+        $depth = 1;
+        while (!$p->had_error && $depth > 0 && !$p->check(TOK_EOF())) {
+            if ($p->check(TOK_LBRACKET())) {
+                $depth = $depth + 1;
+            } elseif ($p->check(TOK_RBRACKET())) {
+                $depth = $depth - 1;
+            }
+            $p->adv();
+        }
+        $p->skip_nl();
+    }
+}
+
+fn parse_cast_type_name(Token $t): bool {
+    if ($t->kind != TOK_IDENT()) {
+        return false;
+    }
+    $s = $t->text;
+    if (parse_prim_kind($s) >= 0) {
+        return true;
+    }
+    return $s === "array" || $s === "list";
+}
+
+fn parse_tok_starts_type(int $k): bool {
+    return $k == TOK_IDENT() || $k == TOK_AMP() || $k == TOK_STAR() ||
+           $k == TOK_LBRACKET() || $k == TOK_KW_FN() || $k == TOK_KW_OWN() ||
+           $k == TOK_QUESTION();
+}
+
+// =====================================================================
+// Types
+// =====================================================================
+
+fn parse_prim_kind(string $n): int {
+    $len = strlen($n);
+    if ($len < 2 || $len > 6) {
+        return -1;
+    }
+    $c0 = str_u8_at($n, 0);
+    if ($c0 == 105) { // 'i'
+        if ($n === "int") { return TY_INT(); }
+        if ($n === "i64" || $n === "isize") { return TY_I64(); }
+        if ($n === "i32") { return TY_I32(); }
+        if ($n === "i8") { return TY_I8(); }
+        if ($n === "i16") { return TY_I16(); }
+        if ($n === "i128") { return TY_I128(); }
+        return -1;
+    }
+    if ($c0 == 115) { // 's'
+        if ($n === "string" || $n === "str") { return TY_STRING(); }
+        return -1;
+    }
+    if ($c0 == 98) { // 'b'
+        if ($n === "bool") { return TY_BOOL(); }
+        return -1;
+    }
+    if ($c0 == 118) { // 'v'
+        if ($n === "void") { return TY_VOID(); }
+        return -1;
+    }
+    if ($c0 == 102) { // 'f'
+        if ($n === "float") { return TY_FLOAT(); }
+        if ($n === "f64") { return TY_F64(); }
+        if ($n === "f32") { return TY_F32(); }
+        return -1;
+    }
+    if ($c0 == 117) { // 'u'
+        if ($n === "u8") { return TY_I8(); }
+        if ($n === "u16") { return TY_I16(); }
+        if ($n === "u32") { return TY_I32(); }
+        if ($n === "u64" || $n === "usize") { return TY_I64(); }
+        return -1;
+    }
+    if ($c0 == 109 && $n === "mixed") { return TY_MIXED(); }
+    if ($c0 == 100 && $n === "double") { return TY_FLOAT(); }
+    return -1;
+}
+
+fn parse_fn_type_sig(Parser $p): AstType {
+    $p->expect(TOK_LPAREN(), "'(' in fn type");
+    $ft = ast_type_new(TY_FN());
+    while (!$p->had_error && !$p->check(TOK_RPAREN()) && !$p->check(TOK_EOF())) {
+        array_push($ft->fn_params, parse_type($p));
+        if (!$p->match_tok(TOK_COMMA())) {
+            break;
+        }
+    }
+    $p->expect(TOK_RPAREN(), "')' in fn type");
+    if ($p->match_tok(TOK_ARROW())) {
+        $ft->fn_ret = parse_type($p);
+    } else {
+        $ft->fn_ret = ast_type_new(TY_VOID());
+    }
+    return $ft;
+}
+
+fn parse_type_base(Parser $p): AstType {
+    if ($p->match_tok(TOK_NULL())) {
+        return ast_type_new(TY_NULL());
+    }
+    if ($p->match_tok(TOK_AMP())) {
+        $is_mut = $p->eat_ident_or_kw("mut", TOK_KW_MUT());
+        $t = ast_type_new($is_mut ? TY_MUTREF() : TY_REF());
+        $t->elem = parse_type($p);
+        return $t;
+    }
+    if ($p->match_tok(TOK_KW_OWN())) {
+        $t = ast_type_new(TY_OWN());
+        $t->elem = parse_type($p);
+        return $t;
+    }
+    if ($p->match_tok(TOK_STAR())) {
+        $t = ast_type_new(TY_PTR());
+        $t->elem = parse_type($p);
+        return $t;
+    }
+    if ($p->match_tok(TOK_LBRACKET())) {
+        $t = ast_type_new(TY_ARRAY());
+        $t->elem = parse_type($p);
+        $p->expect(TOK_RBRACKET(), "']' in array type");
+        return $t;
+    }
+    if ($p->match_tok(TOK_LPAREN())) {
+        $t = ast_type_new(TY_TUPLE());
+        while (!$p->had_error && !$p->check(TOK_RPAREN()) && !$p->check(TOK_EOF())) {
+            array_push($t->members, parse_type($p));
+            if (!$p->match_tok(TOK_COMMA())) {
+                break;
+            }
+        }
+        $p->expect(TOK_RPAREN(), "')' in tuple type");
+        return $t;
+    }
+    if ($p->match_tok(TOK_KW_SELF())) {
+        $t = ast_type_new(TY_CLASS());
+        $t->name = "self";
+        return $t;
+    }
+    $nm = $p->check(TOK_KW_FN()) ? $p->adv() : $p->expect(TOK_IDENT(), "type name");
+    $n = $nm->text;
+    if ($n === "array" || $n === "list") {
+        $a = ast_type_new(TY_ARRAY());
+        $a->elem = ast_type_new(TY_MIXED());
+        return $a;
+    }
+    $pk = parse_prim_kind($n);
+    if ($pk >= 0) {
+        return ast_type_new($pk);
+    }
+    if (($n === "callable" || $n === "thread_callable") && !$p->check(TOK_LPAREN())) {
+        $ft = ast_type_new(TY_FN());
+        $ft->fn_variadic = true;
+        $ft->fn_ret = ast_type_new(TY_MIXED());
+        $ft->thread_safe_callback = ($n === "thread_callable");
+        return $ft;
+    }
+    if (($n === "fn" || $n === "callable") && $p->check(TOK_LPAREN())) {
+        return parse_fn_type_sig($p);
+    }
+    return parse_type_generic_or_named($p, $n);
+}
+
+fn parse_expect_gt(Parser $p, string $what): void {
+    if ($p->cur_kind == 93) { // TOK_SHR ('>>') split for nested generics like Vec<Vec<int>>
+        $t = $p->cur_tok;
+        $p->cur_tok = tok_new(100, $t->file, $t->line, $t->col + 1, $t->pos + 1, ">");
+        $p->cur_kind = 100;
+        return;
+    }
+    $p->expect(TOK_GT(), $what);
+}
+
+fn parse_type_generic_or_named(Parser $p, string $n): AstType {
+    if ($n === "Vec" || $n === "Set" || $n === "Option" || $n === "Rc") {
+        $k = TY_VEC();
+        if ($n === "Set") { $k = TY_SET(); }
+        elseif ($n === "Option") { $k = TY_OPTION(); }
+        elseif ($n === "Rc") { $k = TY_RC(); }
+        $t = ast_type_new($k);
+        if ($p->match_tok(TOK_LT())) {
+            $t->elem = parse_type($p);
+            parse_expect_gt($p, "'>' closing " . $n . "<");
+        } else {
+            $t->elem = ast_type_new(TY_MIXED());
+        }
+        return $t;
+    }
+    if ($n === "Map" || $n === "map" || $n === "dict") {
+        $t = ast_type_new(TY_MAP());
+        if ($p->match_tok(TOK_LT())) {
+            $t->key = parse_type($p);
+            $p->expect(TOK_COMMA(), "',' in Map<K, V>");
+            $t->val = parse_type($p);
+            parse_expect_gt($p, "'>' closing Map<");
+        } else {
+            $t->key = ast_type_new(TY_MIXED());
+            $t->val = ast_type_new(TY_MIXED());
+        }
+        return $t;
+    }
+    if ($n === "Result") {
+        $t = ast_type_new(TY_RESULT());
+        if ($p->match_tok(TOK_LT())) {
+            $t->ok = parse_type($p);
+            $t->err = ast_type_new(TY_STRING());
+            if ($p->match_tok(TOK_COMMA())) {
+                $t->err = parse_type($p);
+            }
+            parse_expect_gt($p, "'>' closing Result<");
+        } else {
+            $t->ok = ast_type_new(TY_MIXED());
+            $t->err = ast_type_new(TY_STRING());
+        }
+        return $t;
+    }
+    $t = ast_type_new(TY_CLASS());
+    $t->name = $n;
+    return $t;
+}
+
+fn parse_type(Parser $p): AstType {
+    if ($p->match_tok(TOK_QUESTION())) {
+        $t = ast_type_new(TY_NULLABLE());
+        $t->elem = parse_type($p);
+        return $t;
+    }
+    $first = parse_type_base($p);
+    if (!$p->check(TOK_PIPE())) {
+        return $first;
+    }
+    $members = [];
+    array_push($members, $first);
+    while ($p->match_tok(TOK_PIPE())) {
+        if ($p->check(TOK_EOF()) || $p->had_error) {
+            break;
+        }
+        array_push($members, parse_type_base($p));
+    }
+    if (count($members) == 2) {
+        $a: AstType = $members[0];
+        $b: AstType = $members[1];
+        $other: AstType = null;
+        if ($a != null && $a->kind == TY_NULL()) {
+            $other = $b;
+        } elseif ($b != null && $b->kind == TY_NULL()) {
+            $other = $a;
+        }
+        if ($other != null) {
+            $nt = ast_type_new(TY_NULLABLE());
+            $nt->elem = $other;
+            return $nt;
+        }
+    }
+    $u = ast_type_new(TY_UNION());
+    $u->members = $members;
+    return $u;
+}
+
+// =====================================================================
+// Declarations: functions, classes, interfaces, traits, enums
+// =====================================================================
+
+fn parse_param_list(Parser $p, bool $allow_defaults): [AstParam] {
+    $params: [AstParam];
+    $params = [];
+    $p->expect(TOK_LPAREN(), "'(' before parameters");
+    while (!$p->had_error && !$p->check(TOK_RPAREN()) && !$p->check(TOK_EOF())) {
+        $is_mut = $p->match_tok(TOK_KW_MUT());
+        $is_own = $p->match_tok(TOK_KW_OWN());
+        $by_ref = false;
+        if ($p->match_tok(TOK_AMP())) {
+            $by_ref = true;
+            if ($p->eat_ident_or_kw("mut", TOK_KW_MUT())) {
+                $is_mut = true;
+            }
+        }
+        $variadic = $p->match_tok(TOK_ELLIPSIS());
+        $pt: AstType = null;
+        $vn: Token = null;
+        if ($p->check(TOK_VAR())) {
+            $vn = $p->expect(TOK_VAR(), "parameter name");
+            if ($p->match_tok(TOK_COLON())) {
+                $pt = parse_type($p);
+            }
+        } else {
+            $pt = parse_type($p);
+            if ($p->match_tok(TOK_AMP())) {
+                $by_ref = true;
+                $is_mut = true;
+            }
+            if ($p->match_tok(TOK_ELLIPSIS())) {
+                $variadic = true;
+            }
+            $vn = $p->expect(TOK_VAR(), "parameter name");
+        }
+        $pm = new AstParam($vn->text, $vn);
+        $pm->type = $pt;
+        $pm->by_ref = $by_ref;
+        $pm->is_mut = $is_mut || $by_ref;
+        $pm->is_own = $is_own;
+        $pm->variadic = $variadic;
+        if ($allow_defaults && $p->match_tok(TOK_ASSIGN())) {
+            $pm->dflt = parse_expr($p);
+        }
+        array_push($params, $pm);
+        if (!$p->match_tok(TOK_COMMA())) {
+            break;
+        }
+    }
+    $p->expect(TOK_RPAREN(), "')' after parameters");
+    return $params;
+}
+
+fn parse_fn_after_name(Parser $p, Token $name_tok, bool $is_method, bool $is_static): AstFn {
+    $fn = new AstFn($name_tok->text, $name_tok);
+    $fn->is_method = $is_method;
+    $fn->is_static = $is_static;
+    $fn->enforce_memory_safety = $p->enforce_memory_safety;
+    $fn->params = parse_param_list($p, true);
+    if ($p->match_tok(TOK_COLON())) {
+        $fn->ret = parse_type($p);
+    }
+    $fn->ret_inferred = ($fn->ret == null);
+    $p->skip_nl();
+    if ($p->match_tok(TOK_LBRACE())) {
+        $fn->has_body = true;
+        $fn->body = parse_block_body($p);
+    } else {
+        $p->expect_nl_or_semi();
+        $fn->is_abstract = true;
+    }
+    return $fn;
+}
+
+fn parse_field(Parser $p, int $vis, bool $is_const): AstField {
+    $is_static = $is_const;
+    if ($p->eat_ident("static") || $p->match_tok(TOK_KW_STATIC())) {
+        $is_static = true;
+    }
+    $is_mut = $p->match_tok(TOK_KW_MUT());
+    $p->match_tok(TOK_KW_OWN());
+    $is_weak = $p->match_tok(TOK_KW_WEAK());
+    $ft: AstType = null;
+    $vn: Token = null;
+    if ($p->check(TOK_VAR())) {
+        $vn = $p->expect(TOK_VAR(), "field name");
+        if ($p->match_tok(TOK_COLON())) {
+            $ft = parse_type($p);
+        }
+    } elseif ($is_const && $p->check(TOK_IDENT()) && $p->peek2()->kind == TOK_ASSIGN()) {
+        $vn = $p->adv();
+    } else {
+        $ft = parse_type($p);
+        $vn = $p->expect(TOK_VAR(), "field name");
+    }
+    $f = new AstField($vn->text, $vn);
+    $f->vis = $vis;
+    $f->type = $ft;
+    $f->is_weak = $is_weak;
+    $f->is_mut = $is_mut || $is_const;
+    $f->is_static = $is_static;
+    if ($p->match_tok(TOK_ASSIGN())) {
+        $f->dflt = parse_expr($p);
+    }
+    $p->expect_nl_or_semi();
+    return $f;
+}
+
+fn parse_class_body(Parser $p, AstClass $c): void {
+    $p->expect(TOK_LBRACE(), "'{' after class header");
+    $p->skip_nl();
+    while (!$p->had_error && !$p->check(TOK_RBRACE()) && !$p->check(TOK_EOF())) {
+        if ($p->check(TOK_NEWLINE()) || $p->check(TOK_SEMI())) {
+            $p->adv();
+            continue;
+        }
+        parse_skip_attr($p);
+        if ($p->check(TOK_RBRACE()) || $p->check(TOK_EOF())) {
+            break;
+        }
+        $vis = VIS_PUBLIC();
+        if ($p->match_tok(TOK_KW_PRIVATE())) { $vis = VIS_PRIVATE(); }
+        elseif ($p->match_tok(TOK_KW_PROTECTED())) { $vis = VIS_PROTECTED(); }
+        elseif ($p->match_tok(TOK_KW_PUBLIC()) || $p->eat_ident("pub")) { $vis = VIS_PUBLIC(); }
+        $is_abs = $p->match_tok(TOK_KW_ABSTRACT());
+        $p->match_tok(TOK_KW_FINAL());
+        $is_const = $p->match_tok(TOK_KW_CONST());
+        $lead_static = $p->match_tok(TOK_KW_STATIC());
+        if ($p->match_tok(TOK_KW_FN()) || $p->match_tok(TOK_KW_FUNCTION())) {
+            $is_static = $lead_static;
+            if (!$is_static && ($p->eat_ident("static") || $p->match_tok(TOK_KW_STATIC()))) {
+                $is_static = true;
+            }
+            $nm = $p->expect(TOK_IDENT(), "method name");
+            $m = parse_fn_after_name($p, $nm, true, $is_static);
+            $m->vis = $vis;
+            if ($is_abs) { $m->is_abstract = true; }
+            if ($nm->text === "__construct") { $m->is_ctor = true; }
+            array_push($c->methods, $m);
+        } elseif ($p->check(TOK_VAR()) || $p->check(TOK_KW_MUT()) || $p->check(TOK_KW_OWN()) ||
+                  $p->check(TOK_KW_WEAK()) || $p->check(TOK_INT()) || $p->check(TOK_IDENT()) ||
+                  $p->check(TOK_LBRACKET()) || $p->check(TOK_QUESTION()) ||
+                  $lead_static || $p->check(TOK_KW_STATIC()) || $is_const) {
+            $f = parse_field($p, $vis, $is_const || $lead_static);
+            array_push($c->fields, $f);
+        } else {
+            $t = $p->peek();
+            $p->error_at($t, "expected field or method in class body, found '" . $t->text . "'");
+            return;
+        }
+    }
+    $p->expect(TOK_RBRACE(), "'}' to close class body");
+    $p->skip_nl();
+}
+
+fn parse_enum_decl(Parser $p, Token $start): AstDecl {
+    $nm = $p->expect(TOK_IDENT(), "enum name");
+    $e = new AstEnum($nm->text, $nm);
+    if ($p->match_tok(TOK_COLON())) {
+        $e->backing = parse_type($p);
+    }
+    $p->expect(TOK_LBRACE(), "'{' to start enum body");
+    $p->skip_nl();
+    $idx = 0;
+    while (!$p->had_error && !$p->check(TOK_RBRACE()) && !$p->check(TOK_EOF())) {
+        if ($p->check(TOK_NEWLINE()) || $p->check(TOK_SEMI())) {
+            $p->adv();
+            continue;
+        }
+        $p->match_tok(TOK_KW_CASE());
+        $cn = $p->expect(TOK_IDENT(), "enum case");
+        $ec = new AstEnumCase($cn->text, $cn, $idx);
+        $idx = $idx + 1;
+        if ($p->match_tok(TOK_ASSIGN())) {
+            $ec->value = parse_expr($p);
+            $ec->has_value = true;
+        }
+        array_push($e->cases, $ec);
+        $p->skip_nl();
+        $p->match_tok(TOK_COMMA());
+        $p->skip_nl();
+    }
+    $p->expect(TOK_RBRACE(), "'}' to close enum body");
+    $p->expect_nl_or_semi();
+    $d = new AstDecl(DK_ENUM(), $start, $e->name);
+    $d->enum_decl = $e;
+    return $d;
+}
+
+fn parse_decl(Parser $p): AstDecl {
+    $start = $p->peek();
+    if ($p->match_tok(TOK_KW_FN()) || $p->match_tok(TOK_KW_FUNCTION())) {
+        $nm = $p->expect(TOK_IDENT(), "function name");
+        $fn = parse_fn_after_name($p, $nm, false, false);
+        $p->expect_nl_or_semi();
+        $d = new AstDecl(DK_FN(), $start, $fn->name);
+        $d->fn_decl = $fn;
+        return $d;
+    }
+    if ($p->match_tok(TOK_KW_CLASS())) {
+        $nm = $p->expect(TOK_IDENT(), "class name");
+        $c = new AstClass($nm->text, $nm);
+        if ($p->eat_ident_or_kw("extends", TOK_KW_EXTENDS())) {
+            $b = $p->expect(TOK_IDENT(), "base class");
+            $c->extends_name = $b->text;
+        }
+        if ($p->eat_ident_or_kw("implements", TOK_KW_IMPLEMENTS())) {
+            while (!$p->had_error) {
+                $in = $p->expect(TOK_IDENT(), "interface name");
+                array_push($c->interfaces, $in->text);
+                if (!$p->match_tok(TOK_COMMA())) {
+                    break;
+                }
+            }
+        }
+        parse_class_body($p, $c);
+        $d = new AstDecl(DK_CLASS(), $start, $c->name);
+        $d->cls_decl = $c;
+        return $d;
+    }
+    if ($p->match_tok(TOK_KW_INTERFACE())) {
+        $nm = $p->expect(TOK_IDENT(), "interface name");
+        $c = new AstClass($nm->text, $nm);
+        $c->is_interface = true;
+        if ($p->eat_ident_or_kw("extends", TOK_KW_EXTENDS())) {
+            while (!$p->had_error) {
+                $in = $p->expect(TOK_IDENT(), "interface name");
+                array_push($c->interfaces, $in->text);
+                if (!$p->match_tok(TOK_COMMA())) {
+                    break;
+                }
+            }
+        }
+        parse_class_body($p, $c);
+        $d = new AstDecl(DK_INTERFACE(), $start, $c->name);
+        $d->cls_decl = $c;
+        return $d;
+    }
+    if ($p->match_tok(TOK_KW_TRAIT())) {
+        $nm = $p->expect(TOK_IDENT(), "trait name");
+        $c = new AstClass($nm->text, $nm);
+        $c->is_trait = true;
+        parse_class_body($p, $c);
+        $d = new AstDecl(DK_TRAIT(), $start, $c->name);
+        $d->cls_decl = $c;
+        return $d;
+    }
+    if ($p->match_tok(TOK_KW_ENUM())) {
+        return parse_enum_decl($p, $start);
+    }
+    $p->error_at($start, "expected declaration");
+    return null;
+}
+
+// =====================================================================
+// Statements
+// =====================================================================
+
+fn parse_block_body(Parser $p): [AstStmt] {
+    $stmts: [AstStmt];
+    $stmts = [];
+    $p->skip_nl();
+    while (!$p->had_error && !$p->check(TOK_RBRACE()) && !$p->check(TOK_EOF())) {
+        if ($p->check(TOK_NEWLINE()) || $p->check(TOK_SEMI())) {
+            $p->adv();
+            continue;
+        }
+        array_push($stmts, parse_stmt($p));
+    }
+    $p->expect(TOK_RBRACE(), "'}' to close block");
+    $p->skip_nl();
+    return $stmts;
+}
+
+fn parse_simple_stmt(Parser $p): AstStmt {
+    $t0 = $p->peek();
+    if ($t0->kind == TOK_KW_LET()) {
+        $p->adv();
+        $s = ast_stmt_new(ST_LET(), $t0);
+        $s->is_own = $p->match_tok(TOK_KW_OWN());
+        if ($p->match_tok(TOK_KW_MUT())) {
+            $s->is_mut = true;
+        }
+        $vn = $p->expect(TOK_VAR(), "variable name");
+        $s->name = $vn->text;
+        $s->name_tok = $vn;
+        if ($p->match_tok(TOK_COLON())) {
+            $s->ann = parse_type($p);
+        }
+        if ($p->match_tok(TOK_ASSIGN())) {
+            $s->expr = parse_expr($p);
+        }
+        return $s;
+    }
+    $e = parse_expr($p);
+    $s = ast_stmt_new(ST_EXPR(), $e->tok);
+    $s->expr = $e;
+    $s->discard = true;
+    return $s;
+}
+
+fn parse_if_stmt(Parser $p, Token $t0): AstStmt {
+    $s = ast_stmt_new(ST_IF(), $t0);
+    $p->expect(TOK_LPAREN(), "'(' after 'if'");
+    $s->expr = parse_expr($p);
+    $p->expect(TOK_RPAREN(), "')' after if condition");
+    $p->skip_nl();
+    $p->expect(TOK_LBRACE(), "'{' to start if body");
+    $s->body = parse_block_body($p);
+    $p->skip_nl();
+    if ($p->check(TOK_KW_ELSEIF())) {
+        $et = $p->adv();
+        $elif = parse_if_stmt($p, $et);
+        array_push($s->els, $elif);
+    } elseif ($p->match_tok(TOK_KW_ELSE())) {
+        $p->skip_nl();
+        if ($p->check(TOK_KW_IF())) {
+            array_push($s->els, parse_stmt($p));
+        } else {
+            $p->expect(TOK_LBRACE(), "'{' to start else body");
+            $s->els = parse_block_body($p);
+        }
+    }
+    return $s;
+}
+
+fn parse_switch_stmt(Parser $p, Token $t0): AstStmt {
+    $s = ast_stmt_new(ST_SWITCH(), $t0);
+    $p->expect(TOK_LPAREN(), "'(' after 'switch'");
+    $s->expr = parse_expr($p);
+    $p->expect(TOK_RPAREN(), "')' after switch condition");
+    $p->skip_nl();
+    $p->expect(TOK_LBRACE(), "'{' to start switch body");
+    $p->skip_nl();
+    $p->loop_depth = $p->loop_depth + 1;
+    while (!$p->had_error && !$p->check(TOK_RBRACE()) && !$p->check(TOK_EOF())) {
+        $sc = new AstSwitchCase();
+        if ($p->match_tok(TOK_KW_CASE())) {
+            while (!$p->had_error) {
+                array_push($sc->patterns, parse_expr($p));
+                if (!$p->match_tok(TOK_COMMA())) {
+                    break;
+                }
+            }
+        } elseif ($p->match_tok(TOK_KW_DEFAULT())) {
+            $sc->is_default = true;
+        } else {
+            $p->error_at($p->peek(), "expected 'case' or 'default' in switch body");
+            break;
+        }
+        if (!$p->match_tok(TOK_COLON())) {
+            $p->match_tok(TOK_SEMI());
+        }
+        $p->skip_nl();
+        while (!$p->had_error && !$p->check(TOK_KW_CASE()) && !$p->check(TOK_KW_DEFAULT()) &&
+               !$p->check(TOK_RBRACE()) && !$p->check(TOK_EOF())) {
+            if ($p->check(TOK_NEWLINE()) || $p->check(TOK_SEMI())) {
+                $p->adv();
+                continue;
+            }
+            array_push($sc->body, parse_stmt($p));
+            $p->skip_nl();
+        }
+        array_push($s->switch_cases, $sc);
+    }
+    $p->loop_depth = $p->loop_depth - 1;
+    $p->expect(TOK_RBRACE(), "'}' to close switch");
+    return $s;
+}
+
+fn parse_for_stmt(Parser $p, Token $t0): AstStmt {
+    $s = ast_stmt_new(ST_FOR(), $t0);
+    $p->expect(TOK_LPAREN(), "'(' after 'for'");
+    while (!$p->had_error && !$p->check(TOK_SEMI()) && !$p->check(TOK_RPAREN()) && !$p->check(TOK_EOF())) {
+        array_push($s->for_init, parse_simple_stmt($p));
+        if (!$p->match_tok(TOK_COMMA())) {
+            break;
+        }
+    }
+    $p->match_tok(TOK_SEMI());
+    if (!$p->check(TOK_SEMI()) && !$p->check(TOK_RPAREN())) {
+        $s->expr = parse_expr($p);
+    }
+    $p->match_tok(TOK_SEMI());
+    while (!$p->had_error && !$p->check(TOK_RPAREN()) && !$p->check(TOK_EOF())) {
+        array_push($s->for_step, parse_simple_stmt($p));
+        if (!$p->match_tok(TOK_COMMA())) {
+            break;
+        }
+    }
+    $p->expect(TOK_RPAREN(), "')' after for header");
+    $p->skip_nl();
+    $p->expect(TOK_LBRACE(), "'{' to start for body");
+    $p->loop_depth = $p->loop_depth + 1;
+    $s->body = parse_block_body($p);
+    $p->loop_depth = $p->loop_depth - 1;
+    return $s;
+}
+
+fn parse_foreach_stmt(Parser $p, Token $t0): AstStmt {
+    $s = ast_stmt_new(ST_FOREACH(), $t0);
+    $p->expect(TOK_LPAREN(), "'(' after 'foreach'");
+    $s->expr = parse_expr($p);
+    if ($p->check(TOK_KW_AS()) || $p->at_ident("as")) {
+        $p->adv();
+        $kv = $p->expect(TOK_VAR(), "foreach variable after 'as'");
+        if ($p->match_tok(TOK_DOUBLEARROW())) {
+            $s->kvar = $kv->text;
+            $vv = $p->expect(TOK_VAR(), "foreach value variable");
+            $s->name = $vv->text;
+            $s->name_tok = $vv;
+        } else {
+            $s->name = $kv->text;
+            $s->name_tok = $kv;
+        }
+    } else {
+        $p->error_at($p->peek(), "expected 'as' or 'in' in foreach");
+    }
+    $p->expect(TOK_RPAREN(), "')' after foreach header");
+    $p->skip_nl();
+    $p->expect(TOK_LBRACE(), "'{' to start foreach body");
+    $p->loop_depth = $p->loop_depth + 1;
+    $s->body = parse_block_body($p);
+    $p->loop_depth = $p->loop_depth - 1;
+    return $s;
+}
+
+fn parse_try_stmt(Parser $p, Token $t0): AstStmt {
+    $s = ast_stmt_new(ST_TRY(), $t0);
+    $p->skip_nl();
+    $p->expect(TOK_LBRACE(), "'{' after 'try'");
+    $s->body = parse_block_body($p);
+    $p->skip_nl();
+    while (!$p->had_error && $p->match_tok(TOK_KW_CATCH())) {
+        $cc = new AstCatchClause();
+        $p->expect(TOK_LPAREN(), "'(' after 'catch'");
+        $vn: Token = null;
+        if ($p->check(TOK_VAR())) {
+            $vn = $p->adv();
+            $cc->var_name = $vn->text;
+            $cc->var_tok = $vn;
+        } else {
+            $cc->type = parse_type($p);
+            $vn = $p->expect(TOK_VAR(), "exception variable");
+            $cc->var_name = $vn->text;
+            $cc->var_tok = $vn;
+        }
+        $p->expect(TOK_RPAREN(), "')' after catch header");
+        $p->skip_nl();
+        $p->expect(TOK_LBRACE(), "'{' to start catch body");
+        $cc->body = parse_block_body($p);
+        $p->skip_nl();
+        array_push($s->catches, $cc);
+    }
+    if ($p->match_tok(TOK_KW_FINALLY())) {
+        $p->skip_nl();
+        $p->expect(TOK_LBRACE(), "'{' after 'finally'");
+        $s->els = parse_block_body($p);
+        $p->skip_nl();
+    }
+    return $s;
+}
+
+fn parse_stmt_inner(Parser $p): AstStmt {
+    $t0 = $p->cur_tok;
+    $k = $p->cur_kind;
+    switch ($k) {
+        case 9: // TOK_KW_LET
+            $s = parse_simple_stmt($p);
+            $p->expect_nl_or_semi();
+            return $s;
+        case 23: // TOK_KW_RETURN
+            $p->adv();
+            $s = ast_stmt_new(ST_RETURN(), $t0);
+            if ($p->cur_kind != 121 && $p->cur_kind != 70 &&
+                $p->cur_kind != 66 && $p->cur_kind != 0) {
+                $s->expr = parse_expr($p);
+            }
+            $p->expect_nl_or_semi();
+            return $s;
+        case 24: // TOK_KW_ECHO
+            $p->adv();
+            $s = ast_stmt_new(ST_ECHO(), $t0);
+            while (!$p->had_error) {
+                array_push($s->exprs, parse_expr($p));
+                if (!$p->match_tok(69)) {
+                    break;
+                }
+            }
+            $p->expect_nl_or_semi();
+            return $s;
+        case 25: // TOK_KW_PRINT
+            $p->adv();
+            if ($p->cur_kind == 63) {
+                $callee = ast_expr_new(EX_VAR(), $t0);
+                $callee->name = "print";
+                $callee->bare_name = true;
+                $call = ast_expr_new(EX_CALL(), $t0);
+                $call->callee = $callee;
+                $call->args = parse_call_args($p);
+                $s = ast_stmt_new(ST_EXPR(), $t0);
+                $s->expr = $call;
+                $s->discard = true;
+                $p->expect_nl_or_semi();
+                return $s;
+            }
+            $s = ast_stmt_new(ST_PRINT(), $t0);
+            $s->expr = parse_expr($p);
+            $p->expect_nl_or_semi();
+            return $s;
+        case 15: // TOK_KW_IF
+            $p->adv();
+            return parse_if_stmt($p, $t0);
+        case 18: // TOK_KW_WHILE
+            $p->adv();
+            $s = ast_stmt_new(ST_WHILE(), $t0);
+            $p->expect(TOK_LPAREN(), "'(' after 'while'");
+            $s->expr = parse_expr($p);
+            $p->expect(TOK_RPAREN(), "')' after while condition");
+            $p->skip_nl();
+            $p->expect(TOK_LBRACE(), "'{' to start while body");
+            $p->loop_depth = $p->loop_depth + 1;
+            $s->body = parse_block_body($p);
+            $p->loop_depth = $p->loop_depth - 1;
+            return $s;
+        case 19: // TOK_KW_FOR
+            $p->adv();
+            return parse_for_stmt($p, $t0);
+        case 55: // TOK_KW_SWITCH
+            $p->adv();
+            return parse_switch_stmt($p, $t0);
+        case 58: // TOK_KW_DO
+            $p->adv();
+            $s = ast_stmt_new(ST_DO(), $t0);
+            $p->skip_nl();
+            $p->expect(TOK_LBRACE(), "'{' to start do body");
+            $p->loop_depth = $p->loop_depth + 1;
+            $s->body = parse_block_body($p);
+            $p->loop_depth = $p->loop_depth - 1;
+            $p->skip_nl();
+            $p->expect(TOK_KW_WHILE(), "'while' after do body");
+            $p->expect(TOK_LPAREN(), "'(' after 'while'");
+            $s->expr = parse_expr($p);
+            $p->expect(TOK_RPAREN(), "')' after do-while condition");
+            $p->expect_nl_or_semi();
+            return $s;
+        case 20: // TOK_KW_FOREACH
+            $p->adv();
+            return parse_foreach_stmt($p, $t0);
+        case 26: // TOK_KW_BREAK
+            $p->adv();
+            $s = ast_stmt_new(ST_BREAK(), $t0);
+            $s->depth = 1;
+            if ($p->loop_depth == 0) {
+                $p->error_at($t0, "'break'/'continue' outside of a loop");
+            }
+            $p->expect_nl_or_semi();
+            return $s;
+        case 27: // TOK_KW_CONTINUE
+            $p->adv();
+            $s = ast_stmt_new(ST_CONTINUE(), $t0);
+            $s->depth = 1;
+            if ($p->loop_depth == 0) {
+                $p->error_at($t0, "'break'/'continue' outside of a loop");
+            }
+            $p->expect_nl_or_semi();
+            return $s;
+        case 13: // TOK_KW_UNSAFE
+            $p->adv();
+            $s = ast_stmt_new(ST_UNSAFE_BLOCK(), $t0);
+            $p->skip_nl();
+            $p->expect(TOK_LBRACE(), "'{' after 'unsafe'");
+            $s->body = parse_block_body($p);
+            return $s;
+        case 65: // TOK_LBRACE
+            $p->adv();
+            $s = ast_stmt_new(ST_BLOCK(), $t0);
+            $s->body = parse_block_body($p);
+            return $s;
+        case 50: // TOK_KW_TRY
+            $p->adv();
+            return parse_try_stmt($p, $t0);
+        case 51: // TOK_KW_THROW
+            $p->adv();
+            $s = ast_stmt_new(ST_THROW(), $t0);
+            $s->expr = parse_expr($p);
+            $p->expect_nl_or_semi();
+            return $s;
+        case 49: // TOK_KW_GLOBAL
+            $p->adv();
+            $s = ast_stmt_new(ST_GLOBAL(), $t0);
+            while (!$p->had_error && $p->cur_kind != 0) {
+                $vn = $p->expect(TOK_VAR(), "variable after 'global'");
+                array_push($s->global_names, $vn->text);
+                array_push($s->global_toks, $vn);
+                if ($p->match_tok(69)) {
+                    continue;
+                }
+                break;
+            }
+            $p->expect_nl_or_semi();
+            return $s;
+        default:
+            $e = parse_expr($p);
+            $s = ast_stmt_new(ST_EXPR(), $e->tok);
+            $s->expr = $e;
+            $s->discard = true;
+            $p->expect_nl_or_semi();
+            return $s;
+    }
+}
+
+fn parse_stmt(Parser $p): AstStmt {
+    if (!$p->enter()) {
+        return ast_stmt_new(ST_EXPR(), $p->peek());
+    }
+    $s = parse_stmt_inner($p);
+    $p->leave();
+    return $s;
+}
+
+// =====================================================================
+// Expressions (11-level binary precedence + assign/ternary/pow/unary/postfix/primary)
+// =====================================================================
+
+fn parse_expr(Parser $p): AstExpr {
+    if (!$p->enter()) {
+        return ast_expr_new(EX_NULL(), $p->peek());
+    }
+    $e = parse_assign($p);
+    $p->leave();
+    return $e;
+}
+
+fn parse_is_assign_op(int $k): bool {
+    return ($k >= TOK_ASSIGN() && $k <= TOK_SHRASSIGN()) || $k == TOK_QQASSIGN();
+}
+
+fn parse_assign(Parser $p): AstExpr {
+    return parse_assign_opts($p, true);
+}
+
+fn parse_assign_opts(Parser $p, bool $allow_typed_decl): AstExpr {
+    // Typed declaration: $x: Type [= expr]
+    if ($allow_typed_decl && $p->check(TOK_VAR()) && $p->peek2()->kind == TOK_COLON() &&
+        parse_tok_starts_type($p->peek3()->kind)) {
+        $vn = $p->adv();
+        $p->adv(); // :
+        $ann = parse_type($p);
+        $e = ast_expr_new(EX_ASSIGN(), $vn);
+        $e->op = tok_new(TOK_ASSIGN(), $vn->file, $vn->line, $vn->col, $vn->pos, "=");
+        $tgt = ast_expr_new(EX_VAR(), $vn);
+        $tgt->name = $vn->text;
+        $e->left = $tgt;
+        $e->ann = $ann;
+        if ($p->match_tok(TOK_ASSIGN())) {
+            $e->right = parse_assign($p);
+        }
+        return $e;
+    }
+    $lhs = parse_ternary($p);
+    $t = $p->peek();
+    $k = $t->kind;
+    if (parse_is_assign_op($k)) {
+        $p->adv();
+        $rhs = ($k == TOK_QQASSIGN()) ? parse_ternary($p) : parse_assign($p);
+        $e = ast_expr_new(EX_ASSIGN(), $t);
+        $e->op = $t;
+        $e->left = $lhs;
+        $e->right = $rhs;
+        if ($k == TOK_QQASSIGN()) {
+            $e->is_nullcoal = true;
+        }
+        return $e;
+    }
+    if ($k == TOK_INCR() || $k == TOK_DECR()) {
+        $p->adv();
+        $e = ast_expr_new(EX_ASSIGN(), $t);
+        $e->op = tok_new(TOK_ASSIGN(), $t->file, $t->line, $t->col, $t->pos, "=");
+        $e->left = $lhs;
+        $one = ast_expr_new(EX_INT(), $t);
+        $one->ival = 1;
+        $bin = ast_expr_new(EX_BIN(), $t);
+        $bin->op = tok_new($k == TOK_INCR() ? TOK_PLUS() : TOK_MINUS(), $t->file, $t->line, $t->col, $t->pos, $k == TOK_INCR() ? "+" : "-");
+        $bin->left = $lhs;
+        $bin->right = $one;
+        $e->right = $bin;
+        return $e;
+    }
+    return $lhs;
+}
+
+fn parse_ternary(Parser $p): AstExpr {
+    $cond = parse_binop($p, 0);
+    if ($p->cur_kind == 111) { // TOK_QUESTIONQUESTION
+        $p->adv();
+        $els = parse_ternary($p);
+        $e = ast_expr_new(EX_BIN(), $cond->tok);
+        $e->op = tok_new(111, $cond->tok->file, $cond->tok->line, $cond->tok->col, $cond->tok->pos, "??");
+        $e->left = $cond;
+        $e->right = $els;
+        $e->is_nullcoal = true;
+        return $e;
+    }
+    if ($p->cur_kind == 110) { // TOK_QUESTION
+        $p->adv();
+        $then_e = parse_assign_opts($p, false);
+        $p->expect(TOK_COLON(), "':' in ternary");
+        $els_e = parse_ternary($p);
+        $e = ast_expr_new(EX_TERNARY(), $cond->tok);
+        $e->left = $cond;
+        $e->right = $then_e;
+        $e->third = $els_e;
+        return $e;
+    }
+    return $cond;
+}
+
+fn parse_binop_prec(int $k): int {
+    if ($k < 76 || $k > 114) {
+        return -1;
+    }
+    switch ($k) {
+        case 104: return 0;  // ||
+        case 103: return 1;  // &&
+        case 107: return 2;  // |
+        case 108: return 3;  // ^
+        case 106: return 4;  // &
+        case 94:  return 5;  // ==
+        case 95:  return 5;  // !=
+        case 96:  return 5;  // ===
+        case 97:  return 5;  // !==
+        case 98:  return 5;  // <=>
+        case 99:  return 6;  // <
+        case 100: return 6;  // >
+        case 101: return 6;  // <=
+        case 102: return 6;  // >=
+        case 114: return 7;  // .
+        case 92:  return 8;  // <<
+        case 93:  return 8;  // >>
+        case 76:  return 9;  // +
+        case 77:  return 9;  // -
+        case 78:  return 10; // *
+        case 79:  return 10; // /
+        case 80:  return 10; // %
+        default:  return -1;
+    }
+}
+
+fn parse_binop(Parser $p, int $min_prec): AstExpr {
+    $l = parse_pow($p);
+    while (!$p->had_error) {
+        $prec = parse_binop_prec($p->cur_kind);
+        if ($prec < $min_prec) {
+            return $l;
+        }
+        $op = $p->adv();
+        $r = parse_binop($p, $prec + 1);
+        $e = ast_expr_new(EX_BIN(), $op);
+        $e->op = $op;
+        $e->left = $l;
+        $e->right = $r;
+        $l = $e;
+    }
+    return $l;
+}
+
+fn parse_pow(Parser $p): AstExpr {
+    if (!$p->enter()) {
+        return ast_expr_new(EX_NULL(), $p->peek());
+    }
+    $base = parse_unary($p);
+    if ($p->check(TOK_POW())) {
+        $op = $p->adv();
+        $exp = parse_pow($p);
+        $e = ast_expr_new(EX_BIN(), $op);
+        $e->op = $op;
+        $e->left = $base;
+        $e->right = $exp;
+        $p->leave();
+        return $e;
+    }
+    $p->leave();
+    return $base;
+}
+
+fn parse_unary(Parser $p): AstExpr {
+    if (!$p->enter()) {
+        return ast_expr_new(EX_NULL(), $p->peek());
+    }
+    $e = parse_unary_inner($p);
+    $p->leave();
+    return $e;
+}
+
+fn parse_unary_inner(Parser $p): AstExpr {
+    $t = $p->peek();
+    // PHP/C-style cast: (int)$x, (string)$v
+    if ($t->kind == TOK_LPAREN()) {
+        $n1 = $p->peek2();
+        $n2 = $p->peek3();
+        if ($n1->kind == TOK_IDENT() && $n2->kind == TOK_RPAREN() && parse_cast_type_name($n1)) {
+            $lp = $p->adv();
+            $to = parse_type($p);
+            $p->expect(TOK_RPAREN(), "')' after cast type");
+            $opnd = parse_unary($p);
+            $e = ast_expr_new(EX_CAST(), $lp);
+            $e->target_type = $to;
+            $e->operand = $opnd;
+            $e->ty_tok = $n1;
+            return $e;
+        }
+    }
+    if ($t->kind == TOK_NOT() || $t->kind == TOK_MINUS() || $t->kind == TOK_PLUS() || $t->kind == TOK_TILDE()) {
+        $op = $p->adv();
+        $opnd = parse_unary($p);
+        $e = ast_expr_new(EX_UN(), $op);
+        $e->op = $op;
+        $e->operand = $opnd;
+        return $e;
+    }
+    if ($t->kind == TOK_AMP()) {
+        $k2 = $p->peek2()->kind;
+        if ($k2 == TOK_VAR() || $k2 == TOK_KW_MUT() || $k2 == TOK_AMP() ||
+            ($k2 == TOK_IDENT() && $p->peek2()->text === "mut")) {
+            $amp = $p->adv();
+            $is_mut = $p->eat_ident_or_kw("mut", TOK_KW_MUT());
+            $opnd = parse_unary($p);
+            $e = ast_expr_new($is_mut ? EX_MUTBORROW() : EX_BORROW(), $amp);
+            $e->operand = $opnd;
+            return $e;
+        }
+    }
+    if ($t->kind == TOK_STAR()) {
+        $star = $p->adv();
+        $opnd = parse_unary($p);
+        $e = ast_expr_new(EX_DEREF(), $star);
+        $e->operand = $opnd;
+        return $e;
+    }
+    return parse_postfix($p);
+}
+
+fn parse_call_args(Parser $p): [AstExpr] {
+    $args: [AstExpr];
+    $args = [];
+    $p->expect(TOK_LPAREN(), "'(' to start arguments");
+    while (!$p->had_error && !$p->check(TOK_RPAREN()) && !$p->check(TOK_EOF())) {
+        if ($p->match_tok(TOK_ELLIPSIS())) {
+            $sp = ast_expr_new(EX_ELLIPSIS(), $p->peek());
+            $sp->operand = parse_expr($p);
+            array_push($args, $sp);
+        } else {
+            array_push($args, parse_expr($p));
+        }
+        if (!$p->match_tok(TOK_COMMA())) {
+            break;
+        }
+    }
+    $p->expect(TOK_RPAREN(), "')' to end arguments");
+    return $args;
+}
+
+fn parse_postfix(Parser $p): AstExpr {
+    $e = parse_primary($p);
+    while (!$p->had_error) {
+        $t = $p->peek();
+        if ($t->kind == TOK_LBRACKET()) {
+            $p->adv();
+            $idx: AstExpr = null;
+            if (!$p->check(TOK_RBRACKET())) {
+                $idx = parse_expr($p);
+            }
+            if ($idx != null && $p->match_tok(TOK_ELLIPSIS())) {
+                $hi: AstExpr = null;
+                if (!$p->check(TOK_RBRACKET())) {
+                    $hi = parse_expr($p);
+                }
+                $p->expect(TOK_RBRACKET(), "']' after slice");
+                $sl = ast_expr_new(EX_BIN(), $e->tok);
+                $sl->op = tok_new(TOK_COLON(), $e->tok->file, $e->tok->line, $e->tok->col, $e->tok->pos, ":");
+                $sl->left = $e;
+                $sl->right = $idx;
+                $sl->third = $hi;
+                $sl->is_slice = true;
+                $e = $sl;
+                continue;
+            }
+            $p->expect(TOK_RBRACKET(), "']' after index");
+            $ix = ast_expr_new(EX_INDEX(), $t);
+            $ix->obj = $e;
+            $ix->idx = $idx;
+            $e = $ix;
+            continue;
+        }
+        if ($t->kind == TOK_ARROW()) {
+            $p->adv();
+            $nm = $p->expect(TOK_IDENT(), "member name after '->'");
+            if ($p->check(TOK_LPAREN())) {
+                $m = ast_expr_new(EX_METHOD(), $t);
+                $m->obj = $e;
+                $m->name = $nm->text;
+                $m->name_tok = $nm;
+                $m->args = parse_call_args($p);
+                $e = $m;
+            } else {
+                $f = ast_expr_new(EX_FIELD(), $t);
+                $f->obj = $e;
+                $f->name = $nm->text;
+                $f->name_tok = $nm;
+                $e = $f;
+            }
+            continue;
+        }
+        if ($t->kind == TOK_COLONCOLON()) {
+            $p->adv();
+            $nm = $p->expect(TOK_IDENT(), "member after '::'");
+            if ($p->check(TOK_LPAREN())) {
+                if ($e->kind != EX_VAR()) {
+                    $p->error_at($t, "'::' expects a class name");
+                    return $e;
+                }
+                $sc = ast_expr_new(EX_STATIC(), $t);
+                $sc->cls_name = $e->name;
+                $sc->name = $nm->text;
+                $sc->name_tok = $nm;
+                $sc->args = parse_call_args($p);
+                $e = $sc;
+            } else {
+                $f = ast_expr_new(EX_FIELD(), $t);
+                $f->obj = $e;
+                $f->name = $nm->text;
+                $f->name_tok = $nm;
+                $f->is_static = true;
+                $e = $f;
+            }
+            continue;
+        }
+        if ($t->kind == TOK_LPAREN() && ($e->kind != EX_VAR() || !$e->bare_name)) {
+            $c = ast_expr_new(EX_CALL(), $t);
+            $c->callee = $e;
+            $c->args = parse_call_args($p);
+            $e = $c;
+            continue;
+        }
+        if (($t->kind == TOK_KW_AS() || $p->at_ident("as")) && $p->peek2()->kind != TOK_VAR()) {
+            $p->adv();
+            $to = parse_type($p);
+            $c = ast_expr_new(EX_CAST(), $e->tok);
+            $c->target_type = $to;
+            $c->operand = $e;
+            $c->ty_tok = $t;
+            $e = $c;
+            continue;
+        }
+        if ($p->at_ident("is")) {
+            $p->adv();
+            $to = parse_type($p);
+            $c = ast_expr_new(EX_IS(), $e->tok);
+            $c->target_type = $to;
+            $c->operand = $e;
+            $c->ty_tok = $t;
+            $e = $c;
+            continue;
+        }
+        return $e;
+    }
+    return $e;
+}
+
+fn parse_closure_after_fn(Parser $p, Token $fn_tok): AstExpr {
+    $fn = new AstFn("<closure>", $fn_tok);
+    $fn->is_closure = true;
+    $fn->enforce_memory_safety = $p->enforce_memory_safety;
+    $fn->params = parse_param_list($p, false);
+    if ($p->check(TOK_KW_USE()) || $p->at_ident("use")) {
+        $p->adv();
+        $p->expect(TOK_LPAREN(), "'(' after 'use'");
+        while (!$p->had_error && !$p->check(TOK_RPAREN()) && !$p->check(TOK_EOF())) {
+            $byref = $p->match_tok(TOK_AMP());
+            $cv = $p->expect(TOK_VAR(), "use() variable");
+            $pm = new AstParam($cv->text, $cv);
+            $pm->by_ref = $byref;
+            $pm->is_mut = $byref;
+            array_push($fn->use_vars, $pm);
+            if (!$p->match_tok(TOK_COMMA())) {
+                break;
+            }
+        }
+        $p->expect(TOK_RPAREN(), "')' after use(...) list");
+    }
+    if ($p->match_tok(TOK_COLON())) {
+        $fn->ret = parse_type($p);
+    }
+    $p->skip_nl();
+    if ($p->match_tok(TOK_LBRACE())) {
+        $fn->has_body = true;
+        $fn->body = parse_block_body($p);
+    } else {
+        $p->expect(TOK_DOUBLEARROW(), "'=>' or '{' in closure");
+        $body_e = parse_expr($p);
+        $ret_s = ast_stmt_new(ST_RETURN(), $body_e->tok);
+        $ret_s->expr = $body_e;
+        $fn->has_body = true;
+        array_push($fn->body, $ret_s);
+    }
+    $e = ast_expr_new(EX_CLOSURE(), $fn_tok);
+    $e->target_fn = $fn;
+    return $e;
+}
+
+fn parse_array_items(Parser $p, int $close_tok): AstExpr {
+    $t = $p->adv();
+    $e = ast_expr_new(EX_ARRAY_LIT(), $t);
+    $p->skip_nl();
+    $keys = [];
+    $vals = [];
+    $any_key = false;
+    while (!$p->had_error && !$p->check($close_tok) && !$p->check(TOK_EOF())) {
+        $p->skip_nl();
+        if ($p->check(TOK_COMMA())) {
+            array_push($keys, null);
+            array_push($vals, null);
+            $p->adv();
+            $p->skip_nl();
+            continue;
+        }
+        $k = parse_ternary($p);
+        if ($p->match_tok(TOK_DOUBLEARROW())) {
+            $v = parse_ternary($p);
+            array_push($keys, $k);
+            array_push($vals, $v);
+            $any_key = true;
+        } else {
+            array_push($keys, null);
+            array_push($vals, $k);
+        }
+        $p->skip_nl();
+        if (!$p->match_tok(TOK_COMMA())) {
+            break;
+        }
+        $p->skip_nl();
+    }
+    $what = ($close_tok == TOK_RBRACKET()) ? "']' to close literal" : "')' to close array(...)";
+    $p->expect($close_tok, $what);
+    $p->skip_nl();
+    $nv = count($vals);
+    if (!$any_key) {
+        $e->elems = $vals;
+    } else {
+        $next = 0;
+        for ($i = 0; $i < $nv; $i++) {
+            $ke: AstExpr = $keys[$i];
+            $ve: AstExpr = $vals[$i];
+            if ($ve == null) {
+                $p->error_at($t, "an empty slot cannot appear in an array literal with keys");
+                return $e;
+            }
+            if ($ke == null) {
+                $ke = ast_expr_new(EX_INT(), $ve->tok);
+                $ke->ival = $next;
+                $next = $next + 1;
+            } elseif ($ke->kind == EX_INT() && !$ke->is_wide && $ke->ival >= $next) {
+                $next = $ke->ival + 1;
+            }
+            array_push($e->keys, $ke);
+            array_push($e->vals, $ve);
+        }
+    }
+    return $e;
+}
+
+fn parse_match_expr(Parser $p, Token $t): AstExpr {
+    $p->expect(TOK_LPAREN(), "'(' after 'match'");
+    $subj = parse_expr($p);
+    $p->expect(TOK_RPAREN(), "')' after match subject");
+    $p->skip_nl();
+    $p->expect(TOK_LBRACE(), "'{' to start match arms");
+    $p->skip_nl();
+    $e = ast_expr_new(EX_MATCH(), $t);
+    $e->left = $subj;
+    while (!$p->had_error && !$p->check(TOK_RBRACE()) && !$p->check(TOK_EOF())) {
+        if ($p->check(TOK_NEWLINE()) || $p->check(TOK_SEMI())) {
+            $p->adv();
+            continue;
+        }
+        if ($p->check(TOK_KW_ELSE()) || $p->check(TOK_KW_DEFAULT()) || $p->at_ident("_")) {
+            $p->adv();
+            $p->expect(TOK_DOUBLEARROW(), "'=>' in match arm");
+            $e->third = parse_ternary($p);
+        } else {
+            $mc = new AstMatchCase();
+            while (!$p->had_error) {
+                array_push($mc->patterns, parse_ternary($p));
+                if (!$p->match_tok(TOK_COMMA())) {
+                    break;
+                }
+            }
+            $p->expect(TOK_DOUBLEARROW(), "'=>' in match arm");
+            $mc->body = parse_ternary($p);
+            array_push($e->cases, $mc);
+        }
+        $p->skip_nl();
+        $p->match_tok(TOK_COMMA());
+        $p->skip_nl();
+    }
+    $p->expect(TOK_RBRACE(), "'}' to close match arms");
+    $p->skip_nl();
+    return $e;
+}
+
+fn parse_primary(Parser $p): AstExpr {
+    $t = $p->cur_tok;
+    $k = $p->cur_kind;
+    switch ($k) {
+        case 3: // TOK_VAR (most frequent!)
+            $p->adv();
+            $e = ast_expr_new(EX_VAR(), $t);
+            $e->name = $t->text;
+            if ($p->cur_kind == 63) {
+                $call = ast_expr_new(EX_CALL(), $t);
+                $call->callee = $e;
+                $call->args = parse_call_args($p);
+                return $call;
+            }
+            return $e;
+        case 2: // TOK_IDENT (2nd most frequent!)
+            if ($t->text === "array" && $p->peek2()->kind == 63) {
+                $p->adv();
+                return parse_array_items($p, TOK_RPAREN());
+            }
+            $p->adv();
+            if ($p->cur_kind == 63) {
+                $callee = ast_expr_new(EX_VAR(), $t);
+                $callee->name = $t->text;
+                $callee->bare_name = true;
+                $call = ast_expr_new(EX_CALL(), $t);
+                $call->callee = $callee;
+                $call->args = parse_call_args($p);
+                return $call;
+            }
+            $e = ast_expr_new(EX_VAR(), $t);
+            $e->name = $t->text;
+            return $e;
+        case 4: // TOK_INT
+            $p->adv();
+            $e = ast_expr_new(EX_INT(), $t);
+            $e->ival = $t->ival;
+            $e->ival_hi = $t->ival_hi;
+            $e->is_wide = $t->ival_big;
+            $e->ival_str = $t->ival_str;
+            return $e;
+        case 6: // TOK_STR
+            $p->adv();
+            $e = ast_expr_new(EX_STR(), $t);
+            $e->sval = $t->text;
+            return $e;
+        case 63: // TOK_LPAREN
+            $p->adv();
+            if ($p->cur_kind != 64) {
+                $first = parse_expr($p);
+                if ($p->cur_kind == 69) {
+                    $elems = [];
+                    array_push($elems, $first);
+                    while ($p->match_tok(69)) {
+                        if ($p->cur_kind == 64) {
+                            break;
+                        }
+                        array_push($elems, parse_expr($p));
+                    }
+                    $p->expect(TOK_RPAREN(), "')' to close tuple");
+                    $e = ast_expr_new(EX_TUPLE_LIT(), $t);
+                    $e->elems = $elems;
+                    return $e;
+                }
+                $p->expect(TOK_RPAREN(), "')'");
+                return $first;
+            }
+            $p->expect(TOK_RPAREN(), "')'");
+            return ast_expr_new(EX_TUPLE_LIT(), $t);
+        case 67: // TOK_LBRACKET
+            return parse_array_items($p, TOK_RBRACKET());
+        case 60: // TOK_TRUE
+            $p->adv();
+            $e = ast_expr_new(EX_BOOL(), $t);
+            $e->bval = true;
+            return $e;
+        case 61: // TOK_FALSE
+            $p->adv();
+            $e = ast_expr_new(EX_BOOL(), $t);
+            $e->bval = false;
+            return $e;
+        case 62: // TOK_NULL
+            $p->adv();
+            return ast_expr_new(EX_NULL(), $t);
+        case 5: // TOK_FLOAT
+            $p->adv();
+            $e = ast_expr_new(EX_FLOAT(), $t);
+            $e->fval = $t->fval;
+            return $e;
+        case 7: // TOK_TPL
+            $p->adv();
+            $e = ast_expr_new(EX_TPL(), $t);
+            $e->tpl_strs = $t->tpl_strs;
+            $ne = count($t->tpl_exprs);
+            for ($i = 0; $i < $ne; $i++) {
+                $esrc = strval($t->tpl_exprs[$i]);
+                array_push($e->tpl_exprs, parse_embedded_expr($esrc, $t->file));
+            }
+            return $e;
+        case 33: // TOK_KW_NEW
+            $p->adv();
+            $cn = $p->expect(TOK_IDENT(), "class name after 'new'");
+            $e = ast_expr_new(EX_NEW(), $t);
+            $e->cls_name = $cn->text;
+            $e->args = parse_call_args($p);
+            return $e;
+        case 8: // TOK_KW_FN
+            $p->adv();
+            return parse_closure_after_fn($p, $t);
+        case 48: // TOK_KW_FUNCTION
+            $p->adv();
+            return parse_closure_after_fn($p, $t);
+        case 14: // TOK_KW_MATCH
+            $p->adv();
+            return parse_match_expr($p, $t);
+        case 35: // TOK_KW_SELF
+            $p->adv();
+            $e = ast_expr_new(EX_VAR(), $t);
+            $e->name = $t->text;
+            return $e;
+        case 36: // TOK_KW_PARENT
+            $p->adv();
+            $e = ast_expr_new(EX_VAR(), $t);
+            $e->name = $t->text;
+            return $e;
+        default:
+            $p->error_at($t, "unexpected token '" . $t->text . "' in expression");
+            return ast_expr_new(EX_NULL(), $t);
+    }
+}
+
+// =====================================================================
+// Entry points: parse_embedded_expr, parse_tokens & parse_source
+// =====================================================================
+
+fn parse_embedded_expr(string $src, string $file): AstExpr {
+    global $g_parse_toks;
+    $saved = $g_parse_toks;
+    $toks = lex_tokenize($src, $file);
+    $p = new Parser($toks, $file);
+    $res = parse_expr($p);
+    $g_parse_toks = $saved;
+    return $res;
+}
+
+fn parse_tokens([Token] $toks, string $file): AstProgram {
+    global $g_parse_toks;
+    $saved = $g_parse_toks;
+    $p = new Parser($toks, $file);
+    $prog = ast_program_new($file);
+    $p->skip_nl();
+    while (!$p->had_error && $p->cur_kind != 0) {
+        if ($p->cur_kind == 121 || $p->cur_kind == 70) {
+            $p->adv();
+            continue;
+        }
+        parse_skip_attr($p);
+        if ($p->cur_kind == 0) {
+            break;
+        }
+        if ($p->at_ident("declare")) {
+            $dir = $p->adv();
+            $p->expect(TOK_LPAREN(), "'(' after declare");
+            $key = $p->expect(TOK_IDENT(), "declare setting");
+            $p->expect(TOK_ASSIGN(), "'=' after declare setting");
+            $val = $p->expect(TOK_INT(), "integer declare value");
+            $p->expect(TOK_RPAREN(), "')' after declare setting");
+            if ($key->text === "enforce_memory_safety") {
+                if ($val->ival != 0 && $val->ival != 1) {
+                    $p->error_at($dir, "enforce_memory_safety must be 0 or 1");
+                    $g_parse_toks = $saved;
+                    return $prog;
+                }
+                $p->enforce_memory_safety = ($val->ival == 1);
+                $prog->enforce_memory_safety = $p->enforce_memory_safety;
+            }
+            $p->expect_nl_or_semi();
+            continue;
+        }
+        if ($p->cur_kind == 45) { // TOK_KW_IMPORT
+            $it = $p->adv();
+            $pth = $p->expect(TOK_STR(), "import path");
+            array_push($prog->imports, new AstImport($pth->text, $it));
+            $p->expect_nl_or_semi();
+            continue;
+        }
+        if ($p->cur_kind == 41 || $p->cur_kind == 42) { // ABSTRACT / FINAL
+            if ($p->peek2()->kind == 28) {
+                $p->adv();
+            }
+        }
+        if ($p->cur_kind == 8 || $p->cur_kind == 48 ||
+            $p->cur_kind == 28 || $p->cur_kind == 31 ||
+            $p->cur_kind == 32 || $p->cur_kind == 44) {
+            $d = parse_decl($p);
+            if ($d != null) {
+                array_push($prog->decls, $d);
+            }
+            continue;
+        }
+        array_push($prog->stmts, parse_stmt($p));
+    }
+    $g_parse_toks = $saved;
+    return $prog;
+}
+
+fn parse_source(string $src, string $file): AstProgram {
+    $err_before = diag_errors();
+    $toks = lex_tokenize($src, $file);
+    if (diag_errors() > $err_before) {
+        return ast_program_new($file);
+    }
+    return parse_tokens($toks, $file);
+}

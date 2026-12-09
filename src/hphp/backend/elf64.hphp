@@ -1,0 +1,316 @@
+<?php
+/* backend/elf64.hphp — Direct ELF64 relocatable object (.o) writer.
+ *
+ * Prefix: elf_
+ * Produces deterministic, bit-for-bit reproducible x86-64 ELF64 .o files
+ * compatible with GNU ld --gc-sections (zero external assembler needed).
+ */
+
+class ElfSymEntry {
+    public string $name;
+    public int $bind;   /* 0=LOCAL, 1=GLOBAL */
+    public int $type;   /* 0=NOTYPE, 1=OBJECT, 2=FUNC, 3=SECTION, 6=TLS */
+    public int $shndx;  /* section index, 0=SHN_UNDEF */
+    public int $value;
+    public int $size;
+    public int $str_off;
+}
+
+class ElfSymLists {
+    public [ElfSymEntry] $local_syms;
+    public [ElfSymEntry] $global_syms;
+    public [ElfSymEntry] $all_syms;
+}
+
+fn elf_put_shdr(ByteBuf $out, int $name_off, int $type, int $flags, int $addr,
+                int $offset, int $size, int $link, int $info, int $align, int $entsize): void {
+    $out->put_u32_le($name_off);
+    $out->put_u32_le($type);
+    $out->put_u64_le($flags);
+    $out->put_u64_le($addr);
+    $out->put_u64_le($offset);
+    $out->put_u64_le($size);
+    $out->put_u32_le($link);
+    $out->put_u32_le($info);
+    $out->put_u64_le($align);
+    $out->put_u64_le($entsize);
+}
+
+fn elf_add_str(ByteBuf $strtab, string $s): int {
+    if (strlen($s) == 0) { return 0; }
+    $off = $strtab->len();
+    $strtab->put_cstr($s);
+    return $off;
+}
+
+fn elf_make_sym(string $name, int $bind, int $type, int $shndx, int $value, int $size): ElfSymEntry {
+    $s = new ElfSymEntry();
+    $s->name = $name;
+    $s->bind = $bind;
+    $s->type = $type;
+    $s->shndx = $shndx;
+    $s->value = $value;
+    $s->size = $size;
+    $s->str_off = 0;
+    return $s;
+}
+
+fn elf_write_symtab(ByteBuf $symtab, ByteBuf $strtab, [ElfSymEntry] $syms): void {
+    $n = count($syms);
+    $i = 0;
+    while ($i < $n) {
+        $s = $syms[$i];
+        $soff = elf_add_str($strtab, $s->name);
+        $symtab->put_u32_le($soff);
+        $symtab->put_u8((($s->bind & 15) << 4) | ($s->type & 15));
+        $symtab->put_u8(0); /* STV_DEFAULT */
+        $symtab->put_u16_le($s->shndx);
+        $symtab->put_u64_le($s->value);
+        $symtab->put_u64_le($s->size);
+        $i = $i + 1;
+    }
+}
+
+fn elf_emit_rela_text(ByteBuf $rela, [EncReloc] $relocs, array $sym_idx_map): void {
+    $n = count($relocs);
+    $i = 0;
+    while ($i < $n) {
+        $r = $relocs[$i];
+        $sidx = intval($sym_idx_map["s:" . $r->sym]);
+        $rela->put_u64_le($r->offset);
+        $rela->put_u64_le(($sidx << 32) | ($r->rel_type & 4294967295));
+        $rela->put_i64_le($r->addend);
+        $i = $i + 1;
+    }
+}
+
+fn elf_emit_rela_data(ByteBuf $rela, [X86DataReloc] $relocs, array $sym_idx_map): void {
+    $n = count($relocs);
+    $i = 0;
+    while ($i < $n) {
+        $r = $relocs[$i];
+        if ($r->section == 1) {
+            $sidx = intval($sym_idx_map["s:" . $r->sym]);
+            $rela->put_u64_le($r->offset);
+            $rela->put_u64_le(($sidx << 32) | ($r->rel_type & 4294967295));
+            $rela->put_i64_le($r->addend);
+        }
+        $i = $i + 1;
+    }
+}
+
+fn elf_write_object(X86Module $xmod, EncTextOut $text_out, string $obj_path): bool {
+    /* 1. Lay out .rodata, .data, .bss and collect defined local & global symbols */
+    $rodata = util_bytebuf_new(2048);
+    $data   = util_bytebuf_new(512);
+    $bss_sz = 0;
+
+    $sl = new ElfSymLists();
+    $sl->local_syms = [];
+    $sl->global_syms = [];
+    $sl->all_syms = [];
+    $local_syms = $sl->local_syms;
+    $global_syms = $sl->global_syms;
+    $defined_map = [];
+
+    /* Symbol 0: mandatory STN_UNDEF null entry */
+    array_push($local_syms, elf_make_sym("", 0, 0, 0, 0, 0));
+    /* Section symbols for .text(1), .rodata(2), .data(3), .bss(4) */
+    array_push($local_syms, elf_make_sym("", 0, 3, 1, 0, 0));
+    array_push($local_syms, elf_make_sym("", 0, 3, 2, 0, 0));
+    array_push($local_syms, elf_make_sym("", 0, 3, 3, 0, 0));
+    array_push($local_syms, elf_make_sym("", 0, 3, 4, 0, 0));
+
+    /* Data items -> .rodata(2), .data(3), .bss(4) */
+    $nd = count($xmod->data_items);
+    $di = 0;
+    while ($di < $nd) {
+        $it = $xmod->data_items[$di];
+        $sh = 2;
+        $off = 0;
+        $sz = strlen($it->bytes);
+        if ($it->section == 0) {
+            $rodata->align_to($it->align);
+            $off = $rodata->len();
+            $rodata->put_bytes($it->bytes);
+            $sh = 2;
+        } else if ($it->section == 1) {
+            $data->align_to($it->align);
+            $off = $data->len();
+            $data->put_bytes($it->bytes);
+            $sh = 3;
+        } else {
+            $al = $it->align > 1 ? $it->align : 8;
+            $rem = $bss_sz % $al;
+            if ($rem != 0) { $bss_sz = $bss_sz + ($al - $rem); }
+            $off = $bss_sz;
+            $sz = $it->bss_size;
+            $bss_sz = $bss_sz + $sz;
+            $sh = 4;
+        }
+        $sym = elf_make_sym($it->sym, $it->is_local ? 0 : 1, 1, $sh, $off, $sz);
+        if ($it->is_local) { array_push($local_syms, $sym); }
+        else { array_push($global_syms, $sym); }
+        $defined_map["s:" . $it->sym] = 1;
+        $di = $di + 1;
+    }
+
+    /* Function symbols -> .text(1) */
+    $nf = count($text_out->func_syms);
+    $fi = 0;
+    while ($fi < $nf) {
+        $fs = $text_out->func_syms[$fi];
+        $sym = elf_make_sym($fs->name, $fs->is_exported ? 1 : 0, 2, 1, $fs->offset, $fs->size);
+        if ($fs->is_exported) { array_push($global_syms, $sym); }
+        else { array_push($local_syms, $sym); }
+        $defined_map["s:" . $fs->name] = 1;
+        $fi = $fi + 1;
+    }
+
+    /* 2. Collect undefined external symbols referenced by relocations (deterministic order) */
+    $nr = count($text_out->relocs);
+    $ri = 0;
+    while ($ri < $nr) {
+        $r = $text_out->relocs[$ri];
+        $k = "s:" . $r->sym;
+        if (!array_key_exists($k, $defined_map)) {
+            $st = ($r->rel_type == x86_rel_tpoff32()) ? 6 : 0; /* STT_TLS or STT_NOTYPE */
+            array_push($global_syms, elf_make_sym($r->sym, 1, $st, 0, 0, 0));
+            $defined_map[$k] = 1;
+        }
+        $ri = $ri + 1;
+    }
+    $ndr = count($xmod->data_relocs);
+    $dri = 0;
+    while ($dri < $ndr) {
+        $dr = $xmod->data_relocs[$dri];
+        $k = "s:" . $dr->sym;
+        if (!array_key_exists($k, $defined_map)) {
+            array_push($global_syms, elf_make_sym($dr->sym, 1, 0, 0, 0, 0));
+            $defined_map[$k] = 1;
+        }
+        $dri = $dri + 1;
+    }
+
+    /* 3. Build unified symbol table (locals first, then globals) + name->index map */
+    $all_syms = $sl->all_syms;
+    $sym_idx_map = [];
+    $first_global = count($local_syms);
+    $i = 0;
+    while ($i < $first_global) {
+        $s = $local_syms[$i];
+        if (strlen($s->name) > 0) { $sym_idx_map["s:" . $s->name] = count($all_syms); }
+        array_push($all_syms, $s);
+        $i = $i + 1;
+    }
+    $ng = count($global_syms);
+    $i = 0;
+    while ($i < $ng) {
+        $s = $global_syms[$i];
+        $sym_idx_map["s:" . $s->name] = count($all_syms);
+        array_push($all_syms, $s);
+        $i = $i + 1;
+    }
+
+    $symtab = util_bytebuf_new(count($all_syms) * 24 + 64);
+    $strtab = util_bytebuf_new(1024);
+    $strtab->put_u8(0); /* strtab[0] = "" */
+    elf_write_symtab($symtab, $strtab, $all_syms);
+
+    $rela_text = util_bytebuf_new(count($text_out->relocs) * 24 + 24);
+    elf_emit_rela_text($rela_text, $text_out->relocs, $sym_idx_map);
+    $rela_data = util_bytebuf_new(count($xmod->data_relocs) * 24 + 24);
+    elf_emit_rela_data($rela_data, $xmod->data_relocs, $sym_idx_map);
+
+    /* 4. Build .shstrtab */
+    $shstr = util_bytebuf_new(256);
+    $shstr->put_u8(0);
+    $nm_text      = elf_add_str($shstr, ".text");
+    $nm_rodata    = elf_add_str($shstr, ".rodata");
+    $nm_data      = elf_add_str($shstr, ".data");
+    $nm_bss       = elf_add_str($shstr, ".bss");
+    $nm_rela_text = elf_add_str($shstr, ".rela.text");
+    $nm_rela_data = elf_add_str($shstr, ".rela.data");
+    $nm_symtab    = elf_add_str($shstr, ".symtab");
+    $nm_strtab    = elf_add_str($shstr, ".strtab");
+    $nm_shstrtab  = elf_add_str($shstr, ".shstrtab");
+    $nm_gnustack  = elf_add_str($shstr, ".note.GNU-stack");
+
+    /* 5. Assemble final ELF64 file */
+    $out = util_bytebuf_new(4096 + $text_out->code->len() + $rodata->len());
+    /* ELF64 header (64 bytes; patch e_shoff at +40 later) */
+    $out->put_u8(127); $out->put_u8(69); $out->put_u8(76); $out->put_u8(70); /* \x7fELF */
+    $out->put_u8(2); $out->put_u8(1); $out->put_u8(1); $out->put_u8(0);     /* 64-bit LE v1 SysV */
+    $out->put_zeros(8);
+    $out->put_u16_le(1);   /* ET_REL */
+    $out->put_u16_le(62);  /* EM_X86_64 */
+    $out->put_u32_le(1);   /* EV_CURRENT */
+    $out->put_u64_le(0);   /* e_entry */
+    $out->put_u64_le(0);   /* e_phoff */
+    $out->put_u64_le(0);   /* e_shoff (patched at offset 40) */
+    $out->put_u32_le(0);   /* e_flags */
+    $out->put_u16_le(64);  /* e_ehsize */
+    $out->put_u16_le(0);   /* e_phentsize */
+    $out->put_u16_le(0);   /* e_phnum */
+    $out->put_u16_le(64);  /* e_shentsize */
+    $out->put_u16_le(11);  /* e_shnum */
+    $out->put_u16_le(9);   /* e_shstrndx = .shstrtab */
+
+    $out->align_to(16);
+    $off_text = $out->len();
+    $out->put_bytes($text_out->code->to_string());
+
+    $out->align_to(16);
+    $off_rodata = $out->len();
+    $out->put_bytes($rodata->to_string());
+
+    $out->align_to(8);
+    $off_data = $out->len();
+    $out->put_bytes($data->to_string());
+
+    $out->align_to(8);
+    $off_rela_text = $out->len();
+    $out->put_bytes($rela_text->to_string());
+
+    $out->align_to(8);
+    $off_rela_data = $out->len();
+    $out->put_bytes($rela_data->to_string());
+
+    $out->align_to(8);
+    $off_symtab = $out->len();
+    $out->put_bytes($symtab->to_string());
+
+    $off_strtab = $out->len();
+    $out->put_bytes($strtab->to_string());
+
+    $off_shstr = $out->len();
+    $out->put_bytes($shstr->to_string());
+
+    $out->align_to(8);
+    $shoff = $out->len();
+    $out->patch_u64_le(40, $shoff);
+
+    /* Section headers (11 * 64 bytes) */
+    elf_put_shdr($out, 0,            0, 0,  0, 0,             0,                   0, 0,             0,  0);
+    elf_put_shdr($out, $nm_text,     1, 6,  0, $off_text,     $text_out->code->len(), 0, 0,        16,  0);
+    elf_put_shdr($out, $nm_rodata,   1, 2,  0, $off_rodata,   $rodata->len(),      0, 0,           16,  0);
+    elf_put_shdr($out, $nm_data,     1, 3,  0, $off_data,     $data->len(),        0, 0,            8,  0);
+    elf_put_shdr($out, $nm_bss,      8, 3,  0, $off_data + $data->len(), $bss_sz,  0, 0,            8,  0);
+    elf_put_shdr($out, $nm_rela_text,4, 64, 0, $off_rela_text,$rela_text->len(),   7, 1,            8, 24);
+    elf_put_shdr($out, $nm_rela_data,4, 64, 0, $off_rela_data,$rela_data->len(),   7, 3,            8, 24);
+    elf_put_shdr($out, $nm_symtab,   2, 0,  0, $off_symtab,   $symtab->len(),      8, $first_global,8, 24);
+    elf_put_shdr($out, $nm_strtab,   3, 0,  0, $off_strtab,   $strtab->len(),      0, 0,            1,  0);
+    elf_put_shdr($out, $nm_shstrtab, 3, 0,  0, $off_shstr,    $shstr->len(),       0, 0,            1,  0);
+    elf_put_shdr($out, $nm_gnustack, 1, 0,  0, $shoff,        0,                   0, 0,            1,  0);
+
+    $ok = $out->write_file($obj_path);
+    $rodata->dispose();
+    $data->dispose();
+    $symtab->dispose();
+    $strtab->dispose();
+    $rela_text->dispose();
+    $rela_data->dispose();
+    $shstr->dispose();
+    $out->dispose();
+    return $ok;
+}

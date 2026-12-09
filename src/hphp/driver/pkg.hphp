@@ -1,0 +1,1161 @@
+// src/hphp/driver/pkg.hphp — HolyPHP package manager core, .hpx archives, HTTP registry client & CLI.
+// Prefix: pkg_ / Pkg*.
+// Parity with src/hphpc/pkgcore.c, src/hphpc/pkgnet.c, and pkg_* in src/hphpc/main.c.
+// Requires: core/util.hphp, core/diag.hphp imported before this file.
+// Cross-module calls: proj_manifest_as_json, proj_review_package, cli_do_check_file.
+
+fn pkg_version_str(): string { return "1.1.3"; }
+fn pkg_manifest_name(): string { return "hphp.json"; }
+fn pkg_index_name(): string { return "registry.json"; }
+fn pkg_registry_file(): string { return "registry_url"; }
+fn pkg_default_registry(): string { return "http://hphp.ch:8930"; }
+
+class PkgManifest {
+    public string $name;
+    public string $version;
+    public string $entry;
+    public string $desc;
+    public string $author;
+
+    public function __construct() {
+        $this->name = "";
+        $this->version = "";
+        $this->entry = "";
+        $this->desc = "";
+        $this->author = "";
+    }
+}
+
+class PkgInstalled {
+    public string $name;
+    public string $version;
+
+    public function __construct(string $name, string $version) {
+        $this->name = $name;
+        $this->version = $version;
+    }
+}
+
+class PkgHttpResp {
+    public bool $ok;
+    public int $status;
+    public string $body;
+    public string $err;
+
+    public function __construct() {
+        $this->ok = false;
+        $this->status = 0;
+        $this->body = "";
+        $this->err = "";
+    }
+}
+
+class PkgFetchResult {
+    public bool $ok;
+    public string $hpx;
+    public string $source;
+    public string $err;
+
+    public function __construct() {
+        $this->ok = false;
+        $this->hpx = "";
+        $this->source = "";
+        $this->err = "";
+    }
+}
+
+class PkgPackList {
+    public [string] $files;
+    public [int] $lens;
+
+    public function __construct() {
+        $this->files = [];
+        $this->lens = [];
+    }
+}
+
+class PkgStrListBox {
+    public [string] $v;
+    public function __construct() { $this->v = []; }
+}
+
+class PkgInstListBox {
+    public [PkgInstalled] $v;
+    public function __construct() { $this->v = []; }
+}
+
+fn pkg_empty_str_list(): [string] {
+    $b = new PkgStrListBox();
+    return $b->v;
+}
+
+fn pkg_empty_inst_list(): [PkgInstalled] {
+    $b = new PkgInstListBox();
+    return $b->v;
+}
+
+// =====================================================================
+// Compiler directory & bundled official library discovery
+// =====================================================================
+
+fn pkg_set_compiler_exe(string $exe): void {
+    global $g_pkg_compiler_exe;
+    $g_pkg_compiler_exe = $exe;
+}
+
+fn pkg_compiler_dir(): string {
+    global $g_pkg_compiler_exe;
+    $exe = "";
+    if ($g_pkg_compiler_exe !== null) {
+        $exe = strval($g_pkg_compiler_exe);
+    }
+    if (strlen($exe) == 0) {
+        $rp = realpath("/proc/self/exe");
+        if ($rp !== false) {
+            $exe = strval($rp);
+        }
+    }
+    if (strlen($exe) == 0) {
+        return getcwd();
+    }
+    $rp2 = realpath($exe);
+    if ($rp2 !== false) {
+        $exe = strval($rp2);
+    }
+    return util_path_dirname($exe);
+}
+
+fn pkg_find_bundled_libs_dir(): string {
+    $cdir = pkg_compiler_dir();
+    $cands = [
+        util_path_join($cdir, "packages/lib"),
+        util_path_join($cdir, "../packages/lib"),
+        util_path_join($cdir, "../../packages/lib"),
+        util_path_join($cdir, "lib"),
+        util_path_join($cdir, "../lib"),
+    ];
+    $nc = count($cands);
+    for ($i = 0; $i < $nc; $i++) {
+        $d = util_path_normalize(strval($cands[$i]));
+        if (is_dir($d) && file_exists(util_path_join($d, "testing/testing.hphp"))) {
+            return $d;
+        }
+    }
+    // Walk upward from cwd (useful during development / test runs).
+    $cur = getcwd();
+    for ($depth = 0; $depth < 12; $depth++) {
+        $pl = util_path_join($cur, "packages/lib");
+        if (is_dir($pl) && file_exists(util_path_join($pl, "testing/testing.hphp"))) {
+            return $pl;
+        }
+        $parent = util_path_dirname($cur);
+        if ($parent === $cur || strlen($parent) == 0) {
+            break;
+        }
+        $cur = $parent;
+    }
+    return "";
+}
+
+fn pkg_strip_hphp_ext(string $name): string {
+    if (str_ends_with($name, ".hphp")) {
+        return substr($name, 0, strlen($name) - 5);
+    }
+    return $name;
+}
+
+fn pkg_is_known_official_name(string $stem): bool {
+    if (strlen($stem) == 0 || str_contains($stem, "|")) {
+        return false;
+    }
+    $known = "|ansi|async|base32|bitset|bloom|checksum|cipher|cli|cliargs|collections|"
+        . "color|cron|csv|datetime|di|diff|dotenv|envfile|event|format|fsm|fuzzy|"
+        . "glob|graph|heap|html|http|ide|ini|jwt|lexer|logger|lru|markdown|password|"
+        . "plural|ratelimit|retry|ringbuffer|router|sanitize|semver|set|stats|str|"
+        . "table|template|test|testing|thread|toml|totp|trie|ui|url|uuid|validate|"
+        . "websocket|xml|yaml|";
+    return str_contains($known, "|" . $stem . "|");
+}
+
+fn pkg_is_official(string $name): bool {
+    $stem = pkg_strip_hphp_ext($name);
+    if (strlen($stem) == 0) {
+        return false;
+    }
+    $bdir = pkg_find_bundled_libs_dir();
+    if (strlen($bdir) > 0) {
+        $entry = util_path_join($bdir, $stem . "/" . $stem . ".hphp");
+        if (file_exists($entry)) {
+            return true;
+        }
+    }
+    return pkg_is_known_official_name($stem);
+}
+
+// =====================================================================
+// Filesystem & formatting helpers
+// =====================================================================
+
+fn pkg_sort_strings([string] $arr): [string] {
+    $n = count($arr);
+    for ($i = 1; $i < $n; $i++) {
+        $key = $arr[$i];
+        $j = $i - 1;
+        while ($j >= 0 && strcmp($arr[$j], $key) > 0) {
+            $arr[$j + 1] = $arr[$j];
+            $j = $j - 1;
+        }
+        $arr[$j + 1] = $key;
+    }
+    return $arr;
+}
+
+fn pkg_list_sorted(string $dir): [string] {
+    $out = pkg_empty_str_list();
+    if (!is_dir($dir)) {
+        return $out;
+    }
+    $items = scandir($dir);
+    $n = count($items);
+    for ($i = 0; $i < $n; $i++) {
+        $nm = strval($items[$i]);
+        if ($nm === "." || $nm === "..") {
+            continue;
+        }
+        array_push($out, $nm);
+    }
+    return pkg_sort_strings($out);
+}
+
+fn pkg_remove_tree(string $path): bool {
+    if (!file_exists($path) && !is_dir($path)) {
+        return true;
+    }
+    if (is_dir($path)) {
+        $items = scandir($path);
+        $n = count($items);
+        for ($i = 0; $i < $n; $i++) {
+            $nm = strval($items[$i]);
+            if ($nm === "." || $nm === "..") {
+                continue;
+            }
+            pkg_remove_tree(util_path_join($path, $nm));
+        }
+        return rmdir($path);
+    }
+    return unlink($path);
+}
+
+fn pkg_write_file_mkdir(string $path, string $data): bool {
+    $dir = util_path_dirname($path);
+    if (strlen($dir) > 0 && $dir !== ".") {
+        cache_mkdir_p($dir);
+    }
+    $r = file_put_contents($path, $data);
+    return $r !== false;
+}
+
+fn pkg_pad_right(string $s, int $width): string {
+    $len = strlen($s);
+    if ($len >= $width) {
+        return $s;
+    }
+    return $s . str_repeat(" ", $width - $len);
+}
+
+// =====================================================================
+// Manifest & version helpers
+// =====================================================================
+
+fn pkg_name_ok(string $name): bool {
+    $n = strlen($name);
+    if ($n == 0) {
+        return false;
+    }
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($name, $i);
+        $ok = ($c >= 97 && $c <= 122) || ($c >= 48 && $c <= 57) || $c == 95;
+        if (!$ok) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn pkg_parse_ver3(string $s): [int] {
+    $parts = explode(".", $s);
+    $v0 = count($parts) > 0 ? intval($parts[0]) : 0;
+    $v1 = count($parts) > 1 ? intval($parts[1]) : 0;
+    $v2 = count($parts) > 2 ? intval($parts[2]) : 0;
+    return [$v0, $v1, $v2];
+}
+
+fn pkg_version_cmp(string $a, string $b): int {
+    $av = pkg_parse_ver3($a);
+    $bv = pkg_parse_ver3($b);
+    for ($i = 0; $i < 3; $i++) {
+        if ($av[$i] != $bv[$i]) {
+            return $av[$i] < $bv[$i] ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+// Fetch "key": "value" (first occurrence from start_pos) from flat JSON.
+fn pkg_json_get_str_from(string $js, string $key, int $start_pos): string {
+    $pat = "\"" . $key . "\"";
+    $pos = strpos($js, $pat, $start_pos);
+    if ($pos === false) {
+        return "";
+    }
+    $n = strlen($js);
+    $p = intval($pos) + strlen($pat);
+    while ($p < $n) {
+        $c = str_u8_at($js, $p);
+        if ($c == 32 || $c == 58 || $c == 9 || $c == 10 || $c == 13) {
+            $p = $p + 1;
+        } else {
+            break;
+        }
+    }
+    if ($p >= $n || str_u8_at($js, $p) != 34) {
+        return "";
+    }
+    $p = $p + 1;
+    $sb = sb_new();
+    while ($p < $n && str_u8_at($js, $p) != 34) {
+        if (str_u8_at($js, $p) == 92 && $p + 1 < $n) {
+            $p = $p + 1;
+        }
+        sb_put($sb, substr($js, $p, 1));
+        $p = $p + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+fn pkg_json_get_str(string $js, string $key): string {
+    return pkg_json_get_str_from($js, $key, 0);
+}
+
+fn pkg_manifest_parse(string $js, string $dir): PkgManifest {
+    $label = strlen($dir) > 0 ? $dir : "package";
+    if (strlen($js) == 0) {
+        diag_fatal_plain($label . ": empty or missing " . pkg_manifest_name());
+    }
+    $m = new PkgManifest();
+    $m->name = pkg_json_get_str($js, "name");
+    $m->version = pkg_json_get_str($js, "version");
+    $m->entry = pkg_json_get_str($js, "entry");
+    $m->desc = pkg_json_get_str($js, "description");
+    $m->author = pkg_json_get_str($js, "author");
+    if (!pkg_name_ok($m->name)) {
+        diag_fatal_plain($label . ": manifest needs a valid \"name\" (lowercase letters, digits, _)");
+    }
+    if (strlen($m->version) == 0) {
+        diag_fatal_plain($label . ": manifest needs a \"version\" (e.g. \"1.0.0\")");
+    }
+    if (strlen($m->entry) == 0) {
+        $m->entry = $m->name . ".hphp";
+    }
+    return $m;
+}
+
+fn pkg_read_manifest_of(string $dir): PkgManifest {
+    $mf = util_path_join($dir, pkg_manifest_name());
+    $js = util_read_file_soft($mf);
+    if ($js === null) {
+        $conv = proj_manifest_as_json($dir);
+        if (strlen($conv) > 0) {
+            $js = $conv;
+        }
+    }
+    if ($js === null) {
+        diag_fatal_plain($dir . ": missing hphp.yaml (or " . pkg_manifest_name() . ")");
+    }
+    return pkg_manifest_parse(strval($js), $dir);
+}
+
+// =====================================================================
+// Package home & local registry.json
+// =====================================================================
+
+fn pkg_home(): string {
+    $ov = getenv("HPHP_HOME");
+    if (strlen($ov) > 0) {
+        cache_mkdir_p($ov);
+        return $ov;
+    }
+    $xdg = getenv("XDG_DATA_HOME");
+    $base = "";
+    if (strlen($xdg) > 0) {
+        $base = $xdg;
+    } else {
+        $h = getenv("HOME");
+        $base = strlen($h) > 0 ? util_path_join($h, ".local/share") : ".local/share";
+    }
+    $home = util_path_join($base, "hphp");
+    cache_mkdir_p($home);
+    return $home;
+}
+
+fn pkg_home_file(string $rel): string {
+    return util_path_join(pkg_home(), $rel);
+}
+
+fn pkg_dir_of(string $name): string {
+    return pkg_home_file("packages/" . $name);
+}
+
+fn pkg_registry_url(): string {
+    $f = pkg_home_file(pkg_registry_file());
+    $v = util_read_file_soft($f);
+    if ($v === null) {
+        return "";
+    }
+    return trim(strval($v));
+}
+
+fn pkg_registry_url_or_default(): string {
+    $env = getenv("HPHP_REGISTRY");
+    if (strlen($env) > 0) {
+        return $env;
+    }
+    $from_file = pkg_registry_url();
+    if (strlen($from_file) > 0) {
+        return $from_file;
+    }
+    return pkg_default_registry();
+}
+
+fn pkg_registry_read(): [PkgInstalled] {
+    $f = pkg_home_file(pkg_index_name());
+    $raw = util_read_file_soft($f);
+    $d = $raw !== null ? strval($raw) : "[]";
+    $out = pkg_empty_inst_list();
+    $pos = 0;
+    $n = strlen($d);
+    while ($pos < $n) {
+        $hit = strpos($d, "\"name\"", $pos);
+        if ($hit === false) {
+            break;
+        }
+        $idx = intval($hit);
+        $nm = pkg_json_get_str_from($d, "name", $idx);
+        $vr = pkg_json_get_str_from($d, "version", $idx);
+        if (strlen($nm) == 0) {
+            break;
+        }
+        array_push($out, new PkgInstalled($nm, $vr));
+        $pos = $idx + 6;
+    }
+    return $out;
+}
+
+fn pkg_registry_write([PkgInstalled] $list): void {
+    $sb = sb_new();
+    sb_put($sb, "[\n");
+    $n = count($list);
+    for ($i = 0; $i < $n; $i++) {
+        $item = $list[$i];
+        $comma = ($i + 1 < $n) ? "," : "";
+        sb_put($sb, "  {\"name\": \"" . $item->name . "\", \"version\": \"" . $item->version . "\"}" . $comma . "\n");
+    }
+    sb_put($sb, "]\n");
+    pkg_write_file_mkdir(pkg_home_file(pkg_index_name()), sb_take_safe($sb));
+}
+
+fn pkg_registry_add(string $name, string $version): void {
+    $list = pkg_registry_read();
+    $n = count($list);
+    $replaced = false;
+    for ($i = 0; $i < $n; $i++) {
+        if ($list[$i]->name === $name) {
+            $list[$i]->version = $version;
+            $replaced = true;
+        }
+    }
+    if (!$replaced) {
+        array_push($list, new PkgInstalled($name, $version));
+    }
+    pkg_registry_write($list);
+}
+
+fn pkg_registry_remove(string $name): void {
+    $list = pkg_registry_read();
+    $kept = pkg_empty_inst_list();
+    $n = count($list);
+    for ($i = 0; $i < $n; $i++) {
+        if ($list[$i]->name !== $name) {
+            array_push($kept, $list[$i]);
+        }
+    }
+    pkg_registry_write($kept);
+}
+
+fn pkg_is_installed(string $name): bool {
+    $list = pkg_registry_read();
+    $n = count($list);
+    for ($i = 0; $i < $n; $i++) {
+        if ($list[$i]->name === $name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn pkg_installed_version(string $name): string {
+    $list = pkg_registry_read();
+    $n = count($list);
+    for ($i = 0; $i < $n; $i++) {
+        if ($list[$i]->name === $name) {
+            return $list[$i]->version;
+        }
+    }
+    return "";
+}
+
+// =====================================================================
+// .hpx archive format: "<name> <size>\n<bytes>...HPHX1\n"
+// =====================================================================
+
+fn pkg_pack_skip_top(string $name): bool {
+    return $name === ".hphp" || $name === ".git" || $name === "build";
+}
+
+fn pkg_collect_dir(string $dir, string $rel, PkgPackList $pl): void {
+    $cur = strlen($rel) > 0 ? util_path_join($dir, $rel) : $dir;
+    $entries = pkg_list_sorted($cur);
+    $n = count($entries);
+    for ($i = 0; $i < $n; $i++) {
+        $nm = $entries[$i];
+        if ($nm === "hphp.lock") {
+            continue;
+        }
+        if (strlen($rel) == 0 && pkg_pack_skip_top($nm)) {
+            continue;
+        }
+        $sub = strlen($rel) > 0 ? ($rel . "/" . $nm) : $nm;
+        $full = util_path_join($dir, $sub);
+        if (is_dir($full)) {
+            pkg_collect_dir($dir, $sub, $pl);
+        } elseif (count($pl->files) < 1024) {
+            $data = util_read_file_soft($full);
+            if ($data !== null) {
+                array_push($pl->files, $sub);
+                array_push($pl->lens, strlen(strval($data)));
+            }
+        }
+    }
+}
+
+fn pkg_pack_dir(string $dir, string $hpx_path): bool {
+    if (!is_dir($dir)) {
+        diag_fatal_plain("not a directory: " . $dir);
+    }
+    $pl = new PkgPackList();
+    pkg_collect_dir($dir, "", $pl);
+    $sb = sb_new();
+    $n = count($pl->files);
+    $has_json = false;
+    for ($i = 0; $i < $n; $i++) {
+        $rel = $pl->files[$i];
+        if ($rel === pkg_manifest_name()) {
+            $has_json = true;
+        }
+        $full = util_path_join($dir, $rel);
+        $raw = util_read_file_soft($full);
+        $data = $raw !== null ? strval($raw) : "";
+        sb_put($sb, $rel . " " . strlen($data) . "\n");
+        sb_put($sb, $data);
+    }
+    if (!$has_json) {
+        $js = proj_manifest_as_json($dir);
+        if (strlen($js) > 0) {
+            sb_put($sb, pkg_manifest_name() . " " . strlen($js) . "\n");
+            sb_put($sb, $js);
+        }
+    }
+    sb_put($sb, "HPHX1\n");
+    if (!pkg_write_file_mkdir($hpx_path, sb_take_safe($sb))) {
+        diag_fatal_plain("cannot write " . $hpx_path);
+    }
+    return true;
+}
+
+fn pkg_extract(string $hpx_path, string $destdir): int {
+    $raw = util_read_file_soft($hpx_path);
+    if ($raw === null) {
+        diag_fatal_plain("cannot read " . $hpx_path);
+    }
+    $d = strval($raw);
+    $len = strlen($d);
+    cache_mkdir_p($destdir);
+    $pos = 0;
+    $files = 0;
+    while ($pos < $len) {
+        $nl = strpos($d, "\n", $pos);
+        if ($nl === false) {
+            break;
+        }
+        $nl_i = intval($nl);
+        $hdr = substr($d, $pos, $nl_i - $pos);
+        $pos = $nl_i + 1;
+        if ($hdr === "HPHX1") {
+            break;
+        }
+        $sp = strpos($hdr, " ");
+        if ($sp === false) {
+            break;
+        }
+        $sp_i = intval($sp);
+        $name = substr($hdr, 0, $sp_i);
+        $sz = intval(substr($hdr, $sp_i + 1, strlen($hdr) - $sp_i - 1));
+        if ($sz < 0 || $pos + $sz > $len) {
+            break;
+        }
+        // Sanitize: reject absolute paths and '..' traversal.
+        if (str_starts_with($name, "/") || str_contains($name, "..")) {
+            $pos = $pos + $sz;
+            continue;
+        }
+        $payload = substr($d, $pos, $sz);
+        $out = util_path_join($destdir, $name);
+        if (!pkg_write_file_mkdir($out, $payload)) {
+            diag_fatal_plain("cannot write " . $out);
+        }
+        $pos = $pos + $sz;
+        $files = $files + 1;
+    }
+    return $files;
+}
+
+fn pkg_list_entries(string $hpx_path): [string] {
+    $raw = util_read_file_soft($hpx_path);
+    if ($raw === null) {
+        diag_fatal_plain("cannot read " . $hpx_path);
+    }
+    $d = strval($raw);
+    $len = strlen($d);
+    $names = pkg_empty_str_list();
+    $pos = 0;
+    while ($pos < $len) {
+        $nl = strpos($d, "\n", $pos);
+        if ($nl === false) {
+            break;
+        }
+        $nl_i = intval($nl);
+        $hdr = substr($d, $pos, $nl_i - $pos);
+        $pos = $nl_i + 1;
+        if ($hdr === "HPHX1") {
+            break;
+        }
+        $sp = strpos($hdr, " ");
+        if ($sp === false) {
+            break;
+        }
+        $sp_i = intval($sp);
+        $name = substr($hdr, 0, $sp_i);
+        $sz = intval(substr($hdr, $sp_i + 1, strlen($hdr) - $sp_i - 1));
+        if ($sz < 0 || $pos + $sz > $len) {
+            break;
+        }
+        array_push($names, $name);
+        $pos = $pos + $sz;
+    }
+    return $names;
+}
+
+// =====================================================================
+// HTTP/1.1 registry client (uses runtime http_request builtin)
+// =====================================================================
+
+fn pkg_http_request(string $method, string $url, string $ctype, string $body): PkgHttpResp {
+    $resp = new PkgHttpResp();
+    if (!str_starts_with($url, "http://")) {
+        util_eprintln("hphp: only http:// registry URLs supported (" . $url . ")");
+        $resp->err = "unsupported url";
+        return $resp;
+    }
+    $headers = ["User-Agent: hphp/1.0", "Accept: */*"];
+    if (strlen($ctype) > 0) {
+        array_push($headers, "Content-Type: " . $ctype);
+    }
+    $r = http_request($url, $method, $body, $headers);
+    if ($r === false || !is_array($r)) {
+        $resp->err = "registry unreachable";
+        return $resp;
+    }
+    $resp->ok = true;
+    $resp->status = intval($r["status"]);
+    $resp->body = strval($r["body"]);
+    return $resp;
+}
+
+fn pkg_http_get(string $url): PkgHttpResp {
+    return pkg_http_request("GET", $url, "", "");
+}
+
+fn pkg_http_post(string $url, string $ctype, string $body): PkgHttpResp {
+    $ct = strlen($ctype) > 0 ? $ctype : "application/octet-stream";
+    return pkg_http_request("POST", $url, $ct, $body);
+}
+
+// =====================================================================
+// Import candidate lookup & bundled library staging
+// =====================================================================
+
+fn pkg_import_candidate(string $spec): string {
+    $slash = strpos($spec, "/");
+    if ($slash !== false) {
+        $si = intval($slash);
+        if ($si <= 0) {
+            return "";
+        }
+        $pkg = substr($spec, 0, $si);
+        if (!pkg_is_installed($pkg)) {
+            return "";
+        }
+        $dir = pkg_dir_of($pkg);
+        $rest = substr($spec, $si + 1, strlen($spec) - $si - 1);
+        return util_path_join($dir, $rest);
+    }
+    $stem = pkg_strip_hphp_ext($spec);
+    if (!pkg_is_installed($stem)) {
+        return "";
+    }
+    $dir = pkg_dir_of($stem);
+    $mf = util_path_join($dir, pkg_manifest_name());
+    $js = util_read_file_soft($mf);
+    if ($js !== null) {
+        $entry = pkg_json_get_str(strval($js), "entry");
+        if (strlen($entry) > 0) {
+            return util_path_join($dir, $entry);
+        }
+    }
+    return util_path_join($dir, $stem . ".hphp");
+}
+
+fn pkg_copy_tree(string $src_dir, string $dst_dir): void {
+    cache_mkdir_p($dst_dir);
+    $items = pkg_list_sorted($src_dir);
+    $n = count($items);
+    for ($i = 0; $i < $n; $i++) {
+        $nm = $items[$i];
+        $sp = util_path_join($src_dir, $nm);
+        $dp = util_path_join($dst_dir, $nm);
+        if (is_dir($sp)) {
+            pkg_copy_tree($sp, $dp);
+        } else {
+            $data = util_read_file_soft($sp);
+            if ($data !== null) {
+                pkg_write_file_mkdir($dp, strval($data));
+            }
+        }
+    }
+}
+
+// Stage an official bundled library from packages/lib/<stem> into a real .hpx.
+fn pkg_bundled_hpx(string $name): string {
+    $stem = pkg_strip_hphp_ext($name);
+    $bdir = pkg_find_bundled_libs_dir();
+    if (strlen($bdir) == 0) {
+        return "";
+    }
+    $srcdir = util_path_join($bdir, $stem);
+    $entry = util_path_join($srcdir, $stem . ".hphp");
+    if (!is_dir($srcdir) || !file_exists($entry)) {
+        return "";
+    }
+    $cache = pkg_home_file("cache");
+    cache_mkdir_p($cache);
+    $stage = pkg_home_file("cache/.embedded");
+    pkg_remove_tree($stage);
+    pkg_copy_tree($srcdir, $stage);
+    $mf = util_path_join($stage, pkg_manifest_name());
+    if (!file_exists($mf)) {
+        $json = "{\n"
+            . "  \"name\": \"" . $stem . "\",\n"
+            . "  \"version\": \"" . pkg_version_str() . "\",\n"
+            . "  \"entry\": \"" . $stem . ".hphp\",\n"
+            . "  \"description\": \"Bundled library (installed from the hphp binary).\",\n"
+            . "  \"author\": \"HolyPHP\"\n"
+            . "}\n";
+        pkg_write_file_mkdir($mf, $json);
+    }
+    $hpx = pkg_home_file("cache/" . $stem . "-bundled.hpx");
+    pkg_pack_dir($stage, $hpx);
+    pkg_remove_tree($stage);
+    return $hpx;
+}
+
+fn pkg_registry_hpx(string $name): PkgFetchResult {
+    $res = new PkgFetchResult();
+    $base = pkg_registry_url_or_default();
+    $url = $base . "/pkg/" . $name;
+    $http = pkg_http_get($url);
+    if (!$http->ok) {
+        $res->err = "registry unreachable";
+        return $res;
+    }
+    if ($http->status != 200) {
+        $res->err = $http->status == 404 ? "not on the registry" : "registry error";
+        return $res;
+    }
+    $cache = pkg_home_file("cache");
+    cache_mkdir_p($cache);
+    $out = util_path_join($cache, $name . ".hpx");
+    if (!pkg_write_file_mkdir($out, $http->body)) {
+        diag_fatal_plain("cannot write " . $out);
+    }
+    $res->ok = true;
+    $res->hpx = $out;
+    $res->source = "registry " . $base;
+    return $res;
+}
+
+// Fetch an archive for `name` without installing it (used by project.hphp).
+fn pkg_fetch_hpx(string $name): PkgFetchResult {
+    $res = new PkgFetchResult();
+    $bundled = pkg_bundled_hpx($name);
+    if (strlen($bundled) > 0) {
+        $res->ok = true;
+        $res->hpx = $bundled;
+        $res->source = "bundled";
+        return $res;
+    }
+    return pkg_registry_hpx($name);
+}
+
+// =====================================================================
+// Local search
+// =====================================================================
+
+fn pkg_search(string $query): int {
+    $list = pkg_registry_read();
+    $matches = 0;
+    echo pkg_pad_right("PACKAGE", 16) . " " . pkg_pad_right("VERSION", 10) . " SOURCE\n";
+    $n = count($list);
+    for ($i = 0; $i < $n; $i++) {
+        $item = $list[$i];
+        if (strlen($query) > 0 && !str_contains($item->name, $query)) {
+            continue;
+        }
+        $dir = pkg_dir_of($item->name);
+        $mf = util_path_join($dir, pkg_manifest_name());
+        $raw = util_read_file_soft($mf);
+        $desc = $raw !== null ? pkg_json_get_str(strval($raw), "description") : "";
+        $sep = strlen($desc) > 0 ? " — " : "";
+        echo pkg_pad_right($item->name, 16) . " " . pkg_pad_right($item->version, 10) . " installed" . $sep . "\n";
+        if (strlen($desc) > 0) {
+            echo str_repeat(" ", 28) . $desc . "\n";
+        }
+        $matches = $matches + 1;
+    }
+    $cache = pkg_home_file("cache");
+    if (is_dir($cache)) {
+        $files = pkg_list_sorted($cache);
+        $nf = count($files);
+        for ($j = 0; $j < $nf; $j++) {
+            $fn = $files[$j];
+            if (!str_contains($fn, ".hpx")) {
+                continue;
+            }
+            if (strlen($query) > 0 && !str_contains($fn, $query)) {
+                continue;
+            }
+            echo pkg_pad_right("(cached)", 16) . " " . pkg_pad_right("", 10) . " " . $fn . "\n";
+            $matches = $matches + 1;
+        }
+    }
+    return $matches;
+}
+
+// =====================================================================
+// `hphp pkg` subcommands
+// =====================================================================
+
+fn pkg_install_file_from(string $hpx_path, string $source, bool $trust): int {
+    $tmp = pkg_home_file("cache/.tmp-install");
+    pkg_remove_tree($tmp);
+    pkg_extract($hpx_path, $tmp);
+    $m = pkg_read_manifest_of($tmp);
+    $official = ($source === "bundled");
+    if (!$official && pkg_is_official($m->name)) {
+        pkg_remove_tree($tmp);
+        diag_fatal_plain("\"" . $m->name . "\" is the name of an official HolyPHP library; a community package\n  may not replace it (" . $source . ")");
+    }
+    if (!$official && !proj_review_package($tmp, $m->name, $m->version, $source, $trust)) {
+        pkg_remove_tree($tmp);
+        return 1;
+    }
+    $destdir = pkg_dir_of($m->name);
+    pkg_remove_tree($destdir);
+    cache_mkdir_p($destdir);
+    if (pkg_extract($hpx_path, $destdir) <= 0) {
+        diag_fatal_plain($hpx_path . ": empty package");
+    }
+    $entry = util_path_join($destdir, $m->entry);
+    if (util_read_file_soft($entry) === null) {
+        diag_fatal_plain($m->name . ": package entry \"" . $m->entry . "\" missing (rename it or set \"entry\" in hphp.json)");
+    }
+    pkg_registry_add($m->name, $m->version);
+    echo "installed " . $m->name . " " . $m->version . " -> " . $destdir . "\n";
+    echo "import it with:  import \"" . $m->name . "\";\n";
+    return 0;
+}
+
+fn pkg_cmd_pack([string] $args): int {
+    $dir = ".";
+    $n = count($args);
+    for ($i = 0; $i < $n; $i++) {
+        if ($args[$i] === "--dir" && $i + 1 < $n) {
+            $i = $i + 1;
+            $dir = $args[$i];
+        }
+    }
+    $m = pkg_read_manifest_of($dir);
+    $cache = pkg_home_file("cache");
+    cache_mkdir_p($cache);
+    $out = util_path_join($cache, $m->name . "-" . $m->version . ".hpx");
+    pkg_pack_dir($dir, $out);
+    echo "packed " . $dir . " (" . $m->name . " " . $m->version . ") -> " . $out . "\n";
+    return 0;
+}
+
+fn pkg_cmd_install([string] $args): int {
+    $what = "";
+    $trust = false;
+    $n = count($args);
+    for ($i = 0; $i < $n; $i++) {
+        $a = $args[$i];
+        if ($a === "--trust" || $a === "--yes" || $a === "-y") {
+            $trust = true;
+        } elseif (strlen($what) == 0) {
+            $what = $a;
+        }
+    }
+    if (strlen($what) == 0) {
+        util_eprintln("usage: hphp pkg install <name | ./file.hpx> [--trust]");
+        return 1;
+    }
+    $looks_file = str_contains($what, "/") || str_contains($what, ".hpx");
+    if ($looks_file) {
+        return pkg_install_file_from($what, "file " . $what, $trust);
+    }
+    $bundled = pkg_bundled_hpx($what);
+    if (strlen($bundled) > 0) {
+        return pkg_install_file_from($bundled, "bundled", true);
+    }
+    $res = pkg_registry_hpx($what);
+    if (!$res->ok) {
+        if ($res->err !== "registry unreachable") {
+            util_eprintln($what . ": " . $res->err);
+        }
+        diag_fatal_plain("cannot install \"" . $what . "\": not an official library and not on the registry\n  (check the name with: hphp pkg search " . $what . ")");
+    }
+    return pkg_install_file_from($res->hpx, $res->source, $trust);
+}
+
+fn pkg_cmd_remove([string] $args): int {
+    if (count($args) < 1) {
+        util_eprintln("usage: hphp pkg remove <name>");
+        return 1;
+    }
+    $name = $args[0];
+    if (!pkg_is_installed($name)) {
+        util_eprintln("not installed: " . $name);
+        return 1;
+    }
+    pkg_remove_tree(pkg_dir_of($name));
+    pkg_registry_remove($name);
+    echo "removed " . $name . "\n";
+    return 0;
+}
+
+fn pkg_cmd_list(): int {
+    $list = pkg_registry_read();
+    $n = count($list);
+    if ($n == 0) {
+        echo "no packages installed (try: hphp pkg install <name>)\n";
+        return 0;
+    }
+    echo pkg_pad_right("PACKAGE", 20) . " VERSION\n";
+    for ($i = 0; $i < $n; $i++) {
+        echo pkg_pad_right($list[$i]->name, 20) . " " . $list[$i]->version . "\n";
+    }
+    return 0;
+}
+
+fn pkg_cmd_search([string] $args): int {
+    $q = count($args) > 0 ? $args[0] : "";
+    $base = pkg_registry_url_or_default();
+    $http = pkg_http_get($base . "/search?q=" . $q);
+    if ($http->ok && $http->status == 200) {
+        echo $http->body;
+        return 0;
+    }
+    util_eprintln("(registry unreachable, showing local packages)");
+    return pkg_search($q) > 0 ? 0 : 1;
+}
+
+fn pkg_sanitize_dir_name(string $base): string {
+    $sb = sb_new();
+    $n = strlen($base);
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($base, $i);
+        if ($c >= 65 && $c <= 90) {
+            $c = $c + 32;
+        }
+        if (($c >= 97 && $c <= 122) || ($c >= 48 && $c <= 57) || $c == 95) {
+            sb_put($sb, chr($c));
+        }
+    }
+    $out = sb_take_safe($sb);
+    return strlen($out) > 0 ? $out : "mypkg";
+}
+
+fn pkg_cmd_init([string] $args): int {
+    $name = pkg_sanitize_dir_name(util_path_basename(getcwd()));
+    $n = count($args);
+    for ($i = 0; $i < $n; $i++) {
+        if ($args[$i] === "--name" && $i + 1 < $n) {
+            $i = $i + 1;
+            $name = $args[$i];
+        }
+    }
+    if (!pkg_name_ok($name)) {
+        diag_fatal_plain("package name must be lowercase letters, digits, _ (got \"" . $name . "\")");
+    }
+    $mf = "./" . pkg_manifest_name();
+    if (util_read_file_soft($mf) !== null) {
+        echo $mf . " already exists\n";
+        return 1;
+    }
+    $content = "{\n"
+        . "  \"name\": \"" . $name . "\",\n"
+        . "  \"version\": \"0.1.0\",\n"
+        . "  \"entry\": \"" . $name . ".hphp\",\n"
+        . "  \"description\": \"A HolyPHP package.\",\n"
+        . "  \"author\": \"\"\n"
+        . "}\n";
+    if (!pkg_write_file_mkdir($mf, $content)) {
+        diag_fatal_plain("cannot write " . $mf);
+    }
+    echo "created " . $mf . " — add " . $name . ".hphp and run:\n";
+    echo "  hphp pkg check      (validate it imports)\n";
+    echo "  hphp pkg pack       (build the .hpx)\n";
+    return 0;
+}
+
+fn pkg_cmd_check(): int {
+    $m = pkg_read_manifest_of(".");
+    $entry = "./" . $m->entry;
+    if (util_read_file_soft($entry) === null) {
+        diag_fatal_plain("entry \"" . $m->entry . "\" missing (create it or set \"entry\" in hphp.json)");
+    }
+    echo "checking " . $m->name . " " . $m->version . " (" . $m->entry . ")... ";
+    return cli_do_check_file($entry);
+}
+
+fn pkg_cmd_publish([string] $args): int {
+    $dir = ".";
+    $n = count($args);
+    for ($i = 0; $i < $n; $i++) {
+        if ($args[$i] === "--dir" && $i + 1 < $n) {
+            $i = $i + 1;
+            $dir = $args[$i];
+        }
+    }
+    $m = pkg_read_manifest_of($dir);
+    $cache = pkg_home_file("cache");
+    cache_mkdir_p($cache);
+    $hpx = util_path_join($cache, $m->name . "-" . $m->version . ".hpx");
+    pkg_pack_dir($dir, $hpx);
+    $raw = util_read_file_soft($hpx);
+    if ($raw === null) {
+        diag_fatal_plain("pack failed: " . $hpx);
+    }
+    $base = pkg_registry_url_or_default();
+    $resp = pkg_http_post($base . "/publish", "application/octet-stream", strval($raw));
+    if (!$resp->ok) {
+        diag_fatal_plain("registry unreachable: " . $base);
+    }
+    echo $resp->body;
+    return $resp->status == 200 ? 0 : 1;
+}
+
+fn pkg_cmd_registry([string] $args): int {
+    if (count($args) < 1) {
+        $env = getenv("HPHP_REGISTRY");
+        $from_file = pkg_registry_url();
+        $eff = pkg_registry_url_or_default();
+        echo "registry: " . $eff . "\n";
+        if (strlen($env) > 0) {
+            echo "  (from \$HPHP_REGISTRY; override with: hphp pkg registry <url>)\n";
+        } elseif (strlen($from_file) > 0) {
+            echo "  (change it with: hphp pkg registry <url>)\n";
+        } else {
+            echo "  (default — pin yours with: hphp pkg registry <url>\n"
+               . "           or:        export HPHP_REGISTRY=<url>)\n";
+        }
+        return 0;
+    }
+    $url = $args[0];
+    if (!str_starts_with($url, "http://")) {
+        diag_fatal_plain("registry URL must start with http:// (TLS comes later)");
+    }
+    $f = pkg_home_file(pkg_registry_file());
+    if (!pkg_write_file_mkdir($f, $url)) {
+        diag_fatal_plain("cannot write " . $f);
+    }
+    echo "registry set to " . $url . "\n";
+    return 0;
+}
+
+fn pkg_cmd_home(): int {
+    echo pkg_home() . "\n";
+    return 0;
+}
+
+fn pkg_slice_args([string] $args, int $start): [string] {
+    $out = pkg_empty_str_list();
+    $n = count($args);
+    for ($i = $start; $i < $n; $i++) {
+        array_push($out, $args[$i]);
+    }
+    return $out;
+}
+
+fn pkg_command([string] $args): int {
+    $n = count($args);
+    if ($n < 1 || $args[0] === "help" || $args[0] === "--help") {
+        echo "usage: hphp pkg <command>\n"
+           . "\n"
+           . "  init               create an hphp.json skeleton in this folder\n"
+           . "  check              type-check this package's entry\n"
+           . "  pack               build <name>-<version>.hpx from this folder\n"
+           . "  publish            pack + upload to the registry\n"
+           . "  install <what>     install a package (registry name or ./file.hpx)\n"
+           . "  remove <name>      uninstall\n"
+           . "  list               list installed packages\n"
+           . "  search [q]         search (registry when reachable, else local)\n"
+           . "  registry [url]     show or set the registry URL\n"
+           . "  home               print the package home directory\n";
+        return $n < 1 ? 1 : 0;
+    }
+    $sub = $args[0];
+    $rest = pkg_slice_args($args, 1);
+    if ($sub === "init")      { return pkg_cmd_init($rest); }
+    if ($sub === "check")     { return pkg_cmd_check(); }
+    if ($sub === "pack")      { return pkg_cmd_pack($rest); }
+    if ($sub === "publish")   { return pkg_cmd_publish($rest); }
+    if ($sub === "install")   { return pkg_cmd_install($rest); }
+    if ($sub === "remove")    { return pkg_cmd_remove($rest); }
+    if ($sub === "uninstall") { return pkg_cmd_remove($rest); }
+    if ($sub === "list")      { return pkg_cmd_list(); }
+    if ($sub === "search")    { return pkg_cmd_search($rest); }
+    if ($sub === "registry")  { return pkg_cmd_registry($rest); }
+    if ($sub === "home")      { return pkg_cmd_home(); }
+    util_eprintln("hphp pkg: unknown command \"" . $sub . "\" (try: hphp pkg help)");
+    return 1;
+}
