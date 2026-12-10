@@ -10,8 +10,10 @@
 #   2. Build build/hphp-stage2 using build/hphp-stage1 under strict zero-GCC & zero-as PATH.
 #   3. Build build/hphp-stage3 using build/hphp-stage2 under strict zero-GCC & zero-as PATH.
 #   4. Verify bit-for-bit fixed-point: sha256(build/hphp-stage2) == sha256(build/hphp-stage3).
-#   5. Optionally (--install) install build/hphp-stage2 -> ./hphp, backing up Stage 0 to
-#      build/hphp-stage0-c on first install.
+#   5. Attach HPHPRT01 standalone bundle (runtime archives + stdlib) onto a copy of
+#      build/hphp-stage2 -> build/hphp-standalone (keeping bare stage2/stage3 intact).
+#   6. Optionally (--install) install build/hphp-standalone -> ./hphp, backing up
+#      Stage 0 to build/hphp-stage0-c on first install.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -32,7 +34,8 @@ usage: scripts/build-selfhost.sh [options]
 Options:
   --fast              Reuse existing build/hphp-stage1 if present (skip Stage 0 -> Stage 1)
   --rebuild-runtime   Force rebuilding build/runtime-lib/*.a via scripts/build-runtime.sh
-  --install           After verifying stage2 == stage3, copy build/hphp-stage2 -> ./hphp
+  --install           After verifying stage2 == stage3 and attaching the HPHPRT01
+                      standalone bundle, install build/hphp-standalone -> ./hphp
                       (backs up Stage 0 to build/hphp-stage0-c if not already backed up)
   --stage0 <path>     Stage 0 bootstrap compiler path (default: ./hphp)
   -h, --help          Show this help
@@ -211,15 +214,27 @@ fi
 echo ""
 echo "PASS: Bit-for-bit fixed-point verified (sha256(stage2) == sha256(stage3) == $h2)"
 
-# ---- Step 5: Optional --install ---------------------------------------------
+# ---- Step 5: Attach HPHPRT01 standalone bundle ------------------------------
+STANDALONE="build/hphp-standalone"
+if [ -f "scripts/embed-bundle.py" ] && command -v python3 >/dev/null 2>&1; then
+    echo ""
+    echo "=== Attaching HPHPRT01 standalone bundle -> $STANDALONE ==="
+    python3 scripts/embed-bundle.py "$S2" --out "$STANDALONE" --rt-dir "$RT_DIR" --lib-dir "packages/lib"
+    chmod +x "$STANDALONE"
+else
+    echo "build-selfhost: ERROR: scripts/embed-bundle.py or python3 missing; cannot build standalone bundle" >&2
+    exit 1
+fi
+
+# ---- Step 6: Optional --install ---------------------------------------------
 if [ "$DO_INSTALL" -eq 1 ]; then
     BACKUP="build/hphp-stage0-c"
     if [ ! -e "$BACKUP" ] && [ -f "./hphp" ]; then
         cp -p "./hphp" "$BACKUP"
         echo "  Backed up Stage 0 compiler to $BACKUP"
     fi
-    cp -f "$S2" "./hphp.new"
+    cp -f "$STANDALONE" "./hphp.new"
     chmod +x "./hphp.new"
     mv -f "./hphp.new" "./hphp"
-    echo "  Installed $S2 -> ./hphp"
+    echo "  Installed standalone $STANDALONE -> ./hphp"
 fi

@@ -21,7 +21,6 @@ fn backend_find_rt_dir(string $argv0): string {
         util_path_join(util_path_dirname($exe_dir), "runtime-lib"),
         util_path_join(util_path_dirname($exe_dir), "build/runtime-lib"),
         "build/runtime-lib",
-        "/usr/local/lib/hphp/runtime-lib",
     ];
     $n = count($cands);
     $i = 0;
@@ -31,6 +30,16 @@ fn backend_find_rt_dir(string $argv0): string {
             return $d;
         }
         $i = $i + 1;
+    }
+    $bdir = cache_ensure_bundle_dir();
+    if (strlen($bdir) > 0) {
+        $brt = util_path_join($bdir, "runtime-lib");
+        if (file_exists(util_path_join($brt, "libhphp_std.a"))) {
+            return $brt;
+        }
+    }
+    if (file_exists("/usr/local/lib/hphp/runtime-lib/libhphp_std.a")) {
+        return "/usr/local/lib/hphp/runtime-lib";
     }
     return "build/runtime-lib";
 }

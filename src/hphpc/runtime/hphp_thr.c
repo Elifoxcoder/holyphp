@@ -127,7 +127,7 @@ static void *thr_trampoline(void *p) {
     ThrBoot b = *(ThrBoot *)p;
     free(p);
     hval r = hp_closure_call(b.clo, b.nargs, b.args);
-    (void)r;                           /* results travel via channels */
+    hp_val_rc_dec(r);                  /* results travel via channels */
     free(b.args);
     /* The record owns a strong closure reference until its creator joins.
      * Do not release it here: the closure's RC and global cycle registry are
@@ -152,7 +152,10 @@ hval hpbi_thr_spawn(hval clo, hval args) {
     if (n) {
         boot->args = (hval *)malloc((size_t)n * sizeof(hval));
         if (!boot->args) { free(boot); return thr_bool(false); }
-        memcpy(boot->args, packed, (size_t)n * sizeof(hval));
+        for (int i = 0; i < n; i++) {
+            hp_val_rc_inc(packed[i]);  /* owns its argument through callback cleanup */
+            boot->args[i] = packed[i];
+        }
     } else {
         boot->args = NULL;
     }
@@ -177,6 +180,7 @@ hval hpbi_thr_spawn(hval clo, hval args) {
     if (pthread_create(&rec->pt, NULL, thr_trampoline, boot) != 0) {
         g_thr_len--;
         pthread_mutex_unlock(&g_thr_mu);
+        for (int i = 0; i < boot->nargs; i++) hp_val_rc_dec(boot->args[i]);
         free(boot->args);
         free(boot);
         hp_val_rc_dec(hp_of_clo(clo.u.c));

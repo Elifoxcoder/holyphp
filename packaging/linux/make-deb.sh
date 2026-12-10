@@ -3,32 +3,34 @@
 #
 #   bash packaging/linux/make-deb.sh
 #
-# Requires: a Linux machine (or WSL) with dpkg-deb, and a repo-root `hphp`
-# binary — built automatically if missing (packaging/linux/build-linux.sh;
-# `scripts/build.sh` is the Windows/MinGW path and cannot run on Linux).
+# Requires: a Linux machine (or WSL) with dpkg-deb, and a standalone repo-root
+# `hphp` binary — built automatically if missing or outdated via
+# packaging/linux/build-linux.sh (self-hosted zero-GCC native x86-64 compiler
+# with embedded HPHPRT01 runtime + stdlib bundle).
 #
 # What the package installs:
-#   /usr/bin/hphp                        the compiler (on PATH by default)
+#   /usr/bin/hphp                               the standalone compiler
 #   /usr/lib/holyphp/common-install-wizard.sh   helper for postinst
 #   /usr/share/doc/holyphp/README
 #
-# The compiler binary carries the bundled libraries. gcc is still needed
-# when hphp compiles a source program.
+# No GCC is required at install or compile time — only binutils (ld) and
+# libc6-dev (crt*.o, libc, libm).
 set -euo pipefail
 cd "$(dirname "$0")/../.."          # repo root
 
-VERSION=1.1.3
+VERSION=2.0.0
 STAGE=/tmp/holyphp-deb-stage
 OUT=packaging/linux/out/holyphp_${VERSION}_amd64.deb
 
-# Rebuild unless ./hphp is a Linux build of exactly this version: a stale
-# binary left in the repo root once shipped 1.1.0 inside the 1.1.1/1.1.2
-# packages.
-if ! { [ -x ./hphp ] && ./hphp --version 2>/dev/null | grep -qF "$VERSION"; }; then
-    rm -f ./hphp
+# Rebuild unless ./hphp is a standalone Linux build of exactly this version
+# carrying a valid HPHPRT01 runtime + stdlib trailer.
+if ! { [ -x ./hphp ] \
+    && ./hphp --version 2>/dev/null | grep -qF "$VERSION" \
+    && python3 scripts/embed-bundle.py --check ./hphp >/dev/null 2>&1; }; then
     bash packaging/linux/build-linux.sh
 fi
 ./hphp --version 2>/dev/null | grep -qF "$VERSION" || { echo "error: Linux build failed or is not $VERSION"; exit 1; }
+python3 scripts/embed-bundle.py --check ./hphp || { echo "error: ./hphp is missing a valid HPHPRT01 standalone bundle"; exit 1; }
 command -v dpkg-deb >/dev/null || { echo "error: dpkg-deb not found (need Debian/Ubuntu/WSL)"; exit 1; }
 
 rm -rf "$STAGE"
@@ -44,7 +46,9 @@ cp README.md "$STAGE/usr/share/doc/holyphp/README"
 # maintainer scripts (control, postinst, prerm)
 cp packaging/linux/debian/DEBIAN/* "$STAGE/DEBIAN/"
 
-# maintainer scripts must be executable
+# normalize permissions even under permissive umask (e.g. WSL / containers)
+find "$STAGE" -type d -exec chmod 755 {} +
+chmod 644 "$STAGE/DEBIAN/control" "$STAGE/usr/share/doc/holyphp/README"
 chmod 755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm"
 chmod 755 "$STAGE/usr/bin/hphp" "$STAGE/usr/lib/holyphp/common-install-wizard.sh"
 
@@ -58,5 +62,5 @@ dpkg-deb --build --root-owner-group "$STAGE" "$OUT"
 echo ""
 echo "built: $OUT"
 echo "install it with:   sudo apt install ./$(basename "$OUT")"
-echo "  (apt runs the postinst wizard: binary check, gcc check, pkg-manager hints)"
+echo "  (pulls binutils + libc6-dev automatically; no GCC required)"
 echo "then:              hphp run hello.hphp"

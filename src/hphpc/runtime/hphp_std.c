@@ -35,7 +35,7 @@ static hstr *hp_str_take_buf(Buf *b) {
 }
 
 #ifndef HPHP_VERSION
-#define HPHP_VERSION "1.1.3"
+#define HPHP_VERSION "2.0.0"
 #endif
 
 static void hbuf_json_r(hval v, Buf *b);
@@ -1104,10 +1104,13 @@ hval hpbi_array_map(hval fn, hval a) {
         if (fn.tag == HV_CLO) {
             /* PHP: the callback receives (value, key). 1-param closures only
              * read slot 0, so always passing two slots is safe. */
-            hval args2[2] = { v, x->is_map ? x->keys[i] : hp_of_int((int64_t)i) };
+            hval k = x->is_map ? x->keys[i] : hp_of_int((int64_t)i);
+            hp_val_rc_inc(v);
+            hp_val_rc_inc(k);
+            hval args2[2] = { v, k };
             out = hp_closure_call(fn.u.p, 2, args2);
         }
-        hp_arr_push(r, out);
+        hp_arr_push_take(r, out);
     }
     return hp_of_arr(r);
 }
@@ -1116,24 +1119,34 @@ hval hpbi_array_filter(hval a, hval fn) {
     harr *r = hp_arr_new();
     for (size_t i = 0; i < a.u.a->len; i++) {
         hval v = a.u.a->vals[i];
-        hval keep = hp_null;
+        bool ok;
         if (fn.tag == HV_CLO) {
-            hval args2[2] = { v, a.u.a->is_map ? a.u.a->keys[i] : hp_of_int((int64_t)i) };
-            keep = hp_closure_call(fn.u.p, 2, args2);
+            hval k = a.u.a->is_map ? a.u.a->keys[i] : hp_of_int((int64_t)i);
+            hp_val_rc_inc(v);
+            hp_val_rc_inc(k);
+            hval args2[2] = { v, k };
+            hval keep = hp_closure_call(fn.u.p, 2, args2);
+            ok = hp_val_to_bool(keep);
+            hp_val_rc_dec(keep);
         } else {
-            keep = v;   /* PHP: no callback = drop falsy entries */
+            ok = hp_val_to_bool(v); /* PHP: no callback = drop falsy entries */
         }
-        if (hp_val_to_bool(keep))
+        if (ok)
             hp_arr_push(r, v);
     }
     return hp_of_arr(r);
 }
 hval hpbi_array_reduce(hval a, hval fn, hval init) {
+    hp_val_rc_inc(init);
     if (a.tag != HV_ARR) return init;
     hval acc = init;
     for (size_t i = 0; i < a.u.a->len; i++) {
-        hval args[2] = { acc, a.u.a->vals[i] };
-        acc = (fn.tag == HV_CLO) ? hp_closure_call(fn.u.p, 2, args) : acc;
+        if (fn.tag == HV_CLO) {
+            hval v = a.u.a->vals[i];
+            hp_val_rc_inc(v);
+            hval args[2] = { acc, v };
+            acc = hp_closure_call(fn.u.p, 2, args);
+        }
     }
     return acc;
 }
@@ -3203,9 +3216,13 @@ static void hp_sort_with_fn(harr *a, bool by_key, hval fn) {
         while (j > 0) {
             hval A = by_key ? (a->keys ? a->keys[j - 1] : hp_of_int((int64_t)j - 1)) : a->vals[j - 1];
             hval B = by_key ? tk : tv;
+            hp_val_rc_inc(A);
+            hp_val_rc_inc(B);
             hval args[2] = { A, B };
             hval r = hp_closure_call(fn.u.p, 2, args);
-            if (hp_val_to_int(r) > 0) {
+            int64_t cmp = hp_val_to_int(r);
+            hp_val_rc_dec(r);
+            if (cmp > 0) {
                 a->vals[j] = a->vals[j - 1];
                 if (a->keys) a->keys[j] = a->keys[j - 1];
                 j--;
@@ -3237,8 +3254,12 @@ static void hp_walk(hval v, hval fn, bool recursive) {
             continue;
         }
         if (fn.tag != HV_CLO) continue;
-        hval args[2] = { item, a->is_map ? a->keys[i] : hp_of_int((int64_t)i) };
-        (void)hp_closure_call(fn.u.p, 2, args);
+        hval key = a->is_map ? a->keys[i] : hp_of_int((int64_t)i);
+        hp_val_rc_inc(item);
+        hp_val_rc_inc(key);
+        hval args[2] = { item, key };
+        hval r = hp_closure_call(fn.u.p, 2, args);
+        hp_val_rc_dec(r);
     }
 }
 hval hpbi_array_walk(hval a, hval fn, hval userdata) {

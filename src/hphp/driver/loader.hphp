@@ -172,6 +172,18 @@ fn load_search_compiler_libs(string $spec, string $rel): string {
             return $c2;
         }
     }
+    $bundle = cache_ensure_bundle_dir();
+    if (strlen($bundle) > 0) {
+        $blib = util_path_join($bundle, "lib");
+        $cb1 = util_path_join($blib, $rel);
+        if (strlen(load_try_file($cb1)) > 0) {
+            return $cb1;
+        }
+        $cb2 = util_path_join($blib, $spec);
+        if (strlen(load_try_file($cb2)) > 0) {
+            return $cb2;
+        }
+    }
     return "";
 }
 

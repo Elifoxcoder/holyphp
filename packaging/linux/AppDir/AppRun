@@ -2,15 +2,15 @@
 # AppRun — HolyPHP AppImage launcher.
 #
 # Two modes:
-#   1. plain run (default): execute the bundled compiler, wherever the
-#      AppImage currently lives — zero-install behaviour.
+#   1. plain run (default): execute the bundled standalone compiler, wherever
+#      the AppImage currently lives — zero-install behaviour.
 #   2. wizard (`hphp.AppImage install`): the "installer" mode — verifies the
 #      binary, adds the *squashfs mount point* to PATH via ~/.profile and
-#      ~/.bashrc, checks gcc, and explains the package-manager route for
-#      ui/websocket libraries. Idempotent; run again to repair.
+#      ~/.bashrc, and checks for ld (binutils) + libc6-dev (no GCC needed).
+#      Idempotent; run again to repair.
 #
-# The AppImage ships only the compiler (runtime + stdlib embedded). No
-# libraries — `hphp install ui` / `websocket` fetch those.
+# The AppImage ships the self-hosted standalone `hphp` binary with its
+# precompiled runtime archives and standard libraries embedded.
 
 SELF="$(readlink -f "$0")"
 HERE="$(dirname "$SELF")"
@@ -64,14 +64,20 @@ if [ "$cmd" = "install" ] || [ "$cmd" = "uninstall" ]; then
         echo "  [ok]   PATH already set up"
     fi
 
-    if command -v gcc >/dev/null 2>&1; then
-        echo "  [ok]   gcc found: $(command -v gcc)"
+    if command -v ld >/dev/null 2>&1; then
+        echo "  [ok]   linker found: $(command -v ld) (no GCC required)"
     else
-        echo "  [warn] gcc not found — 'hphp run/build' needs it to compile programs."
-        echo "         install it with:  sudo apt install build-essential"
+        echo "  [warn] ld not found — 'hphp run/build' needs the system ELF linker."
+        echo "         install it with:  sudo apt install binutils libc6-dev"
     fi
 
-    echo "  [info] bundled libraries: ui, websocket, async, thread, html and ide."
+    if [ -f /usr/lib/x86_64-linux-gnu/crt1.o ]; then
+        echo "  [ok]   libc startup objects found (libc6-dev)"
+    else
+        echo "  [warn] libc6-dev not found — install with:  sudo apt install libc6-dev"
+    fi
+
+    echo "  [info] runtime archives and standard libraries are embedded in hphp."
     echo ""
     echo "  Done. Try:  hphp run hello.hphp"
     echo ""
@@ -82,7 +88,7 @@ fi
 # If the user asked for the wizard help explicitly, show it.
 if [ "$cmd" = "-h" ] || [ "$cmd" = "--help" ] || [ "$cmd" = "help" ]; then
     cat <<EOF
-HolyPHP AppImage
+HolyPHP AppImage (self-hosted native x86-64, zero-GCC)
 
 usage:
   hphp.AppImage <hphp arguments...>    run the bundled compiler, e.g.
@@ -90,7 +96,8 @@ usage:
   hphp.AppImage install                add to PATH (user scope, no sudo)
   hphp.AppImage uninstall              undo the PATH entries
 
-bundled libraries: ui, websocket, async, thread, html, ide
+Runtime archives and standard libraries are embedded inside the single binary.
+Only binutils (ld) and libc6-dev are needed on the host to link executables.
 EOF
     exit 0
 fi

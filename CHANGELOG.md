@@ -9,15 +9,25 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
-- The HolyPHP compiler is now self-hosted in HolyPHP (`src/hphp/`) with a
-  native x86-64 backend that emits ELF64 object files directly and links
-  against prebuilt runtime archives (`build/runtime-lib/`), removing the GCC
-  and GNU assembler (`as`) dependency when compiling user programs.
-- Compiling user programs is now 3.4x–6.1x faster with smaller executables
-  (e.g. `hello.hphp` compiles in ~61 ms to a 26 KB binary) and faster runtime
-  performance across all 7 benchmark workloads, while bootstrapping the full
-  self-hosted compiler bit-for-bit (`stage2 == stage3`) in ~6.3 seconds via
-  `scripts/build-selfhost.sh`.
+## 2.0.0 — 2026-12-10
+
+- **Self-hosted native x86-64 compiler (`src/hphp/`):** HolyPHP is now written
+  and compiled in HolyPHP on Linux x86-64, emitting ELF64 object files directly
+  and linking against prebuilt runtime archives — no GCC or GNU assembler (`as`)
+  required when compiling user programs.
+- **Standalone Linux binary:** The `hphp` binary embeds its prebuilt runtime
+  archives and all 59 official bundled libraries directly inside the executable,
+  so installing or copying `hphp` works out of the box with only `binutils`
+  (`ld`) and `libc6-dev`.
+- **3.4x–6.1x faster compilation and smaller binaries:** Compiling user programs
+  skips C generation and GCC entirely (for example, `hello.hphp` compiles in
+  ~61 ms to a 26 KB native executable).
+- **Faster runtime performance:** Generated native x86-64 code runs faster than
+  GCC `-O2` across all 7 compiler benchmark workloads while keeping 100%
+  unchanged HolyPHP syntax, semantics, and all 558 built-in functions.
+- **Bit-for-bit reproducible self-hosting bootstrap:** `scripts/build-selfhost.sh`
+  bootstraps the full compiler to a bit-for-bit identical fixed point
+  (`stage2 == stage3`) in ~6.3 seconds.
 
 ## 1.1.3 — 2026-12-04
 
