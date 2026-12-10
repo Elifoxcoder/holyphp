@@ -9,6 +9,36 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- **Adaptive Radix / pdqsort / SWAR sorting engine:** Replaced `qsort()` in
+  `sort()`, `rsort()`, `asort()`, `ksort()`, and `krsort()` with a specialized
+  radix sort, pattern-defeating quicksort (pdqsort), and SWAR string-key sort
+  with pre-sorted/reverse-sorted fast paths. Fixes 64-bit integer comparison
+  precision loss and stale map lookups after `asort()`/`ksort()`/`krsort()`,
+  delivering 17x–198x speedups over the old runtime (and 1.5x–8.7x faster than
+  Rust `-O3` on random ints, floats, strings, and low-cardinality inputs).
+- **SSE2 SwissTable maps, small-object freelists, and fast I/O:** Upgraded
+  associative arrays to an SSE2 SwissTable hash table, added small-object
+  freelists for strings and heap allocations, introduced a 64 KB SSE2 buffered
+  `fgets()` fast path, and optimized `strpos()`, `substr()`, `round()`, and
+  numeric parsing (speeding up 1BRC by 3.2x and Borrow/RC by 3.6x).
+- **Native x86-64 compiler optimizations:** Added tail-recursion elimination
+  (TRE), stronger LICM and scalar/loop optimizations, leaf frame-pointer
+  elision, loop-header alignment, and tighter x86-64 register allocation and
+  instruction encoding — beating `rustc 1.93.1 -C opt-level=3` on recursive
+  `fib(38)`, 100M integer loops, Borrow/RC, and String/Region benchmarks while
+  compiling 3.6x–5.5x faster.
+- **Stability, sanitizer, and memory-leak fixes:**
+  - Cyclic class inheritance now reports a clean compile-time error instead of
+    hanging.
+  - `break`/`continue` out of nested `try/finally` blocks now executes all
+    enclosing `finally` blocks cleanly.
+  - Eliminated memory leaks in `preg_*`, `sprintf()`/`wordwrap()`, and
+    object/closure cycle collection (flat `+0.00 MiB` RSS across all 9
+    long-running ownership loops).
+  - Fixed a SwissTable `unset()` memory-safety edge case and replaced a
+    non-thread-safe static buffer in `levenshtein()` with stack-local storage
+    (0 ASan/UBSan/LSan errors).
+
 ## 2.0.0 — 2026-12-10
 
 - **Self-hosted native x86-64 compiler (`src/hphp/`):** HolyPHP is now written
