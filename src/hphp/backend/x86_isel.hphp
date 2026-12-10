@@ -665,6 +665,43 @@ fn isel_emit_phi_copies(IrFunc $fn, X86Func $xf, IselCtx $c, X86Block $xb, int $
     }
     $nc = count($dsts);
     if ($nc == 0) { return; }
+    /* Check if any source overlaps any destination (only then do we need Stage-1 temp vregs) */
+    $has_conflict = false;
+    if ($nc > 1) {
+        $i = 0;
+        while ($i < $nc && !$has_conflict) {
+            $sv = intval($srcs[$i]);
+            $j = 0;
+            while ($j < $nc) {
+                if ($i != $j && $sv == intval($dsts[$j])) {
+                    $has_conflict = true;
+                    break;
+                }
+                $j = $j + 1;
+            }
+            $i = $i + 1;
+        }
+    }
+    if (!$has_conflict) {
+        $i = 0;
+        while ($i < $nc) {
+            $sv = intval($srcs[$i]);
+            $dv = intval($dsts[$i]);
+            if ($sv != $dv) {
+                $ty = intval($tys[$i]);
+                if ($ty == 2) {
+                    x86_emit_rr($xb, 60, iarr_get($lo_map, $dv), iarr_get($lo_map, $sv));
+                } else if ($ty == 5 || $ty == 6) {
+                    x86_emit_rr($xb, 1, iarr_get($lo_map, $dv), iarr_get($lo_map, $sv));
+                    x86_emit_rr($xb, 1, iarr_get($hi_map, $dv), iarr_get($hi_map, $sv));
+                } else {
+                    x86_emit_rr($xb, 1, iarr_get($lo_map, $dv), iarr_get($lo_map, $sv));
+                }
+            }
+            $i = $i + 1;
+        }
+        return;
+    }
     /* Stage 1: copy all sources into fresh temp vregs (prevents cycle clobbers) */
     $tmp_lo = [];
     $tmp_hi = [];
@@ -1557,6 +1594,7 @@ fn isel_emit_int_alu_fast(IselCtx $c, X86Block $xb, IrInst $ins): void {
         $imm = iarr_get($c->def_val, $b);
         if ($op == 18 && $imm == 0) { x86_emit_ri($xb, 2, $dst, 0); return; }
         if ($op == 18 && $imm == -1) { x86_emit_rr($xb, 1, $dst, $va); return; }
+        if ($op == 18 && $imm == 255) { x86_emit_rr($xb, 18, $dst, $va); return; }
         if ($op == 19 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $va); return; }
         if ($op == 19 && $imm == -1) { x86_emit_ri($xb, 2, $dst, -1); return; }
         if ($op == 20 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $va); return; }
@@ -1568,6 +1606,7 @@ fn isel_emit_int_alu_fast(IselCtx $c, X86Block $xb, IrInst $ins): void {
         $imm = iarr_get($c->def_val, $a);
         if ($op == 18 && $imm == 0) { x86_emit_ri($xb, 2, $dst, 0); return; }
         if ($op == 18 && $imm == -1) { x86_emit_rr($xb, 1, $dst, $vb); return; }
+        if ($op == 18 && $imm == 255) { x86_emit_rr($xb, 18, $dst, $vb); return; }
         if ($op == 19 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $vb); return; }
         if ($op == 19 && $imm == -1) { x86_emit_ri($xb, 2, $dst, -1); return; }
         if ($op == 20 && $imm == 0) { x86_emit_rr($xb, 1, $dst, $vb); return; }
