@@ -34,7 +34,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#define HPHP_VERSION "1.1.3"
+#define HPHP_VERSION "2.0.0"
 
 /* Used by install/search/publish when the user has not configured a registry
  * (no registry_url file, no $HPHP_REGISTRY). Hosted alongside the project;

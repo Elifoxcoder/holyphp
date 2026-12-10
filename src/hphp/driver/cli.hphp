@@ -1,0 +1,471 @@
+// src/hphp/driver/cli.hphp — CLI argument parser, build/run orchestrator & command dispatcher.
+// Prefix: cli_ / CliArgs.
+// Full CLI parity with src/hphpc/main.c (HolyPHP 1.1.3).
+// Requires: core/util.hphp, core/diag.hphp, frontend/token.hphp, frontend/ast.hphp,
+//           middle/ir.hphp, driver/cache.hphp, driver/pkg.hphp, driver/project.hphp,
+//           driver/loader.hphp imported before this file.
+// Frozen cross-module calls:
+//   bi_init(), load_program(), sema_check(), borrow_check(), lower_program(),
+//   opt_module(), ir_dump_module(), backend_find_rt_dir(), backend_compile_to_obj(),
+//   backend_emit_asm(), backend_link_exe().
+
+fn cli_enable_fast_exit(): void {
+    global $g_cli_fast_exit;
+    $g_cli_fast_exit = 1;
+}
+
+fn cli_finish(int $rc): int {
+    global $g_cli_fast_exit;
+    if ($g_cli_fast_exit !== null && intval($g_cli_fast_exit) != 0) {
+        exit($rc);
+    }
+    return $rc;
+}
+
+fn cli_version(): string {
+    return "2.0.0";
+}
+
+class CliArgs {
+    public string $cmd;
+    public string $file;
+    public string $outname;
+    public bool $gui;
+    public bool $emit_asm;
+    public [string] $prog_args;
+
+    public function __construct() {
+        $this->cmd = "";
+        $this->file = "";
+        $this->outname = "";
+        $this->gui = false;
+        $this->emit_asm = false;
+        $this->prog_args = [];
+    }
+}
+
+fn cli_print_usage(): void {
+    $v = cli_version();
+    util_eprint(
+        "HolyPHP " . $v . " — a low-level, PHP-flavored compiled language\n"
+        . "\n"
+        . "usage: hphp <file.hphp>               run a HolyPHP program\n"
+        . "       hphp run <file.hphp>           run a HolyPHP program\n"
+        . "       hphp dev <file.hphp>           run in dev mode (faster builds, -O0)\n"
+        . "       hphp build <file.hphp> [-o app]  build a native executable\n"
+        . "       hphp check <file.hphp>         type- & borrow-check only\n"
+        . "       hphp emit <file.hphp>          inspect the internal representation\n"
+        . "\n"
+        . "projects (a folder with hphp.yaml):\n"
+        . "       hphp create [name]             new project, asks a few questions (--help)\n"
+        . "       hphp run | build | check       without a file: the project's entry\n"
+        . "       hphp install                   install everything in hphp.yaml (keeps hphp.lock)\n"
+        . "       hphp install <pkg>[@version]   add a dependency (--dev for require-dev)\n"
+        . "       hphp update [pkg]              move dependencies to the newest allowed version\n"
+        . "       hphp remove <pkg>              drop a dependency\n"
+        . "       hphp deps                      list the installed dependencies\n"
+        . "       hphp test [filter]             run tests/*.hphp\n"
+        . "\n"
+        . "       hphp pkg <command> [args]      package manager (hphp pkg help)\n"
+        . "       hphp version                   print version\n"
+    );
+}
+
+fn cli_find_compiler(string $argv0): string {
+    $rp = realpath("/proc/self/exe");
+    if ($rp !== false && strlen(strval($rp)) > 0) {
+        return strval($rp);
+    }
+    if (str_contains($argv0, "/")) {
+        $rp2 = realpath($argv0);
+        if ($rp2 !== false) {
+            return strval($rp2);
+        }
+        return $argv0;
+    }
+    $path_env = getenv("PATH");
+    if (strlen($path_env) > 0) {
+        $dirs = explode(":", $path_env);
+        $nd = count($dirs);
+        for ($i = 0; $i < $nd; $i++) {
+            $d = strval($dirs[$i]);
+            if (strlen($d) == 0) {
+                continue;
+            }
+            $cand = util_path_join($d, $argv0);
+            if (file_exists($cand) && !is_dir($cand)) {
+                return $cand;
+            }
+        }
+    }
+    return $argv0;
+}
+
+fn cli_work_dir(): string {
+    $env = getenv("HPHP_WORK_DIR");
+    if (strlen($env) > 0) {
+        cache_mkdir_p($env);
+        return $env;
+    }
+    $xdg = getenv("XDG_CACHE_HOME");
+    if (strlen($xdg) > 0) {
+        $d = util_path_join($xdg, "hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $home = getenv("HOME");
+    if (strlen($home) > 0) {
+        $d = util_path_join($home, ".hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $fallback = ".hphp";
+    cache_mkdir_p($fallback);
+    return $fallback;
+}
+
+fn cli_build_tag(): string {
+    $t = time();
+    $r = rand(100000, 999999);
+    $hr = hrtime(true);
+    return dechex($t & 0xFFFFF) . "_" . dechex(($hr ^ $r) & 0xFFFFFF);
+}
+
+fn cli_opt_level(bool $dev): int {
+    if ($dev) {
+        return 0;
+    }
+    $env = trim(getenv("HPHP_OPT"));
+    if (strlen($env) == 0) {
+        return 2;
+    }
+    if ($env === "0" || str_contains($env, "-O0")) { return 0; }
+    if ($env === "1" || str_contains($env, "-O1")) { return 1; }
+    if ($env === "3" || str_contains($env, "-O3")) { return 3; }
+    if ($env === "2" || str_contains($env, "-O2")) { return 2; }
+    return 2;
+}
+
+fn cli_cache_mode(bool $dev, int $opt_level, bool $gui, string $rt_dir): string {
+    $opt_env = getenv("HPHP_OPT");
+    $ld_env = getenv("HPHP_LD");
+    $rt_hash = cache_rt_hash($rt_dir);
+    $kind = $dev ? "dev" : "opt";
+    return $kind . "|O=" . $opt_level . "|gui=" . ($gui ? "1" : "0") . "|optenv=" . $opt_env . "|ld=" . $ld_env . "|rt=" . $rt_hash;
+}
+
+fn cli_resolve_exepath(string $file, string $outname): string {
+    $cwd = getcwd();
+    if (strlen($outname) > 0) {
+        if (util_path_is_abs($outname)) {
+            return $outname;
+        }
+        return util_path_join($cwd, $outname);
+    }
+    $stem = util_path_stem($file);
+    if (strlen($stem) == 0) {
+        $stem = "prog";
+    }
+    $dir = util_path_dirname($file);
+    if ($dir === "." || strlen($dir) == 0) {
+        return util_path_join($cwd, $stem);
+    }
+    if (util_path_is_abs($dir)) {
+        return util_path_join($dir, $stem);
+    }
+    return util_path_join(util_path_join($cwd, $dir), $stem);
+}
+
+fn cli_cpu_limit_prefix(): string {
+    $lim = trim(getenv("HPHP_RUN_CPU_LIMIT"));
+    if (strlen($lim) == 0) {
+        return "";
+    }
+    $parts = explode(":", $lim);
+    if (count($parts) != 2) {
+        return "";
+    }
+    $soft = intval($parts[0]);
+    $hard = intval($parts[1]);
+    if ($soft > 0 && $hard >= $soft && $hard <= 3600) {
+        return "/usr/bin/prlimit --cpu=" . $soft . ":" . $hard . " -- ";
+    }
+    return "";
+}
+
+// Execute a native binary with inherited stdin/stdout/stderr and exact exit code.
+fn cli_spawn_wait(string $exepath, [string] $prog_args): int {
+    if (!file_exists($exepath)) {
+        return 127;
+    }
+    $sb = sb_new();
+    $prefix = cli_cpu_limit_prefix();
+    if (strlen($prefix) > 0) {
+        sb_put($sb, $prefix);
+    }
+    sb_put($sb, util_shell_quote($exepath));
+    $na = count($prog_args);
+    for ($i = 0; $i < $na; $i++) {
+        sb_put($sb, " ");
+        sb_put($sb, util_shell_quote($prog_args[$i]));
+    }
+    $wd = cli_work_dir();
+    $rcfile = util_path_join($wd, "rc_" . cli_build_tag() . ".txt");
+    $full_cmd = sb_take_safe($sb) . "; printf '%d' \$? > " . util_shell_quote($rcfile);
+    passthru($full_cmd);
+    $raw = util_read_file_soft($rcfile);
+    if (file_exists($rcfile)) {
+        unlink($rcfile);
+    }
+    if ($raw === null) {
+        return 127;
+    }
+    $s = trim(strval($raw));
+    if (strlen($s) == 0) {
+        return 127;
+    }
+    return intval($s);
+}
+
+fn cli_parse_compile_args(int $arg_count, [string] $arg_list): CliArgs {
+    $ca = new CliArgs();
+    $cmd = $arg_list[1];
+    $is_sub = ($cmd === "run" || $cmd === "build" || $cmd === "emit" || $cmd === "check" || $cmd === "dev");
+    if ($is_sub) {
+        $ca->cmd = $cmd;
+    } else {
+        $ca->cmd = "run";
+        $ca->file = $cmd;
+    }
+    for ($i = 2; $i < $arg_count; $i++) {
+        $a = $arg_list[$i];
+        if ($a === "-o" && $i + 1 < $arg_count) {
+            $i = $i + 1;
+            $ca->outname = $arg_list[$i];
+        } elseif ($a === "--gui") {
+            $ca->gui = true;
+        } elseif ($a === "--asm" && $ca->cmd === "emit") {
+            $ca->emit_asm = true;
+        } elseif (strlen($ca->file) == 0) {
+            $ca->file = $a;
+        } else {
+            array_push($ca->prog_args, $a);
+        }
+    }
+    return $ca;
+}
+
+// Shared file check entry point (used by `hphp check` and `hphp pkg check`).
+fn cli_do_check_file(string $path): int {
+    diag_reset();
+    $prog = load_program($path);
+    bi_init();
+    if (!sema_check($prog)) {
+        diag_summary($path);
+        return 1;
+    }
+    if (!borrow_check($prog)) {
+        diag_summary($path);
+        return 1;
+    }
+    diag_ok($path);
+    return 0;
+}
+
+fn cli_dispatch_project_cmd(string $cmd, [string] $rest, string $compiler_exe): int {
+    $root = load_find_project_root(".");
+    $has_hpx = count($rest) > 0 && str_contains($rest[0], ".hpx");
+    if ($cmd === "install" && (strlen($root) == 0 || $has_hpx)) {
+        if (count($rest) < 1) {
+            util_eprintln("hphp install: no " . proj_manifest_name() . " here or above.\n"
+                        . "  start a project with: hphp create\n"
+                        . "  or install for your user: hphp install <package>");
+            return 1;
+        }
+        return pkg_cmd_install($rest);
+    }
+    if (strlen($root) == 0) {
+        util_eprintln("hphp " . $cmd . ": no " . proj_manifest_name() . " here or above (start one with: hphp create)");
+        return 1;
+    }
+    if ($cmd === "install") { return proj_cmd_install($root, $rest); }
+    if ($cmd === "update")  { return proj_cmd_update($root, $rest); }
+    if ($cmd === "remove")  { return proj_cmd_remove($root, $rest); }
+    if ($cmd === "deps")    { return proj_cmd_deps($root); }
+    return proj_cmd_test($root, $rest, $compiler_exe);
+}
+
+fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0): int {
+    $dev = ($ca->cmd === "dev");
+    $opt_level = cli_opt_level($dev);
+    $verbose = strlen(getenv("HPHP_VERBOSE")) > 0;
+    $keep_bin = strlen(getenv("HPHP_KEEP_BIN")) > 0;
+
+    $rt_env = getenv("HPHP_RT_DIR");
+    $rt_dir = $rt_env;
+    if (strlen($rt_dir) == 0) {
+        $rt_dir = backend_find_rt_dir($argv0);
+    }
+    $mode = cli_cache_mode($dev, $opt_level, $ca->gui, $rt_dir);
+    $ckey = cache_key(load_last_files(), $mode);
+    $exepath = cli_resolve_exepath($ca->file, $ca->outname);
+
+    // Cache hit fast path
+    $cached = cache_get_exe($ckey);
+    if (strlen($cached) > 0) {
+        if ($verbose) {
+            util_eprintln("[hphp backend] cache hit: " . $cached);
+        }
+        if ($ca->cmd === "build") {
+            if (!cache_copy_exe($cached, $exepath)) {
+                util_eprintln("hphp: cannot place executable at " . $exepath);
+                return 1;
+            }
+            util_eprintln("hphp: built " . $exepath);
+            return 0;
+        }
+        if (strlen($ca->outname) > 0 || $keep_bin) {
+            if (!cache_copy_exe($cached, $exepath)) {
+                util_eprintln("hphp: cannot place executable at " . $exepath);
+                return 1;
+            }
+            $rc = cli_spawn_wait($exepath, $ca->prog_args);
+            if (!$keep_bin && file_exists($exepath)) {
+                unlink($exepath);
+            }
+            return $rc;
+        }
+        return cli_spawn_wait($cached, $ca->prog_args);
+    }
+
+    // Cache miss: lower -> opt -> compile to ELF .o -> link native exe
+    $mod = lower_program($prog);
+    opt_module($mod, $opt_level);
+
+    $wd = cli_work_dir();
+    $tag = cli_build_tag();
+    $bdir = util_path_join($wd, "b_" . $tag);
+    cache_mkdir_p($bdir);
+    $obj_path = util_path_join($bdir, "prog.o");
+    $tmp_exe = util_path_join($bdir, "prog.out");
+    $keep_obj = strlen(getenv("HPHP_KEEP_C")) > 0 || strlen(getenv("HPHP_KEEP_OBJ")) > 0;
+
+    if (!backend_compile_to_obj($mod, $obj_path, $opt_level)) {
+        if (!$keep_obj) {
+            if (file_exists($obj_path)) { unlink($obj_path); }
+            if (is_dir($bdir)) { rmdir($bdir); }
+        }
+        util_eprintln("hphp: backend failed to compile object file");
+        return 1;
+    }
+    if (!backend_link_exe($mod, $obj_path, $tmp_exe, $rt_dir)) {
+        if (!$keep_obj && file_exists($obj_path)) { unlink($obj_path); }
+        if (file_exists($tmp_exe)) { unlink($tmp_exe); }
+        if (!$keep_obj && is_dir($bdir)) { rmdir($bdir); }
+        util_eprintln("hphp: backend failed to produce an executable");
+        if (!$verbose) {
+            util_eprintln("  run again with HPHP_VERBOSE=1 to see linker output");
+        }
+        return 1;
+    }
+    if (!$keep_obj && file_exists($obj_path)) {
+        unlink($obj_path);
+    }
+
+    cache_put_exe($ckey, $tmp_exe);
+
+    if (!cache_move_exe($tmp_exe, $exepath)) {
+        if (file_exists($tmp_exe)) { unlink($tmp_exe); }
+        if (!$keep_obj && is_dir($bdir)) { rmdir($bdir); }
+        util_eprintln("hphp: cannot place executable at " . $exepath);
+        return 1;
+    }
+    if (!$keep_obj && is_dir($bdir)) {
+        if (file_exists($tmp_exe)) { unlink($tmp_exe); }
+        rmdir($bdir);
+    }
+
+    if ($ca->cmd === "build") {
+        util_eprintln("hphp: built " . $exepath);
+        return cli_finish(0);
+    }
+
+    $rc = cli_spawn_wait($exepath, $ca->prog_args);
+    if (!$keep_bin && file_exists($exepath)) {
+        unlink($exepath);
+    }
+    return cli_finish($rc);
+}
+
+fn cli_main(int $arg_count, [string] $arg_list): int {
+    diag_init();
+    $argv0 = $arg_count > 0 ? $arg_list[0] : "hphp";
+    $compiler_exe = cli_find_compiler($argv0);
+    pkg_set_compiler_exe($compiler_exe);
+
+    if ($arg_count < 2 || $arg_list[1] === "--help" || $arg_list[1] === "-h") {
+        cli_print_usage();
+        return $arg_count < 2 ? 1 : 0;
+    }
+
+    $cmd = $arg_list[1];
+    if ($cmd === "version" || $cmd === "--version" || $cmd === "-v") {
+        echo "HolyPHP " . cli_version() . "\n";
+        return 0;
+    }
+
+    $rest = pkg_slice_args($arg_list, 2);
+    if ($cmd === "pkg" || $cmd === "package") {
+        return pkg_command($rest);
+    }
+    if ($cmd === "create" || $cmd === "new") {
+        return proj_cmd_create($rest);
+    }
+    if ($cmd === "install" || $cmd === "update" || $cmd === "remove" || $cmd === "deps" || $cmd === "test") {
+        return cli_dispatch_project_cmd($cmd, $rest, $compiler_exe);
+    }
+
+    $ca = cli_parse_compile_args($arg_count, $arg_list);
+    if (strlen($ca->file) == 0) {
+        $def_entry = proj_default_entry();
+        if (strlen($def_entry) == 0) {
+            util_eprintln("hphp: no input file (and no " . proj_manifest_name() . " here; see: hphp create)");
+            return 1;
+        }
+        $ca->file = $def_entry;
+        if (strlen($ca->outname) == 0 && $ca->cmd === "build") {
+            $ca->outname = proj_default_output();
+        }
+    }
+
+    diag_reset();
+    $prog = load_program($ca->file);
+    bi_init();
+    if (!sema_check($prog)) {
+        diag_summary($ca->file);
+        return 1;
+    }
+    if (!borrow_check($prog)) {
+        diag_summary($ca->file);
+        return 1;
+    }
+
+    if ($ca->cmd === "check") {
+        diag_ok($ca->file);
+        return cli_finish(0);
+    }
+
+    if ($ca->cmd === "emit") {
+        $mod = lower_program($prog);
+        $opt_level = cli_opt_level(false);
+        opt_module($mod, $opt_level);
+        if ($ca->emit_asm) {
+            echo backend_emit_asm($mod, $opt_level);
+        } else {
+            echo ir_dump_module($mod);
+        }
+        return cli_finish(0);
+    }
+
+    return cli_finish(cli_run_build_or_exec($ca, $prog, $compiler_exe));
+}

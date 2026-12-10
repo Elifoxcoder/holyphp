@@ -22,29 +22,31 @@
       <h2>Download HolyPHP</h2>
       <p>There are several ways to get HolyPHP:</p>
 
-      <h3>Option 1: Download Installer (Easiest)</h3>
-      <p>From the official website:</p>
+      <h3>Option 1: Download Release Package (Easiest)</h3>
+      <p>From <a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.0.0">GitHub Releases (v2.0.0)</a>:</p>
       <ul>
-        <li><strong>Windows (x64):</strong> <code>HolyPHP-1.0.2-x64-setup.exe</code> - No admin needed</li>
-        <li><strong>Linux (Debian/Ubuntu):</strong> Current amd64 package from <a href="https://github.com/Elifoxcoder/holyphp/releases/latest">GitHub Releases</a></li>
+        <li><strong>Linux (Debian/Ubuntu):</strong> <a href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.0.0/holyphp_2.0.0_amd64.deb"><code>holyphp_2.0.0_amd64.deb</code></a> — self-hosted native x86-64 compiler, no GCC required</li>
+        <li><strong>Linux (AppImage):</strong> <a href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.0.0/HolyPHP-2.0.0-x86_64.AppImage"><code>HolyPHP-2.0.0-x86_64.AppImage</code></a> — portable single-file binary</li>
+        <li><strong>Windows (x64):</strong> Per-user setup wizard from <a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.0.0">GitHub Releases</a> — No admin needed</li>
       </ul>
 
       <h3>Option 2: Build from Source</h3>
-      <p>If you want to build it yourself, you'll need a C11 compiler (gcc/clang/MSVC) and GNU ld.</p>
+      <p>On Linux x86-64 you can bootstrap the full self-hosted compiler (reproducible bit-for-bit <code>stage2 == stage3</code>), or build the C11 bootstrap compiler on Windows/Linux:</p>
       <pre><code class="bash">git clone https://github.com/Elifoxcoder/holyphp
 cd holyphp
-bash scripts/build.sh
-./hphp.exe version       # Windows / MinGW
-./hphp version           # Linux</code></pre>
-      <p>On Windows the setup installs the compiler for your user and can add it to your user PATH.
-        Open a new terminal after setup. On Debian or Ubuntu, install the downloaded package with
-        <code>sudo apt install ./holyphp_&lt;version&gt;_amd64.deb</code>.</p>
+bash scripts/build-selfhost.sh --install   # Linux x86-64 (self-hosted native compiler)
+bash scripts/build.sh                      # Windows / MinGW or C11 bootstrap
+./hphp version                             # Linux
+./hphp.exe version                         # Windows / MinGW</code></pre>
+      <p>On Debian or Ubuntu, install the downloaded package with
+        <code>sudo apt install ./holyphp_2.0.0_amd64.deb</code>. On Windows, the setup installs the
+        compiler for your user and can add it to your user PATH — open a new terminal after setup.</p>
 
       <h2>Verify Installation</h2>
       <p>After installation, open a terminal/command prompt and check:</p>
       <pre><code class="bash">hphp version</code></pre>
-      <p>For the 1.0.2 release, the version command reports:</p>
-      <pre><code class="plain">HolyPHP 1.0.2</code></pre>
+      <p>For the 2.0.0 release, the version command reports:</p>
+      <pre><code class="plain">HolyPHP 2.0.0</code></pre>
 
       <h2>Understanding the hphp Command</h2>
       <p>The <code>hphp</code> command is your main tool. Here are the most common commands:</p>
@@ -59,9 +61,13 @@ bash scripts/build.sh
       </table>
 
       <h2>Build requirements</h2>
-      <p>The compiler is separate from the C compiler used as a backend. To compile or run a source
-        file, install GCC or another supported C compiler and linker, then confirm <code>gcc</code>
-        is available in your terminal PATH. The compiler itself can print its version without GCC.</p>
+      <p>On <strong>Linux x86-64</strong>, HolyPHP 2.0 is self-hosted and emits native ELF64 object
+        files directly — <strong>no GCC or GNU assembler is required</strong>. Only the system linker
+        (<code>ld</code> from <code>binutils</code>) and <code>libc6-dev</code> are needed, and the
+        <code>.deb</code> package pulls them in automatically.</p>
+      <p>On <strong>Windows</strong>, <code>hphp.exe</code> uses a C compiler backend. Install GCC
+        (MinGW-w64) and confirm <code>gcc</code> is available in your terminal PATH to compile or
+        run programs.</p>
       <h2>Environment Variables (Optional)</h2>
       <table>
         <tr><th>Variable</th><th>Effect</th></tr>
@@ -71,14 +77,14 @@ bash scripts/build.sh
 
       <h2>Code Editors</h2>
       <p>HolyPHP has a VS Code extension for syntax highlighting and live diagnostics:</p>
-      <pre><code class="bash">code --install-extension extension/hphp/holyphp-0.1.0.vsix</code></pre>
-      <p>It provides syntax highlighting, completions for all 305 builtins, hover signatures, and live <code>hphp check</code> diagnostics.</p>
+      <pre><code class="bash">code --install-extension packages/extension/hphp/holyphp-*.vsix</code></pre>
+      <p>It provides syntax highlighting, completions for all 558 builtins, hover signatures, and live <code>hphp check</code> diagnostics.</p>
 
       <div class="note">
         <b>Tip:</b> You can also use any text editor you like! Just save files with the <code>.hphp</code> extension.
       </div>
 
-      <div class="challenge"><strong class="exercise-title">Try it yourself</strong><b>Check your setup.</b> Open a new terminal and run <code>hphp version</code>. Then check whether a C compiler is available with <code>gcc --version</code>. Write down which command works and what version it reports.<details class="solution"><summary>Show a hint</summary><p>Take one small step at a time. Follow the instructions above, write down the result you expect, and compare it with what your terminal or Playground shows. If a command fails, check the filename and that you opened a new terminal after installation.</p></details></div>
+      <div class="challenge"><strong class="exercise-title">Try it yourself</strong><b>Check your setup.</b> Open a new terminal and run <code>hphp version</code>. On Linux, check that <code>ld --version</code> is available (no GCC needed); on Windows, check <code>gcc --version</code>. Write down what each command reports.<details class="solution"><summary>Show a hint</summary><p>Take one small step at a time. Follow the instructions above, write down the result you expect, and compare it with what your terminal or Playground shows. If a command fails, check the filename and that you opened a new terminal after installation.</p></details></div>
 
       <div class="chapter-nav">
         <a href="01-what-is-holyphp.html" class="nav-prev">← Previous: What is HolyPHP?</a>

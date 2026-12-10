@@ -1,0 +1,117 @@
+<?php
+/* backend/link.hphp — Top-level native x86-64 backend & zero-GCC ELF64 linker.
+ *
+ * Prefix: backend_
+ * Exports:
+ *   backend_find_rt_dir(string $argv0): string
+ *   backend_compile_to_obj(IrModule $mod, string $obj_path, int $opt_level): bool
+ *   backend_emit_asm(IrModule $mod, int $opt_level): string
+ *   backend_link_exe(IrModule $mod, string $obj_path, string $exe_path, string $rt_dir): bool
+ */
+
+fn backend_find_rt_dir(string $argv0): string {
+    $env_dir = getenv("HPHP_RT_DIR");
+    if (strlen($env_dir) > 0 && file_exists(util_path_join($env_dir, "libhphp_std.a"))) {
+        return $env_dir;
+    }
+    $exe_dir = util_path_dirname($argv0);
+    $cands = [
+        util_path_join($exe_dir, "runtime-lib"),
+        util_path_join($exe_dir, "build/runtime-lib"),
+        util_path_join(util_path_dirname($exe_dir), "runtime-lib"),
+        util_path_join(util_path_dirname($exe_dir), "build/runtime-lib"),
+        "build/runtime-lib",
+    ];
+    $n = count($cands);
+    $i = 0;
+    while ($i < $n) {
+        $d = strval($cands[$i]);
+        if (file_exists(util_path_join($d, "libhphp_std.a"))) {
+            return $d;
+        }
+        $i = $i + 1;
+    }
+    $bdir = cache_ensure_bundle_dir();
+    if (strlen($bdir) > 0) {
+        $brt = util_path_join($bdir, "runtime-lib");
+        if (file_exists(util_path_join($brt, "libhphp_std.a"))) {
+            return $brt;
+        }
+    }
+    if (file_exists("/usr/local/lib/hphp/runtime-lib/libhphp_std.a")) {
+        return "/usr/local/lib/hphp/runtime-lib";
+    }
+    return "build/runtime-lib";
+}
+
+fn backend_compile_to_obj(IrModule $mod, string $obj_path, int $opt_level): bool {
+    $xmod = isel_module($mod, $opt_level);
+    ra_allocate_module($xmod, $opt_level);
+    $text_out = enc_module($xmod);
+    $ok = elf_write_object($xmod, $text_out, $obj_path);
+    $text_out->code->dispose();
+    return $ok;
+}
+
+fn backend_emit_asm(IrModule $mod, int $opt_level): string {
+    $xmod = isel_module($mod, $opt_level);
+    ra_allocate_module($xmod, $opt_level);
+    return xasm_emit_module($xmod);
+}
+
+fn backend_find_ld(): string {
+    $env_ld = getenv("HPHP_LD");
+    if (strlen($env_ld) > 0) {
+        return $env_ld;
+    }
+    if (file_exists("/usr/bin/ld")) {
+        return "/usr/bin/ld";
+    }
+    return "ld";
+}
+
+fn backend_link_exe(IrModule $mod, string $obj_path, string $exe_path, string $rt_dir): bool {
+    ir_scan_runtime_deps($mod);
+    $ld = backend_find_ld();
+    $rt_core = $mod->needs_threads
+        ? util_path_join($rt_dir, "libhphp_rt_mt.a")
+        : util_path_join($rt_dir, "libhphp_rt_st.a");
+    $rt_std = util_path_join($rt_dir, "libhphp_std.a");
+
+    $out_dir = util_path_dirname($exe_path);
+    if (strlen($out_dir) > 0 && $out_dir != ".") {
+        util_mkdir_p($out_dir);
+    }
+
+    $sb = sb_new();
+    sb_put($sb, util_shell_quote($ld));
+    sb_put($sb, " -m elf_x86_64 --gc-sections -dynamic-linker /lib64/ld-linux-x86-64.so.2");
+    sb_put($sb, " -o " . util_shell_quote($exe_path));
+    sb_put($sb, " /usr/lib/x86_64-linux-gnu/crt1.o /usr/lib/x86_64-linux-gnu/crti.o");
+    sb_put($sb, " " . util_shell_quote($obj_path));
+    sb_put($sb, " --start-group ");
+    sb_put($sb, util_shell_quote($rt_std) . " " . util_shell_quote($rt_core));
+    if ($mod->needs_uring) {
+        sb_put($sb, " " . util_shell_quote(util_path_join($rt_dir, "libhphp_uring.a")));
+    }
+    if ($mod->needs_sqlite) {
+        sb_put($sb, " " . util_shell_quote(util_path_join($rt_dir, "libhphp_sqlite.a")));
+    }
+    sb_put($sb, " --end-group -L/usr/lib/x86_64-linux-gnu -lc -lm /usr/lib/x86_64-linux-gnu/crtn.o");
+
+    $cmd = sb_take_safe($sb);
+    $verbose = strlen(getenv("HPHP_VERBOSE")) > 0;
+    if ($verbose) {
+        util_eprintln("[hphp ld] " . $cmd);
+    }
+    $res = util_exec_capture($cmd, ".");
+    $code = intval($res["code"]);
+    if ($code != 0) {
+        $err = strval($res["stderr"]);
+        if (strlen($err) > 0) {
+            util_eprint($err);
+        }
+        return false;
+    }
+    return file_exists($exe_path);
+}

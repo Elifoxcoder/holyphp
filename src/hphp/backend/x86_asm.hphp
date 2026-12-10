@@ -1,0 +1,187 @@
+<?php
+/* backend/x86_asm.hphp — GAS AT&T syntax .s printer from X86Module.
+ *
+ * Prefix: xasm_
+ * Used for `hphp emit --asm` and cross-checking x86_enc.hphp against objdump.
+ */
+
+fn xasm_fmt_mem(X86Inst $ins): string {
+    $d = ($ins->disp != 0) ? ("" . $ins->disp) : "";
+    if ($ins->index >= 0) {
+        return $d . "(" . x86_reg_name64($ins->base) . "," . x86_reg_name64($ins->index) . "," . $ins->scale . ")";
+    }
+    return $d . "(" . x86_reg_name64($ins->base) . ")";
+}
+
+fn xasm_fmt_rip(string $sym, int $disp): string {
+    if ($disp > 0) { return $sym . "+" . $disp . "(%rip)"; }
+    if ($disp < 0) { return $sym . $disp . "(%rip)"; }
+    return $sym . "(%rip)";
+}
+
+fn xasm_lbl_name(string $fn_name, int $lbl_id): string {
+    return ".L_" . $fn_name . "_" . $lbl_id;
+}
+
+fn xasm_emit_inst_lo(int $sb, string $fn_name, X86Inst $ins): bool {
+    $op = $ins->op;
+    $r1 = $ins->r1;
+    $r2 = $ins->r2;
+    if ($op == 1)  { sb_put($sb, "    movq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 2)  {
+        $imm = $ins->imm;
+        if ($imm == 0) {
+            sb_put($sb, "    xorl " . x86_reg_name32($r1) . ", " . x86_reg_name32($r1) . "\n");
+        } else if ($imm > 0 && $imm <= 2147483647) {
+            sb_put($sb, "    movl $" . $imm . ", " . x86_reg_name32($r1) . "\n");
+        } else if ($imm >= -2147483648 && $imm <= 2147483647) {
+            sb_put($sb, "    movq $" . $imm . ", " . x86_reg_name64($r1) . "\n");
+        } else {
+            sb_put($sb, "    movabsq $" . $imm . ", " . x86_reg_name64($r1) . "\n");
+        }
+        return true;
+    }
+    if ($op == 3)  { sb_put($sb, "    movq " . xasm_fmt_mem($ins) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 4)  { sb_put($sb, "    movq " . x86_reg_name64($r1) . ", " . xasm_fmt_mem($ins) . "\n"); return true; }
+    if ($op == 5)  { sb_put($sb, "    movl " . xasm_fmt_mem($ins) . ", " . x86_reg_name32($r1) . "\n"); return true; }
+    if ($op == 6)  { sb_put($sb, "    movl " . x86_reg_name32($r1) . ", " . xasm_fmt_mem($ins) . "\n"); return true; }
+    if ($op == 7)  { sb_put($sb, "    movzbq " . xasm_fmt_mem($ins) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 8)  { sb_put($sb, "    movb " . x86_reg_name8($r1) . ", " . xasm_fmt_mem($ins) . "\n"); return true; }
+    if ($op == 9)  { sb_put($sb, "    leaq " . xasm_fmt_mem($ins) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 10) { sb_put($sb, "    leaq " . xasm_fmt_rip($ins->sym, $ins->disp) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 11) { sb_put($sb, "    movq " . xasm_fmt_rip($ins->sym, $ins->disp) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 12) { sb_put($sb, "    movq " . x86_reg_name64($r1) . ", " . xasm_fmt_rip($ins->sym, $ins->disp) . "\n"); return true; }
+    if ($op == 13) { sb_put($sb, "    movl " . x86_reg_name32($r1) . ", " . xasm_fmt_rip($ins->sym, $ins->disp) . "\n"); return true; }
+    if ($op == 14) { sb_put($sb, "    movl $" . $ins->imm . ", " . $ins->sym . "(%rip)\n"); return true; }
+    if ($op == 15) { sb_put($sb, "    pushq " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 16) { sb_put($sb, "    popq " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 17) { sb_put($sb, "    leave\n"); return true; }
+    if ($op == 18) { sb_put($sb, "    movzbq " . x86_reg_name8($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 20) { sb_put($sb, "    addq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 21) { sb_put($sb, "    addq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 22) { sb_put($sb, "    subq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 23) { sb_put($sb, "    subq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 24) { sb_put($sb, "    imulq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 25) { sb_put($sb, "    imulq $" . $ins->imm . ", " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 26) { sb_put($sb, "    mulq " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 27) { sb_put($sb, "    adcq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 28) { sb_put($sb, "    adcq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 29) { sb_put($sb, "    sbbq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 30) { sb_put($sb, "    cqo\n"); return true; }
+    if ($op == 31) { sb_put($sb, "    idivq " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 32) { sb_put($sb, "    negq " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 33) { sb_put($sb, "    notq " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 34) { sb_put($sb, "    andq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 35) { sb_put($sb, "    andq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 36) { sb_put($sb, "    orq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 37) { sb_put($sb, "    orq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 38) { sb_put($sb, "    xorq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 39) { sb_put($sb, "    xorq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    return false;
+}
+
+fn xasm_emit_inst(int $sb, string $fn_name, X86Inst $ins): void {
+    if (xasm_emit_inst_lo($sb, $fn_name, $ins)) { return; }
+    $op = $ins->op;
+    $r1 = $ins->r1;
+    $r2 = $ins->r2;
+    if ($op == 40) { sb_put($sb, "    shlq %cl, " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 41) { sb_put($sb, "    shlq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 42) { sb_put($sb, "    sarq %cl, " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 43) { sb_put($sb, "    sarq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 44) { sb_put($sb, "    shrq %cl, " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 45) { sb_put($sb, "    shrq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 46) { sb_put($sb, "    shldq %cl, " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 47) { sb_put($sb, "    shrdq %cl, " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 50) { sb_put($sb, "    cmpq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 51) { sb_put($sb, "    cmpq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 52) { sb_put($sb, "    testq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 53) {
+        sb_put($sb, "    set" . x86_cc_name($ins->cc) . " " . x86_reg_name8($r1) . "\n");
+        sb_put($sb, "    movzbq " . x86_reg_name8($r1) . ", " . x86_reg_name64($r1) . "\n");
+    } else if ($op == 54) {
+        sb_put($sb, "    cmov" . x86_cc_name($ins->cc) . "q " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n");
+    } else if ($op == 60) { sb_put($sb, "    movsd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 61) { sb_put($sb, "    movsd " . xasm_fmt_mem($ins) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 62) { sb_put($sb, "    movsd " . x86_reg_name64($r1) . ", " . xasm_fmt_mem($ins) . "\n"); }
+    else if ($op == 63) { sb_put($sb, "    movsd " . xasm_fmt_rip($ins->sym, $ins->disp) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 64) { sb_put($sb, "    movq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 65) { sb_put($sb, "    movq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 66) { sb_put($sb, "    addsd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 67) { sb_put($sb, "    subsd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 68) { sb_put($sb, "    mulsd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 69) { sb_put($sb, "    divsd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 70) { sb_put($sb, "    xorpd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 71) { sb_put($sb, "    ucomisd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 72) { sb_put($sb, "    cvtsi2sdq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 73) { sb_put($sb, "    cvttsd2siq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 80) { sb_put($sb, xasm_lbl_name($fn_name, $ins->label) . ":\n"); }
+    else if ($op == 81) { sb_put($sb, "    jmp " . xasm_lbl_name($fn_name, $ins->label) . "\n"); }
+    else if ($op == 82) { sb_put($sb, "    j" . x86_cc_name($ins->cc) . " " . xasm_lbl_name($fn_name, $ins->label) . "\n"); }
+    else if ($op == 83) { sb_put($sb, "    call " . $ins->sym . "\n"); }
+    else if ($op == 84) { sb_put($sb, "    call *" . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 85) { sb_put($sb, "    ret\n"); }
+    else if ($op == 86) { sb_put($sb, "    ud2\n"); }
+    else if ($op == 90) { sb_put($sb, "    movq %fs:" . $ins->sym . "@tpoff, " . x86_reg_name64($r1) . "\n"); }
+}
+
+fn xasm_emit_bytes(int $sb, string $bytes): void {
+    $n = strlen($bytes);
+    $i = 0;
+    while ($i < $n) {
+        if (($i % 16) == 0) { sb_put($sb, "    .byte "); }
+        else { sb_put($sb, ", "); }
+        sb_int($sb, str_u8_at($bytes, $i) & 255);
+        if (($i % 16) == 15 || $i == $n - 1) { sb_put($sb, "\n"); }
+        $i = $i + 1;
+    }
+}
+
+fn xasm_emit_module(X86Module $m): string {
+    $sb = sb_new();
+    sb_put($sb, "# Generated by self-hosted HolyPHP x86-64 backend\n");
+    $nd = count($m->data_items);
+    $di = 0;
+    while ($di < $nd) {
+        $it = $m->data_items[$di];
+        if ($it->section == 0) { sb_put($sb, ".section .rodata\n"); }
+        else if ($it->section == 1) { sb_put($sb, ".section .data\n"); }
+        else { sb_put($sb, ".section .bss\n"); }
+        sb_put($sb, ".balign " . $it->align . "\n");
+        if (!$it->is_local) { sb_put($sb, ".globl " . $it->sym . "\n"); }
+        sb_put($sb, $it->sym . ":\n");
+        if ($it->section == 2) {
+            sb_put($sb, "    .zero " . $it->bss_size . "\n");
+        } else {
+            xasm_emit_bytes($sb, $it->bytes);
+        }
+        $di = $di + 1;
+    }
+
+    sb_put($sb, "\n.text\n");
+    $nf = count($m->funcs);
+    $fi = 0;
+    while ($fi < $nf) {
+        $f = $m->funcs[$fi];
+        sb_put($sb, ".balign 16\n");
+        if ($f->is_exported) { sb_put($sb, ".globl " . $f->name . "\n"); }
+        sb_put($sb, $f->name . ":\n");
+        $nb = count($f->blocks);
+        $bi = 0;
+        while ($bi < $nb) {
+            $blk = $f->blocks[$bi];
+            sb_put($sb, xasm_lbl_name($f->name, $blk->label_id) . ":\n");
+            $ni = count($blk->insts);
+            $ii = 0;
+            while ($ii < $ni) {
+                xasm_emit_inst($sb, $f->name, $blk->insts[$ii]);
+                $ii = $ii + 1;
+            }
+            $bi = $bi + 1;
+        }
+        sb_put($sb, "\n");
+        $fi = $fi + 1;
+    }
+    sb_put($sb, ".section .note.GNU-stack,\"\",@progbits\n");
+    return sb_take_safe($sb);
+}

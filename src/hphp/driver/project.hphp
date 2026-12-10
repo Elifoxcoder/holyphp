@@ -1,0 +1,2279 @@
+// src/hphp/driver/project.hphp — HolyPHP projects: hphp.yaml / hphp.json, semver,
+// hphp.lock, .hphp/packages/ vendoring, security review, create/install/update/remove/deps/test.
+// Prefix: proj_ / Proj*.
+// Parity with src/hphpc/project.c.
+// Requires: core/util.hphp, core/diag.hphp, driver/pkg.hphp imported before this file.
+
+fn proj_manifest_name(): string { return "hphp.yaml"; }
+fn proj_lock_name(): string { return "hphp.lock"; }
+fn proj_vendor_rel(): string { return ".hphp/packages"; }
+
+class ProjDep {
+    public string $name;
+    public string $spec;
+    public bool $dev;
+
+    public function __construct(string $name, string $spec, bool $dev) {
+        $this->name = $name;
+        $this->spec = $spec;
+        $this->dev = $dev;
+    }
+}
+
+class ProjYLine {
+    public int $indent;
+    public bool $item;
+    public bool $has_key;
+    public string $key;
+    public bool $has_val;
+    public string $val;
+    public int $lineno;
+
+    public function __construct(int $indent, int $lineno) {
+        $this->indent = $indent;
+        $this->item = false;
+        $this->has_key = false;
+        $this->key = "";
+        $this->has_val = false;
+        $this->val = "";
+        $this->lineno = $lineno;
+    }
+}
+
+class ProjManifest {
+    public bool $loaded;
+    public string $path;
+    public string $text;
+    public bool $yaml;
+    public [ProjYLine] $lines;
+
+    public function __construct() {
+        $this->loaded = false;
+        $this->path = "";
+        $this->text = "";
+        $this->yaml = false;
+        $this->lines = [];
+    }
+}
+
+class ProjJMember {
+    public bool $found;
+    public int $ks;
+    public int $ke;
+    public int $vs;
+    public int $ve;
+    public int $next_pos;
+
+    public function __construct() {
+        $this->found = false;
+        $this->ks = 0;
+        $this->ke = 0;
+        $this->vs = 0;
+        $this->ve = 0;
+        $this->next_pos = 0;
+    }
+}
+
+class ProjLocked {
+    public string $name;
+    public string $version;
+    public string $source;
+    public string $checksum;
+    public bool $dev;
+
+    public function __construct() {
+        $this->name = "";
+        $this->version = "";
+        $this->source = "";
+        $this->checksum = "";
+        $this->dev = false;
+    }
+}
+
+class ProjResolveOpts {
+    public string $root;
+    public bool $use_lock;
+    public string $refresh;
+    public bool $no_dev;
+    public bool $quiet;
+    public bool $trust;
+
+    public function __construct(string $root) {
+        $this->root = $root;
+        $this->use_lock = true;
+        $this->refresh = "";
+        $this->no_dev = false;
+        $this->quiet = false;
+        $this->trust = false;
+    }
+}
+
+class ProjCap {
+    public string $what;
+    public [string] $calls;
+    public int $hits;
+    public string $first;
+
+    public function __construct(string $what, [string] $calls) {
+        $this->what = $what;
+        $this->calls = $calls;
+        $this->hits = 0;
+        $this->first = "";
+    }
+}
+
+class ProjScanStats {
+    public int $files;
+    public int $sources;
+
+    public function __construct() {
+        $this->files = 0;
+        $this->sources = 0;
+    }
+}
+
+class ProjDepListBox {
+    public [ProjDep] $v;
+    public function __construct() { $this->v = []; }
+}
+
+class ProjYLineListBox {
+    public [ProjYLine] $v;
+    public function __construct() { $this->v = []; }
+}
+
+class ProjLockListBox {
+    public [ProjLocked] $v;
+    public function __construct() { $this->v = []; }
+}
+
+fn proj_empty_dep_list(): [ProjDep] {
+    $b = new ProjDepListBox();
+    return $b->v;
+}
+
+fn proj_empty_yline_list(): [ProjYLine] {
+    $b = new ProjYLineListBox();
+    return $b->v;
+}
+
+fn proj_empty_lock_list(): [ProjLocked] {
+    $b = new ProjLockListBox();
+    return $b->v;
+}
+
+fn proj_null_locked(): ProjLocked {
+    return null;
+}
+
+// =====================================================================
+// Path & filesystem helpers
+// =====================================================================
+
+fn proj_abs_dir(string $dir): string {
+    $d = strlen($dir) > 0 ? $dir : ".";
+    $rp = realpath($d);
+    if ($rp !== false) {
+        $s = strval($rp);
+        while (strlen($s) > 1 && str_ends_with($s, "/")) {
+            $s = substr($s, 0, strlen($s) - 1);
+        }
+        return $s;
+    }
+    if (util_path_is_abs($d)) {
+        return util_path_normalize($d);
+    }
+    return util_path_normalize(util_path_join(getcwd(), $d));
+}
+
+fn proj_parent_dir(string $dir): string {
+    if ($dir === "/" || strlen($dir) == 0) {
+        return "";
+    }
+    $p = util_path_dirname($dir);
+    if ($p === $dir || $p === ".") {
+        return "";
+    }
+    return $p;
+}
+
+fn proj_is_file(string $p): bool {
+    return file_exists($p) && !is_dir($p);
+}
+
+fn proj_stdin_is_tty(): bool {
+    $p = realpath("/proc/self/fd/0");
+    if ($p === false) {
+        return false;
+    }
+    $s = strval($p);
+    return str_starts_with($s, "/dev/pts/") || str_starts_with($s, "/dev/tty");
+}
+
+class ProjStdinLine {
+    public bool $eof;
+    public string $text;
+
+    public function __construct(bool $eof, string $text) {
+        $this->eof = $eof;
+        $this->text = $text;
+    }
+}
+
+fn proj_stdin_handle(): int {
+    global $g_proj_stdin_fh;
+    if ($g_proj_stdin_fh === null || intval($g_proj_stdin_fh) <= 0) {
+        $fh = fopen("/dev/stdin", "rb");
+        if ($fh === false) {
+            $g_proj_stdin_fh = 0;
+            return 0;
+        }
+        $g_proj_stdin_fh = intval($fh);
+    }
+    return intval($g_proj_stdin_fh);
+}
+
+fn proj_read_stdin_line(): ProjStdinLine {
+    $fh = proj_stdin_handle();
+    if ($fh <= 0) {
+        return new ProjStdinLine(true, "");
+    }
+    $line = fgets($fh);
+    if ($line === false) {
+        return new ProjStdinLine(true, "");
+    }
+    return new ProjStdinLine(false, strval($line));
+}
+
+// =====================================================================
+// Dependency list helpers
+// =====================================================================
+
+fn proj_deps_find([ProjDep] $deps, string $name): int {
+    $n = count($deps);
+    for ($i = 0; $i < $n; $i++) {
+        if ($deps[$i]->name === $name) {
+            return $i;
+        }
+    }
+    return -1;
+}
+
+fn proj_has_flag([string] $args, string $name): bool {
+    $n = count($args);
+    for ($i = 0; $i < $n; $i++) {
+        if ($args[$i] === $name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// =====================================================================
+// Minimal JSON parser & writer (for hphp.json fallback)
+// =====================================================================
+
+fn proj_j_ws(string $s, int $p): int {
+    $n = strlen($s);
+    $i = $p;
+    while ($i < $n) {
+        $c = str_u8_at($s, $i);
+        if ($c == 32 || $c == 9 || $c == 10 || $c == 13) {
+            $i = $i + 1;
+        } else {
+            break;
+        }
+    }
+    return $i;
+}
+
+fn proj_j_skip_str(string $s, int $p): int {
+    $n = strlen($s);
+    $i = $p + 1;
+    while ($i < $n && str_u8_at($s, $i) != 34) {
+        if (str_u8_at($s, $i) == 92 && $i + 1 < $n) {
+            $i = $i + 1;
+        }
+        $i = $i + 1;
+    }
+    return $i < $n ? $i + 1 : $i;
+}
+
+fn proj_j_skip_val(string $s, int $p): int {
+    $n = strlen($s);
+    $i = proj_j_ws($s, $p);
+    if ($i >= $n) {
+        return $i;
+    }
+    $c = str_u8_at($s, $i);
+    if ($c == 34) {
+        return proj_j_skip_str($s, $i);
+    }
+    if ($c == 123 || $c == 91) {
+        $depth = 0;
+        while ($i < $n) {
+            $ch = str_u8_at($s, $i);
+            if ($ch == 34) {
+                $i = proj_j_skip_str($s, $i);
+                continue;
+            }
+            if ($ch == 123 || $ch == 91) {
+                $depth = $depth + 1;
+            } elseif ($ch == 125 || $ch == 93) {
+                $depth = $depth - 1;
+                if ($depth == 0) {
+                    return $i + 1;
+                }
+            }
+            $i = $i + 1;
+        }
+        return $i;
+    }
+    while ($i < $n) {
+        $ch = str_u8_at($s, $i);
+        if ($ch == 44 || $ch == 125 || $ch == 93 || $ch == 32 || $ch == 10 || $ch == 13 || $ch == 9) {
+            break;
+        }
+        $i = $i + 1;
+    }
+    return $i;
+}
+
+fn proj_j_unquote(string $s, int $p): string {
+    $n = strlen($s);
+    $i = $p + 1;
+    $sb = sb_new();
+    while ($i < $n && str_u8_at($s, $i) != 34) {
+        $c = str_u8_at($s, $i);
+        if ($c == 92 && $i + 1 < $n) {
+            $i = $i + 1;
+            $nc = str_u8_at($s, $i);
+            if ($nc == 110) {
+                sb_put($sb, "\n");
+            } elseif ($nc == 116) {
+                sb_put($sb, "\t");
+            } else {
+                sb_put($sb, chr($nc));
+            }
+        } else {
+            sb_put($sb, substr($s, $i, 1));
+        }
+        $i = $i + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+fn proj_j_next(string $obj, int $pos, bool $first): ProjJMember {
+    $m = new ProjJMember();
+    $n = strlen($obj);
+    $p = $pos;
+    if ($first) {
+        $p = proj_j_ws($obj, 0);
+        if ($p >= $n || str_u8_at($obj, $p) != 123) {
+            return $m;
+        }
+        $p = $p + 1;
+    }
+    $p = proj_j_ws($obj, $p);
+    if ($p < $n && str_u8_at($obj, $p) == 44) {
+        $p = proj_j_ws($obj, $p + 1);
+    }
+    if ($p >= $n || str_u8_at($obj, $p) != 34) {
+        return $m;
+    }
+    $m->ks = $p + 1;
+    $after = proj_j_skip_str($obj, $p);
+    $m->ke = $after - 1;
+    $p = proj_j_ws($obj, $after);
+    if ($p >= $n || str_u8_at($obj, $p) != 58) {
+        return $m;
+    }
+    $p = proj_j_ws($obj, $p + 1);
+    $m->vs = $p;
+    $m->ve = proj_j_skip_val($obj, $p);
+    $m->next_pos = $m->ve;
+    $m->found = true;
+    return $m;
+}
+
+fn proj_j_find(string $obj, string $key): ProjJMember {
+    $pos = 0;
+    $first = true;
+    while (true) {
+        $m = proj_j_next($obj, $pos, $first);
+        $first = false;
+        if (!$m->found) {
+            return $m;
+        }
+        $k = substr($obj, $m->ks, $m->ke - $m->ks);
+        if ($k === $key) {
+            return $m;
+        }
+        $pos = $m->next_pos;
+    }
+    return new ProjJMember();
+}
+
+fn proj_j_get_str(string $obj, string $key): ?string {
+    $m = proj_j_find($obj, $key);
+    if (!$m->found || $m->vs >= strlen($obj) || str_u8_at($obj, $m->vs) != 34) {
+        return null;
+    }
+    return proj_j_unquote($obj, $m->vs);
+}
+
+fn proj_j_quote_str(string $s): string {
+    $sb = sb_new();
+    sb_put($sb, "\"");
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($s, $i);
+        if ($c == 34 || $c == 92) {
+            sb_put($sb, "\\");
+            sb_put($sb, chr($c));
+        } elseif ($c == 10) {
+            sb_put($sb, "\\n");
+        } else {
+            sb_put($sb, substr($s, $i, 1));
+        }
+    }
+    sb_put($sb, "\"");
+    return sb_take_safe($sb);
+}
+
+fn proj_j_deps(string $json, string $key, bool $dev, [ProjDep] $out): void {
+    $obj = proj_j_find($json, $key);
+    if (!$obj->found || $obj->vs >= strlen($json) || str_u8_at($json, $obj->vs) != 123) {
+        return;
+    }
+    $text = substr($json, $obj->vs, $obj->ve - $obj->vs);
+    $pos = 0;
+    $first = true;
+    while (true) {
+        $m = proj_j_next($text, $pos, $first);
+        $first = false;
+        if (!$m->found) {
+            break;
+        }
+        $name = substr($text, $m->ks, $m->ke - $m->ks);
+        $spec = "*";
+        if ($m->vs < strlen($text) && str_u8_at($text, $m->vs) == 34) {
+            $spec = proj_j_unquote($text, $m->vs);
+        }
+        array_push($out, new ProjDep($name, $spec, $dev));
+        $pos = $m->next_pos;
+    }
+}
+
+fn proj_j_set(string $js, string $key, string $value): string {
+    $m = proj_j_find($js, $key);
+    if ($m->found) {
+        $pre = substr($js, 0, $m->vs);
+        $post = substr($js, $m->ve, strlen($js) - $m->ve);
+        return $pre . $value . $post;
+    }
+    $end = strlen($js);
+    while ($end > 0 && str_u8_at($js, $end - 1) != 125) {
+        $end = $end - 1;
+    }
+    if ($end == 0) {
+        diag_fatal_plain("hphp.json is not a JSON object");
+    }
+    $close = $end - 1;
+    $last = $close;
+    while ($last > 0) {
+        $c = str_u8_at($js, $last - 1);
+        if ($c == 32 || $c == 10 || $c == 13 || $c == 9) {
+            $last = $last - 1;
+        } else {
+            break;
+        }
+    }
+    $sb = sb_new();
+    sb_put($sb, substr($js, 0, $last));
+    if ($last > 0 && str_u8_at($js, $last - 1) != 123) {
+        sb_put($sb, ",");
+    }
+    sb_put($sb, "\n  " . proj_j_quote_str($key) . ": " . $value . "\n");
+    sb_put($sb, substr($js, $close, strlen($js) - $close));
+    return sb_take_safe($sb);
+}
+
+// =====================================================================
+// YAML subset parser & writer (hphp.yaml and hphp.lock)
+// =====================================================================
+
+fn proj_y_content_end(string $line): int {
+    $n = strlen($line);
+    $q = 0;
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($line, $i);
+        if ($q != 0) {
+            if ($c == $q) {
+                $q = 0;
+            } elseif ($q == 34 && $c == 92) {
+                $i = $i + 1;
+            }
+            continue;
+        }
+        if ($c == 34 || $c == 39) {
+            $q = $c;
+        } elseif ($c == 35) {
+            if ($i == 0 || str_u8_at($line, $i - 1) == 32 || str_u8_at($line, $i - 1) == 9) {
+                return $i;
+            }
+        }
+    }
+    return $n;
+}
+
+fn proj_y_scalar(string $raw, string $file, int $lineno): ?string {
+    $s = trim($raw);
+    $n = strlen($s);
+    if ($n == 0) {
+        return null;
+    }
+    $first = str_u8_at($s, 0);
+    if ($first == 34) {
+        $sb = sb_new();
+        $p = 1;
+        while ($p < $n && str_u8_at($s, $p) != 34) {
+            if (str_u8_at($s, $p) == 92 && $p + 1 < $n) {
+                $p = $p + 1;
+                $nc = str_u8_at($s, $p);
+                if ($nc == 110) {
+                    sb_put($sb, "\n");
+                } elseif ($nc == 116) {
+                    sb_put($sb, "\t");
+                } else {
+                    sb_put($sb, chr($nc));
+                }
+            } else {
+                sb_put($sb, substr($s, $p, 1));
+            }
+            $p = $p + 1;
+        }
+        if ($p >= $n) {
+            diag_fatal_plain($file . ":" . $lineno . ": unterminated \"string\"");
+        }
+        return sb_take_safe($sb);
+    }
+    if ($first == 39) {
+        $sb = sb_new();
+        $p = 1;
+        while ($p < $n) {
+            if (str_u8_at($s, $p) == 39) {
+                if ($p + 1 < $n && str_u8_at($s, $p + 1) == 39) {
+                    sb_put($sb, "'");
+                    $p = $p + 2;
+                    continue;
+                }
+                break;
+            }
+            sb_put($sb, substr($s, $p, 1));
+            $p = $p + 1;
+        }
+        if ($p >= $n) {
+            diag_fatal_plain($file . ":" . $lineno . ": unterminated 'string'");
+        }
+        return sb_take_safe($sb);
+    }
+    return $s;
+}
+
+fn proj_y_find_colon(string $s): int {
+    $n = strlen($s);
+    $q = 0;
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($s, $i);
+        if ($q != 0) {
+            if ($c == $q) {
+                $q = 0;
+            }
+            continue;
+        }
+        if ($c == 34 || $c == 39) {
+            $q = $c;
+            continue;
+        }
+        if ($c == 58 && ($i + 1 == $n || str_u8_at($s, $i + 1) == 32)) {
+            return $i;
+        }
+    }
+    return -1;
+}
+
+fn proj_yaml_parse(string $text, string $file): [ProjYLine] {
+    $out = proj_empty_yline_list();
+    $raw_lines = explode("\n", $text);
+    $nl = count($raw_lines);
+    for ($idx = 0; $idx < $nl; $idx++) {
+        $line = strval($raw_lines[$idx]);
+        $lineno = $idx + 1;
+        $n = strlen($line);
+        $p = 0;
+        $indent = 0;
+        while ($p < $n) {
+            $c = str_u8_at($line, $p);
+            if ($c == 9) {
+                diag_fatal_plain($file . ":" . $lineno . ": use spaces, not tabs, to indent");
+            }
+            if ($c == 32) {
+                $indent = $indent + 1;
+                $p = $p + 1;
+            } else {
+                break;
+            }
+        }
+        $body = substr($line, $p, $n - $p);
+        $cend = proj_y_content_end($body);
+        $content = rtrim(substr($body, 0, $cend), " \r");
+        if (strlen($content) == 0 || $content === "---") {
+            continue;
+        }
+        $yl = new ProjYLine($indent, $lineno);
+        $clen = strlen($content);
+        if (str_u8_at($content, 0) == 45 && ($clen == 1 || str_u8_at($content, 1) == 32)) {
+            $yl->item = true;
+            $k = 1;
+            while ($k < $clen && str_u8_at($content, $k) == 32) {
+                $k = $k + 1;
+            }
+            $yl->indent = $indent + $k;
+            $content = substr($content, $k, $clen - $k);
+        }
+        $colon = proj_y_find_colon($content);
+        if ($colon >= 0) {
+            $kval = proj_y_scalar(substr($content, 0, $colon), $file, $lineno);
+            if ($kval === null) {
+                diag_fatal_plain($file . ":" . $lineno . ": empty key");
+            }
+            $yl->has_key = true;
+            $yl->key = strval($kval);
+            $vpart = substr($content, $colon + 1, strlen($content) - $colon - 1);
+            $vval = proj_y_scalar($vpart, $file, $lineno);
+            if ($vval !== null) {
+                $yl->has_val = true;
+                $yl->val = strval($vval);
+            }
+        } elseif (strlen($content) > 0) {
+            $vval = proj_y_scalar($content, $file, $lineno);
+            if ($vval !== null) {
+                $yl->has_val = true;
+                $yl->val = strval($vval);
+            }
+        }
+        array_push($out, $yl);
+    }
+    return $out;
+}
+
+fn proj_yaml_get([ProjYLine] $lines, string $key): ?string {
+    $n = count($lines);
+    for ($i = 0; $i < $n; $i++) {
+        $l = $lines[$i];
+        if ($l->indent == 0 && !$l->item && $l->has_key && $l->key === $key) {
+            if ($l->has_val && $l->val !== "{}") {
+                return $l->val;
+            }
+            return null;
+        }
+    }
+    return null;
+}
+
+fn proj_yaml_deps([ProjYLine] $lines, string $key, bool $dev, string $file, [ProjDep] $out): void {
+    $n = count($lines);
+    for ($i = 0; $i < $n; $i++) {
+        $l = $lines[$i];
+        if ($l->indent != 0 || $l->item || !$l->has_key || $l->key !== $key) {
+            continue;
+        }
+        if ($l->has_val && $l->val !== "{}") {
+            diag_fatal_plain($file . ":" . $l->lineno . ": \"" . $key . "\" must be a list of `name: version` lines below it");
+        }
+        for ($j = $i + 1; $j < $n && $lines[$j]->indent > 0; $j++) {
+            $e = $lines[$j];
+            if ($e->item || !$e->has_key) {
+                diag_fatal_plain($file . ":" . $e->lineno . ": expected `package: \"version\"` under " . $key);
+            }
+            $spec = $e->has_val ? $e->val : "*";
+            array_push($out, new ProjDep($e->key, $spec, $dev));
+        }
+        return;
+    }
+}
+
+fn proj_yaml_plain_ok(string $s): bool {
+    $n = strlen($s);
+    if ($n == 0) {
+        return false;
+    }
+    $bad_start = "!&*|>%@`\"'{}[],#?-:^~<=";
+    if (str_contains($bad_start, substr($s, 0, 1))) {
+        return false;
+    }
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($s, $i);
+        if ($c == 35 || $c == 58 || $c == 10 || $c == 34) {
+            return false;
+        }
+    }
+    if (str_u8_at($s, $n - 1) == 32) {
+        return false;
+    }
+    if ($s === "true" || $s === "false" || $s === "null" || $s === "yes" || $s === "no") {
+        return false;
+    }
+    return true;
+}
+
+fn proj_yaml_put(string $s): string {
+    if (proj_yaml_plain_ok($s)) {
+        return $s;
+    }
+    return proj_j_quote_str($s);
+}
+
+fn proj_yaml_set_block(string $text, string $key, string $body): string {
+    $sb = sb_new();
+    $done = false;
+    $kl = strlen($key);
+    $n = strlen($text);
+    $pos = 0;
+    while ($pos < $n) {
+        $nl = strpos($text, "\n", $pos);
+        $end = $n;
+        if ($nl !== false) {
+            $end = intval($nl) + 1;
+        }
+        $line = substr($text, $pos, $end - $pos);
+        if (!$done && strlen($line) > $kl && str_starts_with($line, $key . ":")) {
+            sb_put($sb, $key . ":" . $body);
+            $done = true;
+            $p = $end;
+            while ($p < $n) {
+                $n2 = strpos($text, "\n", $p);
+                $e2 = $n;
+                if ($n2 !== false) {
+                    $e2 = intval($n2) + 1;
+                }
+                $l2 = substr($text, $p, $e2 - $p);
+                $trimmed = trim($l2);
+                $is_blank = strlen($trimmed) == 0;
+                $is_indented = strlen($l2) > 0 && str_u8_at($l2, 0) == 32;
+                if (!$is_indented && !$is_blank) {
+                    break;
+                }
+                if ($is_blank) {
+                    $look = $e2;
+                    while ($look < $n && (str_u8_at($text, $look) == 10 || str_u8_at($text, $look) == 13)) {
+                        $look = $look + 1;
+                    }
+                    if ($look >= $n || str_u8_at($text, $look) != 32) {
+                        break;
+                    }
+                }
+                $p = $e2;
+            }
+            $pos = $p;
+            continue;
+        }
+        sb_put($sb, $line);
+        $pos = $end;
+    }
+    if (!$done) {
+        $cur = sb_take_safe($sb);
+        if (strlen($cur) > 0 && !str_ends_with($cur, "\n")) {
+            $cur = $cur . "\n";
+        }
+        return $cur . $key . ":" . $body;
+    }
+    return sb_take_safe($sb);
+}
+
+// =====================================================================
+// Unified Manifest (hphp.yaml preferred, hphp.json fallback)
+// =====================================================================
+
+fn proj_mf_path(string $dir): string {
+    $y = util_path_join($dir, proj_manifest_name());
+    if (proj_is_file($y)) {
+        return $y;
+    }
+    $j = util_path_join($dir, pkg_manifest_name());
+    if (proj_is_file($j)) {
+        return $j;
+    }
+    return "";
+}
+
+fn proj_mf_load(string $dir): ProjManifest {
+    $m = new ProjManifest();
+    $p = proj_mf_path($dir);
+    if (strlen($p) == 0) {
+        return $m;
+    }
+    $raw = util_read_file_soft($p);
+    if ($raw === null) {
+        return $m;
+    }
+    $m->loaded = true;
+    $m->path = $p;
+    $m->text = strval($raw);
+    $m->yaml = str_ends_with($p, ".yaml");
+    if ($m->yaml) {
+        $m->lines = proj_yaml_parse($m->text, $m->path);
+    }
+    return $m;
+}
+
+fn proj_mf_get(ProjManifest $m, string $key): ?string {
+    if (!$m->loaded) {
+        return null;
+    }
+    if ($m->yaml) {
+        return proj_yaml_get($m->lines, $key);
+    }
+    return proj_j_get_str($m->text, $key);
+}
+
+fn proj_mf_deps(ProjManifest $m, string $key, bool $dev, [ProjDep] $out): void {
+    $before = count($out);
+    if ($m->yaml) {
+        proj_yaml_deps($m->lines, $key, $dev, $m->path, $out);
+    } else {
+        proj_j_deps($m->text, $key, $dev, $out);
+    }
+    $n = count($out);
+    for ($i = $before; $i < $n; $i++) {
+        if (!pkg_name_ok($out[$i]->name)) {
+            diag_fatal_plain($m->path . ": \"" . $out[$i]->name . "\" in " . $key . " is not a valid package name (lowercase letters, digits, _)");
+        }
+    }
+}
+
+fn proj_mf_require(string $root): ProjManifest {
+    $m = proj_mf_load($root);
+    if (!$m->loaded) {
+        diag_fatal_plain($root . ": no " . proj_manifest_name() . " (create a project with: hphp create)");
+    }
+    return $m;
+}
+
+fn proj_deps_serialize([ProjDep] $deps, bool $dev, bool $yaml): string {
+    $n = count($deps);
+    $cnt = 0;
+    for ($i = 0; $i < $n; $i++) {
+        if ($deps[$i]->dev == $dev) {
+            $cnt = $cnt + 1;
+        }
+    }
+    if ($cnt == 0) {
+        return $yaml ? " {}\n" : "{}";
+    }
+    $sb = sb_new();
+    sb_put($sb, $yaml ? "\n" : "{\n");
+    $k = 0;
+    for ($i = 0; $i < $n; $i++) {
+        if ($deps[$i]->dev != $dev) {
+            continue;
+        }
+        $k = $k + 1;
+        if ($yaml) {
+            sb_put($sb, "  " . $deps[$i]->name . ": " . proj_j_quote_str($deps[$i]->spec) . "\n");
+        } else {
+            $sep = $k < $cnt ? ",\n" : "\n";
+            sb_put($sb, "    " . proj_j_quote_str($deps[$i]->name) . ": " . proj_j_quote_str($deps[$i]->spec) . $sep);
+        }
+    }
+    if (!$yaml) {
+        sb_put($sb, "  }");
+    }
+    return sb_take_safe($sb);
+}
+
+fn proj_mf_write_deps(string $root, [ProjDep] $deps): void {
+    $m = proj_mf_require($root);
+    $req = proj_deps_serialize($deps, false, $m->yaml);
+    $dev = proj_deps_serialize($deps, true, $m->yaml);
+    $out = "";
+    if ($m->yaml) {
+        $a = proj_yaml_set_block($m->text, "require", $req);
+        $out = proj_yaml_set_block($a, "require-dev", $dev);
+    } else {
+        $a = proj_j_set($m->text, "require", $req);
+        $out = proj_j_set($a, "require-dev", $dev);
+    }
+    if (!pkg_write_file_mkdir($m->path, $out)) {
+        diag_fatal_plain("cannot write " . $m->path);
+    }
+}
+
+// Convert hphp.yaml in `dir` to hphp.json text (for `hphp pkg pack/check/publish`).
+fn proj_manifest_as_json(string $dir): string {
+    $y = util_path_join($dir, proj_manifest_name());
+    if (!proj_is_file($y)) {
+        return "";
+    }
+    $m = proj_mf_load($dir);
+    if (!$m->loaded) {
+        return "";
+    }
+    $keys = ["name", "version", "type", "description", "entry", "author", "license", "homepage"];
+    $sb = sb_new();
+    sb_put($sb, "{\n");
+    $first = true;
+    $nk = count($keys);
+    for ($i = 0; $i < $nk; $i++) {
+        $k = strval($keys[$i]);
+        $v = proj_mf_get($m, $k);
+        if ($v === null) {
+            continue;
+        }
+        sb_put($sb, $first ? "  " : ",\n  ");
+        $first = false;
+        sb_put($sb, proj_j_quote_str($k) . ": " . proj_j_quote_str(strval($v)));
+    }
+    $deps = proj_empty_dep_list();
+    proj_mf_deps($m, "require", false, $deps);
+    if (count($deps) > 0) {
+        sb_put($sb, $first ? "  " : ",\n  ");
+        sb_put($sb, "\"require\": " . proj_deps_serialize($deps, false, false));
+    }
+    sb_put($sb, "\n}\n");
+    return sb_take_safe($sb);
+}
+
+// =====================================================================
+// Semver constraint matcher (*, ^, ~, >=, <=, >, <, =, ranges, ||)
+// =====================================================================
+
+class ProjVer {
+    public int $parts;
+    public int $major;
+    public int $minor;
+    public int $patch;
+
+    public function __construct() {
+        $this->parts = 0;
+        $this->major = 0;
+        $this->minor = 0;
+        $this->patch = 0;
+    }
+}
+
+fn proj_v_parse(string $raw): ProjVer {
+    $v = new ProjVer();
+    $n = strlen($raw);
+    $p = 0;
+    while ($p < $n) {
+        $c = str_u8_at($raw, $p);
+        if ($c == 118 || $c == 86 || $c == 32) {
+            $p = $p + 1;
+        } else {
+            break;
+        }
+    }
+    $vals = [0, 0, 0];
+    $parts = 0;
+    for ($i = 0; $i < 3; $i++) {
+        if ($p >= $n || !util_is_digit(str_u8_at($raw, $p))) {
+            break;
+        }
+        $num = 0;
+        while ($p < $n && util_is_digit(str_u8_at($raw, $p))) {
+            $num = $num * 10 + (str_u8_at($raw, $p) - 48);
+            $p = $p + 1;
+        }
+        $vals[$i] = $num;
+        $parts = $parts + 1;
+        if ($p >= $n || str_u8_at($raw, $p) != 46) {
+            break;
+        }
+        $p = $p + 1;
+    }
+    $v->parts = $parts;
+    $v->major = intval($vals[0]);
+    $v->minor = intval($vals[1]);
+    $v->patch = intval($vals[2]);
+    return $v;
+}
+
+fn proj_v_cmp(ProjVer $a, ProjVer $b): int {
+    if ($a->major != $b->major) { return $a->major < $b->major ? -1 : 1; }
+    if ($a->minor != $b->minor) { return $a->minor < $b->minor ? -1 : 1; }
+    if ($a->patch != $b->patch) { return $a->patch < $b->patch ? -1 : 1; }
+    return 0;
+}
+
+fn proj_v_one(ProjVer $ver, string $tok): bool {
+    $c = trim($tok);
+    if (strlen($c) == 0 || $c === "*" || $c === "x") {
+        return true;
+    }
+    $op = "";
+    if (str_starts_with($c, ">=") || str_starts_with($c, "<=")) {
+        $op = substr($c, 0, 2);
+        $c = substr($c, 2, strlen($c) - 2);
+    } else {
+        $f = substr($c, 0, 1);
+        if ($f === ">" || $f === "<" || $f === "^" || $f === "~" || $f === "=") {
+            $op = $f;
+            $c = substr($c, 1, strlen($c) - 1);
+        }
+    }
+    $base = proj_v_parse($c);
+    if ($base->parts == 0) {
+        return false;
+    }
+    $cmp = proj_v_cmp($ver, $base);
+    if ($op === ">=") { return $cmp >= 0; }
+    if ($op === "<=") { return $cmp <= 0; }
+    if ($op === ">")  { return $cmp > 0; }
+    if ($op === "<")  { return $cmp < 0; }
+    if ($op === "^") {
+        $upper = new ProjVer();
+        if ($base->major > 0 || $base->parts == 1) {
+            $upper->major = $base->major + 1;
+        } elseif ($base->minor > 0 || $base->parts == 2) {
+            $upper->minor = $base->minor + 1;
+        } else {
+            $upper->patch = $base->patch + 1;
+        }
+        return $cmp >= 0 && proj_v_cmp($ver, $upper) < 0;
+    }
+    if ($op === "~") {
+        $upper = new ProjVer();
+        if ($base->parts == 1) {
+            $upper->major = $base->major + 1;
+        } else {
+            $upper->major = $base->major;
+            $upper->minor = $base->minor + 1;
+        }
+        return $cmp >= 0 && proj_v_cmp($ver, $upper) < 0;
+    }
+    if ($base->parts == 3) { return $cmp == 0; }
+    if ($base->parts == 2) { return $ver->major == $base->major && $ver->minor == $base->minor; }
+    return $ver->major == $base->major;
+}
+
+fn proj_version_satisfies(string $version, string $constraint): bool {
+    if (strlen($constraint) == 0) {
+        return true;
+    }
+    $ver = proj_v_parse($version);
+    if ($ver->parts == 0) {
+        return $constraint === "*";
+    }
+    $alts = explode("||", $constraint);
+    $na = count($alts);
+    for ($i = 0; $i < $na; $i++) {
+        $alt = str_replace(",", " ", strval($alts[$i]));
+        $toks = explode(" ", $alt);
+        $nt = count($toks);
+        $all = true;
+        for ($j = 0; $j < $nt; $j++) {
+            $t = trim(strval($toks[$j]));
+            if (strlen($t) == 0) {
+                continue;
+            }
+            if (!proj_v_one($ver, $t)) {
+                $all = false;
+                break;
+            }
+        }
+        if ($all) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn proj_v_caret(string $version): string {
+    $v = proj_v_parse($version);
+    if ($v->parts == 0) {
+        return "*";
+    }
+    if ($v->major == 0) {
+        return "^0." . $v->minor . "." . $v->patch;
+    }
+    return "^" . $v->major . "." . $v->minor;
+}
+
+// Unsigned 64-bit FNV-1a via 32-bit limbs (no signed overflow UB).
+fn proj_hex8(int $u32): string {
+    $hex = dechex($u32 & 0xFFFFFFFF);
+    $len = strlen($hex);
+    if ($len < 8) {
+        return str_repeat("0", 8 - $len) . $hex;
+    }
+    if ($len > 8) {
+        return substr($hex, $len - 8, 8);
+    }
+    return $hex;
+}
+
+fn proj_checksum_of(string $data): string {
+    // 14695981039346656037 = 0xCBF29CE484222325 (wait: project.c uses 1469598103934665603ULL = 0x14650FB0739D0383)
+    // Match project.c line 779 literally: 1469598103934665603ULL -> hi=0x14650FB0, lo=0x739D0383
+    // Prime 1099511628211ULL -> hi=0x00000100, lo=0x000001B3
+    $hi = 0x14650FB0;
+    $lo = 0x739D0383;
+    $p_hi = 0x00000100;
+    $p_lo = 0x000001B3;
+    $n = strlen($data);
+    for ($i = 0; $i < $n; $i++) {
+        $lo = ($lo ^ str_u8_at($data, $i)) & 0xFFFFFFFF;
+        $lo_mul = $lo * $p_lo;
+        $carry = ($lo_mul >> 32) & 0xFFFFFFFF;
+        $new_hi = (($hi * $p_lo) + ($lo * $p_hi) + $carry) & 0xFFFFFFFF;
+        $lo = $lo_mul & 0xFFFFFFFF;
+        $hi = $new_hi;
+    }
+    return "fnv1a64:" . proj_hex8($hi) . proj_hex8($lo);
+}
+
+// =====================================================================
+// Project root & import vendoring hook
+// =====================================================================
+
+fn proj_find_root(string $start_dir): string {
+    $dir = proj_abs_dir($start_dir);
+    for ($depth = 0; strlen($dir) > 0 && $depth < 32; $depth++) {
+        if (strlen(proj_mf_path($dir)) > 0) {
+            return $dir;
+        }
+        $dir = proj_parent_dir($dir);
+    }
+    return "";
+}
+
+fn proj_default_entry(): string {
+    $root = proj_find_root(".");
+    if (strlen($root) == 0) {
+        return "";
+    }
+    $m = proj_mf_load($root);
+    $entry = proj_mf_get($m, "entry");
+    if ($entry === null) {
+        util_eprintln("hphp: " . (strlen($m->path) > 0 ? $m->path : $root) . " has no \"entry\" (e.g. entry: src/main.hphp)");
+        return "";
+    }
+    $path = util_path_join($root, strval($entry));
+    if (!proj_is_file($path)) {
+        util_eprintln("hphp: " . $m->path . " names entry \"" . strval($entry) . "\", but " . $path . " does not exist");
+        return "";
+    }
+    return $path;
+}
+
+fn proj_default_output(): string {
+    $root = proj_find_root(".");
+    if (strlen($root) == 0) {
+        return "";
+    }
+    $m = proj_mf_load($root);
+    $name = proj_mf_get($m, "name");
+    $bdir = util_path_join($root, "build");
+    cache_mkdir_p($bdir);
+    $out_name = $name !== null ? strval($name) : "app";
+    return util_path_join($bdir, $out_name);
+}
+
+fn proj_vendor_candidate(string $importer_dir, string $spec): string {
+    $slash = strpos($spec, "/");
+    $pkg = "";
+    $rest = "";
+    if ($slash !== false) {
+        $si = intval($slash);
+        $pkg = substr($spec, 0, $si);
+        $rest = substr($spec, $si + 1, strlen($spec) - $si - 1);
+    } else {
+        $pkg = pkg_strip_hphp_ext($spec);
+    }
+    if (!pkg_name_ok($pkg)) {
+        return "";
+    }
+    $dir = proj_abs_dir($importer_dir);
+    for ($depth = 0; strlen($dir) > 0 && $depth < 32; $depth++) {
+        $vdir = util_path_join($dir, proj_vendor_rel() . "/" . $pkg);
+        if (is_dir($vdir)) {
+            if (strlen($rest) > 0) {
+                return util_path_join($vdir, $rest);
+            }
+            $m = proj_mf_load($vdir);
+            $entry = proj_mf_get($m, "entry");
+            if ($entry !== null && strlen(strval($entry)) > 0) {
+                return util_path_join($vdir, strval($entry));
+            }
+            return util_path_join($vdir, $pkg . ".hphp");
+        }
+        $dir = proj_parent_dir($dir);
+    }
+    return "";
+}
+
+// =====================================================================
+// Lock file (hphp.lock)
+// =====================================================================
+
+fn proj_trust_of(string $source): string {
+    if (strlen($source) == 0) {
+        return "community";
+    }
+    if ($source === "bundled") {
+        return "official";
+    }
+    if (str_starts_with($source, "path:")) {
+        return "local";
+    }
+    return "community";
+}
+
+fn proj_lock_find([ProjLocked] $list, string $name): int {
+    $n = count($list);
+    for ($i = 0; $i < $n; $i++) {
+        if ($list[$i]->name === $name) {
+            return $i;
+        }
+    }
+    return -1;
+}
+
+fn proj_lock_read(string $root): [ProjLocked] {
+    $out = proj_empty_lock_list();
+    $path = util_path_join($root, proj_lock_name());
+    $raw = util_read_file_soft($path);
+    if ($raw === null) {
+        return $out;
+    }
+    $lines = proj_yaml_parse(strval($raw), $path);
+    $n = count($lines);
+    $cur = new ProjLocked();
+    $open = false;
+    for ($i = 0; $i < $n; $i++) {
+        $l = $lines[$i];
+        if ($l->indent == 0) {
+            continue;
+        }
+        if ($l->item) {
+            if ($open && strlen($cur->name) > 0 && strlen($cur->version) > 0) {
+                array_push($out, $cur);
+            }
+            $cur = new ProjLocked();
+            $open = true;
+        }
+        if (!$l->has_key || !$open) {
+            continue;
+        }
+        $v = $l->has_val ? $l->val : "";
+        if ($l->key === "name")          { $cur->name = $v; }
+        elseif ($l->key === "version")   { $cur->version = $v; }
+        elseif ($l->key === "source")    { $cur->source = $v; }
+        elseif ($l->key === "checksum")  { $cur->checksum = $v; }
+        elseif ($l->key === "dev")       { $cur->dev = ($v === "true"); }
+    }
+    if ($open && strlen($cur->name) > 0 && strlen($cur->version) > 0) {
+        array_push($out, $cur);
+    }
+    return $out;
+}
+
+fn proj_lock_sort([ProjLocked] $list): [ProjLocked] {
+    $n = count($list);
+    for ($i = 1; $i < $n; $i++) {
+        $key = $list[$i];
+        $j = $i - 1;
+        while ($j >= 0 && strcmp($list[$j]->name, $key->name) > 0) {
+            $list[$j + 1] = $list[$j];
+            $j = $j - 1;
+        }
+        $list[$j + 1] = $key;
+    }
+    return $list;
+}
+
+fn proj_lock_write(string $root, [ProjLocked] $list): void {
+    $sorted = proj_lock_sort($list);
+    $n = count($sorted);
+    $sb = sb_new();
+    sb_put($sb, "# hphp.lock - written by hphp install. Commit it; do not edit it.\n");
+    sb_put($sb, "lock-version: 1\n");
+    sb_put($sb, $n > 0 ? "packages:\n" : "packages: []\n");
+    for ($i = 0; $i < $n; $i++) {
+        $e = $sorted[$i];
+        $src = strlen($e->source) > 0 ? $e->source : "unknown";
+        $sum = strlen($e->checksum) > 0 ? $e->checksum : "none";
+        sb_put($sb, "  - name: " . proj_yaml_put($e->name) . "\n");
+        sb_put($sb, "    version: " . proj_yaml_put($e->version) . "\n");
+        sb_put($sb, "    source: " . proj_yaml_put($src) . "\n");
+        sb_put($sb, "    checksum: " . proj_yaml_put($sum) . "\n");
+        sb_put($sb, "    trust: " . proj_trust_of($e->source) . "\n");
+        sb_put($sb, "    dev: " . ($e->dev ? "true" : "false") . "\n");
+    }
+    $path = util_path_join($root, proj_lock_name());
+    if (!pkg_write_file_mkdir($path, sb_take_safe($sb))) {
+        diag_fatal_plain("cannot write " . $path);
+    }
+}
+
+// =====================================================================
+// Community package capability scanner & security review
+// =====================================================================
+
+fn proj_ident_char(int $c): bool {
+    return util_is_alnum($c) || $c == 36 || $c == 62 || $c == 58;
+}
+
+fn proj_scan_file(string $path, string $rel, [ProjCap] $caps): void {
+    $raw = util_read_file_soft($path);
+    if ($raw === null) {
+        return;
+    }
+    $lines = explode("\n", strval($raw));
+    $nl = count($lines);
+    $nc = count($caps);
+    for ($li = 0; $li < $nl; $li++) {
+        $line = strval($lines[$li]);
+        $t = ltrim($line, " \t");
+        if (str_starts_with($t, "//") || str_starts_with($t, "*") || str_starts_with($t, "/*") || str_starts_with($t, "#")) {
+            continue;
+        }
+        $lineno = $li + 1;
+        for ($c = 0; $c < $nc; $c++) {
+            $cap = $caps[$c];
+            $nk = count($cap->calls);
+            for ($k = 0; $k < $nk; $k++) {
+                $needle = $cap->calls[$k];
+                $pos = 0;
+                $line_len = strlen($line);
+                while ($pos < $line_len) {
+                    $hit = strpos($line, $needle, $pos);
+                    if ($hit === false) {
+                        break;
+                    }
+                    $hi = intval($hit);
+                    $first_c = str_u8_at($needle, 0);
+                    $is_alpha = ($first_c >= 65 && $first_c <= 90) || ($first_c >= 97 && $first_c <= 122);
+                    if ($is_alpha && $hi > 0 && proj_ident_char(str_u8_at($line, $hi - 1))) {
+                        $pos = $hi + 1;
+                        continue;
+                    }
+                    $cap->hits = $cap->hits + 1;
+                    if (strlen($cap->first) == 0) {
+                        $snip = strlen($t) > 47 ? (substr($t, 0, 47) . "...") : $t;
+                        $cap->first = $rel . ":" . $lineno . "  " . $snip;
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn proj_scan_dir(string $dir, string $rel, [ProjCap] $caps, ProjScanStats $st): void {
+    $names = pkg_list_sorted($dir);
+    $n = count($names);
+    for ($i = 0; $i < $n; $i++) {
+        $nm = $names[$i];
+        $full = util_path_join($dir, $nm);
+        $sub = strlen($rel) > 0 ? ($rel . "/" . $nm) : $nm;
+        if (is_dir($full)) {
+            proj_scan_dir($full, $sub, $caps, $st);
+        } else {
+            $st->files = $st->files + 1;
+            if (str_ends_with($nm, ".hphp")) {
+                $st->sources = $st->sources + 1;
+                proj_scan_file($full, $sub, $caps);
+            }
+        }
+    }
+}
+
+fn proj_default_caps(): [ProjCap] {
+    return [
+        new ProjCap("run shell commands", ["exec(", "shell_exec(", "system(", "passthru(", "proc_open(", "popen("]),
+        new ProjCap("write or delete files", ["unlink(", "rmdir(", "file_put_contents(", "rename(", "fwrite(", "copy(", "mkdir("]),
+        new ProjCap("open network connections", ["stream_socket_client(", "stream_socket_server(", "fsockopen(", "http_get(", "http_post(", "async_get(", "->listen(", "->connect("]),
+        new ProjCap("use unsafe code", ["unsafe {", "unsafe{", "malloc(", "memcpy(", "memset(", "u8_set(", "i64_set("]),
+        new ProjCap("load native libraries", ["ffi_load(", "ffi_call("]),
+        new ProjCap("change the environment", ["putenv(", "chdir("]),
+        new ProjCap("read files", ["file_get_contents(", "fopen(", "scandir(", "glob("]),
+    ];
+}
+
+fn proj_review_package(string $dir, string $name, string $version, string $source, bool $trust): bool {
+    $caps = proj_default_caps();
+    $st = new ProjScanStats();
+    proj_scan_dir($dir, "", $caps, $st);
+
+    $m = proj_mf_load($dir);
+    $author = proj_mf_get($m, "author");
+    $desc = proj_mf_get($m, "description");
+    $auth_str = ($author !== null && strlen(strval($author)) > 0) ? strval($author) : "unknown";
+
+    util_eprintln("\n  ! community package: " . $name . " " . $version);
+    util_eprintln("    from:    " . $source);
+    util_eprintln("    author:  " . $auth_str . "   (as written in its manifest, not verified)");
+    if ($desc !== null && strlen(strval($desc)) > 0) {
+        util_eprintln("    about:   " . strval($desc));
+    }
+    $pl = $st->sources == 1 ? "" : "s";
+    util_eprintln("    files:   " . $st->files . " (" . $st->sources . " HolyPHP source" . $pl . ")");
+    $any = false;
+    $nc = count($caps);
+    for ($c = 0; $c < $nc; $c++) {
+        $cap = $caps[$c];
+        if ($cap->hits == 0) {
+            continue;
+        }
+        $lbl = $any ? "         " : "it can:  ";
+        $more = $cap->hits > 1 ? ("  (+" . ($cap->hits - 1) . " more)") : "";
+        util_eprintln("    " . $lbl . pkg_pad_right($cap->what, 26) . " " . $cap->first . $more);
+        $any = true;
+    }
+    if (!$any) {
+        util_eprintln("    it can:  nothing risky found in its source");
+    }
+    util_eprintln("\n    Official libraries ship with hphp and are reviewed with it. Community\n"
+                . "    packages are written by anyone: install only what you trust. The list\n"
+                . "    above is a hint from reading the source, not a guarantee.\n");
+    if ($trust) {
+        util_eprintln("    --trust given: installing without asking.\n");
+        return true;
+    }
+    util_eprint("  Install " . $name . " " . $version . "? [y/N] ");
+    $res = proj_read_stdin_line();
+    if ($res->eof) {
+        util_eprintln("\n  no answer (no terminal?): not installed. Pass --trust to install\n"
+                    . "  community packages in scripts and CI.");
+        return false;
+    }
+    $ans = ltrim($res->text, " ");
+    $yes = str_starts_with($ans, "y") || str_starts_with($ans, "Y") || str_starts_with($ans, "j") || str_starts_with($ans, "J");
+    if (!$yes) {
+        util_eprintln("  not installed.");
+    }
+    return $yes;
+}
+
+// =====================================================================
+// Dependency resolution & vendoring (.hphp/packages/)
+// =====================================================================
+
+fn proj_vendor_dir(string $root): string {
+    return util_path_join($root, proj_vendor_rel());
+}
+
+fn proj_vendor_version(string $root, string $name): string {
+    $dir = util_path_join(proj_vendor_dir($root), $name);
+    $m = proj_mf_load($dir);
+    $v = proj_mf_get($m, "version");
+    return $v !== null ? strval($v) : "";
+}
+
+fn proj_set_manifest_backup(string $path, string $text): void {
+    global $g_proj_mf_backup_path;
+    global $g_proj_mf_backup_text;
+    $g_proj_mf_backup_path = $path;
+    $g_proj_mf_backup_text = $text;
+}
+
+fn proj_restore_manifest(): bool {
+    global $g_proj_mf_backup_path;
+    global $g_proj_mf_backup_text;
+    if ($g_proj_mf_backup_path !== null && strlen(strval($g_proj_mf_backup_path)) > 0 && $g_proj_mf_backup_text !== null) {
+        $p = strval($g_proj_mf_backup_path);
+        pkg_write_file_mkdir($p, strval($g_proj_mf_backup_text));
+        util_eprintln("  " . $p . " left unchanged.");
+        return true;
+    }
+    return false;
+}
+
+fn proj_fetch_one(ProjResolveOpts $r, ProjDep $d, ProjLocked $lk): ProjLocked {
+    $hpx = "";
+    $source = "";
+    $is_path = str_starts_with($d->spec, "path:");
+    if ($is_path) {
+        $rel = substr($d->spec, 5, strlen($d->spec) - 5);
+        $src = $rel;
+        if (!util_path_is_abs($rel)) {
+            $src = util_path_join($r->root, $rel);
+        }
+        if (!is_dir($src)) {
+            diag_fatal_plain($d->name . ": path dependency " . $src . " does not exist");
+        }
+        $cache = pkg_home_file("cache");
+        cache_mkdir_p($cache);
+        $hpx = util_path_join($cache, "path-" . $d->name . ".hpx");
+        pkg_pack_dir($src, $hpx);
+        $source = $d->spec;
+    } else {
+        $fr = pkg_fetch_hpx($d->name);
+        if (!$fr->ok) {
+            diag_fatal_plain("cannot install \"" . $d->name . "\": not on the registry and not bundled with hphp\n  (check the name with: hphp pkg search " . $d->name . ")");
+        }
+        $hpx = $fr->hpx;
+        $source = $fr->source;
+    }
+    $raw = util_read_file_soft($hpx);
+    if ($raw === null) {
+        diag_fatal_plain("cannot read " . $hpx);
+    }
+    $sum = proj_checksum_of(strval($raw));
+
+    $vdir = proj_vendor_dir($r->root);
+    cache_mkdir_p($vdir);
+    $tmp = util_path_join($vdir, ".tmp-" . $d->name);
+    pkg_remove_tree($tmp);
+    if (pkg_extract($hpx, $tmp) <= 0) {
+        diag_fatal_plain($d->name . ": empty package archive");
+    }
+    $m = proj_mf_load($tmp);
+    if (!$m->loaded) {
+        diag_fatal_plain($d->name . ": package has no " . proj_manifest_name() . " or " . pkg_manifest_name());
+    }
+    $pname = proj_mf_get($m, "name");
+    $pver = proj_mf_get($m, "version");
+    if ($pname === null || strval($pname) !== $d->name) {
+        diag_fatal_plain($d->name . ": the archive contains package \"" . ($pname !== null ? strval($pname) : "?") . "\"");
+    }
+    if ($pver === null || strlen(strval($pver)) == 0) {
+        diag_fatal_plain($d->name . ": package manifest has no version");
+    }
+    $pver_s = strval($pver);
+    if (!$is_path && !proj_version_satisfies($pver_s, $d->spec)) {
+        diag_fatal_plain($d->name . ": the project requires \"" . $d->spec . "\", but " . $source . " offers " . $pver_s . "\n  (the registry serves the newest version only; relax the constraint)");
+    }
+    if (proj_trust_of($source) === "community") {
+        $accepted = ($lk != null && strlen($lk->checksum) > 0 && $lk->checksum === $sum);
+        if (!$accepted && !proj_review_package($tmp, $d->name, $pver_s, $source, $r->trust)) {
+            pkg_remove_tree($tmp);
+            $restored = proj_restore_manifest();
+            if ($restored) {
+                diag_fatal_plain($d->name . " was not installed.");
+            }
+            diag_fatal_plain($d->name . " was not installed. Install it after reviewing it with\n  `hphp install " . $d->name . "` in a terminal, or drop it with `hphp remove " . $d->name . "`.");
+        }
+    }
+    $dest = util_path_join($vdir, $d->name);
+    pkg_remove_tree($dest);
+    if (!rename($tmp, $dest)) {
+        pkg_remove_tree($tmp);
+        if (pkg_extract($hpx, $dest) <= 0) {
+            diag_fatal_plain($d->name . ": cannot install into " . $dest);
+        }
+    }
+    $out = new ProjLocked();
+    $out->name = $d->name;
+    $out->version = $pver_s;
+    $out->source = $source;
+    $out->checksum = $sum;
+    $out->dev = $d->dev;
+    if (!$r->quiet) {
+        echo "  + " . pkg_pad_right($d->name, 18) . " " . pkg_pad_right($pver_s, 10) . " (" . $source . ")\n";
+    }
+    return $out;
+}
+
+fn proj_resolve(ProjResolveOpts $r): int {
+    $m = proj_mf_require($r->root);
+    $queue = proj_empty_dep_list();
+    proj_mf_deps($m, "require", false, $queue);
+    if (!$r->no_dev) {
+        proj_mf_deps($m, "require-dev", true, $queue);
+    }
+    $old = proj_empty_lock_list();
+    if ($r->use_lock) {
+        $old = proj_lock_read($r->root);
+    }
+    $done = proj_empty_lock_list();
+    $seen = proj_empty_dep_list();
+    $fetched = 0;
+    $kept = 0;
+
+    $qi = 0;
+    while ($qi < count($queue)) {
+        $d = $queue[$qi];
+        $qi = $qi + 1;
+        $path_dep = str_starts_with($d->spec, "path:");
+        if (proj_deps_find($seen, $d->name) >= 0) {
+            $hi = proj_lock_find($done, $d->name);
+            if ($hi >= 0) {
+                $have_e = $done[$hi];
+                if (!$path_dep && !proj_version_satisfies($have_e->version, $d->spec)) {
+                    diag_fatal_plain("version conflict for \"" . $d->name . "\": " . $have_e->version . " is installed, but another package needs \"" . $d->spec . "\"");
+                }
+                if (!$d->dev) {
+                    $have_e->dev = false;
+                }
+            }
+            continue;
+        }
+        array_push($seen, $d);
+
+        $lki = proj_lock_find($old, $d->name);
+        $lk = proj_null_locked();
+        if ($lki >= 0) {
+            $lk = $old[$lki];
+        }
+        $refresh = (strlen($r->refresh) > 0 && $r->refresh === $d->name);
+        $have_ver = proj_vendor_version($r->root, $d->name);
+
+        $e = new ProjLocked();
+        if ($lk != null && !$refresh && !$path_dep && strlen($have_ver) > 0 && $have_ver === $lk->version && proj_version_satisfies($lk->version, $d->spec)) {
+            $e->name = $lk->name;
+            $e->version = $lk->version;
+            $e->source = $lk->source;
+            $e->checksum = $lk->checksum;
+            $e->dev = $d->dev;
+            $kept = $kept + 1;
+        } else {
+            $e = proj_fetch_one($r, $d, $lk);
+            if ($lk != null && !$refresh && !$path_dep && $lk->version !== $e->version && proj_version_satisfies($lk->version, $d->spec)) {
+                diag_fatal_plain($d->name . ": hphp.lock pins " . $lk->version . ", but only " . $e->version . " is available now\n  (run `hphp update " . $d->name . "` to move to " . $e->version . ")");
+            }
+            if ($lk != null && !$refresh && !$path_dep && $lk->version === $e->version && str_starts_with($lk->checksum, "fnv1a64:") && $lk->checksum !== $e->checksum) {
+                diag_fatal_plain($d->name . " " . $e->version . ": checksum " . $e->checksum . " does not match hphp.lock (" . $lk->checksum . ")\n  the published package changed; check it, then run `hphp update " . $d->name . "`");
+            }
+            $fetched = $fetched + 1;
+        }
+        array_push($done, $e);
+
+        $pdir = util_path_join(proj_vendor_dir($r->root), $d->name);
+        $pm = proj_mf_load($pdir);
+        if ($pm->loaded) {
+            $sub = proj_empty_dep_list();
+            proj_mf_deps($pm, "require", $d->dev, $sub);
+            $ns = count($sub);
+            for ($si = 0; $si < $ns; $si++) {
+                array_push($queue, $sub[$si]);
+            }
+        }
+    }
+
+    // Prune unused packages
+    $vdir = proj_vendor_dir($r->root);
+    $vnames = pkg_list_sorted($vdir);
+    $pruned = 0;
+    $nv = count($vnames);
+    for ($vi = 0; $vi < $nv; $vi++) {
+        $vn = $vnames[$vi];
+        if (str_starts_with($vn, ".") || proj_lock_find($done, $vn) >= 0) {
+            continue;
+        }
+        pkg_remove_tree(util_path_join($vdir, $vn));
+        if (!$r->quiet) {
+            echo "  - " . $vn . "\n";
+        }
+        $pruned = $pruned + 1;
+    }
+
+    proj_lock_write($r->root, $done);
+    if (!$r->quiet) {
+        $nd = count($done);
+        if ($nd == 0) {
+            echo "no dependencies (add one with: hphp install <package>)\n";
+        } else {
+            $pl = $nd == 1 ? "" : "s";
+            $pr_msg = $pruned > 0 ? ", unused ones removed" : "";
+            echo $nd . " package" . $pl . ": " . $fetched . " installed, " . $kept . " up to date" . $pr_msg . "\n";
+        }
+    }
+    return 0;
+}
+
+// =====================================================================
+// Project CLI commands: install, update, remove, deps, test
+// =====================================================================
+
+fn proj_read_all_deps(string $root): [ProjDep] {
+    $m = proj_mf_require($root);
+    $deps = proj_empty_dep_list();
+    proj_mf_deps($m, "require", false, $deps);
+    proj_mf_deps($m, "require-dev", true, $deps);
+    return $deps;
+}
+
+fn proj_cmd_install(string $root, [string] $args): int {
+    $r = new ProjResolveOpts($root);
+    $r->no_dev = proj_has_flag($args, "--no-dev");
+    $r->trust = proj_has_flag($args, "--trust") || proj_has_flag($args, "--yes") || proj_has_flag($args, "-y");
+    $dev = proj_has_flag($args, "--dev");
+    $what = "";
+    $na = count($args);
+    for ($i = 0; $i < $na; $i++) {
+        if (!str_starts_with($args[$i], "-")) {
+            $what = $args[$i];
+            break;
+        }
+    }
+    if (strlen($what) == 0) {
+        echo "installing dependencies of " . $root . "\n";
+        return proj_resolve($r);
+    }
+
+    $name = $what;
+    $spec = "";
+    $has_spec = false;
+    $at = strpos($name, "@");
+    if ($at !== false) {
+        $ai = intval($at);
+        $spec = substr($name, $ai + 1, strlen($name) - $ai - 1);
+        $name = substr($name, 0, $ai);
+        $has_spec = true;
+    }
+    if (str_starts_with($what, "./") || str_starts_with($what, "../") || is_dir($what)) {
+        $pm = proj_mf_load($what);
+        if (!$pm->loaded) {
+            diag_fatal_plain($what . ": no " . proj_manifest_name() . " in that folder");
+        }
+        $mn = proj_mf_get($pm, "name");
+        if ($mn === null || strlen(strval($mn)) == 0) {
+            diag_fatal_plain($pm->path . ": manifest has no name");
+        }
+        $name = strval($mn);
+        $abs = proj_abs_dir($what);
+        $rootabs = proj_abs_dir($root);
+        $rl = strlen($rootabs);
+        if (str_starts_with($abs, $rootabs . "/")) {
+            $spec = "path:" . substr($abs, $rl + 1, strlen($abs) - $rl - 1);
+        } else {
+            $cwdabs = proj_abs_dir(".");
+            if ($cwdabs === $rootabs) {
+                $spec = "path:" . $what;
+            } else {
+                $spec = "path:" . $abs;
+            }
+        }
+        $has_spec = true;
+    }
+    if (!pkg_name_ok($name)) {
+        diag_fatal_plain("\"" . $name . "\" is not a valid package name");
+    }
+
+    $deps = proj_read_all_deps($root);
+    $di = proj_deps_find($deps, $name);
+    if ($di >= 0) {
+        if ($has_spec) {
+            $deps[$di]->spec = $spec;
+        }
+        if ($dev) {
+            $deps[$di]->dev = true;
+        }
+    } else {
+        array_push($deps, new ProjDep($name, $has_spec ? $spec : "*", $dev));
+    }
+    $mpath = proj_mf_path($root);
+    $backup = util_read_file_soft($mpath);
+    if ($backup !== null) {
+        proj_set_manifest_backup($mpath, strval($backup));
+    }
+    proj_mf_write_deps($root, $deps);
+    $r->refresh = $name;
+    echo "adding " . $name . " to " . ($dev ? "require-dev" : "require") . "\n";
+    $rc = proj_resolve($r);
+    proj_set_manifest_backup("", "");
+    if ($rc == 0 && !$has_spec) {
+        $v = proj_vendor_version($root, $name);
+        $ndi = proj_deps_find($deps, $name);
+        if (strlen($v) > 0 && $ndi >= 0 && $deps[$ndi]->spec === "*") {
+            $deps[$ndi]->spec = proj_v_caret($v);
+            proj_mf_write_deps($root, $deps);
+            echo proj_manifest_name() . ": " . $name . ": \"" . $deps[$ndi]->spec . "\"\n";
+        }
+    }
+    echo "use it with:  import \"" . $name . "\";\n";
+    return $rc;
+}
+
+fn proj_cmd_update(string $root, [string] $args): int {
+    $only = "";
+    $na = count($args);
+    for ($i = 0; $i < $na; $i++) {
+        if (!str_starts_with($args[$i], "-")) {
+            $only = $args[$i];
+            break;
+        }
+    }
+    $r = new ProjResolveOpts($root);
+    $r->use_lock = strlen($only) > 0;
+    $r->refresh = $only;
+    $r->no_dev = proj_has_flag($args, "--no-dev");
+    $r->trust = proj_has_flag($args, "--trust") || proj_has_flag($args, "--yes") || proj_has_flag($args, "-y");
+    if (strlen($only) > 0) {
+        echo "updating " . $only . "\n";
+    } else {
+        echo "updating all dependencies\n";
+    }
+    return proj_resolve($r);
+}
+
+fn proj_cmd_remove(string $root, [string] $args): int {
+    if (count($args) < 1) {
+        util_eprintln("usage: hphp remove <package>");
+        return 1;
+    }
+    $target = $args[0];
+    $deps = proj_read_all_deps($root);
+    $kept = proj_empty_dep_list();
+    $found = false;
+    $n = count($deps);
+    for ($i = 0; $i < $n; $i++) {
+        if ($deps[$i]->name === $target) {
+            $found = true;
+            continue;
+        }
+        array_push($kept, $deps[$i]);
+    }
+    if (!$found) {
+        util_eprintln($target . " is not a dependency of this project");
+        return 1;
+    }
+    proj_mf_write_deps($root, $kept);
+    echo "removed " . $target . "\n";
+    $r = new ProjResolveOpts($root);
+    return proj_resolve($r);
+}
+
+fn proj_cmd_deps(string $root): int {
+    $list = proj_lock_read($root);
+    $n = count($list);
+    if ($n == 0) {
+        echo "no locked dependencies (run: hphp install)\n";
+        return 0;
+    }
+    echo pkg_pad_right("PACKAGE", 20) . " " . pkg_pad_right("VERSION", 10) . " " . pkg_pad_right("TRUST", 10) . " " . pkg_pad_right("DEV", 5) . " SOURCE\n";
+    for ($i = 0; $i < $n; $i++) {
+        $e = $list[$i];
+        $have = proj_vendor_version($root, $e->name);
+        $miss = strlen($have) > 0 ? "" : "   (missing: run hphp install)";
+        echo pkg_pad_right($e->name, 20) . " "
+           . pkg_pad_right($e->version, 10) . " "
+           . pkg_pad_right(proj_trust_of($e->source), 10) . " "
+           . pkg_pad_right($e->dev ? "yes" : "", 5) . " "
+           . $e->source . $miss . "\n";
+    }
+    return 0;
+}
+
+fn proj_cmd_test(string $root, [string] $args, string $compiler_exe): int {
+    $filter = "";
+    $verbose = false;
+    $na = count($args);
+    for ($i = 0; $i < $na; $i++) {
+        if ($args[$i] === "-v" || $args[$i] === "--verbose") {
+            $verbose = true;
+        } else {
+            $filter = $args[$i];
+        }
+    }
+    $tdir = util_path_join($root, "tests");
+    $names = pkg_list_sorted($tdir);
+    $pass = 0;
+    $fail = 0;
+    $nn = count($names);
+    for ($i = 0; $i < $nn; $i++) {
+        $nm = $names[$i];
+        if (!str_ends_with($nm, ".hphp")) {
+            continue;
+        }
+        if (strlen($filter) > 0 && !str_contains($nm, $filter)) {
+            continue;
+        }
+        $path = util_path_join($tdir, $nm);
+        $cmd = util_shell_quote($compiler_exe) . " run " . util_shell_quote($path);
+        $rc = 0;
+        if ($verbose) {
+            $rc = util_exec_inherit($cmd, $root);
+        } else {
+            $res = util_exec_capture($cmd, $root);
+            $rc = intval($res["code"]);
+        }
+        if ($rc == 0) {
+            echo "PASS " . $nm . "\n";
+            $pass = $pass + 1;
+        } else {
+            echo "FAIL " . $nm . "   (details: hphp run tests/" . $nm . ")\n";
+            $fail = $fail + 1;
+        }
+    }
+    if ($pass + $fail == 0) {
+        echo "no tests in " . $tdir . " (add tests/<name>.hphp files that exit 0 when they pass)\n";
+        return strlen($filter) > 0 ? 1 : 0;
+    }
+    echo $pass . " passed, " . $fail . " failed\n";
+    return $fail > 0 ? 1 : 0;
+}
+
+// =====================================================================
+// `hphp create` templates & command
+// =====================================================================
+
+fn proj_sanitize_name(string $s): string {
+    $sb = sb_new();
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($s, $i);
+        if ($c >= 65 && $c <= 90) {
+            $c = $c + 32;
+        }
+        if ($c == 45 || $c == 32 || $c == 46) {
+            $c = 95;
+        }
+        if (($c >= 97 && $c <= 122) || ($c >= 48 && $c <= 57) || $c == 95) {
+            sb_put($sb, chr($c));
+        }
+    }
+    return sb_take_safe($sb);
+}
+
+fn proj_name_ok(string $n): bool {
+    if (!pkg_name_ok($n) || strlen($n) > 64) {
+        return false;
+    }
+    $c = str_u8_at($n, 0);
+    return $c >= 97 && $c <= 122;
+}
+
+fn proj_tpl_index(string $name): int {
+    if ($name === "console" || $name === "1") { return 0; }
+    if ($name === "web"     || $name === "2") { return 1; }
+    if ($name === "lib"     || $name === "3") { return 2; }
+    if ($name === "empty"   || $name === "4") { return 3; }
+    return -1;
+}
+
+fn proj_tpl_name(int $idx): string {
+    if ($idx == 1) { return "web"; }
+    if ($idx == 2) { return "lib"; }
+    if ($idx == 3) { return "empty"; }
+    return "console";
+}
+
+fn proj_ask(bool $interactive, string $question, string $def): string {
+    if (!$interactive) {
+        return $def;
+    }
+    if (strlen($def) > 0) {
+        echo $question . " [" . $def . "]: ";
+    } else {
+        echo $question . ": ";
+    }
+    $res = proj_read_stdin_line();
+    if ($res->eof) {
+        echo "\n";
+        return $def;
+    }
+    $s = trim($res->text);
+    return strlen($s) > 0 ? $s : $def;
+}
+
+fn proj_ask_yes(bool $interactive, string $question, bool $def): bool {
+    $q = $question . " (" . ($def ? "Y/n" : "y/N") . ")";
+    $ans = proj_ask($interactive, $q, "");
+    if (str_starts_with($ans, "y") || str_starts_with($ans, "Y") || str_starts_with($ans, "j") || str_starts_with($ans, "J")) {
+        return true;
+    }
+    if (str_starts_with($ans, "n") || str_starts_with($ans, "N")) {
+        return false;
+    }
+    return $def;
+}
+
+fn proj_git_user_name(): string {
+    $res = util_exec_capture("git config user.name 2>/dev/null", ".");
+    if (intval($res["code"]) != 0) {
+        return "";
+    }
+    return trim(strval($res["stdout"]));
+}
+
+fn proj_put_file(string $dir, string $rel, string $text): void {
+    $path = util_path_join($dir, $rel);
+    if (!pkg_write_file_mkdir($path, $text)) {
+        diag_fatal_plain("cannot write " . $path);
+    }
+    echo "  created " . $rel . "\n";
+}
+
+fn proj_render(string $tpl, string $name, string $desc, string $decl, string $entry, string $lib_cmds): string {
+    $s = str_replace("{{name}}", $name, $tpl);
+    $s = str_replace("{{description}}", $desc, $s);
+    $s = str_replace("{{declare}}", $decl, $s);
+    $s = str_replace("{{entry}}", $entry, $s);
+    $s = str_replace("{{lib_cmds}}", $lib_cmds, $s);
+    return $s;
+}
+
+fn proj_tpl_console_main(): string {
+    return "<?php\n{{declare}}/* {{name}} - {{description}}\n *\n *   hphp run          run it\n *   hphp test         run tests/*.hphp\n *   hphp build        build a native executable\n */\nimport \"./greeting.hphp\";\n\n\$name = input(\"What is your name? \");\nprintln(greeting(\$name), GREEN);\n";
+}
+
+fn proj_tpl_console_greeting(): string {
+    return "<?php\n{{declare}}/* Keep logic in small functions like this one: tests/ can import and\n * check them without running the whole program. */\nfunction greeting(string \$name): string {\n    \$who = trim(\$name);\n    if (\$who == \"\") {\n        \$who = \"world\";\n    }\n    return \"Hello, \" . \$who . \"!\";\n}\n";
+}
+
+fn proj_tpl_console_test(): string {
+    return "<?php\n/* A test passes when it exits with 0. `hphp test` runs every file here. */\nimport \"testing\";\nimport \"../src/greeting.hphp\";\n\n\$t = new Test(\"greeting\");\n\$t->equal(greeting(\"Ada\"), \"Hello, Ada!\", \"greets by name\");\n\$t->equal(greeting(\"  Ada \"), \"Hello, Ada!\", \"trims input\");\n\$t->equal(greeting(\"\"), \"Hello, world!\", \"empty means world\");\n\$t->done();\n";
+}
+
+fn proj_tpl_web_main(): string {
+    return "<?php\n{{declare}}/* {{name}} - {{description}}\n *\n *   hphp install      fetch the async library into .hphp/packages/ (once)\n *   hphp run          start the server, then open http://127.0.0.1:8080\n */\nimport \"async\";\nimport \"./routes.hphp\";\n\n\$port = 8080;\n\$loop = new Loop();\n\$loop->listen(\"tcp://127.0.0.1:\" . \$port, function(\$client, \$peer) use (\$loop) {\n    /* the loop reads the socket and hands each chunk to the watcher */\n    \$loop->watch(\$client, function(\$sock, \$chunk, \$eof) use (\$loop) {\n        if (\$eof) {\n            return;\n        }\n        \$k = intval(\$sock);\n        \$request = \$chunk;\n        if (array_key_exists(\$k, \$loop->bufs)) {\n            \$request = \$loop->bufs[\$k] . \$chunk;\n        }\n        if (strpos(\$request, \"\\r\\n\\r\\n\") === false) {\n            \$loop->bufs[\$k] = \$request;     /* headers not complete yet */\n            return;\n        }\n        stream_send(\$sock, handle_request(\$request));\n        \$loop->unwatch(\$sock);\n        stream_close(\$sock);\n    });\n});\necho \"{{name}} listening on http://127.0.0.1:\" . \$port;\n\$loop->run();\n";
+}
+
+fn proj_tpl_web_routes(): string {
+    return "<?php\n{{declare}}/* Request handling without sockets, so tests/ can call it directly. */\n\nfunction response(int \$status, string \$type, string \$body): string {\n    \$reason = \"OK\";\n    if (\$status == 404) {\n        \$reason = \"Not Found\";\n    }\n    return \"HTTP/1.1 \" . \$status . \" \" . \$reason . \"\\r\\n\"\n        . \"Content-Type: \" . \$type . \"\\r\\n\"\n        . \"Content-Length: \" . strlen(\$body) . \"\\r\\n\"\n        . \"Connection: close\\r\\n\\r\\n\" . \$body;\n}\n\n/* \"GET /hello?name=Ada HTTP/1.1\" -> \"/hello\" */\nfunction request_path(string \$request): string {\n    \$lines = explode(\"\\r\\n\", \$request);\n    \$parts = explode(\" \", \$lines[0]);\n    if (count(\$parts) < 2) {\n        return \"/\";\n    }\n    \$path = \$parts[1];\n    \$q = strpos(\$path, \"?\");\n    if (\$q !== false) {\n        \$path = substr(\$path, 0, \$q);\n    }\n    return \$path;\n}\n\nfunction handle_request(string \$request): string {\n    \$path = request_path(\$request);\n    if (\$path == \"/\") {\n        return response(200, \"text/html; charset=utf-8\",\n            \"<h1>{{name}}</h1><p>Served by HolyPHP. Try <a href='/api/status'>/api/status</a>.</p>\");\n    }\n    if (\$path == \"/api/status\") {\n        return response(200, \"application/json\", \"{\\\"status\\\":\\\"ok\\\",\\\"app\\\":\\\"{{name}}\\\"}\");\n    }\n    return response(404, \"text/plain\", \"not found\");\n}\n";
+}
+
+fn proj_tpl_web_test(): string {
+    return "<?php\nimport \"testing\";\nimport \"../src/routes.hphp\";\n\n\$t = new Test(\"routes\");\n\$t->equal(request_path(\"GET /api/status?x=1 HTTP/1.1\\r\\n\\r\\n\"), \"/api/status\", \"path without query\");\n\$t->contains(handle_request(\"GET / HTTP/1.1\\r\\n\\r\\n\"), \"200 OK\", \"home page\");\n\$t->contains(handle_request(\"GET /api/status HTTP/1.1\\r\\n\\r\\n\"), \"application/json\", \"status is JSON\");\n\$t->contains(handle_request(\"GET /nope HTTP/1.1\\r\\n\\r\\n\"), \"404\", \"unknown path\");\n\$t->done();\n";
+}
+
+fn proj_tpl_lib_main(): string {
+    return "<?php\n{{declare}}/* {{name}} - {{description}}\n *\n *   import \"{{name}}\";\n *   echo {{name}}_slug(\"Hello World\");   // hello-world\n */\n\n/* Lowercase letters and digits; everything else becomes one dash. */\nfunction {{name}}_slug(string \$text): string {\n    \$out = \"\";\n    \$dash = false;\n    \$lower = strtolower(\$text);\n    for (\$i = 0; \$i < strlen(\$lower); \$i++) {\n        \$c = substr(\$lower, \$i, 1);\n        \$o = ord(\$c);\n        if ((\$o >= 97 && \$o <= 122) || (\$o >= 48 && \$o <= 57)) {\n            \$out = \$out . \$c;\n            \$dash = false;\n        } elseif (!\$dash && \$out != \"\") {\n            \$out = \$out . \"-\";\n            \$dash = true;\n        }\n    }\n    return rtrim(\$out, \"-\");\n}\n";
+}
+
+fn proj_tpl_lib_test(): string {
+    return "<?php\nimport \"testing\";\nimport \"../src/{{name}}.hphp\";\n\n\$t = new Test(\"{{name}}\");\n\$t->equal({{name}}_slug(\"Hello World\"), \"hello-world\", \"spaces\");\n\$t->equal({{name}}_slug(\"  A -- b!! \"), \"a-b\", \"punctuation\");\n\$t->equal({{name}}_slug(\"\"), \"\", \"empty\");\n\$t->done();\n";
+}
+
+fn proj_tpl_empty_main(): string {
+    return "<?php\n{{declare}}echo \"Hello from {{name}}\";\n";
+}
+
+fn proj_tpl_readme(): string {
+    return "# {{name}}\n\n{{description}}\n\n## Commands\n\n```\nhphp install      # fetch the dependencies from hphp.yaml into .hphp/packages/\nhphp run          # run {{entry}}\nhphp test         # run every tests/*.hphp (a test passes when it exits 0)\nhphp build        # build a native executable\n{{lib_cmds}}```\n\n## Layout\n\n| Path | What |\n|---|---|\n| `hphp.yaml` | name, version, entry file and dependencies (`require`, `require-dev`) |\n| `hphp.lock` | exact versions and checksums, written by `hphp install`; commit it |\n| `src/` | the code; `{{entry}}` is the entry file |\n| `tests/` | test programs run by `hphp test` |\n| `.hphp/` | installed dependencies (`.hphp/packages/`), recreated by `hphp install`; not committed |\n";
+}
+
+class ProjCreateOpts {
+    public string $name;
+    public string $tpl;
+    public string $desc;
+    public string $author;
+    public string $license;
+    public bool $yes;
+    public bool $safe;
+    public bool $safe_set;
+    public bool $no_git;
+    public bool $no_install;
+    public bool $help;
+    public bool $err;
+
+    public function __construct() {
+        $this->name = "";
+        $this->tpl = "";
+        $this->desc = "";
+        $this->author = "";
+        $this->license = "";
+        $this->yes = false;
+        $this->safe = false;
+        $this->safe_set = false;
+        $this->no_git = false;
+        $this->no_install = false;
+        $this->help = false;
+        $this->err = false;
+    }
+}
+
+fn proj_parse_create_opts([string] $args): ProjCreateOpts {
+    $o = new ProjCreateOpts();
+    $n = count($args);
+    for ($i = 0; $i < $n; $i++) {
+        $a = $args[$i];
+        if (($a === "--template" || $a === "-t") && $i + 1 < $n) { $i = $i + 1; $o->tpl = $args[$i]; }
+        elseif ($a === "--description" && $i + 1 < $n) { $i = $i + 1; $o->desc = $args[$i]; }
+        elseif ($a === "--author" && $i + 1 < $n)      { $i = $i + 1; $o->author = $args[$i]; }
+        elseif ($a === "--license" && $i + 1 < $n)     { $i = $i + 1; $o->license = $args[$i]; }
+        elseif ($a === "--yes" || $a === "-y")         { $o->yes = true; }
+        elseif ($a === "--safe")                       { $o->safe = true; $o->safe_set = true; }
+        elseif ($a === "--no-safe")                    { $o->safe = false; $o->safe_set = true; }
+        elseif ($a === "--no-git")                     { $o->no_git = true; }
+        elseif ($a === "--no-install")                 { $o->no_install = true; }
+        elseif ($a === "--help" || $a === "-h")        { $o->help = true; }
+        elseif (str_starts_with($a, "-")) {
+            util_eprintln("hphp create: unknown option " . $a . " (see: hphp create --help)");
+            $o->err = true;
+            return $o;
+        } elseif (strlen($o->name) == 0) {
+            $o->name = $a;
+        }
+    }
+    return $o;
+}
+
+fn proj_write_template_files(string $name, string $tpl, string $desc, string $decl, string $entry, string $lib_cmds): void {
+    if ($tpl === "console") {
+        proj_put_file($name, "src/main.hphp", proj_render(proj_tpl_console_main(), $name, $desc, $decl, $entry, $lib_cmds));
+        proj_put_file($name, "src/greeting.hphp", proj_render(proj_tpl_console_greeting(), $name, $desc, $decl, $entry, $lib_cmds));
+        proj_put_file($name, "tests/greeting_test.hphp", proj_render(proj_tpl_console_test(), $name, $desc, $decl, $entry, $lib_cmds));
+    } elseif ($tpl === "web") {
+        proj_put_file($name, "src/main.hphp", proj_render(proj_tpl_web_main(), $name, $desc, $decl, $entry, $lib_cmds));
+        proj_put_file($name, "src/routes.hphp", proj_render(proj_tpl_web_routes(), $name, $desc, $decl, $entry, $lib_cmds));
+        proj_put_file($name, "tests/routes_test.hphp", proj_render(proj_tpl_web_test(), $name, $desc, $decl, $entry, $lib_cmds));
+    } elseif ($tpl === "lib") {
+        proj_put_file($name, $entry, proj_render(proj_tpl_lib_main(), $name, $desc, $decl, $entry, $lib_cmds));
+        proj_put_file($name, "tests/" . $name . "_test.hphp", proj_render(proj_tpl_lib_test(), $name, $desc, $decl, $entry, $lib_cmds));
+    } else {
+        proj_put_file($name, "src/main.hphp", proj_render(proj_tpl_empty_main(), $name, $desc, $decl, $entry, $lib_cmds));
+    }
+    proj_put_file($name, "README.md", proj_render(proj_tpl_readme(), $name, $desc, $decl, $entry, $lib_cmds));
+    proj_put_file($name, ".gitignore", "/.hphp/\n/build/\n*.exe\n*.o\n");
+    cache_mkdir_p(util_path_join($name, "tests"));
+}
+
+fn proj_build_manifest_yaml(string $name, string $tpl, string $desc, string $entry, string $author, string $license): string {
+    $lib = ($tpl === "lib");
+    $web = ($tpl === "web");
+    $sb = sb_new();
+    sb_put($sb, "# HolyPHP project file - https://hphp.ch/pkg.html\n");
+    sb_put($sb, "name: " . proj_yaml_put($name) . "\n");
+    sb_put($sb, "version: 0.1.0\n");
+    sb_put($sb, "type: " . ($lib ? "library" : "project") . "\n");
+    sb_put($sb, "description: " . proj_yaml_put($desc) . "\n");
+    sb_put($sb, "entry: " . proj_yaml_put($entry) . "\n");
+    sb_put($sb, "author: " . proj_yaml_put(strlen($author) > 0 ? $author : "unknown") . "\n");
+    sb_put($sb, "license: " . proj_yaml_put($license) . "\n\n");
+    sb_put($sb, "# packages this project needs: name: \"version constraint\"\n");
+    sb_put($sb, "# (\"*\" any, \"^1.2\" 1.x from 1.2, \"~1.2\" 1.2.x, \"path:../lib\" a local folder)\n");
+    sb_put($sb, $web ? "require:\n  async: \"*\"\n" : "require: {}\n");
+    sb_put($sb, "\n# only for development and tests\n");
+    sb_put($sb, $tpl !== "empty" ? "require-dev:\n  testing: \"*\"\n" : "require-dev: {}\n");
+    return sb_take_safe($sb);
+}
+
+fn proj_cmd_create([string] $args): int {
+    $o = proj_parse_create_opts($args);
+    if ($o->err) {
+        return 1;
+    }
+    if ($o->help) {
+        echo "usage: hphp create [name] [options]\n\n"
+           . "Asks a few questions and creates a new project folder. Without a\n"
+           . "terminal (or with --yes) it uses the defaults and the options below.\n\n"
+           . "  -t, --template <t>   console | web | lib | empty   (default: console)\n"
+           . "  --description <s>    one-line description\n"
+           . "  --author <s>         author (default: git config user.name)\n"
+           . "  --license <s>        license id (default: MIT)\n"
+           . "  --safe / --no-safe   start files with declare(enforce_memory_safety=1);\n"
+           . "  --no-git             do not run git init\n"
+           . "  --no-install         do not install dependencies now\n"
+           . "  -y, --yes            accept every default, ask nothing\n";
+        return 0;
+    }
+
+    $inter = !$o->yes && proj_stdin_is_tty();
+    if ($inter) {
+        echo "New HolyPHP project (Enter keeps the [default])\n\n";
+    }
+
+    $name = "";
+    while (true) {
+        $raw = $o->name;
+        if (strlen($raw) == 0) {
+            $raw = proj_ask($inter, "Project name", "my_app");
+        }
+        $name = proj_sanitize_name($raw);
+        if ($raw !== $name && strlen($name) > 0) {
+            echo "  using \"" . $name . "\" (lowercase letters, digits and _)\n";
+        }
+        if (proj_name_ok($name)) {
+            break;
+        }
+        util_eprintln("  a name starts with a letter and uses lowercase letters, digits and _");
+        if (!$inter || strlen($o->name) > 0) {
+            return 1;
+        }
+    }
+    if (is_dir($name) || file_exists($name)) {
+        util_eprintln("hphp create: \"" . $name . "\" already exists here");
+        return 1;
+    }
+
+    $ti = 0;
+    if (strlen($o->tpl) > 0) {
+        $ti = proj_tpl_index($o->tpl);
+        if ($ti < 0) {
+            util_eprintln("hphp create: unknown template \"" . $o->tpl . "\" (console, web, lib, empty)");
+            return 1;
+        }
+    } elseif ($inter) {
+        echo "Template:\n"
+           . "  1) console app  - reads input, prints colored output\n"
+           . "  2) web server   - small HTTP server with routes (uses the async library)\n"
+           . "  3) library      - a reusable package with tests, ready for hphp pkg publish\n"
+           . "  4) empty        - just hphp.yaml and an empty main file\n";
+        $ti = -1;
+        while ($ti < 0) {
+            $t = proj_ask($inter, "Choose 1-4", "1");
+            $ti = proj_tpl_index($t);
+        }
+    }
+    $tpl = proj_tpl_name($ti);
+    $lib = ($tpl === "lib");
+    $web = ($tpl === "web");
+
+    $defdesc = $lib ? "A HolyPHP library." : ($web ? "A HolyPHP web server." : "A HolyPHP program.");
+    $desc = $o->desc;
+    if (strlen($desc) == 0) {
+        $desc = proj_ask($inter, "Description", $defdesc);
+    }
+    $author = $o->author;
+    if (strlen($author) == 0) {
+        $author = proj_ask($inter, "Author", proj_git_user_name());
+    }
+    $license = $o->license;
+    if (strlen($license) == 0) {
+        $license = proj_ask($inter, "License", "MIT");
+    }
+    $safe = $o->safe;
+    if (!$o->safe_set && $inter) {
+        $safe = proj_ask_yes($inter, "Strict memory safety (Rust-like borrow checks in every file)?", false);
+    }
+    $git = !$o->no_git && (!$inter || proj_ask_yes($inter, "Initialize a git repository?", true));
+
+    $entry = $lib ? ("src/" . $name . ".hphp") : "src/main.hphp";
+    $decl = $safe ? "declare(enforce_memory_safety=1);\n" : "";
+    $lib_cmds = $lib ? "hphp pkg check    # type-check the package entry\nhphp pkg publish  # upload it to the registry\n" : "";
+
+    echo "\ncreating " . $name . "/ (" . $tpl . ")\n";
+    cache_mkdir_p($name);
+    proj_put_file($name, proj_manifest_name(), proj_build_manifest_yaml($name, $tpl, $desc, $entry, $author, $license));
+    proj_write_template_files($name, $tpl, $desc, $decl, $entry, $lib_cmds);
+
+    $root = proj_abs_dir($name);
+    $rc = 0;
+    $has_deps = ($tpl !== "empty");
+    if ($has_deps && !$o->no_install) {
+        echo "\ninstalling dependencies\n";
+        $ro = new ProjResolveOpts($root);
+        $ro->use_lock = false;
+        $rc = proj_resolve($ro);
+    } elseif (!$has_deps) {
+        $ro = new ProjResolveOpts($root);
+        $ro->use_lock = false;
+        $ro->quiet = true;
+        $rc = proj_resolve($ro);
+        echo "  created " . proj_lock_name() . "\n";
+    }
+    if ($git) {
+        $gres = util_exec_capture("git init -q " . util_shell_quote($name), ".");
+        if (intval($gres["code"]) == 0) {
+            echo "  initialized a git repository\n";
+        } else {
+            echo "  (git init failed; is git installed?)\n";
+        }
+    }
+    echo "\ndone. next steps:\n\n  cd " . $name . "\n";
+    if ($has_deps && $o->no_install) {
+        echo "  hphp install\n";
+    }
+    if ($lib) {
+        echo "  hphp test\n  hphp pkg check\n\n";
+    } else {
+        echo "  hphp run\n  hphp test\n\n";
+    }
+    return $rc;
+}

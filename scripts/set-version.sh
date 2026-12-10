@@ -5,8 +5,10 @@
 #   bash scripts/set-version.sh --check   # only report; exit 1 if the places disagree
 #
 # Places (keep this list complete — check-repo.sh relies on it):
-#   src/hphpc/main.c                       #define HPHP_VERSION   (hphp --version)
+#   src/hphpc/main.c                       #define HPHP_VERSION   (hphp --version, C bootstrap)
 #   src/hphpc/runtime/hphp_std.c           #define HPHP_VERSION   (phpversion() in programs)
+#   src/hphp/driver/cli.hphp               cli_version()          (hphp --version, self-hosted)
+#   src/hphp/driver/cache.hphp             cache_compiler_version() (build cache salt)
 #   packaging/windows/holyphp.iss          #define AppVersion     (Windows installer)
 #   packaging/linux/make-deb.sh            VERSION=
 #   packaging/linux/make-appimage.sh       VERSION=
@@ -24,6 +26,8 @@ read_all() {
   printf '%s\t%s\n' \
     "src/hphpc/main.c"                      "$(sed -n 's/^#define HPHP_VERSION "\(.*\)"$/\1/p' src/hphpc/main.c)" \
     "src/hphpc/runtime/hphp_std.c"          "$(sed -n 's/^#define HPHP_VERSION "\(.*\)"$/\1/p' src/hphpc/runtime/hphp_std.c)" \
+    "src/hphp/driver/cli.hphp"              "$(sed -n '/^fn cli_version()/,/^}/s/^[[:space:]]*return "\(.*\)";/\1/p' src/hphp/driver/cli.hphp)" \
+    "src/hphp/driver/cache.hphp"            "$(sed -n '/^fn cache_compiler_version()/,/^}/s/^[[:space:]]*return "\(.*\)";/\1/p' src/hphp/driver/cache.hphp)" \
     "packaging/windows/holyphp.iss"         "$(sed -n 's/^[[:space:]]*#define AppVersion "\(.*\)"$/\1/p' packaging/windows/holyphp.iss)" \
     "packaging/linux/make-deb.sh"           "$(sed -n 's/^VERSION=\(.*\)$/\1/p' packaging/linux/make-deb.sh)" \
     "packaging/linux/make-appimage.sh"      "$(sed -n 's/^VERSION=\(.*\)$/\1/p' packaging/linux/make-appimage.sh)" \
@@ -51,6 +55,8 @@ NEW="${1:-}"
 OLD=$(sed -n 's/^#define HPHP_VERSION "\(.*\)"$/\1/p' src/hphpc/main.c)
 
 sed -i "s/^#define HPHP_VERSION \".*\"$/#define HPHP_VERSION \"$NEW\"/" src/hphpc/main.c src/hphpc/runtime/hphp_std.c
+sed -i "/^fn cli_version()/,/^}/s/return \".*\";/return \"$NEW\";/" src/hphp/driver/cli.hphp
+sed -i "/^fn cache_compiler_version()/,/^}/s/return \".*\";/return \"$NEW\";/" src/hphp/driver/cache.hphp
 sed -i "s/^\([[:space:]]*#define AppVersion \).*/\1\"$NEW\"/" packaging/windows/holyphp.iss
 sed -i "s/^VERSION=.*/VERSION=$NEW/" packaging/linux/make-deb.sh packaging/linux/make-appimage.sh
 sed -i "s/^Version: .*/Version: $NEW/" packaging/linux/debian/DEBIAN/control

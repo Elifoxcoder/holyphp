@@ -1171,16 +1171,16 @@ hphp run tests/positive/bt_cursor.hphp</code></pre>
   <section class="tab-panel" data-tab-panel="command-line">
 
   <h2>Command line</h2>
-  <p class="lead">One binary does everything: check, run, build. The runtime and the whole
-  standard library are embedded inside <code>hphp.exe</code> — nothing else to install.</p>
+  <p class="lead">One binary does everything: check, run, build. The runtime and all 59 bundled
+  standard libraries are embedded inside <code>hphp</code> — nothing else to install.</p>
 
   <h2>Commands</h2>
   <table>
     <tr><th>Command</th><th>What it does</th></tr>
     <tr><td><code>hphp check file.hphp</code></td><td>Type + borrow check only. Fastest feedback loop; prints <code>OK (types and borrows check)</code> or precise diagnostics with line numbers.</td></tr>
     <tr><td><code>hphp run file.hphp</code></td><td>Compile to a temp binary and execute it. Perfect for scripts and quick iteration.</td></tr>
-    <tr><td><code>hphp build file.hphp -o app.exe</code></td><td>Produce a standalone executable. Ships with the runtime linked in — no dependencies on the target machine.</td></tr>
-    <tr><td><code>hphp emit file.hphp</code></td><td>Print the generated C (for the curious and the debugger-inclined).</td></tr>
+    <tr><td><code>hphp build file.hphp -o app</code></td><td>Produce a standalone native executable. Ships with the runtime linked in — no dependencies on the target machine.</td></tr>
+    <tr><td><code>hphp emit file.hphp</code></td><td>Print the compiler's internal representation (IR on the self-hosted Linux compiler, generated C on the Windows C backend).</td></tr>
     <tr><td><code>hphp create [name]</code></td><td>New project folder from a template (console, web, lib, empty). Asks a few questions in a terminal; <code>--yes</code> and the options from <code>hphp create --help</code> for scripts.</td></tr>
     <tr><td><code>hphp run</code> / <code>build</code> / <code>check</code></td><td>Without a file, inside a project: use the <code>entry</code> from <code>hphp.yaml</code>. <code>hphp build</code> then writes <code>build/&lt;name&gt;</code>.</td></tr>
     <tr><td><code>hphp install [pkg[@version]]</code></td><td>In a project: install everything from <code>hphp.yaml</code> into <code>.hphp/packages/</code> (keeping <code>hphp.lock</code>), or add one dependency (<code>--dev</code> for <code>require-dev</code>, a folder such as <code>../mylib</code> for a local package). Outside a project: install a package for your user, as before.</td></tr>
@@ -1194,8 +1194,8 @@ hphp run tests/positive/bt_cursor.hphp</code></pre>
   <h2>Environment variables</h2>
   <table>
     <tr><th>Variable</th><th>Effect</th></tr>
-    <tr><td><code>HPHP_VERBOSE=1</code></td><td>Show the backend compile/link commands and compiler diagnostics (including GCC errors).</td></tr>
-    <tr><td><code>HPHP_KEEP_BIN=1</code></td><td>Keep the intermediate build directory (prog.c, objects) for inspection.</td></tr>
+    <tr><td><code>HPHP_VERBOSE=1</code></td><td>Show backend compile/link commands and compiler diagnostics.</td></tr>
+    <tr><td><code>HPHP_KEEP_BIN=1</code></td><td>Keep the intermediate build artifacts (object files / generated C) for inspection.</td></tr>
     <tr><td><code>HPHP_HOME</code></td><td>Package home: <code>packages/</code>, <code>cache/</code>, <code>registry_url</code>. Defaults to a per-user folder.</td></tr>
     <tr><td><code>HPHP_REGISTRY</code></td><td>Registry URL override (default: <code>http://hphp.ch:8930</code> — the public community registry).</td></tr>
     <tr><td><code>HPHP_PATH</code></td><td>Extra import search directories, <code>;</code> (Windows) or <code>:</code> separated — like PHP's <code>include_path</code>.</td></tr>
@@ -1204,19 +1204,21 @@ hphp run tests/positive/bt_cursor.hphp</code></pre>
   <h2>Typical workflow</h2>
 <pre><code class="hphp">hphp check app.hphp          # instant: types + borrows
 hphp run app.hphp            # quick run
-hphp build app.hphp -o app.exe   # ship it</code></pre>
+hphp build app.hphp -o app   # ship it</code></pre>
 
   <h2>Editor support</h2>
-  <p>A VS Code extension lives in <code>extension/hphp</code>: syntax highlighting,
-  completions for all 305 builtins (generated from the compiler's own table), hover
+  <p>A VS Code extension lives in <code>packages/extension/hphp</code>: syntax highlighting,
+  completions for all 558 builtins (generated from the compiler's own table), hover
   signatures, and live diagnostics that run <code>hphp check</code> as you type.</p>
 
   <h2>Under the hood</h2>
-  <p>The pipeline is: <b>lexer &rarr; recursive-descent parser &rarr; semantic analysis
-  (types, borrows, ownership) &rarr; C codegen &rarr; cc + ld</b>. The runtime
-  (values, strings, COW arrays, exceptions, Win32 UI, sockets) is embedded in the compiler
-  binary and extracted at build time, compiled with your local gcc, and linked statically —
-  which is why output exes are a few hundred KB and start instantly.</p>
+  <p>On Linux x86-64, HolyPHP 2.0 is <b>self-hosted in HolyPHP</b>: <b>lexer &rarr;
+  recursive-descent parser &rarr; semantic analysis (types, borrows, ownership) &rarr;
+  native x86-64 codegen (ELF64 <code>.o</code>) &rarr; <code>ld</code></b>. Prebuilt
+  runtime archives and all 59 official bundled libraries are embedded inside the standalone
+  <code>hphp</code> binary — no GCC or assembler required, with compact output binaries
+  starting around 26 KB. On Windows, <code>hphp.exe</code> uses the C11 backend
+  (<b>C codegen &rarr; cc + ld</b>).</p>
 
   </section>
   <section class="tab-panel" data-tab-panel="projects">

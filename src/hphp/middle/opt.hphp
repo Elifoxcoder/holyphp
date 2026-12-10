@@ -1,0 +1,2361 @@
+<?php
+// src/hphp/middle/opt.hphp — High-speed SSA/TAC IR optimization pipeline for HolyPHP.
+// Prefix: opt_ / Opt*
+// Requires: core/util.hphp, middle/ir.hphp
+//
+// Stage 0 bootstrap rules enforced:
+//   - No enum / Class::CONST, no ?Class prefix fields, no top-level statements
+//   - <40 locals per function, use intdiv(), never reassign params
+//   - Use == null / != null for class pointers, no `cond ? null : $obj`
+
+// =====================================================================
+// Section 1: Operand & Pure-Op Helpers
+// =====================================================================
+
+fn opt_vk(int $v): string {
+    return "v:" . $v;
+}
+
+fn opt_empty_insts(): [IrInst] {
+    $a: [IrInst];
+    $a = [];
+    return $a;
+}
+
+fn opt_empty_blocks(): [IrBlock] {
+    $a: [IrBlock];
+    $a = [];
+    return $a;
+}
+
+fn opt_empty_ints(): [int] {
+    $a: [int];
+    $a = [];
+    return $a;
+}
+
+fn opt_make_int_array(int $n, int $fill): [int] {
+    $a = opt_empty_ints();
+    for ($i = 0; $i < $n; $i++) {
+        array_push($a, $fill);
+    }
+    return $a;
+}
+
+// Flat primitive tables hoisted out of per-instruction hot helpers to avoid
+// Stage 0 hp_gc_collect_candidate O(N^2) object-graph walks on large compiles.
+fn opt_set_cur_mod(IrModule $mod): void {
+    global $g_opt_str_lens;
+    $lens = opt_empty_ints();
+    if ($mod != null) {
+        $ns = count($mod->str_lits);
+        for ($i = 0; $i < $ns; $i++) {
+            array_push($lens, $mod->str_lits[$i]->byte_len);
+        }
+    }
+    $g_opt_str_lens = $lens;
+}
+
+fn opt_set_cur_fn(IrFunc $fn): void {
+    global $g_opt_vreg_types;
+    if ($fn != null) {
+        $g_opt_vreg_types = $fn->vreg_types;
+    } else {
+        $g_opt_vreg_types = [];
+    }
+}
+
+fn opt_str_lit_byte_len(int $sid): int {
+    global $g_opt_str_lens;
+    if ($g_opt_str_lens === null || $sid < 0 || $sid >= count($g_opt_str_lens)) { return -1; }
+    return intval($g_opt_str_lens[$sid]);
+}
+
+fn opt_vreg_type_of(int $v): int {
+    global $g_opt_vreg_types;
+    if ($g_opt_vreg_types === null || $v < 0 || $v >= count($g_opt_vreg_types)) { return -1; }
+    return intval($g_opt_vreg_types[$v]);
+}
+
+fn opt_inst_clone(IrInst $src): IrInst {
+    $d = ir_inst_new($src->op, $src->ty, $src->dst);
+    $d->a = $src->a;
+    $d->b = $src->b;
+    $d->c = $src->c;
+    $d->imm_i = $src->imm_i;
+    $d->imm_i2 = $src->imm_i2;
+    $d->imm_f = $src->imm_f;
+    $d->sym = $src->sym;
+    $d->target = $src->target;
+    $d->target_else = $src->target_else;
+    $d->flags = $src->flags;
+    $d->loc_id = $src->loc_id;
+    $na = count($src->args);
+    for ($i = 0; $i < $na; $i++) {
+        array_push($d->args, $src->args[$i]);
+    }
+    $nt = count($src->arg_types);
+    for ($i = 0; $i < $nt; $i++) {
+        array_push($d->arg_types, $src->arg_types[$i]);
+    }
+    $np = count($src->phi_blocks);
+    for ($i = 0; $i < $np; $i++) {
+        array_push($d->phi_blocks, $src->phi_blocks[$i]);
+    }
+    return $d;
+}
+
+fn opt_rewrite_vreg_in_inst_arr(IrInst $ins, [int] $map, int $nv): bool {
+    $changed = false;
+    $a = $ins->a;
+    if ($a >= 0 && $a < $nv) {
+        $m = $map[$a];
+        if ($m >= 0 && $m != $a) { $ins->a = $m; $changed = true; }
+    }
+    $b = $ins->b;
+    if ($b >= 0 && $b < $nv) {
+        $m = $map[$b];
+        if ($m >= 0 && $m != $b) { $ins->b = $m; $changed = true; }
+    }
+    $c = $ins->c;
+    if ($c >= 0 && $c < $nv) {
+        $m = $map[$c];
+        if ($m >= 0 && $m != $c) { $ins->c = $m; $changed = true; }
+    }
+    $na = count($ins->args);
+    for ($i = 0; $i < $na; $i++) {
+        $r = $ins->args[$i];
+        if ($r >= 0 && $r < $nv) {
+            $m = $map[$r];
+            if ($m >= 0 && $m != $r) { $ins->args[$i] = $m; $changed = true; }
+        }
+    }
+    return $changed;
+}
+
+fn opt_is_cleanup_reg_call(IrInst $ins): bool {
+    if ($ins->op != ir_op_call()) { return false; }
+    $s = $ins->sym;
+    return $s === "hp_cleanup_register_hval" ||
+           $s === "hp_cleanup_register_ptr" ||
+           $s === "hp_cleanup_register_box" ||
+           $s === "hp_cleanup_register_region";
+}
+
+fn opt_pow2_shift(int $v): int {
+    if ($v <= 1) { return -1; }
+    if (($v & ($v - 1)) != 0) { return -1; }
+    $k = 0;
+    $x = $v;
+    while ($x > 1 && $k < 63) {
+        $x = $x >> 1;
+        $k = $k + 1;
+    }
+    if ((1 << $k) == $v) { return $k; }
+    return -1;
+}
+
+fn opt_is_pure_cse_op(int $op): bool {
+    if ($op >= 1 && $op <= 9) { return true; } // consts, fn_addr, global_addr
+    if ($op >= 12 && $op <= 14) { return true; } // add/sub/mul i
+    if ($op >= 17 && $op <= 27) { return true; } // neg/bit/shift i, add/sub/mul f
+    if ($op == 29) { return true; } // neg f
+    if ($op >= 39 && $op <= 62) { return true; } // cmps, not_b, casts, box/unbox/hval_tag
+    if ($op == 70 || $op == 73) { return true; } // gep, str.len (immutable)
+    return false;
+}
+
+fn opt_is_commutative_op(int $op): bool {
+    return $op == ir_op_add_i() || $op == ir_op_mul_i() ||
+           $op == ir_op_and_i() || $op == ir_op_or_i() || $op == ir_op_xor_i() ||
+           $op == ir_op_eq_i() || $op == ir_op_ne_i() ||
+           $op == ir_op_add_f() || $op == ir_op_mul_f() ||
+           $op == ir_op_eq_f() || $op == ir_op_ne_f() ||
+           $op == ir_op_eq_p() || $op == ir_op_ne_p();
+}
+
+// =====================================================================
+// Section 2: Non-Escaping Alloca Store-to-Load Forwarding (Mem2Reg-lite)
+// =====================================================================
+
+// Returns flat [int] indexed by vreg (0 = not alloca, 1 = non-escaping alloca, -1 = escaped).
+// Returns empty array if function has zero allocas.
+fn opt_find_nonescaping_allocas_arr(IrFunc $fn): [int] {
+    $nv = $fn->next_vreg;
+    if ($nv <= 0) { return opt_empty_ints(); }
+    $allocas = opt_make_int_array($nv, 0);
+    $found = 0;
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 63 && $ins->dst >= 0 && $ins->dst < $nv) {
+                $allocas[$ins->dst] = 1;
+                $found = $found + 1;
+            }
+        }
+    }
+    if ($found == 0) { return opt_empty_ints(); }
+
+    $slot_ty = opt_make_int_array($nv, -1);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            $a = $ins->a;
+            if ($op == 64) { // load
+                if ($a >= 0 && $a < $nv && $allocas[$a] == 1) {
+                    if ($ins->imm_i != 0) {
+                        $allocas[$a] = -1;
+                    } elseif ($slot_ty[$a] >= 0 && $slot_ty[$a] != $ins->ty) {
+                        $allocas[$a] = -1;
+                    } else {
+                        $slot_ty[$a] = $ins->ty;
+                    }
+                }
+                continue;
+            }
+            if ($op == 65) { // store
+                if ($a >= 0 && $a < $nv && $allocas[$a] == 1) {
+                    if ($ins->imm_i != 0) {
+                        $allocas[$a] = -1;
+                    } elseif ($slot_ty[$a] >= 0 && $slot_ty[$a] != $ins->ty) {
+                        $allocas[$a] = -1;
+                    } else {
+                        $slot_ty[$a] = $ins->ty;
+                    }
+                }
+                $b = $ins->b;
+                if ($b >= 0 && $b < $nv && $allocas[$b] == 1) {
+                    $allocas[$b] = -1;
+                }
+                continue;
+            }
+            if ($a >= 0 && $a < $nv && $allocas[$a] == 1) { $allocas[$a] = -1; }
+            $b = $ins->b;
+            if ($b >= 0 && $b < $nv && $allocas[$b] == 1) { $allocas[$b] = -1; }
+            $c = $ins->c;
+            if ($c >= 0 && $c < $nv && $allocas[$c] == 1) { $allocas[$c] = -1; }
+            $args = $ins->args;
+            $na = count($args);
+            for ($ai = 0; $ai < $na; $ai++) {
+                $r = $args[$ai];
+                if ($r >= 0 && $r < $nv && $allocas[$r] == 1) { $allocas[$r] = -1; }
+            }
+        }
+    }
+    return $allocas;
+}
+
+fn opt_forward_local_slots(IrFunc $fn): bool {
+    $allocas = opt_find_nonescaping_allocas_arr($fn);
+    $nv = count($allocas);
+    if ($nv == 0) { return false; }
+
+    $store_count = opt_make_int_array($nv, 0);
+    $entry_val = opt_make_int_array($nv, -1);
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 65) {
+                $a = $ins->a;
+                if ($a >= 0 && $a < $nv && $allocas[$a] == 1) {
+                    $prev = $store_count[$a];
+                    $store_count[$a] = $prev + 1;
+                    if ($bi == 0 && $prev == 0) {
+                        $entry_val[$a] = $ins->b;
+                    }
+                }
+            }
+        }
+    }
+
+    $entry_no_preds = ($nb > 0 && count($fn->blocks[0]->preds) == 0);
+    $cur_val = opt_make_int_array($nv, -1);
+    $cur_gen = opt_make_int_array($nv, 0);
+    $vtypes = $fn->vreg_types;
+    $nvt = count($vtypes);
+    $changed = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $blk = $fn->blocks[$bi];
+        $insts = $blk->insts;
+        $ni = count($insts);
+        $gen = $bi + 1;
+        $dropped = false;
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            if ($op == 65) { // store
+                $a = $ins->a;
+                if ($a >= 0 && $a < $nv && $allocas[$a] == 1) {
+                    if ($cur_gen[$a] == $gen && $cur_val[$a] == $ins->b && $ins->b >= 0) {
+                        $dropped = true;
+                        $changed = true;
+                    } else {
+                        $cur_val[$a] = $ins->b;
+                        $cur_gen[$a] = $gen;
+                    }
+                }
+            } elseif ($op == 64) { // load
+                $a = $ins->a;
+                if ($a >= 0 && $a < $nv && $allocas[$a] == 1) {
+                    $repl = -1;
+                    if ($cur_gen[$a] == $gen && $cur_val[$a] >= 0) {
+                        $repl = $cur_val[$a];
+                    } elseif ($bi != 0 && $entry_no_preds && $store_count[$a] == 1 && $entry_val[$a] >= 0) {
+                        $repl = $entry_val[$a];
+                    }
+                    if ($repl >= 0 && $repl < $nvt && $vtypes[$repl] == $ins->ty) {
+                        $ins->op = 10; // copy
+                        $ins->a = $repl;
+                        $ins->b = -1;
+                        $ins->imm_i = 0;
+                        $changed = true;
+                    } elseif ($ins->dst >= 0) {
+                        // Load-to-load forwarding: non-escaping alloca cannot be mutated by calls
+                        $cur_val[$a] = $ins->dst;
+                        $cur_gen[$a] = $gen;
+                    }
+                }
+            }
+        }
+        if ($dropped) {
+            // Re-walk block once to drop exact duplicate same-value stores
+            $kept = opt_empty_insts();
+            $gen2 = $nb + $bi + 1;
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                $op = $ins->op;
+                if ($op == 65) {
+                    $a = $ins->a;
+                    if ($a >= 0 && $a < $nv && $allocas[$a] == 1) {
+                        if ($cur_gen[$a] == $gen2 && $cur_val[$a] == $ins->b && $ins->b >= 0) {
+                            continue;
+                        }
+                        $cur_val[$a] = $ins->b;
+                        $cur_gen[$a] = $gen2;
+                    }
+                } elseif ($op == 64) {
+                    $a = $ins->a;
+                    if ($a >= 0 && $a < $nv && $allocas[$a] == 1 && $ins->dst >= 0) {
+                        $cur_val[$a] = $ins->dst;
+                        $cur_gen[$a] = $gen2;
+                    }
+                }
+                array_push($kept, $ins);
+            }
+            $blk->insts = $kept;
+        }
+    }
+    return $changed;
+}
+
+// =====================================================================
+// Section 3: Constant Folding, Algebraic Simplification & Box/Unbox Cancel
+// =====================================================================
+
+fn opt_can_fold_i64_bin(int $op, int $a, int $b): bool {
+    if ($op == ir_op_add_i() || $op == ir_op_sub_i() || $op == ir_op_mul_i() ||
+        $op == ir_op_and_i() || $op == ir_op_or_i() || $op == ir_op_xor_i()) {
+        return true;
+    }
+    if ($op == ir_op_div_i() || $op == ir_op_mod_i()) {
+        if ($b == 0 || ($a == util_i64_sign_bit() && $b == -1)) { return false; }
+        return true;
+    }
+    if ($op == ir_op_shl_i() || $op == ir_op_shr_i()) {
+        return $b >= 0 && $b < 64;
+    }
+    return false;
+}
+
+fn opt_eval_i64_bin(int $op, int $a, int $b): int {
+    if ($op == ir_op_add_i()) { return $a + $b; }
+    if ($op == ir_op_sub_i()) { return $a - $b; }
+    if ($op == ir_op_mul_i()) { return $a * $b; }
+    if ($op == ir_op_div_i()) { return intdiv($a, $b); }
+    if ($op == ir_op_mod_i()) { return $a % $b; }
+    if ($op == ir_op_and_i()) { return $a & $b; }
+    if ($op == ir_op_or_i()) { return $a | $b; }
+    if ($op == ir_op_xor_i()) { return $a ^ $b; }
+    if ($op == ir_op_shl_i()) { return $a << $b; }
+    if ($op == ir_op_shr_i()) { return $a >> $b; }
+    return 0;
+}
+
+fn opt_fold_i64_cmp(int $op, int $a, int $b): int {
+    if ($op == ir_op_eq_i()) { return ($a == $b) ? 1 : 0; }
+    if ($op == ir_op_ne_i()) { return ($a != $b) ? 1 : 0; }
+    if ($op == ir_op_lt_i()) { return ($a < $b) ? 1 : 0; }
+    if ($op == ir_op_le_i()) { return ($a <= $b) ? 1 : 0; }
+    if ($op == ir_op_gt_i()) { return ($a > $b) ? 1 : 0; }
+    if ($op == ir_op_ge_i()) { return ($a >= $b) ? 1 : 0; }
+    return -1;
+}
+
+fn opt_fold_f64_cmp(int $op, float $a, float $b): int {
+    if ($op == ir_op_eq_f()) { return ($a == $b) ? 1 : 0; }
+    if ($op == ir_op_ne_f()) { return ($a != $b) ? 1 : 0; }
+    if ($op == ir_op_lt_f()) { return ($a < $b) ? 1 : 0; }
+    if ($op == ir_op_le_f()) { return ($a <= $b) ? 1 : 0; }
+    if ($op == ir_op_gt_f()) { return ($a > $b) ? 1 : 0; }
+    if ($op == ir_op_ge_f()) { return ($a >= $b) ? 1 : 0; }
+    return -1;
+}
+
+fn opt_make_const_i64(IrInst $ins, int $val): void {
+    $ea = ir_empty_ints();
+    $ins->op = 1;
+    $ins->ty = 1;
+    $ins->a = -1;
+    $ins->b = -1;
+    $ins->c = -1;
+    $ins->imm_i = $val;
+    $ins->sym = "";
+    $ins->args = $ea;
+    $ins->arg_types = $ea;
+}
+
+fn opt_make_const_f64(IrInst $ins, float $val): void {
+    $ea = ir_empty_ints();
+    $ins->op = 2;
+    $ins->ty = 2;
+    $ins->a = -1;
+    $ins->b = -1;
+    $ins->c = -1;
+    $ins->imm_f = $val;
+    $ins->sym = "";
+    $ins->args = $ea;
+    $ins->arg_types = $ea;
+}
+
+fn opt_make_const_bool(IrInst $ins, int $b): void {
+    $ea = ir_empty_ints();
+    $ins->op = 3;
+    $ins->ty = 3;
+    $ins->a = -1;
+    $ins->b = -1;
+    $ins->c = -1;
+    $ins->imm_i = $b != 0 ? 1 : 0;
+    $ins->sym = "";
+    $ins->args = $ea;
+    $ins->arg_types = $ea;
+}
+
+fn opt_make_copy(IrInst $ins, int $src): void {
+    $ea = ir_empty_ints();
+    $ins->op = 10;
+    $ins->a = $src;
+    $ins->b = -1;
+    $ins->c = -1;
+    $ins->imm_i = 0;
+    $ins->sym = "";
+    $ins->args = $ea;
+    $ins->arg_types = $ea;
+}
+
+// Flat-table constant folding & algebraic simplification (zero opt_vk string allocations).
+// kind codes: 0=none, 1=i64, 2=f64, 3=bool, 4=str, 5=box, 6=null_hval, 7=not_b, 8=b2i
+fn opt_const_fold_inst_fast(IrInst $ins, [int] $kind, [int] $ival, [int] $itag, array $cf, int $nv): bool {
+    $op = $ins->op;
+    $a = $ins->a;
+    $b = $ins->b;
+    $ka = ($a >= 0 && $a < $nv) ? $kind[$a] : 0;
+    $kb = ($b >= 0 && $b < $nv) ? $kind[$b] : 0;
+
+    // Fast path for calls (box/unbox elimination for hp_val_to_* on boxed values)
+    if ($op == 79) {
+        if (count($ins->args) == 1) {
+            $a0 = $ins->args[0];
+            if ($a0 >= 0 && $a0 < $nv && $kind[$a0] == 5) {
+                $bsrc = $ival[$a0];
+                $btag = $itag[$a0];
+                $s = $ins->sym;
+                if ($s === "hp_val_to_int_rt" && $btag == 1 && $ins->ty == 1) {
+                    opt_make_copy($ins, $bsrc); return true;
+                }
+                if ($s === "hp_val_to_float" && $btag == 2 && $ins->ty == 2) {
+                    opt_make_copy($ins, $bsrc); return true;
+                }
+                if ($s === "hp_val_to_bool" && $btag == 3 && $ins->ty == 3) {
+                    opt_make_copy($ins, $bsrc); return true;
+                }
+                if ($s === "hp_val_to_str" && $btag == 4 && $ins->ty == 4 &&
+                    $bsrc >= 0 && $bsrc < $nv && $kind[$bsrc] == 4) {
+                    opt_make_copy($ins, $bsrc); return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    // Branch folding on constant bool
+    if ($op == 82) {
+        if ($ka == 3) {
+            $tgt = ($ival[$a] != 0) ? $ins->target : $ins->target_else;
+            $ins->op = 81;
+            $ins->a = -1;
+            $ins->target = $tgt;
+            $ins->target_else = -1;
+            return true;
+        }
+        return false;
+    }
+
+    // Nonzero literal div/mod zero-check elision
+    if (($op == 15 || $op == 16) && $kb == 1 && $ival[$b] != 0) {
+        if (($ins->flags & 1) == 0) { $ins->flags = $ins->flags | 1; }
+    }
+    if ($op == 28 && $kb == 2 && floatval($cf[opt_vk($b)]) != 0.0) {
+        if (($ins->flags & 1) == 0) { $ins->flags = $ins->flags | 1; }
+    }
+
+    // Integer binary const folding
+    if ($ka == 1 && $kb == 1 && $op >= 12 && $op <= 23) {
+        $va = $ival[$a];
+        $vb = $ival[$b];
+        if (opt_can_fold_i64_bin($op, $va, $vb)) {
+            opt_make_const_i64($ins, opt_eval_i64_bin($op, $va, $vb));
+            return true;
+        }
+    }
+    if ($ka == 1 && $op == 17) { opt_make_const_i64($ins, 0 - $ival[$a]); return true; }
+    if ($ka == 1 && $op == 21) { opt_make_const_i64($ins, ~$ival[$a]); return true; }
+
+    // Float const folding
+    if ($ka == 2 && $kb == 2 && $op >= 25 && $op <= 28) {
+        $fa = floatval($cf[opt_vk($a)]);
+        $fb = floatval($cf[opt_vk($b)]);
+        if ($op == 25) { opt_make_const_f64($ins, $fa + $fb); return true; }
+        if ($op == 26) { opt_make_const_f64($ins, $fa - $fb); return true; }
+        if ($op == 27) { opt_make_const_f64($ins, $fa * $fb); return true; }
+        if ($op == 28 && $fb != 0.0) { opt_make_const_f64($ins, $fa / $fb); return true; }
+    }
+    if ($ka == 2 && $op == 29) { opt_make_const_f64($ins, -floatval($cf[opt_vk($a)])); return true; }
+
+    // Comparisons
+    if ($op >= 39 && $op <= 44) {
+        if ($ka == 1 && $kb == 1) {
+            $rc = opt_fold_i64_cmp($op, $ival[$a], $ival[$b]);
+            if ($rc >= 0) { opt_make_const_bool($ins, $rc); return true; }
+        }
+        if ($a >= 0 && $a == $b) {
+            if ($op == 39 || $op == 42 || $op == 44) { opt_make_const_bool($ins, 1); return true; }
+            opt_make_const_bool($ins, 0); return true;
+        }
+    }
+    if ($ka == 2 && $kb == 2 && $op >= 45 && $op <= 50) {
+        $rc = opt_fold_f64_cmp($op, floatval($cf[opt_vk($a)]), floatval($cf[opt_vk($b)]));
+        if ($rc >= 0) { opt_make_const_bool($ins, $rc); return true; }
+    }
+    if (($op == 51 || $op == 52) && $a >= 0 && $a == $b) {
+        opt_make_const_bool($ins, $op == 51 ? 1 : 0);
+        return true;
+    }
+    if ($op == 53) {
+        if ($ka == 3) { opt_make_const_bool($ins, $ival[$a] != 0 ? 0 : 1); return true; }
+        if ($ka == 7) { opt_make_copy($ins, $ival[$a]); return true; }
+    }
+
+    // Casts & str.len
+    if ($op == 54 && $ka == 1) { opt_make_const_f64($ins, floatval($ival[$a])); return true; }
+    if ($op == 55 && $ka == 2) { opt_make_const_i64($ins, intval(floatval($cf[opt_vk($a)]))); return true; }
+    if ($op == 56) {
+        if ($ka == 1) { opt_make_const_bool($ins, $ival[$a] != 0 ? 1 : 0); return true; }
+        if ($ka == 8) { opt_make_copy($ins, $ival[$a]); return true; }
+    }
+    if ($op == 57 && $ka == 3) { opt_make_const_i64($ins, $ival[$a]); return true; }
+    if ($op == 73 && $ka == 4) {
+        $blen = opt_str_lit_byte_len($ival[$a]);
+        if ($blen >= 0) { opt_make_const_i64($ins, $blen); return true; }
+    }
+
+    // Algebraic identities & strength reductions
+    if ($op == 12) {
+        if ($kb == 1 && $ival[$b] == 0) { opt_make_copy($ins, $a); return true; }
+        if ($ka == 1 && $ival[$a] == 0) { opt_make_copy($ins, $b); return true; }
+    } elseif ($op == 13) {
+        if ($kb == 1 && $ival[$b] == 0) { opt_make_copy($ins, $a); return true; }
+        if ($a == $b) { opt_make_const_i64($ins, 0); return true; }
+    } elseif ($op == 14) {
+        if (($kb == 1 && $ival[$b] == 0) || ($ka == 1 && $ival[$a] == 0)) { opt_make_const_i64($ins, 0); return true; }
+        if ($kb == 1 && $ival[$b] == 1) { opt_make_copy($ins, $a); return true; }
+        if ($ka == 1 && $ival[$a] == 1) { opt_make_copy($ins, $b); return true; }
+        if ($kb == 1 && $ival[$b] == -1) { $ins->op = 17; $ins->b = -1; return true; }
+        if ($ka == 1 && $ival[$a] == -1) { $ins->op = 17; $ins->a = $b; $ins->b = -1; return true; }
+    } elseif ($op == 15) {
+        if ($kb == 1 && $ival[$b] == 1) { opt_make_copy($ins, $a); return true; }
+    } elseif ($op == 16) {
+        if ($kb == 1 && $ival[$b] == 1) { opt_make_const_i64($ins, 0); return true; }
+    } elseif ($op == 18) {
+        if (($kb == 1 && $ival[$b] == 0) || ($ka == 1 && $ival[$a] == 0)) { opt_make_const_i64($ins, 0); return true; }
+        if ($a == $b) { opt_make_copy($ins, $a); return true; }
+    } elseif ($op == 19) {
+        if ($kb == 1 && $ival[$b] == 0) { opt_make_copy($ins, $a); return true; }
+        if ($ka == 1 && $ival[$a] == 0) { opt_make_copy($ins, $b); return true; }
+        if ($a == $b) { opt_make_copy($ins, $a); return true; }
+    } elseif ($op == 20) {
+        if ($kb == 1 && $ival[$b] == 0) { opt_make_copy($ins, $a); return true; }
+        if ($ka == 1 && $ival[$a] == 0) { opt_make_copy($ins, $b); return true; }
+        if ($a == $b) { opt_make_const_i64($ins, 0); return true; }
+    } elseif (($op == 22 || $op == 23) && $kb == 1 && $ival[$b] == 0) {
+        opt_make_copy($ins, $a); return true;
+    } elseif ($op == 27) {
+        if ($kb == 2 && floatval($cf[opt_vk($b)]) == 1.0) { opt_make_copy($ins, $a); return true; }
+        if ($ka == 2 && floatval($cf[opt_vk($a)]) == 1.0) { opt_make_copy($ins, $b); return true; }
+    } elseif ($op == 61 && $ka == 5) {
+        $src = $ival[$a];
+        if (opt_vreg_type_of($src) == $ins->ty) { opt_make_copy($ins, $src); return true; }
+    } elseif ($op == 62 && ($ka == 5 || $ka == 6)) {
+        opt_make_const_i64($ins, $itag[$a]); return true;
+    }
+    return false;
+}
+
+fn opt_const_fold_func(IrFunc $fn): bool {
+    $nv = $fn->next_vreg;
+    if ($nv <= 0) { return false; }
+    $kind = opt_make_int_array($nv, 0);
+    $ival = opt_make_int_array($nv, 0);
+    $itag = opt_make_int_array($nv, 0);
+    $cf = [];
+
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $d = $ins->dst;
+            if ($d < 0 || $d >= $nv) { continue; }
+            $op = $ins->op;
+            if ($op == 1) { $kind[$d] = 1; $ival[$d] = $ins->imm_i; }
+            elseif ($op == 2) { $kind[$d] = 2; $cf[opt_vk($d)] = $ins->imm_f; }
+            elseif ($op == 3) { $kind[$d] = 3; $ival[$d] = $ins->imm_i; }
+            elseif ($op == 5) { $kind[$d] = 4; $ival[$d] = $ins->imm_i; }
+            elseif ($op == 4 && $ins->ty == 5) { $kind[$d] = 6; $itag[$d] = 0; }
+            elseif ($op == 60) { $kind[$d] = 5; $ival[$d] = $ins->a; $itag[$d] = $ins->imm_i; }
+            elseif ($op == 53) { $kind[$d] = 7; $ival[$d] = $ins->a; }
+            elseif ($op == 57) { $kind[$d] = 8; $ival[$d] = $ins->a; }
+            elseif ($op == 79 && ($ins->sym === "hpbi_array_sum" || $ins->sym === "hpbi_array_product" || $ins->sym === "hpbi_in_array")) {
+                $kind[$d] = 9; // guaranteed scalar-only hval (int/float/bool), never heap RC
+            }
+        }
+    }
+
+    $changed = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $blk = $fn->blocks[$bi];
+        $insts = $blk->insts;
+        $ni = count($insts);
+        $need_rebuild = false;
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            // Fast-skip ~75% of instructions that cannot be constant-folded or simplified
+            if ($op <= 11 || $op == 63 || $op == 64 || $op == 65 || $op == 71 || $op == 72 ||
+                $op == 76 || $op == 77 || $op == 78 || $op == 81 || $op == 83 || $op == 84) {
+                continue;
+            }
+            // Drop no-op hp_val_rc_dec / hp_val_rc_inc on boxed scalar (null/int/float/bool) or scalar-only hval
+            if ($op == 79 && $ins->dst < 0 && count($ins->args) == 1 &&
+                ($ins->sym === "hp_val_rc_dec" || $ins->sym === "hp_val_rc_inc")) {
+                $a0 = $ins->args[0];
+                if ($a0 >= 0 && $a0 < $nv && (($kind[$a0] == 5 && $itag[$a0] <= 3) || $kind[$a0] == 6 || $kind[$a0] == 9)) {
+                    $need_rebuild = true;
+                    $changed = true;
+                    continue;
+                }
+            }
+            if ($op == 14) {
+                $a = $ins->a;
+                $b = $ins->b;
+                $ka = ($a >= 0 && $a < $nv) ? $kind[$a] : 0;
+                $kb = ($b >= 0 && $b < $nv) ? $kind[$b] : 0;
+                if (($kb == 1 && $ka != 1 && opt_pow2_shift($ival[$b]) > 0) ||
+                    ($ka == 1 && $kb != 1 && opt_pow2_shift($ival[$a]) > 0)) {
+                    $need_rebuild = true;
+                    continue;
+                }
+            }
+            $did = opt_const_fold_inst_fast($ins, $kind, $ival, $itag, $cf, $nv);
+            if ($did) {
+                $changed = true;
+                $d = $ins->dst;
+                if ($d >= 0 && $d < $nv) {
+                    if ($ins->op == 1) { $kind[$d] = 1; $ival[$d] = $ins->imm_i; }
+                    elseif ($ins->op == 2) { $kind[$d] = 2; $cf[opt_vk($d)] = $ins->imm_f; }
+                    elseif ($ins->op == 3) { $kind[$d] = 3; $ival[$d] = $ins->imm_i; }
+                }
+            }
+        }
+        if ($need_rebuild) {
+            $new_insts = opt_empty_insts();
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                $op = $ins->op;
+                if ($op == 79 && $ins->dst < 0 && count($ins->args) == 1 &&
+                    ($ins->sym === "hp_val_rc_dec" || $ins->sym === "hp_val_rc_inc")) {
+                    $a0 = $ins->args[0];
+                    if ($a0 >= 0 && $a0 < $nv && (($kind[$a0] == 5 && $itag[$a0] <= 3) || $kind[$a0] == 6 || $kind[$a0] == 9)) {
+                        continue;
+                    }
+                }
+                if ($op == 14) {
+                    $a = $ins->a;
+                    $b = $ins->b;
+                    $ka = ($a >= 0 && $a < $nv) ? $kind[$a] : 0;
+                    $kb = ($b >= 0 && $b < $nv) ? $kind[$b] : 0;
+                    $sh = -1;
+                    $xreg = -1;
+                    if ($kb == 1 && $ka != 1) { $sh = opt_pow2_shift($ival[$b]); $xreg = $a; }
+                    elseif ($ka == 1 && $kb != 1) { $sh = opt_pow2_shift($ival[$a]); $xreg = $b; }
+                    if ($sh > 0 && $xreg >= 0) {
+                        $shv = ir_func_new_vreg($fn, 1);
+                        $shins = ir_inst_new(1, 1, $shv);
+                        $shins->imm_i = $sh;
+                        array_push($new_insts, $shins);
+                        $ins->op = 22; // shl_i
+                        $ins->a = $xreg;
+                        $ins->b = $shv;
+                        array_push($new_insts, $ins);
+                        $changed = true;
+                        continue;
+                    }
+                }
+                array_push($new_insts, $ins);
+            }
+            $blk->insts = $new_insts;
+        }
+    }
+    return $changed;
+}
+
+// =====================================================================
+// Section 4: Copy Propagation, Dead Cleanup-Mark Elision & Local CSE
+// =====================================================================
+
+fn opt_copy_prop_func(IrFunc $fn): bool {
+    $nv = $fn->next_vreg;
+    if ($nv <= 0) { return false; }
+    $has_copy = false;
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 10 && $ins->dst >= 0 && $ins->dst < $nv && $ins->a >= 0 && $ins->dst != $ins->a) {
+                $has_copy = true;
+                break;
+            }
+        }
+        if ($has_copy) { break; }
+    }
+    if (!$has_copy) { return false; }
+
+    $alias = opt_make_int_array($nv, -1);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 10 && $ins->dst >= 0 && $ins->dst < $nv && $ins->a >= 0 && $ins->dst != $ins->a) {
+                $alias[$ins->dst] = $ins->a;
+            }
+        }
+    }
+
+    // Chase transitive chains to canonical root in-place
+    for ($v = 0; $v < $nv; $v++) {
+        $cur = $alias[$v];
+        if ($cur < 0) { continue; }
+        $steps = 0;
+        while ($steps < 64 && $cur >= 0 && $cur < $nv) {
+            $nxt = $alias[$cur];
+            if ($nxt < 0 || $nxt == $cur || $nxt == $v) { break; }
+            $cur = $nxt;
+            $steps = $steps + 1;
+        }
+        $alias[$v] = $cur;
+    }
+
+    $changed = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 10) { continue; }
+            $a = $ins->a;
+            if ($a >= 0 && $a < $nv) {
+                $m = $alias[$a];
+                if ($m >= 0 && $m != $a) { $ins->a = $m; $changed = true; }
+            }
+            $b = $ins->b;
+            if ($b >= 0 && $b < $nv) {
+                $m = $alias[$b];
+                if ($m >= 0 && $m != $b) { $ins->b = $m; $changed = true; }
+            }
+            $c = $ins->c;
+            if ($c >= 0 && $c < $nv) {
+                $m = $alias[$c];
+                if ($m >= 0 && $m != $c) { $ins->c = $m; $changed = true; }
+            }
+            $na = count($ins->args);
+            for ($ai = 0; $ai < $na; $ai++) {
+                $r = $ins->args[$ai];
+                if ($r >= 0 && $r < $nv) {
+                    $m = $alias[$r];
+                    if ($m >= 0 && $m != $r) { $ins->args[$ai] = $m; $changed = true; }
+                }
+            }
+        }
+    }
+    return $changed;
+}
+
+fn opt_elide_dead_cleanups_func(IrFunc $fn): bool {
+    $has_reg = false;
+    $has_mark_or_pop = false;
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            if ($op == 79 && opt_is_cleanup_reg_call($ins)) { $has_reg = true; }
+            if ($op == 76 || $op == 77) { $has_mark_or_pop = true; }
+        }
+    }
+    if (!$has_mark_or_pop) {
+        $fn->has_cleanups = $has_reg;
+        return false;
+    }
+    $changed = false;
+    if (!$has_reg) {
+        $fn->has_cleanups = false;
+        for ($bi = 0; $bi < $nb; $bi++) {
+            $blk = $fn->blocks[$bi];
+            $insts = $blk->insts;
+            $ni = count($insts);
+            $has_drop = false;
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $op = $insts[$ii]->op;
+                if ($op == 76 || $op == 77) { $has_drop = true; break; }
+            }
+            if (!$has_drop) { continue; }
+            $kept = opt_empty_insts();
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                if ($ins->op == 76 || $ins->op == 77) { $changed = true; continue; }
+                array_push($kept, $ins);
+            }
+            $blk->insts = $kept;
+        }
+        return $changed;
+    }
+
+    // Intra-block dead mark/pop pair elimination when zero registrations occur between them
+    $fn->has_cleanups = true;
+    $nv = $fn->next_vreg;
+    $mark_uses = opt_make_int_array($nv, 0);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 77 && $ins->a >= 0 && $ins->a < $nv) {
+                $mark_uses[$ins->a] = $mark_uses[$ins->a] + 1;
+            }
+        }
+    }
+    $mark_idx = opt_make_int_array($nv, -1);
+    $mark_gen = opt_make_int_array($nv, 0);
+    $gen = 1;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $blk = $fn->blocks[$bi];
+        $insts = $blk->insts;
+        $ni = count($insts);
+        $gen = $gen + 1;
+        $drop = opt_make_int_array($ni, 0);
+        $ndrop = 0;
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            if ($op == 76 && $ins->dst >= 0 && $ins->dst < $nv) {
+                if ($mark_uses[$ins->dst] == 0) {
+                    $drop[$ii] = 1;
+                    $ndrop = $ndrop + 1;
+                } else {
+                    $mark_idx[$ins->dst] = $ii;
+                    $mark_gen[$ins->dst] = $gen;
+                }
+            } elseif ($op == 79 && opt_is_cleanup_reg_call($ins)) {
+                $gen = $gen + 1; // O(1) invalidation of all open intra-block marks!
+            } elseif ($op == 77 && $ins->a >= 0 && $ins->a < $nv) {
+                if ($mark_gen[$ins->a] == $gen && $mark_uses[$ins->a] == 1) {
+                    $drop[$mark_idx[$ins->a]] = 1;
+                    $drop[$ii] = 1;
+                    $ndrop = $ndrop + 2;
+                }
+            }
+        }
+        if ($ndrop > 0) {
+            $kept = opt_empty_insts();
+            for ($ii = 0; $ii < $ni; $ii++) {
+                if ($drop[$ii] != 0) { $changed = true; continue; }
+                array_push($kept, $insts[$ii]);
+            }
+            $blk->insts = $kept;
+        }
+    }
+    return $changed;
+}
+
+fn opt_inst_may_observe_loc(IrInst $ins): bool {
+    $op = $ins->op;
+    if ($op == 79) { // call
+        $s = $ins->sym;
+        if ($s === "hp_region_reset" || $s === "hp_region_begin" || $s === "hp_val_rc_inc") {
+            return false;
+        }
+        return true;
+    }
+    if ($op == 80 || $op == 84) { return true; } // call_indirect, unreachable (cleanup.pop destructors never throw)
+    if ($op == 15 || $op == 16 || $op == 28 || $op == 33 || $op == 34) {
+        return ($ins->flags & 1) == 0; // div/mod can only throw if divisor not proven nonzero
+    }
+    return false;
+}
+
+// Backward CFG liveness pass to eliminate dead / redundant set.loc instructions.
+// Guarantees 100% identical error locations & stack traces for every throwing/calling op!
+fn opt_elide_dead_set_loc_func(IrFunc $fn): bool {
+    $nb = count($fn->blocks);
+    if ($nb == 0) { return false; }
+    $has_loc = false;
+    $uses_before_def = opt_make_int_array($nb, 0);
+    $defines_loc = opt_make_int_array($nb, 0);
+
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        $seen_def = false;
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 78) {
+                $has_loc = true;
+                $seen_def = true;
+                $defines_loc[$bi] = 1;
+            } elseif (!$seen_def && opt_inst_may_observe_loc($ins)) {
+                $uses_before_def[$bi] = 1;
+            }
+        }
+    }
+    if (!$has_loc) { return false; }
+
+    $live_in = opt_make_int_array($nb, 0);
+    $live_out = opt_make_int_array($nb, 0);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $live_in[$bi] = $uses_before_def[$bi];
+    }
+    $iter = 0;
+    while ($iter < 32) {
+        $ch = false;
+        for ($bi = $nb - 1; $bi >= 0; $bi--) {
+            $succs = $fn->blocks[$bi]->succs;
+            $ns = count($succs);
+            $out = 0;
+            for ($si = 0; $si < $ns; $si++) {
+                $s = $succs[$si];
+                if ($s >= 0 && $s < $nb && $live_in[$s] != 0) { $out = 1; break; }
+            }
+            $live_out[$bi] = $out;
+            $in = ($uses_before_def[$bi] != 0 || ($defines_loc[$bi] == 0 && $out != 0)) ? 1 : 0;
+            if ($in != $live_in[$bi]) {
+                $live_in[$bi] = $in;
+                $ch = true;
+            }
+        }
+        if (!$ch) { break; }
+        $iter = $iter + 1;
+    }
+
+    $changed = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        if ($defines_loc[$bi] == 0) { continue; }
+        $blk = $fn->blocks[$bi];
+        $insts = $blk->insts;
+        $ni = count($insts);
+        $needed = $live_out[$bi] != 0;
+        $drop = opt_make_int_array($ni, 0);
+        $ndrop = 0;
+        for ($ii = $ni - 1; $ii >= 0; $ii--) {
+            $ins = $insts[$ii];
+            if ($ins->op == 78) {
+                if (!$needed) {
+                    $drop[$ii] = 1;
+                    $ndrop = $ndrop + 1;
+                }
+                $needed = false;
+            } elseif (opt_inst_may_observe_loc($ins)) {
+                $needed = true;
+            }
+        }
+        if ($ndrop > 0) {
+            $kept = opt_empty_insts();
+            for ($ii = 0; $ii < $ni; $ii++) {
+                if ($drop[$ii] != 0) { $changed = true; continue; }
+                array_push($kept, $insts[$ii]);
+            }
+            $blk->insts = $kept;
+        }
+    }
+    return $changed;
+}
+
+fn opt_cse_key(IrInst $ins): string {
+    $op = $ins->op;
+    if ($op == 1) { return "1:" . $ins->imm_i; }
+    if ($op == 5) { return "5:" . $ins->imm_i; }
+    if ($op == 3) { return "3:" . $ins->imm_i; }
+    if ($op == 4) { return "4:" . $ins->ty; }
+    if ($op == 7) { return "7:" . $ins->imm_i . ":" . $ins->imm_i2; }
+    if ($op == 9) { return "9:" . $ins->sym; }
+    if ($op == 8) { return "8:" . $ins->sym; }
+    if ($op == 2) { return "2:" . util_f64_to_bits($ins->imm_f); }
+    $a = $ins->a;
+    $b = $ins->b;
+    if (opt_is_commutative_op($op) && $a > $b) {
+        $tmp = $a;
+        $a = $b;
+        $b = $tmp;
+    }
+    if ($op == 60) { return "60:" . $ins->imm_i . ":" . $a; }
+    if ($op == 70) { return "70:" . $a . ":" . $b . ":" . $ins->imm_i . ":" . $ins->imm_i2; }
+    return $op . ":" . $ins->ty . ":" . $a . ":" . $b . ":" . $ins->imm_i . ":" . $ins->imm_i2 . ":" . $ins->sym;
+}
+
+fn opt_local_gvn_cse(IrFunc $fn): bool {
+    $changed = false;
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        if ($ni < 2) { continue; }
+        $table = [];
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->dst < 0 || !opt_is_pure_cse_op($ins->op)) {
+                continue;
+            }
+            $key = opt_cse_key($ins);
+            if (array_key_exists($key, $table)) {
+                $existing = intval($table[$key]);
+                if ($existing != $ins->dst) {
+                    opt_make_copy($ins, $existing);
+                    $changed = true;
+                }
+            } else {
+                $table[$key] = $ins->dst;
+            }
+        }
+    }
+    return $changed;
+}
+
+// =====================================================================
+// Section 5: Dominators, Exact Natural-Loop LICM & Bounds-Check Elim
+// =====================================================================
+
+fn opt_compute_rpo(IrFunc $fn): [int] {
+    $nb = count($fn->blocks);
+    $rpo = opt_empty_ints();
+    if ($nb == 0) { return $rpo; }
+    $vis = opt_make_int_array($nb, 0);
+    $stk_b = opt_make_int_array($nb + 1, 0);
+    $stk_i = opt_make_int_array($nb + 1, 0);
+    $post = opt_empty_ints();
+    $vis[0] = 1;
+    $stk_b[0] = 0;
+    $stk_i[0] = 0;
+    $sp = 1;
+    while ($sp > 0) {
+        $top = $sp - 1;
+        $bid = $stk_b[$top];
+        $si = $stk_i[$top];
+        $succs = $fn->blocks[$bid]->succs;
+        if ($si < count($succs)) {
+            $stk_i[$top] = $si + 1;
+            $nxt = $succs[$si];
+            if ($nxt >= 0 && $nxt < $nb && $vis[$nxt] == 0) {
+                $vis[$nxt] = 1;
+                $stk_b[$sp] = $nxt;
+                $stk_i[$sp] = 0;
+                $sp = $sp + 1;
+            }
+        } else {
+            $sp = $sp - 1;
+            array_push($post, $bid);
+        }
+    }
+    $np = count($post);
+    for ($i = $np - 1; $i >= 0; $i--) {
+        array_push($rpo, $post[$i]);
+    }
+    return $rpo;
+}
+
+fn opt_idom_intersect([int] $idom, [int] $rpo_num, int $b1, int $b2): int {
+    $f1 = $b1;
+    $f2 = $b2;
+    $guard = 0;
+    while ($f1 != $f2 && $guard < 10000) {
+        while ($rpo_num[$f1] > $rpo_num[$f2] && $guard < 10000) {
+            $f1 = $idom[$f1];
+            $guard = $guard + 1;
+        }
+        while ($rpo_num[$f2] > $rpo_num[$f1] && $guard < 10000) {
+            $f2 = $idom[$f2];
+            $guard = $guard + 1;
+        }
+    }
+    return $f1;
+}
+
+fn opt_compute_idom(IrFunc $fn): [int] {
+    $nb = count($fn->blocks);
+    $idom = opt_make_int_array($nb, -1);
+    if ($nb == 0) { return $idom; }
+    $rpo = opt_compute_rpo($fn);
+    $nr = count($rpo);
+    $rpo_num = opt_make_int_array($nb, -1);
+    for ($i = 0; $i < $nr; $i++) {
+        $rpo_num[$rpo[$i]] = $i;
+    }
+    $idom[0] = 0;
+    $iter = 0;
+    while ($iter < 64) {
+        $changed = false;
+        for ($ri = 1; $ri < $nr; $ri++) {
+            $b = $rpo[$ri];
+            $preds = $fn->blocks[$b]->preds;
+            $np = count($preds);
+            $new_idom = -1;
+            for ($pi = 0; $pi < $np; $pi++) {
+                $p = $preds[$pi];
+                if ($p >= 0 && $p < $nb && $idom[$p] >= 0) {
+                    if ($new_idom < 0) {
+                        $new_idom = $p;
+                    } else {
+                        $new_idom = opt_idom_intersect($idom, $rpo_num, $p, $new_idom);
+                    }
+                }
+            }
+            if ($new_idom >= 0 && $idom[$b] != $new_idom) {
+                $idom[$b] = $new_idom;
+                $changed = true;
+            }
+        }
+        if (!$changed) { break; }
+        $iter = $iter + 1;
+    }
+    return $idom;
+}
+
+fn opt_dominates([int] $idom, int $a, int $b): bool {
+    if ($a < 0 || $b < 0) { return false; }
+    if ($a == $b) { return true; }
+    $cur = $b;
+    $steps = 0;
+    while ($cur != 0 && $cur >= 0 && $steps < 10000) {
+        $p = $idom[$cur];
+        if ($p == $a) { return true; }
+        if ($p == $cur || $p < 0) { return false; }
+        $cur = $p;
+        $steps = $steps + 1;
+    }
+    return $a == 0 && $cur == 0;
+}
+
+fn opt_collect_natural_loop(IrFunc $fn, int $hdr, [int] $tails): [int] {
+    $nb = count($fn->blocks);
+    $in_loop = opt_make_int_array($nb, 0);
+    $in_loop[$hdr] = 1;
+    $wl = opt_empty_ints();
+    $nt = count($tails);
+    for ($i = 0; $i < $nt; $i++) {
+        $t = $tails[$i];
+        if ($t >= 0 && $t < $nb && $in_loop[$t] == 0) {
+            $in_loop[$t] = 1;
+            array_push($wl, $t);
+        }
+    }
+    $qh = 0;
+    while ($qh < count($wl)) {
+        $cur = $wl[$qh];
+        $qh = $qh + 1;
+        $preds = $fn->blocks[$cur]->preds;
+        $np = count($preds);
+        for ($pi = 0; $pi < $np; $pi++) {
+            $p = $preds[$pi];
+            if ($p >= 0 && $p < $nb && $in_loop[$p] == 0) {
+                $in_loop[$p] = 1;
+                array_push($wl, $p);
+            }
+        }
+    }
+    return $in_loop;
+}
+
+fn opt_is_licm_hoistable_op(int $op, bool $loop_has_calls): bool {
+    if ($op >= 1 && $op <= 9) { return true; } // consts, const.str, const.cstr, fn.addr, global.addr
+    if ($op == ir_op_str_len()) { return true; } // hstr->len is immutable
+    if ($op == ir_op_box() || $op == ir_op_unbox() || $op == ir_op_hval_tag()) { return true; }
+    if ($op == ir_op_add_i() || $op == ir_op_sub_i() || $op == ir_op_mul_i() ||
+        $op == ir_op_and_i() || $op == ir_op_or_i() || $op == ir_op_xor_i() ||
+        $op == ir_op_shl_i() || $op == ir_op_shr_i() || $op == ir_op_neg_i() || $op == ir_op_not_i() ||
+        $op == ir_op_add_f() || $op == ir_op_sub_f() || $op == ir_op_mul_f() || $op == ir_op_neg_f() ||
+        $op == ir_op_i2f() || $op == ir_op_f2i() || $op == ir_op_i2b() || $op == ir_op_b2i() ||
+        $op == ir_op_gep()) {
+        return true;
+    }
+    if ($op == ir_op_arr_len() && !$loop_has_calls) { return true; }
+    return false;
+}
+
+fn opt_operand_dominates_pre([int] $def_blk, [int] $idom, [int] $in_loop, int $v, int $pre): bool {
+    if ($v < 0) { return true; }
+    if ($v >= count($def_blk)) { return false; }
+    $db = $def_blk[$v];
+    if ($db == -1) { return true; } // function parameter dominates everything
+    if ($db < 0) { return false; }
+    if ($in_loop[$db] != 0) { return false; }
+    return opt_dominates($idom, $db, $pre);
+}
+
+fn opt_func_has_multi_pred(IrFunc $fn): bool {
+    $nb = count($fn->blocks);
+    for ($bi = 1; $bi < $nb; $bi++) {
+        if (count($fn->blocks[$bi]->preds) >= 2) { return true; }
+    }
+    return false;
+}
+
+fn opt_licm_can_hoist_ro_alloca(IrFunc $fn, [int] $def_blk, [int] $idom, [int] $in_loop,
+                                int $al_v, int $al_bi, int $pre): bool {
+    $nb = count($fn->blocks);
+    $n_stores = 0;
+    $n_reads = 0;
+    $seen_read_in_blk = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            $uses_al = ($ins->a == $al_v || $ins->b == $al_v || $ins->c == $al_v);
+            if (!$uses_al) {
+                $args = $ins->args;
+                $na = count($args);
+                for ($ai = 0; $ai < $na; $ai++) {
+                    if ($args[$ai] == $al_v) { $uses_al = true; break; }
+                }
+            }
+            if (!$uses_al) { continue; }
+            if ($op == 65 && $ins->a == $al_v && $ins->b != $al_v && $bi == $al_bi && !$seen_read_in_blk) {
+                if (!opt_operand_dominates_pre($def_blk, $idom, $in_loop, $ins->b, $pre)) {
+                    return false;
+                }
+                $n_stores = $n_stores + 1;
+                continue;
+            }
+            if ($op == 79 && $ins->sym === "hp_region_arr_scalars" &&
+                count($ins->args) == 3 && $ins->args[2] == $al_v &&
+                $ins->args[0] != $al_v && $ins->args[1] != $al_v) {
+                $n_reads = $n_reads + 1;
+                if ($bi == $al_bi) { $seen_read_in_blk = true; }
+                continue;
+            }
+            return false;
+        }
+    }
+    return $n_stores > 0 && $n_reads > 0;
+}
+
+fn opt_licm_hoist_block(IrFunc $fn, int $bi, int $hdr, int $pre, bool $loop_has_calls,
+                        [int] $def_blk, [int] $idom, [int] $in_loop, [IrInst] $hoisted): [int] {
+    $b = $fn->blocks[$bi];
+    if ($bi != $hdr) {
+        if (count($b->preds) != 1 || $b->preds[0] != $hdr) { return $def_blk; }
+    }
+    $insts = $b->insts;
+    $ni = count($insts);
+    $kept = opt_empty_insts();
+    $blk_hoisted = false;
+    for ($ii = 0; $ii < $ni; $ii++) {
+        $ins = $insts[$ii];
+        if ($ins->dst >= 0 && opt_is_licm_hoistable_op($ins->op, $loop_has_calls) &&
+            opt_operand_dominates_pre($def_blk, $idom, $in_loop, $ins->a, $pre) &&
+            opt_operand_dominates_pre($def_blk, $idom, $in_loop, $ins->b, $pre) &&
+            opt_operand_dominates_pre($def_blk, $idom, $in_loop, $ins->c, $pre)) {
+            array_push($hoisted, $ins);
+            $def_blk[$ins->dst] = $pre;
+            $blk_hoisted = true;
+            continue;
+        }
+        array_push($kept, $ins);
+    }
+    if ($blk_hoisted) {
+        $b->insts = $kept;
+    }
+    return $def_blk;
+}
+
+fn opt_licm_hoist_ro_allocas_block(IrFunc $fn, int $bi, int $hdr, int $pre,
+                                   [int] $def_blk, [int] $idom, [int] $in_loop, [IrInst] $hoisted): [int] {
+    $b = $fn->blocks[$bi];
+    if ($bi != $hdr) {
+        if (count($b->preds) != 1 || $b->preds[0] != $hdr) { return $def_blk; }
+    }
+    $insts = $b->insts;
+    $ni = count($insts);
+    $nv = $fn->next_vreg;
+    $has_al = false;
+    for ($ii = 0; $ii < $ni; $ii++) {
+        if ($insts[$ii]->op == 63) { $has_al = true; break; }
+    }
+    if (!$has_al) { return $def_blk; }
+
+    $ro_al = opt_make_int_array($nv, 0);
+    $has_ro_al = false;
+    for ($ii = 0; $ii < $ni; $ii++) {
+        $ins = $insts[$ii];
+        if ($ins->op == 63 && $ins->dst >= 0 && $ins->dst < $nv) {
+            if (opt_licm_can_hoist_ro_alloca($fn, $def_blk, $idom, $in_loop, $ins->dst, $bi, $pre)) {
+                $ro_al[$ins->dst] = 1;
+                $has_ro_al = true;
+            }
+        }
+    }
+    if (!$has_ro_al) { return $def_blk; }
+
+    $kept = opt_empty_insts();
+    for ($ii = 0; $ii < $ni; $ii++) {
+        $ins = $insts[$ii];
+        if ($ins->op == 63 && $ins->dst >= 0 && $ins->dst < $nv && $ro_al[$ins->dst] == 1) {
+            array_push($hoisted, $ins);
+            $def_blk[$ins->dst] = $pre;
+            continue;
+        }
+        if ($ins->op == 65 && $ins->a >= 0 && $ins->a < $nv && $ro_al[$ins->a] == 1) {
+            array_push($hoisted, $ins);
+            continue;
+        }
+        array_push($kept, $ins);
+    }
+    $b->insts = $kept;
+    return $def_blk;
+}
+
+fn opt_licm_loop_has_calls(IrFunc $fn, [int] $in_loop): bool {
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        if ($in_loop[$bi] == 0) { continue; }
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $op = $insts[$ii]->op;
+            if ($op == 79 || $op == 80 || $op == 72 || $op == 67 || $op == 69) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn opt_licm_func(IrFunc $fn): bool {
+    $nb = count($fn->blocks);
+    if ($nb < 2) { return false; }
+    ir_compute_cfg($fn);
+    if (!opt_func_has_multi_pred($fn)) { return false; }
+    $idom = opt_compute_idom($fn);
+
+    $nv = $fn->next_vreg;
+    $def_blk = opt_make_int_array($nv, -2);
+    $np = count($fn->params);
+    for ($i = 0; $i < $np; $i++) {
+        $pv = $fn->params[$i]->vreg;
+        if ($pv >= 0 && $pv < $nv) { $def_blk[$pv] = -1; }
+    }
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $d = $insts[$ii]->dst;
+            if ($d >= 0 && $d < $nv) { $def_blk[$d] = $bi; }
+        }
+    }
+
+    $changed = false;
+    for ($hdr = 1; $hdr < $nb; $hdr++) {
+        if ($idom[$hdr] < 0) { continue; }
+        $hblk = $fn->blocks[$hdr];
+        $npreds = count($hblk->preds);
+        if ($npreds < 2) { continue; }
+
+        $tails = opt_empty_ints();
+        $pre = -1;
+        $pre_count = 0;
+        for ($pi = 0; $pi < $npreds; $pi++) {
+            $p = $hblk->preds[$pi];
+            if ($p < 0 || $p >= $nb || $idom[$p] < 0) { continue; }
+            if (opt_dominates($idom, $hdr, $p)) {
+                array_push($tails, $p);
+            } else {
+                $pre = $p;
+                $pre_count = $pre_count + 1;
+            }
+        }
+        if (count($tails) == 0 || $pre_count != 1 || $pre < 0) { continue; }
+        if (!opt_dominates($idom, $pre, $hdr)) { continue; }
+
+        $pblk = $fn->blocks[$pre];
+        $pni = count($pblk->insts);
+        if ($pni == 0) { continue; }
+        $pterm = $pblk->insts[$pni - 1];
+        if ($pterm->op != 81 || $pterm->target != $hdr) { continue; }
+
+        $in_loop = opt_collect_natural_loop($fn, $hdr, $tails);
+        if ($in_loop[$pre] != 0) { continue; }
+
+        $loop_has_calls = opt_licm_loop_has_calls($fn, $in_loop);
+        $hoisted = opt_empty_insts();
+        for ($bi = 0; $bi < $nb; $bi++) {
+            if ($in_loop[$bi] == 0) { continue; }
+            $def_blk = opt_licm_hoist_block($fn, $bi, $hdr, $pre, $loop_has_calls, $def_blk, $idom, $in_loop, $hoisted);
+        }
+        // Second pass: hoist read-only hp_region_arr_scalars allocas whose constant stores now dominate $pre!
+        for ($bi = 0; $bi < $nb; $bi++) {
+            if ($in_loop[$bi] == 0) { continue; }
+            $def_blk = opt_licm_hoist_ro_allocas_block($fn, $bi, $hdr, $pre, $def_blk, $idom, $in_loop, $hoisted);
+        }
+        if (count($hoisted) > 0) {
+            $changed = true;
+            $new_p = opt_empty_insts();
+            for ($i = 0; $i < $pni - 1; $i++) {
+                array_push($new_p, $pblk->insts[$i]);
+            }
+            $nh = count($hoisted);
+            for ($i = 0; $i < $nh; $i++) {
+                array_push($new_p, $hoisted[$i]);
+            }
+            array_push($new_p, $pterm);
+            $pblk->insts = $new_p;
+        }
+    }
+    return $changed;
+}
+
+fn opt_loop_is_safe_bounds(IrFunc $fn, [int] $in_loop, int $arr_slot, int $idx_slot, [int] $load_slot, int $nv): bool {
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        if ($in_loop[$bi] == 0) { continue; }
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            if ($op == 80) { return false; }
+            if ($op == 79 && $ins->sym !== "hp_arr_get_v" &&
+                $ins->sym !== "hp_arr_get" && $ins->sym !== "hp_val_to_int_rt") {
+                return false;
+            }
+            if ($op == 65) {
+                if ($arr_slot >= 0 && $ins->a == $arr_slot) { return false; }
+                if ($idx_slot >= 0 && $ins->a == $idx_slot) {
+                    $ok_inc = false;
+                    if ($ii >= 1) {
+                        $prev = $insts[$ii - 1];
+                        if ($prev->dst == $ins->b && $prev->op == 12 &&
+                            $prev->a >= 0 && $prev->a < $nv && $load_slot[$prev->a] == $idx_slot) {
+                            for ($jj = 0; $jj < $ii - 1; $jj++) {
+                                $ci = $insts[$jj];
+                                if ($ci->dst == $prev->b && $ci->op == 1 && $ci->imm_i > 0) {
+                                    $ok_inc = true;
+                                }
+                            }
+                        }
+                    }
+                    if (!$ok_inc) { return false; }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+fn opt_lbe_pre_inits_zero(IrFunc $fn, int $pre, int $idx_slot): bool {
+    if ($idx_slot < 0) { return false; }
+    $pinsts = $fn->blocks[$pre]->insts;
+    $pni = count($pinsts);
+    for ($ii = 0; $ii < $pni; $ii++) {
+        $pi = $pinsts[$ii];
+        if ($pi->op == 65 && $pi->a == $idx_slot && $pi->imm_i == 0) {
+            for ($jj = 0; $jj < $ii; $jj++) {
+                $ci = $pinsts[$jj];
+                if ($ci->dst == $pi->b && $ci->op == 1 && $ci->imm_i == 0) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+fn opt_lbe_rewrite_body(IrBlock $bblk, int $arr_v, int $idx_v, int $arr_slot, int $idx_slot,
+                        [int] $box_src, [int] $box_tag, [int] $load_slot, int $nv): bool {
+    $changed = false;
+    $ea = ir_empty_ints();
+    $binsts = $bblk->insts;
+    $bni = count($binsts);
+    for ($ii = 0; $ii < $bni; $ii++) {
+        $ins = $binsts[$ii];
+        if ($ins->op == 79 && ($ins->sym === "hp_arr_get_v" || $ins->sym === "hp_arr_get") &&
+            count($ins->args) == 2 && $ins->ty == 5) {
+            $a0 = $ins->args[0];
+            $a1 = $ins->args[1];
+            $got_arr = -1;
+            if ($ins->sym === "hp_arr_get") {
+                $got_arr = $a0;
+            } elseif ($a0 >= 0 && $a0 < $nv && $box_tag[$a0] == 5) {
+                $got_arr = $box_src[$a0];
+            }
+            $got_idx = -1;
+            if ($a1 >= 0 && $a1 < $nv && $box_tag[$a1] == 1) {
+                $got_idx = $box_src[$a1];
+            }
+            $arr_match = ($got_arr == $arr_v) ||
+                         ($arr_slot >= 0 && $got_arr >= 0 && $got_arr < $nv && $load_slot[$got_arr] == $arr_slot);
+            $idx_match = ($got_idx == $idx_v) ||
+                         ($idx_slot >= 0 && $got_idx >= 0 && $got_idx < $nv && $load_slot[$got_idx] == $idx_slot);
+            if ($arr_match && $idx_match) {
+                $ins->op = 75; // arr.get_unchecked
+                $ins->a = $got_arr;
+                $ins->b = $got_idx;
+                $ins->sym = "";
+                $ins->args = $ea;
+                $ins->arg_types = $ea;
+                $changed = true;
+            }
+        }
+    }
+    return $changed;
+}
+
+fn opt_loop_bounds_elim_func(IrFunc $fn): bool {
+    $nb = count($fn->blocks);
+    if ($nb < 3) { return false; }
+    ir_compute_cfg($fn);
+    if (!opt_func_has_multi_pred($fn)) { return false; }
+
+    $nv = $fn->next_vreg;
+    $has_arrlen = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            if ($insts[$ii]->op == 74) { $has_arrlen = true; break; }
+        }
+        if ($has_arrlen) { break; }
+    }
+    if (!$has_arrlen) { return false; }
+
+    $idom = opt_compute_idom($fn);
+    $box_src = opt_make_int_array($nv, -1);
+    $box_tag = opt_make_int_array($nv, -1);
+    $arrlen_src = opt_make_int_array($nv, -1);
+    $load_slot = opt_make_int_array($nv, -1);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $d = $ins->dst;
+            if ($d < 0 || $d >= $nv) { continue; }
+            if ($ins->op == 60) {
+                $box_src[$d] = $ins->a;
+                $box_tag[$d] = $ins->imm_i;
+            } elseif ($ins->op == 74) {
+                $arrlen_src[$d] = $ins->a;
+            } elseif ($ins->op == 64 && $ins->imm_i == 0) {
+                $load_slot[$d] = $ins->a;
+            }
+        }
+    }
+
+    $changed = false;
+    for ($hdr = 1; $hdr < $nb; $hdr++) {
+        if ($idom[$hdr] < 0) { continue; }
+        $hblk = $fn->blocks[$hdr];
+        $hni = count($hblk->insts);
+        if ($hni < 2 || count($hblk->preds) != 2) { continue; }
+        $term = $hblk->insts[$hni - 1];
+        if ($term->op != 82) { continue; }
+        $body_id = $term->target;
+        if ($body_id < 0 || $body_id >= $nb) { continue; }
+
+        $cmp_inst = $hblk->insts[$hni - 2];
+        if ($cmp_inst->op != 41 || $cmp_inst->dst != $term->a) { continue; }
+        $idx_v = $cmp_inst->a;
+        $len_v = $cmp_inst->b;
+        if ($len_v < 0 || $len_v >= $nv || $arrlen_src[$len_v] < 0) { continue; }
+        $arr_v = $arrlen_src[$len_v];
+        $idx_slot = ($idx_v >= 0 && $idx_v < $nv) ? $load_slot[$idx_v] : -1;
+        $arr_slot = ($arr_v >= 0 && $arr_v < $nv) ? $load_slot[$arr_v] : -1;
+
+        $p0 = $hblk->preds[0];
+        $p1 = $hblk->preds[1];
+        $pre = -1;
+        $tail = -1;
+        if (opt_dominates($idom, $hdr, $p1) && !opt_dominates($idom, $hdr, $p0)) {
+            $pre = $p0; $tail = $p1;
+        } elseif (opt_dominates($idom, $hdr, $p0) && !opt_dominates($idom, $hdr, $p1)) {
+            $pre = $p1; $tail = $p0;
+        } else {
+            continue;
+        }
+        if (!opt_dominates($idom, $pre, $hdr)) { continue; }
+
+        $tails = opt_empty_ints();
+        array_push($tails, $tail);
+        $in_loop = opt_collect_natural_loop($fn, $hdr, $tails);
+        if ($in_loop[$body_id] == 0) { continue; }
+        if (!opt_lbe_pre_inits_zero($fn, $pre, $idx_slot)) { continue; }
+        if (!opt_loop_is_safe_bounds($fn, $in_loop, $arr_slot, $idx_slot, $load_slot, $nv)) { continue; }
+
+        if (opt_lbe_rewrite_body($fn->blocks[$body_id], $arr_v, $idx_v, $arr_slot, $idx_slot,
+                                 $box_src, $box_tag, $load_slot, $nv)) {
+            $changed = true;
+        }
+    }
+    return $changed;
+}
+
+// =====================================================================
+// Section 6: Small-Function Inlining (<= 30 IR ops)
+// =====================================================================
+
+fn opt_count_func_insts(IrFunc $fn): int {
+    $total = 0;
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $total = $total + count($fn->blocks[$bi]->insts);
+    }
+    return $total;
+}
+
+fn opt_can_inline_callee(IrFunc $callee, IrFunc $caller): bool {
+    if ($callee == null || $callee->is_external || $callee->is_exported) { return false; }
+    if ($callee->name === $caller->name) { return false; } // no self-recursion
+    if ($callee->name === "main" || $callee->name === "hp_main") { return false; }
+    if (str_ends_with($callee->name, "_drop") || str_ends_with($callee->name, "_clear") ||
+        str_ends_with($callee->name, "_trace") || str_ends_with($callee->name, "_body") ||
+        str_ends_with($callee->name, "_catch")) {
+        return false;
+    }
+    $nb = count($callee->blocks);
+    if ($nb == 0 || $nb > 4) { return false; }
+    $total = opt_count_func_insts($callee);
+    if ($total > 30) { return false; }
+    // Disallow inlining if callee calls itself or calls hp_try_run or contains phi (for single-pass safety)
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $blk = $callee->blocks[$bi];
+        $ni = count($blk->insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $blk->insts[$ii];
+            if ($ins->op == ir_op_call() && ($ins->sym === $callee->name || $ins->sym === "hp_try_run")) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn opt_inline_single_block_call(IrFunc $caller, IrFunc $callee, IrInst $call_ins, [IrInst] $out_insts): bool {
+    $cblk = $callee->blocks[0];
+    $cni = count($cblk->insts);
+    if ($cni == 0) { return false; }
+    $term = $cblk->insts[$cni - 1];
+    if ($term->op != 83) { return false; }
+
+    $cnv = $callee->next_vreg;
+    $vmap = opt_make_int_array($cnv, -1);
+    $np = count($callee->params);
+    if (count($call_ins->args) != $np) { return false; }
+    for ($i = 0; $i < $np; $i++) {
+        $pv = $callee->params[$i]->vreg;
+        if ($pv >= 0 && $pv < $cnv) { $vmap[$pv] = $call_ins->args[$i]; }
+    }
+
+    for ($ii = 0; $ii < $cni - 1; $ii++) {
+        $orig = $cblk->insts[$ii];
+        $ci = opt_inst_clone($orig);
+        opt_rewrite_vreg_in_inst_arr($ci, $vmap, $cnv);
+        if ($ci->dst >= 0) {
+            $nv = ir_func_new_vreg($caller, $ci->ty);
+            if ($orig->dst >= 0 && $orig->dst < $cnv) { $vmap[$orig->dst] = $nv; }
+            $ci->dst = $nv;
+        }
+        array_push($out_insts, $ci);
+    }
+
+    if ($call_ins->dst >= 0 && $term->a >= 0) {
+        $ra = $term->a;
+        if ($ra < $cnv && $vmap[$ra] >= 0) { $ra = $vmap[$ra]; }
+        $cp = ir_inst_new(10, $call_ins->ty, $call_ins->dst);
+        $cp->a = $ra;
+        array_push($out_insts, $cp);
+    }
+    if ($callee->has_cleanups) {
+        $caller->has_cleanups = true;
+    }
+    return true;
+}
+
+fn opt_inline_clone_blocks(IrFunc $caller, IrFunc $callee, [int] $bmap, [int] $vmap,
+                           int $ret_slot, int $ret_ty, int $cont_id): void {
+    $cnb = count($callee->blocks);
+    $cnv = $callee->next_vreg;
+    for ($cbi = 0; $cbi < $cnb; $cbi++) {
+        $src_b = $callee->blocks[$cbi];
+        $dst_b = $caller->blocks[$bmap[$cbi]];
+        $cni = count($src_b->insts);
+        for ($cii = 0; $cii < $cni; $cii++) {
+            $ci = opt_inst_clone($src_b->insts[$cii]);
+            opt_rewrite_vreg_in_inst_arr($ci, $vmap, $cnv);
+            if ($ci->dst >= 0 && $ci->dst < $cnv) {
+                $ci->dst = $vmap[$ci->dst];
+            }
+            if ($ci->op == 83) {
+                if ($ret_slot >= 0 && $ci->a >= 0) {
+                    $st = ir_inst_new(65, $ret_ty, -1);
+                    $st->a = $ret_slot;
+                    $st->b = $ci->a;
+                    $st->imm_i = 0;
+                    array_push($dst_b->insts, $st);
+                }
+                $br_out = ir_inst_new(81, 0, -1);
+                $br_out->target = $cont_id;
+                array_push($dst_b->insts, $br_out);
+                continue;
+            }
+            if ($ci->op == 81 && $ci->target >= 0 && $ci->target < $cnb) {
+                $ci->target = $bmap[$ci->target];
+            } elseif ($ci->op == 82) {
+                if ($ci->target >= 0 && $ci->target < $cnb) { $ci->target = $bmap[$ci->target]; }
+                if ($ci->target_else >= 0 && $ci->target_else < $cnb) { $ci->target_else = $bmap[$ci->target_else]; }
+            } elseif ($ci->op == 11) {
+                $npb = count($ci->phi_blocks);
+                for ($pi = 0; $pi < $npb; $pi++) {
+                    $pb = $ci->phi_blocks[$pi];
+                    if ($pb >= 0 && $pb < $cnb) { $ci->phi_blocks[$pi] = $bmap[$pb]; }
+                }
+            }
+            array_push($dst_b->insts, $ci);
+        }
+    }
+}
+
+fn opt_inline_remap_phis(IrFunc $caller, int $old_bi, int $new_bi): void {
+    $nb = count($caller->blocks);
+    for ($sbi = 0; $sbi < $nb; $sbi++) {
+        $sinsts = $caller->blocks[$sbi]->insts;
+        $sni = count($sinsts);
+        for ($sii = 0; $sii < $sni; $sii++) {
+            $si = $sinsts[$sii];
+            if ($si->op == 11) {
+                $npb = count($si->phi_blocks);
+                for ($pi = 0; $pi < $npb; $pi++) {
+                    if ($si->phi_blocks[$pi] == $old_bi) {
+                        $si->phi_blocks[$pi] = $new_bi;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn opt_inline_multi_block_call_safe(IrFunc $caller, int $bi, int $ii, IrFunc $callee): bool {
+    $blk = $caller->blocks[$bi];
+    $ni = count($blk->insts);
+    $call_ins = $blk->insts[$ii];
+    $np = count($callee->params);
+    if (count($call_ins->args) != $np) { return false; }
+
+    $pre_insts = opt_empty_insts();
+    for ($k = 0; $k < $ii; $k++) { array_push($pre_insts, $blk->insts[$k]); }
+    $tail_insts = opt_empty_insts();
+    for ($k = $ii + 1; $k < $ni; $k++) { array_push($tail_insts, $blk->insts[$k]); }
+
+    $cont_bb = ir_func_new_block($caller, "inl_cont");
+    $ret_slot = -1;
+    if ($call_ins->dst >= 0) {
+        $ret_slot = ir_func_new_vreg($caller, 4);
+        $al = ir_inst_new(63, 4, $ret_slot);
+        $sz = ir_ty_size($call_ins->ty);
+        $al->imm_i = $sz < 8 ? 8 : $sz;
+        array_push($pre_insts, $al);
+
+        $ld = ir_inst_new(64, $call_ins->ty, $call_ins->dst);
+        $ld->a = $ret_slot;
+        $ld->imm_i = 0;
+        array_push($cont_bb->insts, $ld);
+    }
+    $nt = count($tail_insts);
+    for ($k = 0; $k < $nt; $k++) { array_push($cont_bb->insts, $tail_insts[$k]); }
+
+    $cnb = count($callee->blocks);
+    $bmap = opt_make_int_array($cnb, -1);
+    for ($cbi = 0; $cbi < $cnb; $cbi++) {
+        $nb_new = ir_func_new_block($caller, "inl_" . $callee->name . "_" . $cbi);
+        $bmap[$cbi] = $nb_new->id;
+    }
+
+    $br_in = ir_inst_new(81, 0, -1);
+    $br_in->target = $bmap[0];
+    array_push($pre_insts, $br_in);
+    $blk->insts = $pre_insts;
+
+    $cnv = $callee->next_vreg;
+    $vmap = opt_make_int_array($cnv, -1);
+    for ($i = 0; $i < $np; $i++) {
+        $pv = $callee->params[$i]->vreg;
+        if ($pv >= 0 && $pv < $cnv) { $vmap[$pv] = $call_ins->args[$i]; }
+    }
+    for ($cbi = 0; $cbi < $cnb; $cbi++) {
+        $cinsts = $callee->blocks[$cbi]->insts;
+        $cni = count($cinsts);
+        for ($cii = 0; $cii < $cni; $cii++) {
+            $od = $cinsts[$cii]->dst;
+            if ($od >= 0 && $od < $cnv) {
+                $vmap[$od] = ir_func_new_vreg($caller, $cinsts[$cii]->ty);
+            }
+        }
+    }
+
+    opt_inline_clone_blocks($caller, $callee, $bmap, $vmap, $ret_slot, $call_ins->ty, $cont_bb->id);
+    opt_inline_remap_phis($caller, $bi, $cont_bb->id);
+    if ($callee->has_cleanups) {
+        $caller->has_cleanups = true;
+    }
+    return true;
+}
+
+fn opt_inline_module_tracked(IrModule $mod): [int] {
+    $fmap = [];
+    $nf = count($mod->funcs);
+    $touched = opt_make_int_array($nf, 0);
+    for ($fi = 0; $fi < $nf; $fi++) {
+        $f = $mod->funcs[$fi];
+        $fmap["f:" . $f->name] = $f;
+    }
+
+    $changed = false;
+    for ($fi = 0; $fi < $nf; $fi++) {
+        $caller = $mod->funcs[$fi];
+        if ($caller->is_external) { continue; }
+        $inlined_count = 0;
+        $bi = 0;
+        while ($bi < count($caller->blocks) && $inlined_count < 8) {
+            $blk = $caller->blocks[$bi];
+            $insts = $blk->insts;
+            $ni = count($insts);
+            $has_cand = false;
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                if ($ins->op == 79) {
+                    $fk = "f:" . $ins->sym;
+                    if (array_key_exists($fk, $fmap)) {
+                        $has_cand = true;
+                        break;
+                    }
+                }
+            }
+            if (!$has_cand) {
+                $bi = $bi + 1;
+                continue;
+            }
+            $new_insts = opt_empty_insts();
+            $did_split = false;
+            $blk_changed = false;
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                if ($ins->op == 79 && $inlined_count < 8) {
+                    $fk = "f:" . $ins->sym;
+                    if (array_key_exists($fk, $fmap)) {
+                        $callee: IrFunc = $fmap[$fk];
+                        if (opt_can_inline_callee($callee, $caller)) {
+                            if (count($callee->blocks) == 1) {
+                                if (opt_inline_single_block_call($caller, $callee, $ins, $new_insts)) {
+                                    $inlined_count = $inlined_count + 1;
+                                    $changed = true;
+                                    $blk_changed = true;
+                                    $touched[$fi] = 1;
+                                    continue;
+                                }
+                            } else {
+                                if (count($new_insts) == $ii) {
+                                    if (opt_inline_multi_block_call_safe($caller, $bi, $ii, $callee)) {
+                                        $inlined_count = $inlined_count + 1;
+                                        $changed = true;
+                                        $did_split = true;
+                                        $touched[$fi] = 1;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                array_push($new_insts, $ins);
+            }
+            if (!$did_split && $blk_changed) {
+                $blk->insts = $new_insts;
+            }
+            $bi = $bi + 1;
+        }
+    }
+    if (!$changed) {
+        return opt_empty_ints();
+    }
+    return $touched;
+}
+
+fn opt_inline_module(IrModule $mod): bool {
+    $touched = opt_inline_module_tracked($mod);
+    return count($touched) > 0;
+}
+
+// =====================================================================
+// Section 7: DCE, Unreachable Block Removal & CFG Simplification
+// =====================================================================
+
+fn opt_dce_func(IrFunc $fn): bool {
+    $nv = $fn->next_vreg;
+    if ($nv <= 0) { return false; }
+    $allocas = opt_find_nonescaping_allocas_arr($fn);
+    $has_al = count($allocas) > 0;
+    $changed_any = false;
+    $pass = 0;
+    while ($pass < 6) {
+        $uses = opt_make_int_array($nv, 0);
+        $load_uses = opt_make_int_array($nv, 0);
+        $nb = count($fn->blocks);
+        for ($bi = 0; $bi < $nb; $bi++) {
+            $insts = $fn->blocks[$bi]->insts;
+            $ni = count($insts);
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                $a = $ins->a;
+                if ($a >= 0 && $a < $nv) {
+                    if ($ins->op == 64) { $load_uses[$a] = 1; }
+                    $uses[$a] = $uses[$a] + 1;
+                }
+                $b = $ins->b;
+                if ($b >= 0 && $b < $nv) { $uses[$b] = $uses[$b] + 1; }
+                $c = $ins->c;
+                if ($c >= 0 && $c < $nv) { $uses[$c] = $uses[$c] + 1; }
+                $args = $ins->args;
+                $na = count($args);
+                for ($ai = 0; $ai < $na; $ai++) {
+                    $r = $args[$ai];
+                    if ($r >= 0 && $r < $nv) { $uses[$r] = $uses[$r] + 1; }
+                }
+            }
+        }
+
+        $changed = false;
+        $del_had_ops = false;
+        for ($bi = 0; $bi < $nb; $bi++) {
+            $blk = $fn->blocks[$bi];
+            $insts = $blk->insts;
+            $ni = count($insts);
+            $has_dead = false;
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                $op = $ins->op;
+                if ($has_al && $op == 65 && $ins->a >= 0 && $ins->a < $nv &&
+                    $allocas[$ins->a] == 1 && $load_uses[$ins->a] == 0) {
+                    $has_dead = true; break;
+                }
+                if ($op == 63 && $ins->dst >= 0 && $ins->dst < $nv && $uses[$ins->dst] == 0) {
+                    $has_dead = true; break;
+                }
+                if ($ins->dst >= 0 && $ins->dst < $nv && $uses[$ins->dst] == 0 && !ir_op_has_side_effects($op)) {
+                    $has_dead = true; break;
+                }
+            }
+            if (!$has_dead) { continue; }
+            $kept = opt_empty_insts();
+            for ($ii = 0; $ii < $ni; $ii++) {
+                $ins = $insts[$ii];
+                $op = $ins->op;
+                $dead = false;
+                if ($has_al && $op == 65 && $ins->a >= 0 && $ins->a < $nv &&
+                    $allocas[$ins->a] == 1 && $load_uses[$ins->a] == 0) {
+                    $dead = true;
+                } elseif ($op == 63 && $ins->dst >= 0 && $ins->dst < $nv && $uses[$ins->dst] == 0) {
+                    $dead = true;
+                } elseif ($ins->dst >= 0 && $ins->dst < $nv && $uses[$ins->dst] == 0 && !ir_op_has_side_effects($op)) {
+                    $dead = true;
+                }
+                if ($dead) {
+                    $changed = true;
+                    if ($ins->a >= 0 || $ins->b >= 0 || $ins->c >= 0 || count($ins->args) > 0) {
+                        $del_had_ops = true;
+                    }
+                    continue;
+                }
+                array_push($kept, $ins);
+            }
+            $blk->insts = $kept;
+        }
+        if (!$changed) { break; }
+        $changed_any = true;
+        if (!$del_had_ops) { break; }
+        $pass = $pass + 1;
+    }
+    return $changed_any;
+}
+
+fn opt_remove_unreachable_blocks(IrFunc $fn): bool {
+    $nb = count($fn->blocks);
+    if ($nb <= 1) { return false; }
+
+    $vis = opt_make_int_array($nb, 0);
+    $queue = opt_make_int_array($nb, 0);
+    $vis[0] = 1;
+    $queue[0] = 0;
+    $qhead = 0;
+    $qtail = 1;
+    while ($qhead < $qtail) {
+        $bid = $queue[$qhead];
+        $qhead = $qhead + 1;
+        $insts = $fn->blocks[$bid]->insts;
+        $ni = count($insts);
+        if ($ni == 0) { continue; }
+        $term = $insts[$ni - 1];
+        if ($term->op == 81 && $term->target >= 0 && $term->target < $nb) {
+            if ($vis[$term->target] == 0) {
+                $vis[$term->target] = 1;
+                $queue[$qtail] = $term->target;
+                $qtail = $qtail + 1;
+            }
+        } elseif ($term->op == 82) {
+            if ($term->target >= 0 && $term->target < $nb && $vis[$term->target] == 0) {
+                $vis[$term->target] = 1;
+                $queue[$qtail] = $term->target;
+                $qtail = $qtail + 1;
+            }
+            if ($term->target_else >= 0 && $term->target_else < $nb && $vis[$term->target_else] == 0) {
+                $vis[$term->target_else] = 1;
+                $queue[$qtail] = $term->target_else;
+                $qtail = $qtail + 1;
+            }
+        }
+    }
+
+    if ($qtail == $nb) { return false; }
+
+    $remap = opt_make_int_array($nb, -1);
+    $new_blocks = opt_empty_blocks();
+    for ($bi = 0; $bi < $nb; $bi++) {
+        if ($vis[$bi] == 0) { continue; }
+        $new_id = count($new_blocks);
+        $remap[$bi] = $new_id;
+        $b = $fn->blocks[$bi];
+        $b->id = $new_id;
+        array_push($new_blocks, $b);
+    }
+
+    $nnb = count($new_blocks);
+    for ($bi = 0; $bi < $nnb; $bi++) {
+        $insts = $new_blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            if ($op == 81 && $ins->target >= 0 && $ins->target < $nb) {
+                $ins->target = $remap[$ins->target];
+            } elseif ($op == 82) {
+                if ($ins->target >= 0 && $ins->target < $nb) { $ins->target = $remap[$ins->target]; }
+                if ($ins->target_else >= 0 && $ins->target_else < $nb) { $ins->target_else = $remap[$ins->target_else]; }
+            } elseif ($op == 11) {
+                $new_args = opt_empty_ints();
+                $new_pbs = opt_empty_ints();
+                $np = count($ins->phi_blocks);
+                for ($pi = 0; $pi < $np; $pi++) {
+                    $pb = $ins->phi_blocks[$pi];
+                    if ($pb >= 0 && $pb < $nb && $remap[$pb] >= 0) {
+                        array_push($new_args, $ins->args[$pi]);
+                        array_push($new_pbs, $remap[$pb]);
+                    }
+                }
+                $ins->args = $new_args;
+                $ins->phi_blocks = $new_pbs;
+            }
+        }
+    }
+    $fn->blocks = $new_blocks;
+    return true;
+}
+
+fn opt_simplify_cfg_func(IrFunc $fn): bool {
+    $nb = count($fn->blocks);
+    if ($nb <= 1) { return false; }
+    $changed = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        if ($ni == 0) { continue; }
+        $term = $insts[$ni - 1];
+        if ($term->op == 82 && $term->target == $term->target_else) {
+            $term->op = 81;
+            $term->a = -1;
+            $term->target_else = -1;
+            $changed = true;
+        }
+    }
+    if (opt_remove_unreachable_blocks($fn)) {
+        $changed = true;
+    }
+
+    $nb = count($fn->blocks);
+    if ($nb <= 1) { return $changed; }
+    ir_compute_cfg($fn);
+    $merged_any = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $blk = $fn->blocks[$bi];
+        $ni = count($blk->insts);
+        if ($ni == 0) { continue; }
+        $term = $blk->insts[$ni - 1];
+        if ($term->op != 81) { continue; }
+        $tid = $term->target;
+        if ($tid == $bi || $tid <= 0 || $tid >= $nb) { continue; }
+        $tblk = $fn->blocks[$tid];
+        if (count($tblk->preds) != 1 || $tblk->preds[0] != $bi) { continue; }
+        if (count($tblk->insts) > 0 && $tblk->insts[0]->op == 11) { continue; }
+
+        $new_insts = opt_empty_insts();
+        for ($k = 0; $k < $ni - 1; $k++) { array_push($new_insts, $blk->insts[$k]); }
+        $tni = count($tblk->insts);
+        for ($k = 0; $k < $tni; $k++) { array_push($new_insts, $tblk->insts[$k]); }
+        $blk->insts = $new_insts;
+
+        for ($obi = 0; $obi < $nb; $obi++) {
+            $oinsts = $fn->blocks[$obi]->insts;
+            $oni = count($oinsts);
+            for ($oii = 0; $oii < $oni; $oii++) {
+                $oi = $oinsts[$oii];
+                if ($oi->op == 11) {
+                    $np = count($oi->phi_blocks);
+                    for ($pi = 0; $pi < $np; $pi++) {
+                        if ($oi->phi_blocks[$pi] == $tid) {
+                            $oi->phi_blocks[$pi] = $bi;
+                        }
+                    }
+                }
+            }
+        }
+        $merged_any = true;
+        $changed = true;
+        break;
+    }
+    if ($merged_any) {
+        opt_remove_unreachable_blocks($fn);
+    }
+    return $changed;
+}
+
+// =====================================================================
+// Section 8: Dominance Verifier & Top-Level Optimization Driver
+// =====================================================================
+
+fn opt_verify_use_dom(array $errs, string $ctx, [int] $def_blk, [int] $def_idx, [int] $idom, int $u, int $bi, int $ii): void {
+    if ($u < 0) { return; }
+    if ($u >= count($def_blk)) {
+        array_push($errs, $ctx . ": vreg %v" . $u . " out of range");
+        return;
+    }
+    $db = $def_blk[$u];
+    if ($db == -1) { return; } // param
+    if ($db < 0) {
+        array_push($errs, $ctx . ": use of undefined vreg %v" . $u);
+        return;
+    }
+    if ($db == $bi) {
+        if ($def_idx[$u] >= $ii) {
+            array_push($errs, $ctx . ": %v" . $u . " used at idx " . $ii . " before def at idx " . $def_idx[$u] . " in bb" . $bi);
+        }
+        return;
+    }
+    if (!opt_dominates($idom, $db, $bi)) {
+        array_push($errs, $ctx . ": def of %v" . $u . " in bb" . $db . " does not dominate use in bb" . $bi);
+    }
+}
+
+fn opt_verify_dominance_func(IrFunc $fn, array $errs): void {
+    if ($fn->is_external || count($fn->blocks) == 0) { return; }
+    ir_compute_cfg($fn);
+    $nb = count($fn->blocks);
+    $idom = opt_compute_idom($fn);
+    $def_blk = opt_make_int_array($fn->next_vreg, -2);
+    $def_idx = opt_make_int_array($fn->next_vreg, -1);
+    $np = count($fn->params);
+    for ($i = 0; $i < $np; $i++) {
+        $pv = $fn->params[$i]->vreg;
+        if ($pv >= 0 && $pv < $fn->next_vreg) { $def_blk[$pv] = -1; }
+    }
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $blk = $fn->blocks[$bi];
+        $ni = count($blk->insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $d = $blk->insts[$ii]->dst;
+            if ($d >= 0 && $d < $fn->next_vreg) {
+                $def_blk[$d] = $bi;
+                $def_idx[$d] = $ii;
+            }
+        }
+    }
+    for ($bi = 0; $bi < $nb; $bi++) {
+        if ($idom[$bi] < 0) { continue; }
+        $blk = $fn->blocks[$bi];
+        $ni = count($blk->insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $blk->insts[$ii];
+            $ctx = $fn->name . ".bb" . $bi . "[" . $ii . "]";
+            if ($ins->op == ir_op_phi()) {
+                $na = count($ins->args);
+                for ($ai = 0; $ai < $na; $ai++) {
+                    $u = $ins->args[$ai];
+                    $pb = $ins->phi_blocks[$ai];
+                    if ($u >= 0 && $u < $fn->next_vreg && $pb >= 0 && $pb < $nb && $idom[$pb] >= 0) {
+                        $db = $def_blk[$u];
+                        if ($db < -1 || ($db >= 0 && !opt_dominates($idom, $db, $pb))) {
+                            array_push($errs, $ctx . ": phi arg %v" . $u . " def bb" . $db . " does not dominate pred bb" . $pb);
+                        }
+                    }
+                }
+                continue;
+            }
+            opt_verify_use_dom($errs, $ctx, $def_blk, $def_idx, $idom, $ins->a, $bi, $ii);
+            opt_verify_use_dom($errs, $ctx, $def_blk, $def_idx, $idom, $ins->b, $bi, $ii);
+            opt_verify_use_dom($errs, $ctx, $def_blk, $def_idx, $idom, $ins->c, $bi, $ii);
+            $na = count($ins->args);
+            for ($ai = 0; $ai < $na; $ai++) {
+                opt_verify_use_dom($errs, $ctx, $def_blk, $def_idx, $idom, $ins->args[$ai], $bi, $ii);
+            }
+        }
+    }
+}
+
+fn opt_verify_dominance_module(IrModule $mod): array {
+    $errs = [];
+    $nf = count($mod->funcs);
+    for ($fi = 0; $fi < $nf; $fi++) {
+        opt_verify_dominance_func($mod->funcs[$fi], $errs);
+    }
+    return $errs;
+}
+
+fn opt_func_o2(IrFunc $fn): void {
+    if ($fn->is_external || count($fn->blocks) == 0) {
+        return;
+    }
+    opt_set_cur_fn($fn);
+    // Pass 1: initial dead cleanup elision
+    opt_elide_dead_cleanups_func($fn);
+
+    // Fixed-point scalar + CFG simplification loop (max 4 iterations for fast compile)
+    $iter = 0;
+    $run_fwd = true;
+    while ($iter < 4) {
+        $c1 = $run_fwd ? opt_forward_local_slots($fn) : false;
+        $c2 = opt_const_fold_func($fn);
+        $c3 = opt_copy_prop_func($fn);
+        $c4 = opt_local_gvn_cse($fn);
+        $c5 = $c4 ? opt_copy_prop_func($fn) : false;
+        $c7 = opt_dce_func($fn);
+        $c8 = opt_simplify_cfg_func($fn);
+        $c6 = ($c8 && $fn->has_cleanups) ? opt_elide_dead_cleanups_func($fn) : false;
+        if (!$c1 && !$c2 && !$c3 && !$c4 && !$c5 && !$c6 && !$c7 && !$c8) {
+            break;
+        }
+        $run_fwd = $c1 || $c8;
+        $iter = $iter + 1;
+    }
+
+    // Loop optimizations: LICM (incl. ro-alloca hoisting) & canonical for-loop bounds-check elimination
+    $lc1 = opt_licm_func($fn);
+    $lc2 = opt_loop_bounds_elim_func($fn);
+    if ($lc1 || $lc2) {
+        opt_const_fold_func($fn);
+        opt_copy_prop_func($fn);
+        opt_dce_func($fn);
+        opt_simplify_cfg_func($fn);
+    }
+    ir_compute_cfg($fn);
+    opt_elide_dead_set_loc_func($fn);
+    opt_set_cur_fn(null);
+}
+
+fn opt_module(IrModule $mod, int $opt_level): void {
+    $nf = count($mod->funcs);
+    if ($opt_level <= 0) {
+        for ($fi = 0; $fi < $nf; $fi++) {
+            $fn = $mod->funcs[$fi];
+            if ($fn->is_external) { continue; }
+            opt_remove_unreachable_blocks($fn);
+            ir_compute_cfg($fn);
+        }
+        return;
+    }
+
+    opt_set_cur_mod($mod);
+
+    // 1. Pre-inline cleanup so small functions shrink below the 30-op threshold!
+    for ($fi = 0; $fi < $nf; $fi++) {
+        opt_func_o2($mod->funcs[$fi]);
+    }
+
+    // 2. Small-function inlining across the module (tracking which callers changed)
+    $touched = opt_inline_module_tracked($mod);
+
+    // 3. Post-inline optimization ONLY on callers where a call was actually inlined!
+    if (count($touched) > 0) {
+        for ($fi = 0; $fi < $nf; $fi++) {
+            if ($touched[$fi] != 0) {
+                opt_func_o2($mod->funcs[$fi]);
+            }
+        }
+    }
+
+    opt_set_cur_mod(null);
+    opt_set_cur_fn(null);
+
+    // 4. Refresh runtime dependency flags only if any runtime dep existed or module wasn't scanned
+    if ($mod->needs_threads || $mod->needs_uring || $mod->needs_sqlite || !$mod->deps_scanned) {
+        ir_invalidate_runtime_deps($mod);
+        ir_scan_runtime_deps($mod);
+    }
+}

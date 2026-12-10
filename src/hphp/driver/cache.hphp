@@ -1,0 +1,412 @@
+// src/hphp/driver/cache.hphp — Content-hash build cache for self-hosted HolyPHP.
+// Prefix: cache_.
+// Requires: core/util.hphp imported before this file.
+// Rules: No top-level statements, no enum/Class::CONST, no ?Class prefix fields,
+// <40 locals per function, use intdiv(), no param reassignment.
+
+fn cache_compiler_version(): string {
+    return "2.0.0";
+}
+
+fn cache_is_disabled(): bool {
+    $v = getenv("HPHP_NO_CACHE");
+    if (strlen($v) == 0 || $v === "0") {
+        return false;
+    }
+    return true;
+}
+
+fn cache_mkdir_p(string $dir): bool {
+    if (strlen($dir) == 0 || is_dir($dir)) {
+        return true;
+    }
+    return mkdir($dir, 1);
+}
+
+fn cache_dir(): string {
+    $xdg = getenv("XDG_CACHE_HOME");
+    if (strlen($xdg) > 0) {
+        $d = util_path_join($xdg, "hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $local = getenv("LOCALAPPDATA");
+    if (strlen($local) > 0) {
+        $d = util_path_join($local, ".hphp/cache");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $home = getenv("HOME");
+    if (strlen($home) > 0) {
+        $d = util_path_join($home, ".hphp/cache");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $fallback = ".hphp/cache";
+    cache_mkdir_p($fallback);
+    return $fallback;
+}
+
+fn cache_file_is_elf(string $path): bool {
+    if (!file_exists($path) || is_dir($path)) {
+        return false;
+    }
+    $fh = fopen($path, "rb");
+    if ($fh === false) {
+        return false;
+    }
+    $hdr = fread($fh, 4);
+    fclose($fh);
+    if (strlen($hdr) < 4) {
+        return false;
+    }
+    $b0 = str_u8_at($hdr, 0);
+    $b1 = str_u8_at($hdr, 1);
+    $b2 = str_u8_at($hdr, 2);
+    $b3 = str_u8_at($hdr, 3);
+    return $b0 == 127 && $b1 == 69 && $b2 == 76 && $b3 == 70;
+}
+
+fn cache_chmod_exec(string $path): void {
+    $q = util_shell_quote($path);
+    $bin = "/bin/chmod";
+    if (!file_exists($bin)) {
+        $bin = "/usr/bin/chmod";
+    }
+    if (!file_exists($bin)) {
+        $bin = "chmod";
+    }
+    util_exec_capture($bin . " 0755 " . $q, ".");
+}
+
+fn cache_hash_file_entry(string $path): string {
+    $data = util_read_file_soft($path);
+    if ($data === null) {
+        return $path . ":missing;";
+    }
+    $len = strlen($data);
+    $dig = sha256($data);
+    return $path . ":" . $len . ":" . $dig . ";";
+}
+
+// Hash the compiler binary + precompiled runtime archives so updating the
+// compiler or runtime immediately invalidates stale cached executables.
+fn cache_rt_hash(string $rt_dir): string {
+    $sb = sb_new();
+    sb_put($sb, "ver=" . cache_compiler_version() . ";");
+    $self = realpath("/proc/self/exe");
+    if ($self !== false) {
+        sb_put($sb, cache_hash_file_entry(strval($self)));
+    }
+    if (strlen($rt_dir) > 0) {
+        $libs = [
+            "libhphp_std.a",
+            "libhphp_rt_st.a",
+            "libhphp_rt_mt.a",
+            "libhphp_uring.a",
+            "libhphp_sqlite.a",
+        ];
+        $nl = count($libs);
+        for ($i = 0; $i < $nl; $i++) {
+            $lp = util_path_join($rt_dir, strval($libs[$i]));
+            if (file_exists($lp)) {
+                sb_put($sb, cache_hash_file_entry($lp));
+            }
+        }
+    }
+    return substr(sha256(sb_take_safe($sb)), 0, 16);
+}
+
+// Compute a deterministic cache key from input source file paths + build mode
+// (e.g. "dev|gui=0|rt=..." or "opt|opt=2|gui=0|rt=...").
+fn cache_key(array $files, string $mode): string {
+    $sb = sb_new();
+    sb_put($sb, "hphp-cache-v1:" . cache_compiler_version() . "|mode:" . $mode . "|");
+    $n = count($files);
+    for ($i = 0; $i < $n; $i++) {
+        $p = strval($files[$i]);
+        sb_put($sb, cache_hash_file_entry($p));
+    }
+    $digest = sha256(sb_take_safe($sb));
+    return "cache_" . substr($digest, 0, 24);
+}
+
+fn cache_exe_path(string $key): string {
+    return util_path_join(cache_dir(), $key . "_bin");
+}
+
+// Return path to cached ELF executable if present and valid, else "".
+fn cache_get_exe(string $key): string {
+    if (cache_is_disabled() || strlen($key) == 0) {
+        return "";
+    }
+    $path = cache_exe_path($key);
+    if (cache_file_is_elf($path)) {
+        return $path;
+    }
+    return "";
+}
+
+// Store compiled executable into cache atomically (copy -> chmod 0755 -> rename).
+fn cache_put_exe(string $key, string $exe_path): void {
+    if (cache_is_disabled() || strlen($key) == 0) {
+        return;
+    }
+    if (!cache_file_is_elf($exe_path)) {
+        return;
+    }
+    $dir = cache_dir();
+    cache_mkdir_p($dir);
+    $dst = util_path_join($dir, $key . "_bin");
+    $tmp = util_path_join($dir, $key . "_tmp_" . time() . "_" . rand(1000, 999999));
+    if (strlen(getenv("HPHP_VERBOSE")) > 0) {
+        util_eprintln("[cache] put exe " . $exe_path . " -> " . $dst);
+    }
+    $ok = copy($exe_path, $tmp);
+    if ($ok === false) {
+        return;
+    }
+    cache_chmod_exec($tmp);
+    if (!rename($tmp, $dst)) {
+        if (file_exists($dst)) {
+            unlink($dst);
+        }
+        if (!rename($tmp, $dst)) {
+            if (file_exists($tmp)) {
+                unlink($tmp);
+            }
+        }
+    }
+}
+
+// Copy an executable file and ensure executable permission bits are preserved.
+fn cache_copy_exe(string $src, string $dst): bool {
+    $parent = util_path_dirname($dst);
+    if (strlen($parent) > 0 && $parent !== ".") {
+        cache_mkdir_p($parent);
+    }
+    if (file_exists($dst)) {
+        unlink($dst);
+    }
+    $ok = copy($src, $dst);
+    if ($ok === false) {
+        return false;
+    }
+    cache_chmod_exec($dst);
+    return cache_file_is_elf($dst);
+}
+
+// Move an executable file onto dst (rename with cross-device copy fallback).
+fn cache_move_exe(string $src, string $dst): bool {
+    $parent = util_path_dirname($dst);
+    if (strlen($parent) > 0 && $parent !== ".") {
+        cache_mkdir_p($parent);
+    }
+    if (file_exists($dst)) {
+        unlink($dst);
+    }
+    if (rename($src, $dst)) {
+        cache_chmod_exec($dst);
+        return cache_file_is_elf($dst);
+    }
+    if (!cache_copy_exe($src, $dst)) {
+        return false;
+    }
+    if (file_exists($src)) {
+        unlink($src);
+    }
+    return true;
+}
+
+// =====================================================================
+// Standalone single-binary HPHPRT01 ELF trailer extraction
+// =====================================================================
+
+fn cache_u16_le(string $buf, int $off): int {
+    $b0 = str_u8_at($buf, $off);
+    $b1 = str_u8_at($buf, $off + 1);
+    return $b0 | ($b1 << 8);
+}
+
+fn cache_u32_le(string $buf, int $off): int {
+    $b0 = str_u8_at($buf, $off);
+    $b1 = str_u8_at($buf, $off + 1);
+    $b2 = str_u8_at($buf, $off + 2);
+    $b3 = str_u8_at($buf, $off + 3);
+    return $b0 | ($b1 << 8) | ($b2 << 16) | ($b3 << 24);
+}
+
+fn cache_u64_le(string $buf, int $off): int {
+    $lo = cache_u32_le($buf, $off);
+    $hi = cache_u32_le($buf, $off + 4);
+    return $lo | ($hi << 32);
+}
+
+fn cache_hex_u64_le(string $buf, int $off): string {
+    $hex = "0123456789abcdef";
+    $sb = sb_new();
+    for ($i = 7; $i >= 0; $i--) {
+        $b = str_u8_at($buf, $off + $i);
+        sb_put($sb, substr($hex, ($b >> 4) & 0xF, 1));
+        sb_put($sb, substr($hex, $b & 0xF, 1));
+    }
+    return sb_take_safe($sb);
+}
+
+fn cache_bundle_base_dir(): string {
+    $home = getenv("HOME");
+    if (strlen($home) > 0) {
+        $d = util_path_join($home, ".hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $xdg = getenv("XDG_CACHE_HOME");
+    if (strlen($xdg) > 0) {
+        $d = util_path_join($xdg, "hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $fallback = ".hphp";
+    cache_mkdir_p($fallback);
+    return $fallback;
+}
+
+fn cache_bundle_name_safe(string $name): bool {
+    if (strlen($name) == 0) {
+        return false;
+    }
+    if (str_u8_at($name, 0) == 47) {
+        return false;
+    }
+    if (str_contains($name, "..")) {
+        return false;
+    }
+    return true;
+}
+
+fn cache_bundle_extract_into(string $data, int $payload_off, int $payload_len, string $dest): bool {
+    $end = $payload_off + $payload_len;
+    if ($payload_len < 4 || $end > strlen($data)) {
+        return false;
+    }
+    $count = cache_u32_le($data, $payload_off);
+    if ($count <= 0 || $count > 100000) {
+        return false;
+    }
+    if (!cache_mkdir_p($dest)) {
+        return false;
+    }
+    $pos = $payload_off + 4;
+    for ($i = 0; $i < $count; $i++) {
+        if ($pos + 7 > $end) {
+            return false;
+        }
+        $kind = str_u8_at($data, $pos);
+        $name_len = cache_u16_le($data, $pos + 1);
+        $data_len = cache_u32_le($data, $pos + 3);
+        $pos = $pos + 7;
+        if ($pos + $name_len + $data_len > $end) {
+            return false;
+        }
+        $name = substr($data, $pos, $name_len);
+        $pos = $pos + $name_len;
+        if (!cache_bundle_name_safe($name)) {
+            return false;
+        }
+        $sub = "";
+        if ($kind == 1) {
+            $sub = "runtime-lib";
+        } elseif ($kind == 2) {
+            $sub = "lib";
+        } else {
+            return false;
+        }
+        $out_path = util_path_join(util_path_join($dest, $sub), $name);
+        $parent = util_path_dirname($out_path);
+        if (!cache_mkdir_p($parent)) {
+            return false;
+        }
+        $blob = substr($data, $pos, $data_len);
+        $pos = $pos + $data_len;
+        $wr = file_put_contents($out_path, $blob);
+        if ($wr === false) {
+            return false;
+        }
+    }
+    return $pos == $end;
+}
+
+// Check /proc/self/exe for an appended HPHPRT01 standalone bundle trailer.
+// If present, atomically extract runtime-lib/*.a and lib/<stem>/*.hphp into
+// ~/.hphp/bundle-<hexhash>/ with a READY sentinel (instant O(1) cache hit on
+// subsequent runs). Returns the bundle root path, or "" if no trailer exists.
+fn cache_ensure_bundle_dir(): string {
+    global $g_cache_bundle_checked;
+    global $g_cache_bundle_dir;
+    if ($g_cache_bundle_checked !== null && intval($g_cache_bundle_checked) != 0) {
+        if ($g_cache_bundle_dir !== null) {
+            return strval($g_cache_bundle_dir);
+        }
+        return "";
+    }
+    $g_cache_bundle_checked = 1;
+    $g_cache_bundle_dir = "";
+
+    $exe = realpath("/proc/self/exe");
+    if ($exe === false) {
+        return "";
+    }
+    $raw = util_read_file_soft(strval($exe));
+    if ($raw === null) {
+        return "";
+    }
+    $data = strval($raw);
+    $flen = strlen($data);
+    if ($flen < 96) {
+        return "";
+    }
+    $foot_off = $flen - 32;
+    if (substr($data, $foot_off, 8) !== "HPHPRT01") {
+        return "";
+    }
+    $payload_off = cache_u64_le($data, $foot_off + 8);
+    $payload_len = cache_u64_le($data, $foot_off + 16);
+    if ($payload_off < 64 || $payload_len < 4 || $payload_off + $payload_len != $foot_off) {
+        return "";
+    }
+    $hexhash = cache_hex_u64_le($data, $foot_off + 24);
+    $base = cache_bundle_base_dir();
+    $target = util_path_join($base, "bundle-" . $hexhash);
+    $ready = util_path_join($target, "READY");
+    if (file_exists($ready)) {
+        $g_cache_bundle_dir = $target;
+        return $target;
+    }
+
+    $stage = util_path_join($base, "bundle-" . $hexhash . ".tmp_" . time() . "_" . rand(1000, 999999));
+    if (!cache_bundle_extract_into($data, $payload_off, $payload_len, $stage)) {
+        return "";
+    }
+    $wready = file_put_contents(util_path_join($stage, "READY"), $hexhash . "\n");
+    if ($wready === false) {
+        return "";
+    }
+    if (rename($stage, $target)) {
+        $g_cache_bundle_dir = $target;
+        return $target;
+    }
+    // Another process may have finished extracting concurrently.
+    if (file_exists($ready)) {
+        $g_cache_bundle_dir = $target;
+        return $target;
+    }
+    // Fallback: extract directly into $target and write READY last.
+    if (!cache_bundle_extract_into($data, $payload_off, $payload_len, $target)) {
+        return "";
+    }
+    if (file_put_contents($ready, $hexhash . "\n") === false) {
+        return "";
+    }
+    $g_cache_bundle_dir = $target;
+    return $target;
+}

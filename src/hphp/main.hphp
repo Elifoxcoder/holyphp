@@ -1,0 +1,43 @@
+<?php
+// src/hphp/main.hphp — Self-hosted HolyPHP compiler entry point (v1.1.3).
+// Owns the single canonical topological import order for all 24 compiler modules.
+
+// Core
+import "./core/util.hphp";
+import "./core/diag.hphp";
+
+// Frontend
+import "./frontend/token.hphp";
+import "./frontend/ast.hphp";
+import "./frontend/lexer.hphp";
+import "./frontend/parser.hphp";
+import "./frontend/builtins.hphp";
+import "./frontend/sema.hphp";
+import "./frontend/borrow.hphp";
+
+// Middle-end (SSA/TAC IR, AST->IR Lowering, IR Optimizer)
+import "./middle/ir.hphp";
+import "./middle/lower.hphp";
+import "./middle/opt.hphp";
+
+// Backend (x86-64 MIR, ISel, RegAlloc, Direct Machine Encoder, ELF64, GAS ASM, Zero-GCC Linker)
+import "./backend/x86_mir.hphp";
+import "./backend/x86_isel.hphp";
+import "./backend/x86_regalloc.hphp";
+import "./backend/x86_enc.hphp";
+import "./backend/elf64.hphp";
+import "./backend/x86_asm.hphp";
+import "./backend/link.hphp";
+
+// Driver (Build Cache, Package Manager, Project Manager, Import Loader, CLI)
+import "./driver/cache.hphp";
+import "./driver/pkg.hphp";
+import "./driver/project.hphp";
+import "./driver/loader.hphp";
+import "./driver/cli.hphp";
+
+diag_init();
+bi_init();
+cli_enable_fast_exit();
+$rc = cli_main($argc, $argv);
+exit($rc);

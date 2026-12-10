@@ -11,7 +11,7 @@
 ; GCC remains a separate build dependency for HolyPHP source programs.
 
 #ifndef AppVersion
-  #define AppVersion "1.1.3"
+  #define AppVersion "2.0.0"
 #endif
 
 [Setup]

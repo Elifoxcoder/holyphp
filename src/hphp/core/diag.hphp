@@ -1,0 +1,332 @@
+// src/hphp/core/diag.hphp — Cargo/rustc-style diagnostics for HolyPHP.
+// Prefix: diag_ / DiagState.
+// Full parity with src/hphpc/diag.c (TTY frames, compact pipe mode, HPHP_DIAG, NO_COLOR).
+// Requires: core/util.hphp imported before this file.
+
+class DiagState {
+    public bool $tty;
+    public bool $color;
+    public bool $quiet;
+    public int $errors;
+    public int $warnings;
+
+    public function __construct() {
+        $this->tty = false;
+        $this->color = false;
+        $this->quiet = false;
+        $this->errors = 0;
+        $this->warnings = 0;
+    }
+}
+
+fn diag_stderr_is_tty(): bool {
+    $p = realpath("/proc/self/fd/2");
+    if ($p === false) {
+        return false;
+    }
+    $s = strval($p);
+    return str_starts_with($s, "/dev/pts/") || str_starts_with($s, "/dev/tty");
+}
+
+fn diag_init(): DiagState {
+    global $g_diag_state;
+    $st = new DiagState();
+    $st->tty = diag_stderr_is_tty();
+    $mode = getenv("HPHP_DIAG");
+    if ($mode === "quiet") {
+        $st->quiet = true;
+        $st->tty = false;
+    } elseif ($mode === "rich") {
+        $st->tty = true;
+    } elseif ($mode === "compact") {
+        $st->tty = false;
+    }
+    $no_color = getenv("NO_COLOR");
+    $term = getenv("TERM");
+    $has_no_color = strlen($no_color) > 0;
+    $is_dumb = $term === "dumb";
+    $st->color = $st->tty && !$has_no_color && !$is_dumb;
+    if ($mode === "rich" && !$has_no_color) {
+        $st->color = true;
+    }
+    $g_diag_state = $st;
+    return $st;
+}
+
+fn diag_state(): DiagState {
+    global $g_diag_state;
+    if ($g_diag_state == null) {
+        return diag_init();
+    }
+    return $g_diag_state;
+}
+
+fn diag_reset(): void {
+    $st = diag_state();
+    $st->errors = 0;
+    $st->warnings = 0;
+}
+
+fn diag_is_tty(): bool {
+    return diag_state()->tty;
+}
+
+fn diag_errors(): int {
+    return diag_state()->errors;
+}
+
+fn diag_warnings(): int {
+    return diag_state()->warnings;
+}
+
+fn diag_utf8_len(int $b): int {
+    if ($b < 0x80) {
+        return 1;
+    }
+    if ($b < 0xC0) {
+        return 1;
+    }
+    if ($b < 0xE0) {
+        return 2;
+    }
+    if ($b < 0xF0) {
+        return 3;
+    }
+    return 4;
+}
+
+fn diag_display_width(string $s, int $n): int {
+    $slen = strlen($s);
+    $limit = $n;
+    if ($limit > $slen) {
+        $limit = $slen;
+    }
+    $w = 0;
+    $i = 0;
+    while ($i < $limit) {
+        $c = str_u8_at($s, $i);
+        if ($c == 9) {
+            $w = $w + (4 - ($w % 4));
+            $i = $i + 1;
+        } elseif ($c < 0x80) {
+            $w = $w + 1;
+            $i = $i + 1;
+        } else {
+            $w = $w + 1;
+            $i = $i + diag_utf8_len($c);
+        }
+    }
+    return $w;
+}
+
+fn diag_expand_tabs(string $s): string {
+    $slen = strlen($s);
+    $sb = sb_new();
+    $i = 0;
+    $col = 0;
+    while ($i < $slen) {
+        $c = str_u8_at($s, $i);
+        if ($c == 9) {
+            $spaces = 4 - ($col % 4);
+            for ($k = 0; $k < $spaces; $k++) {
+                sb_put($sb, " ");
+            }
+            $col = $col + $spaces;
+            $i = $i + 1;
+        } else {
+            $step = diag_utf8_len($c);
+            if ($i + $step > $slen) {
+                $step = $slen - $i;
+            }
+            sb_put($sb, substr($s, $i, $step));
+            $i = $i + $step;
+            $col = $col + 1;
+        }
+    }
+    return sb_take_safe($sb);
+}
+
+fn diag_read_line(string $path, int $want): ?string {
+    if ($want <= 0) {
+        return null;
+    }
+    $data = util_read_file_soft($path);
+    if ($data === null) {
+        return null;
+    }
+    $n = strlen($data);
+    $line = 1;
+    $pos = 0;
+    while ($line < $want && $pos < $n) {
+        if (str_u8_at($data, $pos) == 10) {
+            $line = $line + 1;
+        }
+        $pos = $pos + 1;
+    }
+    if ($line != $want) {
+        return null;
+    }
+    $end = $pos;
+    while ($end < $n) {
+        $c = str_u8_at($data, $end);
+        if ($c == 10 || $c == 13) {
+            break;
+        }
+        $end = $end + 1;
+    }
+    return substr($data, $pos, $end - $pos);
+}
+
+fn diag_col_code(DiagState $st, string $code): string {
+    if ($st->color) {
+        return $code;
+    }
+    return "";
+}
+
+fn diag_sev_color(DiagState $st, string $sev): string {
+    if (!$st->color) {
+        return "";
+    }
+    $esc = chr(27);
+    if ($sev === "error") {
+        return $esc . "[1;31m";
+    }
+    if ($sev === "note") {
+        return $esc . "[1;34m";
+    }
+    return $esc . "[1;33m";
+}
+
+fn diag_at(string $severity, string $file, int $line, int $col, int $len, string $msg): void {
+    $st = diag_state();
+    $sev = strlen($severity) > 0 ? $severity : "error";
+    $f = strlen($file) > 0 ? $file : "?";
+    if ($sev === "error") {
+        $st->errors = $st->errors + 1;
+    } elseif ($sev === "warning") {
+        $st->warnings = $st->warnings + 1;
+    }
+    if ($st->quiet) {
+        return;
+    }
+    if (!$st->tty) {
+        util_eprintln($f . ":" . $line . ":" . $col . ": " . $sev . ": " . $msg);
+        return;
+    }
+
+    $esc = chr(27);
+    $c_reset = diag_col_code($st, $esc . "[0m");
+    $c_bold = diag_col_code($st, $esc . "[1m");
+    $c_blue = diag_col_code($st, $esc . "[1;34m");
+    $c_sev = diag_sev_color($st, $sev);
+
+    util_eprintln($c_sev . $sev . $c_reset . $c_bold . ": " . $msg . $c_reset);
+
+    $lstr = strval($line);
+    $width = strlen($lstr);
+    $pad_w = str_repeat(" ", $width);
+    util_eprintln($c_blue . $pad_w . "--> " . $c_reset . $f . ":" . $line . ":" . $col);
+
+    $src = diag_read_line($f, $line);
+    if ($src === null) {
+        return;
+    }
+    $shown = diag_expand_tabs($src);
+    $start = $col > 0 ? $col - 1 : 0;
+    $srclen = strlen($src);
+    if ($start > $srclen) {
+        $start = $srclen;
+    }
+    $pad = diag_display_width($src, $start);
+    $carets = $len > 0 ? diag_display_width(substr($src, $start, $srclen - $start), $len) : 1;
+    if ($carets < 1) {
+        $carets = 1;
+    }
+
+    $pad_w1 = str_repeat(" ", $width + 1);
+    util_eprintln($c_blue . $pad_w1 . "|" . $c_reset);
+    util_eprintln($c_blue . $lstr . " | " . $c_reset . $shown);
+    util_eprintln($c_blue . $pad_w1 . "| " . $c_reset . str_repeat(" ", $pad) . $c_sev . str_repeat("^", $carets) . $c_reset);
+    util_eprintln($c_blue . $pad_w1 . "|" . $c_reset);
+}
+
+fn diag_plain(string $severity, string $msg): void {
+    $st = diag_state();
+    $sev = strlen($severity) > 0 ? $severity : "error";
+    if ($sev === "error") {
+        $st->errors = $st->errors + 1;
+    } elseif ($sev === "warning") {
+        $st->warnings = $st->warnings + 1;
+    }
+    if ($st->quiet) {
+        return;
+    }
+    if (!$st->tty) {
+        util_eprintln("hphpc: " . $sev . ": " . $msg);
+        return;
+    }
+    $esc = chr(27);
+    $c_reset = diag_col_code($st, $esc . "[0m");
+    $c_bold = diag_col_code($st, $esc . "[1m");
+    $c_sev = diag_sev_color($st, $sev);
+    util_eprintln($c_sev . $sev . $c_reset . $c_bold . ": " . $msg . $c_reset);
+}
+
+fn diag_error(string $file, int $line, int $col, int $len, string $msg): void {
+    diag_at("error", $file, $line, $col, $len, $msg);
+}
+
+fn diag_warn(string $file, int $line, int $col, int $len, string $msg): void {
+    diag_at("warning", $file, $line, $col, $len, $msg);
+}
+
+fn diag_note(string $file, int $line, int $col, int $len, string $msg): void {
+    diag_at("note", $file, $line, $col, $len, $msg);
+}
+
+fn diag_fatal(string $file, int $line, int $col, int $len, string $msg): void {
+    diag_at("error", $file, $line, $col, $len, $msg);
+    exit(1);
+}
+
+fn diag_fatal_plain(string $msg): void {
+    diag_plain("error", $msg);
+    exit(1);
+}
+
+fn diag_summary(string $path): void {
+    $st = diag_state();
+    if ($st->quiet) {
+        return;
+    }
+    if (!$st->tty) {
+        util_eprintln("hphp: compilation failed");
+        return;
+    }
+    $n = $st->errors > 0 ? $st->errors : 1;
+    $base = strlen($path) > 0 ? util_path_basename($path) : "program";
+    $plural = $n == 1 ? "" : "s";
+    $esc = chr(27);
+    $c_reset = diag_col_code($st, $esc . "[0m");
+    $c_bold = diag_col_code($st, $esc . "[1m");
+    $c_red = diag_col_code($st, $esc . "[1;31m");
+    util_eprintln("");
+    util_eprintln($c_red . "error" . $c_reset . $c_bold . ": could not compile `" . $base . "` due to " . $n . " previous error" . $plural . $c_reset);
+}
+
+fn diag_ok(string $path): void {
+    $st = diag_state();
+    if ($st->quiet) {
+        return;
+    }
+    if (!$st->tty) {
+        util_eprintln($path . ": OK (types and borrows check)");
+        return;
+    }
+    $base = strlen($path) > 0 ? util_path_basename($path) : "program";
+    $esc = chr(27);
+    $c_reset = diag_col_code($st, $esc . "[0m");
+    $c_green = diag_col_code($st, $esc . "[1;32m");
+    util_eprintln($c_green . "Finished" . $c_reset . " checking `" . $base . "` — no problems");
+}

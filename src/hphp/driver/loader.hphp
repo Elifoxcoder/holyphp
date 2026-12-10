@@ -1,0 +1,326 @@
+// src/hphp/driver/loader.hphp — Recursive multi-file import resolver & flat AstProgram merger.
+// Prefix: load_ / LoadCtx.
+// Matches exact 6-step resolution order from src/hphpc/main.c with canonicalized visited set.
+// Requires: core/util.hphp, core/diag.hphp, frontend/token.hphp, frontend/ast.hphp,
+//           driver/pkg.hphp, driver/project.hphp imported before this file.
+// Cross-module call: parse_source(string $src, string $file): AstProgram.
+
+class LoadCtx {
+    public [AstProgram] $programs;
+    public array $visited;           // map "p:" . canonical_path => true
+    public [string] $loaded_files;   // canonical paths of all loaded source files
+
+    public function __construct() {
+        $this->programs = [];
+        $this->visited = [];
+        $this->loaded_files = [];
+    }
+}
+
+fn load_canonical_path(string $path): string {
+    $rp = realpath($path);
+    if ($rp !== false) {
+        return strval($rp);
+    }
+    if (util_path_is_abs($path)) {
+        return util_path_normalize($path);
+    }
+    return util_path_normalize(util_path_join(getcwd(), $path));
+}
+
+fn load_abs_dir_of(string $dir): string {
+    if (strlen($dir) == 0 || $dir === ".") {
+        return getcwd();
+    }
+    if (util_path_is_abs($dir)) {
+        return util_path_normalize($dir);
+    }
+    return util_path_normalize(util_path_join(getcwd(), $dir));
+}
+
+fn load_normalize_spec(string $spec): string {
+    $n = strlen($spec);
+    $last_slash = -1;
+    $last_dot = -1;
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($spec, $i);
+        if ($c == 47) {
+            $last_slash = $i;
+        } elseif ($c == 46) {
+            $last_dot = $i;
+        }
+    }
+    $has_ext = ($last_dot >= 0 && ($last_slash < 0 || $last_dot > $last_slash));
+    if (!$has_ext) {
+        return $spec . ".hphp";
+    }
+    return $spec;
+}
+
+// "ui.hphp" -> "ui/ui.hphp", "html/dom.hphp" -> "html/dom.hphp"
+fn load_lib_rel_spec(string $spec): string {
+    if (str_contains($spec, "/")) {
+        return $spec;
+    }
+    $stem = pkg_strip_hphp_ext($spec);
+    return $stem . "/" . $spec;
+}
+
+// "thread.hphp" or "thread/x.hphp" -> is "thread" an official library?
+fn load_import_names_official(string $spec): bool {
+    $slash = strpos($spec, "/");
+    $pkg = "";
+    if ($slash !== false) {
+        $pkg = substr($spec, 0, intval($slash));
+    } else {
+        $pkg = pkg_strip_hphp_ext($spec);
+    }
+    if (strlen($pkg) == 0) {
+        return false;
+    }
+    return pkg_is_official($pkg);
+}
+
+fn load_try_file(string $cand): string {
+    if (strlen($cand) == 0) {
+        return "";
+    }
+    if (file_exists($cand) && !is_dir($cand)) {
+        return $cand;
+    }
+    return "";
+}
+
+fn load_search_upwards_lib(string $start_dir, string $spec, string $rel): string {
+    $dir = load_abs_dir_of($start_dir);
+    for ($depth = 0; $depth < 12; $depth++) {
+        $c1 = util_path_join($dir, "lib/" . $spec);
+        if (strlen(load_try_file($c1)) > 0) {
+            return $c1;
+        }
+        $c2 = util_path_join($dir, "lib/" . $rel);
+        if (strlen(load_try_file($c2)) > 0) {
+            return $c2;
+        }
+        $c3 = util_path_join($dir, "packages/lib/" . $rel);
+        if (strlen(load_try_file($c3)) > 0) {
+            return $c3;
+        }
+        $parent = util_path_dirname($dir);
+        if ($parent === $dir || strlen($parent) == 0) {
+            break;
+        }
+        $dir = $parent;
+    }
+    return "";
+}
+
+fn load_search_hphp_path(string $spec, string $rel): string {
+    $env = getenv("HPHP_PATH");
+    if (strlen($env) == 0) {
+        return "";
+    }
+    $norm_env = str_replace(";", ":", $env);
+    $dirs = explode(":", $norm_env);
+    $nd = count($dirs);
+    for ($i = 0; $i < $nd; $i++) {
+        $d = strval($dirs[$i]);
+        if (strlen($d) == 0) {
+            continue;
+        }
+        $c1 = util_path_join($d, $spec);
+        if (strlen(load_try_file($c1)) > 0) {
+            return $c1;
+        }
+        $c2 = util_path_join($d, $rel);
+        if (strlen(load_try_file($c2)) > 0) {
+            return $c2;
+        }
+    }
+    return "";
+}
+
+fn load_search_compiler_libs(string $spec, string $rel): string {
+    $bdir = pkg_find_bundled_libs_dir();
+    if (strlen($bdir) > 0) {
+        $c0 = util_path_join($bdir, $rel);
+        if (strlen(load_try_file($c0)) > 0) {
+            return $c0;
+        }
+        $c0b = util_path_join($bdir, $spec);
+        if (strlen(load_try_file($c0b)) > 0) {
+            return $c0b;
+        }
+    }
+    $cdir = pkg_compiler_dir();
+    $bases = [
+        util_path_join($cdir, "packages/lib"),
+        util_path_join($cdir, "../packages/lib"),
+        util_path_join($cdir, "../../packages/lib"),
+        util_path_join($cdir, "lib"),
+        util_path_join($cdir, "../lib"),
+    ];
+    $nb = count($bases);
+    for ($i = 0; $i < $nb; $i++) {
+        $base = util_path_normalize(strval($bases[$i]));
+        $c1 = util_path_join($base, $rel);
+        if (strlen(load_try_file($c1)) > 0) {
+            return $c1;
+        }
+        $c2 = util_path_join($base, $spec);
+        if (strlen(load_try_file($c2)) > 0) {
+            return $c2;
+        }
+    }
+    $bundle = cache_ensure_bundle_dir();
+    if (strlen($bundle) > 0) {
+        $blib = util_path_join($bundle, "lib");
+        $cb1 = util_path_join($blib, $rel);
+        if (strlen(load_try_file($cb1)) > 0) {
+            return $cb1;
+        }
+        $cb2 = util_path_join($blib, $spec);
+        if (strlen(load_try_file($cb2)) > 0) {
+            return $cb2;
+        }
+    }
+    return "";
+}
+
+// Resolve an import spec from `importer` following the exact 6-step search order.
+// Returns the resolved file path, or "" if not found.
+fn load_resolve_spec(string $importer, string $raw_spec): string {
+    $spec = load_normalize_spec($raw_spec);
+    $idir = util_path_dirname($importer);
+    $is_rel = str_starts_with($spec, ".") || str_starts_with($spec, "/");
+    if ($is_rel) {
+        $cand = $spec;
+        if (!util_path_is_abs($spec)) {
+            $cand = util_path_join($idir, $spec);
+        }
+        return load_try_file($cand);
+    }
+
+    $rel = load_lib_rel_spec($spec);
+
+    // Step 1: ./lib/<spec> and ./lib/<stem>/<spec>
+    $c = load_try_file("lib/" . $spec);
+    if (strlen($c) > 0) { return $c; }
+    $c = load_try_file("lib/" . $rel);
+    if (strlen($c) > 0) { return $c; }
+
+    // Step 2: Upward search (up to 12 dirs from importer) for lib/ and packages/lib/
+    $c = load_search_upwards_lib($idir, $spec, $rel);
+    if (strlen($c) > 0) { return $c; }
+
+    // Step 3: Project .hphp/packages/ (via hphp.yaml root)
+    $vend = proj_vendor_candidate($idir, $spec);
+    if (strlen($vend) > 0 && strlen(load_try_file($vend)) > 0) {
+        return $vend;
+    }
+
+    // Step 4: src/hphpc/std/<spec>, <importer_dir>/<spec>, user installed packages
+    // (skip user installed packages for official libs so stale user copies never shadow them)
+    $c = load_try_file("src/hphpc/std/" . $spec);
+    if (strlen($c) > 0) { return $c; }
+    $c = load_try_file(util_path_join($idir, $spec));
+    if (strlen($c) > 0) { return $c; }
+    if (!load_import_names_official($spec)) {
+        $pkg_c = pkg_import_candidate($spec);
+        if (strlen($pkg_c) > 0 && strlen(load_try_file($pkg_c)) > 0) {
+            return $pkg_c;
+        }
+    }
+
+    // Step 5: $HPHP_PATH (: or ; separated)
+    $c = load_search_hphp_path($spec, $rel);
+    if (strlen($c) > 0) { return $c; }
+
+    // Step 6: Bundled official libraries relative to compiler binary (<compiler_dir>/../packages/lib/)
+    $c = load_search_compiler_libs($spec, $rel);
+    if (strlen($c) > 0) { return $c; }
+
+    return "";
+}
+
+fn load_import_path(AstImport $im): string {
+    return $im->path;
+}
+
+fn load_source_recursive(LoadCtx $ctx, string $display_path, string $src): void {
+    $canon = load_canonical_path($display_path);
+    $vkey = "p:" . $canon;
+    if (array_key_exists($vkey, $ctx->visited)) {
+        return;
+    }
+    $ctx->visited[$vkey] = true;
+    array_push($ctx->loaded_files, $canon);
+
+    $prog = parse_source($src, $display_path);
+
+    // Resolve imports depth-first (dependencies before importer's declarations)
+    $ni = count($prog->imports);
+    for ($i = 0; $i < $ni; $i++) {
+        $im_path = load_import_path($prog->imports[$i]);
+        $resolved = load_resolve_spec($display_path, $im_path);
+        if (strlen($resolved) == 0) {
+            $idir = util_path_dirname($display_path);
+            diag_fatal_plain($display_path . ": cannot import \"" . $im_path . "\"\n"
+                . "  searched: lib/, the project's .hphp/packages/, src/hphpc/std/, " . $idir . "/, installed packages, \$HPHP_PATH, built-in libraries");
+        }
+        $rcanon = load_canonical_path($resolved);
+        if (array_key_exists("p:" . $rcanon, $ctx->visited)) {
+            continue;
+        }
+        $rsrc = util_read_file_soft($resolved);
+        if ($rsrc === null) {
+            diag_fatal_plain("cannot open '" . $resolved . "'");
+        }
+        load_source_recursive($ctx, $resolved, strval($rsrc));
+    }
+
+    array_push($ctx->programs, $prog);
+}
+
+fn load_last_files(): [string] {
+    global $g_load_last_files;
+    if ($g_load_last_files === null) {
+        return pkg_empty_str_list();
+    }
+    return $g_load_last_files;
+}
+
+fn load_find_project_root(string $start_dir): string {
+    return proj_find_root($start_dir);
+}
+
+// Load entry_path and all transitive imports, merging into a single flat AstProgram.
+fn load_program(string $entry_path): AstProgram {
+    global $g_load_last_files;
+    $src = util_read_file_soft($entry_path);
+    if ($src === null) {
+        diag_fatal_plain("cannot open '" . $entry_path . "'");
+    }
+    $ctx = new LoadCtx();
+    load_source_recursive($ctx, $entry_path, strval($src));
+    $g_load_last_files = $ctx->loaded_files;
+
+    $np = count($ctx->programs);
+    if ($np == 0) {
+        diag_fatal_plain("no programs loaded");
+    }
+
+    $whole = ast_program_new($entry_path);
+    for ($i = 0; $i < $np; $i++) {
+        $p = $ctx->programs[$i];
+        $nd = count($p->decls);
+        for ($k = 0; $k < $nd; $k++) {
+            array_push($whole->decls, $p->decls[$k]);
+        }
+    }
+    // Root file is the last program pushed (dependencies come first).
+    $root = $ctx->programs[$np - 1];
+    $whole->stmts = $root->stmts;
+    $whole->enforce_memory_safety = $root->enforce_memory_safety;
+    return $whole;
+}

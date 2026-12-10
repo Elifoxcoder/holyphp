@@ -2,7 +2,7 @@ FROM ubuntu:26.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
- && apt-get install -y --no-install-recommends gcc libc6-dev libsqlite3-dev liburing-dev util-linux coreutils \
+ && apt-get install -y --no-install-recommends binutils libc6-dev util-linux coreutils \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin hphp
 

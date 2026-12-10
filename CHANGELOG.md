@@ -9,6 +9,26 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 2.0.0 — 2026-12-10
+
+- **Self-hosted native x86-64 compiler (`src/hphp/`):** HolyPHP is now written
+  and compiled in HolyPHP on Linux x86-64, emitting ELF64 object files directly
+  and linking against prebuilt runtime archives — no GCC or GNU assembler (`as`)
+  required when compiling user programs.
+- **Standalone Linux binary:** The `hphp` binary embeds its prebuilt runtime
+  archives and all 59 official bundled libraries directly inside the executable,
+  so installing or copying `hphp` works out of the box with only `binutils`
+  (`ld`) and `libc6-dev`.
+- **3.4x–6.1x faster compilation and smaller binaries:** Compiling user programs
+  skips C generation and GCC entirely (for example, `hello.hphp` compiles in
+  ~61 ms to a 26 KB native executable).
+- **Faster runtime performance:** Generated native x86-64 code runs faster than
+  GCC `-O2` across all 7 compiler benchmark workloads while keeping 100%
+  unchanged HolyPHP syntax, semantics, and all 558 built-in functions.
+- **Bit-for-bit reproducible self-hosting bootstrap:** `scripts/build-selfhost.sh`
+  bootstraps the full compiler to a bit-for-bit identical fixed point
+  (`stage2 == stage3`) in ~6.3 seconds.
+
 ## 1.1.3 — 2026-12-04
 
 - `hphp run`/`hphp build` without gcc installed now say "gcc was not found on

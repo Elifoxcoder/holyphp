@@ -1,0 +1,1106 @@
+// src/hphp/frontend/lexer.hphp — HolyPHP Lexer + Newline Continuation Filter.
+// Prefix: lex_ / Lexer.
+// 1-to-1 parity with src/hphpc/lexer.c and lex_all() in src/hphpc/parser.c.
+// Requires: core/util.hphp, core/diag.hphp, frontend/token.hphp.
+
+class Lexer {
+    public string $src;
+    public int $len;
+    public int $pos;
+    public int $line;
+    public int $col;
+    public string $file;
+    public bool $had_error;
+
+    public function __construct(string $src, string $file) {
+        $this->src = $src;
+        $this->len = strlen($src);
+        $this->pos = 0;
+        $this->line = 1;
+        $this->col = 1;
+        $this->file = $file;
+        $this->had_error = false;
+    }
+
+    public function peek(int $off): int {
+        $p = $this->pos + $off;
+        if ($p < 0 || $p >= $this->len) {
+            return 0;
+        }
+        return str_u8_at($this->src, $p);
+    }
+
+    public function cur(): int {
+        if ($this->pos >= $this->len) {
+            return 0;
+        }
+        return str_u8_at($this->src, $this->pos);
+    }
+
+    public function is_eof(): bool {
+        return $this->pos >= $this->len;
+    }
+
+    public function adv(): int {
+        if ($this->pos >= $this->len) {
+            return 0;
+        }
+        $c = str_u8_at($this->src, $this->pos);
+        $this->pos = $this->pos + 1;
+        if ($c == 10) {
+            $this->line = $this->line + 1;
+            $this->col = 1;
+        } else {
+            $this->col = $this->col + 1;
+        }
+        return $c;
+    }
+
+    public function match_byte(int $b): bool {
+        if ($this->pos < $this->len && str_u8_at($this->src, $this->pos) == $b) {
+            $this->adv();
+            return true;
+        }
+        return false;
+    }
+}
+
+fn lex_ascii_lower(int $c): int {
+    if ($c >= 65 && $c <= 90) {
+        return $c + 32;
+    }
+    return $c;
+}
+
+fn lex_unescape_double(string $s): string {
+    $n = strlen($s);
+    $sb = sb_new();
+    $run = 0;
+    $i = 0;
+    while ($i < $n) {
+        if (str_u8_at($s, $i) == 92 && $i + 1 < $n) {
+            if ($i > $run) {
+                sb_put($sb, substr($s, $run, $i - $run));
+            }
+            $i = $i + 1;
+            $e = str_u8_at($s, $i);
+            if ($e == 110) { sb_put($sb, "\n"); }
+            elseif ($e == 116) { sb_put($sb, "\t"); }
+            elseif ($e == 114) { sb_put($sb, "\r"); }
+            elseif ($e == 48) { sb_put($sb, chr(0)); }
+            elseif ($e == 92) { sb_put($sb, "\\"); }
+            elseif ($e == 34) { sb_put($sb, "\""); }
+            elseif ($e == 39) { sb_put($sb, "'"); }
+            elseif ($e == 36) { sb_put($sb, "$"); }
+            else {
+                sb_put($sb, "\\");
+                sb_put($sb, chr($e));
+            }
+            $i = $i + 1;
+            $run = $i;
+            continue;
+        }
+        $i = $i + 1;
+    }
+    if ($i > $run) {
+        sb_put($sb, substr($s, $run, $i - $run));
+    }
+    return sb_take_safe($sb);
+}
+
+fn lex_unescape_single(string $s): string {
+    $n = strlen($s);
+    $sb = sb_new();
+    $run = 0;
+    $i = 0;
+    while ($i < $n) {
+        if (str_u8_at($s, $i) == 92 && $i + 1 < $n) {
+            $nx = str_u8_at($s, $i + 1);
+            if ($nx == 39 || $nx == 92) {
+                if ($i > $run) {
+                    sb_put($sb, substr($s, $run, $i - $run));
+                }
+                sb_put($sb, $nx == 39 ? "'" : "\\");
+                $i = $i + 2;
+                $run = $i;
+                continue;
+            }
+        }
+        $i = $i + 1;
+    }
+    if ($i > $run) {
+        sb_put($sb, substr($s, $run, $i - $run));
+    }
+    return sb_take_safe($sb);
+}
+
+// Split double-quoted string with interpolation into alternating literal chunks
+// and expression source strings (matching lexer.c lex_template_parts).
+fn lex_template_parts(Token $t, string $body): void {
+    $t->tpl_strs = [];
+    $t->tpl_exprs = [];
+    $blen = strlen($body);
+    $chunk = sb_new();
+    $run = 0;
+    $i = 0;
+    while ($i < $blen) {
+        $c = str_u8_at($body, $i);
+        if ($c == 92 && $i + 1 < $blen) {
+            if ($i > $run) {
+                sb_put($chunk, substr($body, $run, $i - $run));
+            }
+            $e = str_u8_at($body, $i + 1);
+            if ($e == 110) { sb_put($chunk, "\n"); }
+            elseif ($e == 116) { sb_put($chunk, "\t"); }
+            elseif ($e == 114) { sb_put($chunk, "\r"); }
+            elseif ($e == 48) { sb_put($chunk, chr(0)); }
+            elseif ($e == 34) { sb_put($chunk, "\""); }
+            elseif ($e == 92) { sb_put($chunk, "\\"); }
+            elseif ($e == 36) { sb_put($chunk, "$"); }
+            else {
+                sb_put($chunk, "\\");
+                sb_put($chunk, chr($e));
+            }
+            $i = $i + 2;
+            $run = $i;
+            continue;
+        }
+        if ($c == 36 && $i + 1 < $blen && util_is_alpha(str_u8_at($body, $i + 1))) {
+            if ($i > $run) {
+                sb_put($chunk, substr($body, $run, $i - $run));
+            }
+            $j = $i + 1;
+            while ($j < $blen && util_is_alnum(str_u8_at($body, $j))) {
+                $j = $j + 1;
+            }
+            $vexpr = substr($body, $i, $j - $i);
+            array_push($t->tpl_strs, sb_take_safe($chunk));
+            $chunk = sb_new();
+            array_push($t->tpl_exprs, $vexpr);
+            $i = $j;
+            $run = $i;
+            continue;
+        }
+        if ($c == 123 && $i + 1 < $blen && str_u8_at($body, $i + 1) == 36) {
+            if ($i > $run) {
+                sb_put($chunk, substr($body, $run, $i - $run));
+            }
+            $j = $i + 1;
+            $depth = 1;
+            while ($j < $blen && $depth > 0) {
+                $bj = str_u8_at($body, $j);
+                if ($bj == 123) {
+                    $depth = $depth + 1;
+                } elseif ($bj == 125) {
+                    $depth = $depth - 1;
+                    if ($depth == 0) {
+                        break;
+                    }
+                } elseif ($bj == 34 || $bj == 39) {
+                    $q = $bj;
+                    $j = $j + 1;
+                    while ($j < $blen && str_u8_at($body, $j) != $q) {
+                        if (str_u8_at($body, $j) == 92 && $j + 1 < $blen) {
+                            $j = $j + 1;
+                        }
+                        $j = $j + 1;
+                    }
+                }
+                $j = $j + 1;
+            }
+            $expr_src = substr($body, $i + 1, $j - $i - 1);
+            array_push($t->tpl_strs, sb_take_safe($chunk));
+            $chunk = sb_new();
+            array_push($t->tpl_exprs, $expr_src);
+            $i = $j + 1;
+            $run = $i;
+            continue;
+        }
+        $i = $i + 1;
+    }
+    if ($i > $run) {
+        sb_put($chunk, substr($body, $run, $i - $run));
+    }
+    array_push($t->tpl_strs, sb_take_safe($chunk));
+}
+
+// Accumulate unsigned 128-bit integer from digits in base 2, 10, or 16
+// using four 32-bit limbs (zero signed-64 overflow).
+fn lex_parse_u128(Token $t, string $digits, int $base): void {
+    $w0 = 0;
+    $w1 = 0;
+    $w2 = 0;
+    $w3 = 0;
+    $n = strlen($digits);
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($digits, $i);
+        if ($c == 95) {
+            continue;
+        }
+        $d = 0;
+        if ($c >= 48 && $c <= 57) {
+            $d = $c - 48;
+        } elseif ($c >= 65 && $c <= 70) {
+            $d = $c - 65 + 10;
+        } elseif ($c >= 97 && $c <= 102) {
+            $d = $c - 97 + 10;
+        }
+        $t0 = $w0 * $base + $d;
+        $w0 = $t0 & 0xFFFFFFFF;
+        $c0 = ($t0 >> 32) & 0xFFFFFFFF;
+
+        $t1 = $w1 * $base + $c0;
+        $w1 = $t1 & 0xFFFFFFFF;
+        $c1 = ($t1 >> 32) & 0xFFFFFFFF;
+
+        $t2 = $w2 * $base + $c1;
+        $w2 = $t2 & 0xFFFFFFFF;
+        $c2 = ($t2 >> 32) & 0xFFFFFFFF;
+
+        $t3 = $w3 * $base + $c2;
+        $w3 = $t3 & 0xFFFFFFFF;
+    }
+    $t->ival = ($w1 << 32) | $w0;
+    $t->ival_hi = ($w3 << 32) | $w2;
+    $t->ival_big = ($w3 != 0) || ($w2 != 0) || (($w1 & 0x80000000) != 0);
+    $t->ival_str = $digits;
+}
+
+fn lex_number(Lexer $lx, Token $t): void {
+    $src = $lx->src;
+    $len = $lx->len;
+    $pos = $lx->pos;
+    $start = $pos;
+    $c0 = $pos < $len ? str_u8_at($src, $pos) : 0;
+    $c1 = ($pos + 1) < $len ? str_u8_at($src, $pos + 1) : 0;
+    if ($c0 == 48 && ($c1 == 120 || $c1 == 88)) {
+        $pos = $pos + 2;
+        while ($pos < $len) {
+            $b = str_u8_at($src, $pos);
+            if (($b >= 48 && $b <= 57) || ($b >= 97 && $b <= 102) || ($b >= 65 && $b <= 70)) {
+                $pos = $pos + 1;
+            } else {
+                break;
+            }
+        }
+        $lx->col = $lx->col + ($pos - $start);
+        $lx->pos = $pos;
+        $rlen = $pos - $start;
+        $raw = substr($src, $start, $rlen);
+        $t->text = $raw;
+        $t->raw = $raw;
+        $t->len = $rlen;
+        $t->kind = TOK_INT();
+        $hex = substr($raw, 2, $rlen - 2);
+        lex_parse_u128($t, $hex, 16);
+        return;
+    }
+    if ($c0 == 48 && ($c1 == 98 || $c1 == 66)) {
+        $pos = $pos + 2;
+        while ($pos < $len) {
+            $b = str_u8_at($src, $pos);
+            if ($b == 48 || $b == 49) {
+                $pos = $pos + 1;
+            } else {
+                break;
+            }
+        }
+        $lx->col = $lx->col + ($pos - $start);
+        $lx->pos = $pos;
+        $rlen = $pos - $start;
+        $raw = substr($src, $start, $rlen);
+        $t->text = $raw;
+        $t->raw = $raw;
+        $t->len = $rlen;
+        $t->kind = TOK_INT();
+        $bin = substr($raw, 2, $rlen - 2);
+        lex_parse_u128($t, $bin, 2);
+        return;
+    }
+    $isf = false;
+    $has_us = false;
+    $ndigits = 0;
+    $val = 0;
+    while ($pos < $len) {
+        $b = str_u8_at($src, $pos);
+        if ($b >= 48 && $b <= 57) {
+            if ($ndigits < 18) {
+                $val = $val * 10 + ($b - 48);
+            }
+            $ndigits = $ndigits + 1;
+            $pos = $pos + 1;
+        } elseif ($b == 95) {
+            $has_us = true;
+            $pos = $pos + 1;
+        } else {
+            break;
+        }
+    }
+    if ($pos < $len && str_u8_at($src, $pos) == 46 && ($pos + 1) < $len) {
+        $nx = str_u8_at($src, $pos + 1);
+        if ($nx >= 48 && $nx <= 57) {
+            $isf = true;
+            $pos = $pos + 1;
+            while ($pos < $len) {
+                $b = str_u8_at($src, $pos);
+                if (($b >= 48 && $b <= 57) || $b == 95) {
+                    if ($b == 95) {
+                        $has_us = true;
+                    }
+                    $pos = $pos + 1;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if ($pos < $len) {
+        $eb = str_u8_at($src, $pos);
+        if ($eb == 101 || $eb == 69) {
+            $ep = $pos + 1;
+            if ($ep < $len) {
+                $sb = str_u8_at($src, $ep);
+                if ($sb == 43 || $sb == 45) {
+                    $ep = $ep + 1;
+                }
+            }
+            if ($ep < $len) {
+                $db = str_u8_at($src, $ep);
+                if ($db >= 48 && $db <= 57) {
+                    $isf = true;
+                    $pos = $ep;
+                    while ($pos < $len) {
+                        $b = str_u8_at($src, $pos);
+                        if ($b >= 48 && $b <= 57) {
+                            $pos = $pos + 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    $rlen = $pos - $start;
+    $lx->col = $lx->col + $rlen;
+    $lx->pos = $pos;
+    $raw = substr($src, $start, $rlen);
+    $t->text = $raw;
+    $t->raw = $raw;
+    $t->len = $rlen;
+    if (!$isf && !$has_us && $ndigits <= 18) {
+        $t->kind = TOK_INT();
+        $t->ival = $val;
+        $t->ival_hi = 0;
+        $t->ival_big = false;
+        $t->ival_str = $raw;
+        return;
+    }
+    $clean = $has_us ? str_replace("_", "", $raw) : $raw;
+    if ($isf) {
+        $t->kind = TOK_FLOAT();
+        $t->fval = floatval($clean);
+    } else {
+        $t->kind = TOK_INT();
+        lex_parse_u128($t, $clean, 10);
+    }
+}
+
+fn lex_skip_trivia(Lexer $lx): void {
+    $src = $lx->src;
+    $len = $lx->len;
+    $pos = $lx->pos;
+    $line = $lx->line;
+    $col = $lx->col;
+    // Strip UTF-8 BOM at start of file without shifting column 1.
+    if ($pos == 0 && $len >= 3 &&
+        str_u8_at($src, 0) == 0xEF &&
+        str_u8_at($src, 1) == 0xBB &&
+        str_u8_at($src, 2) == 0xBF) {
+        $pos = 3;
+    }
+    while ($pos < $len) {
+        $c = str_u8_at($src, $pos);
+        // Fast path: horizontal whitespace (spaces, tabs, CR)
+        if ($c == 32 || $c == 9 || $c == 13) {
+            $pos = $pos + 1;
+            $col = $col + 1;
+            while ($pos < $len) {
+                $b = str_u8_at($src, $pos);
+                if ($b == 32 || $b == 9 || $b == 13) {
+                    $pos = $pos + 1;
+                    $col = $col + 1;
+                } else {
+                    break;
+                }
+            }
+            continue;
+        }
+        // Comments: // or /*
+        if ($c == 47 && ($pos + 1) < $len) {
+            $c1 = str_u8_at($src, $pos + 1);
+            if ($c1 == 47) {
+                $pos = $pos + 2;
+                $col = $col + 2;
+                while ($pos < $len && str_u8_at($src, $pos) != 10) {
+                    $pos = $pos + 1;
+                    $col = $col + 1;
+                }
+                continue;
+            }
+            if ($c1 == 42) {
+                $pos = $pos + 2;
+                $col = $col + 2;
+                while ($pos < $len) {
+                    $b = str_u8_at($src, $pos);
+                    if ($b == 42 && ($pos + 1) < $len && str_u8_at($src, $pos + 1) == 47) {
+                        $pos = $pos + 2;
+                        $col = $col + 2;
+                        break;
+                    }
+                    $pos = $pos + 1;
+                    if ($b == 10) {
+                        $line = $line + 1;
+                        $col = 1;
+                    } else {
+                        $col = $col + 1;
+                    }
+                }
+                if ($pos >= $len && !($pos >= 2 && str_u8_at($src, $pos - 2) == 42 && str_u8_at($src, $pos - 1) == 47)) {
+                    $lx->pos = $pos;
+                    $lx->line = $line;
+                    $lx->col = $col;
+                    diag_error($lx->file, $line, $col, 1, "unterminated block comment");
+                    $lx->had_error = true;
+                    return;
+                }
+                continue;
+            }
+            break;
+        }
+        // Hash line comment (#...) but NOT attribute (#[)
+        if ($c == 35) {
+            $c1 = ($pos + 1) < $len ? str_u8_at($src, $pos + 1) : 0;
+            if ($c1 != 91) {
+                $pos = $pos + 1;
+                $col = $col + 1;
+                while ($pos < $len && str_u8_at($src, $pos) != 10) {
+                    $pos = $pos + 1;
+                    $col = $col + 1;
+                }
+                continue;
+            }
+            break;
+        }
+        // PHP open tag: <?php or <?
+        if ($c == 60 && ($pos + 1) < $len && str_u8_at($src, $pos + 1) == 63) {
+            $a = ($pos + 2) < $len ? str_u8_at($src, $pos + 2) : 0;
+            $b = ($pos + 3) < $len ? str_u8_at($src, $pos + 3) : 0;
+            $d = ($pos + 4) < $len ? str_u8_at($src, $pos + 4) : 0;
+            $e = ($pos + 5) < $len ? str_u8_at($src, $pos + 5) : 0;
+            $is_php = lex_ascii_lower($a) == 112 && lex_ascii_lower($b) == 104 && lex_ascii_lower($d) == 112;
+            $after = $is_php ? $e : $a;
+            if ($after == 32 || $after == 9 || $after == 13 || $after == 10 || $after == 0) {
+                $step = $is_php ? 5 : 2;
+                $pos = $pos + $step;
+                $col = $col + $step;
+                continue;
+            }
+            break;
+        }
+        // PHP close tag: ?>
+        if ($c == 63 && ($pos + 1) < $len && str_u8_at($src, $pos + 1) == 62) {
+            $pos = $pos + 2;
+            $col = $col + 2;
+            while ($pos < $len && str_u8_at($src, $pos) != 10) {
+                $pos = $pos + 1;
+                $col = $col + 1;
+            }
+            continue;
+        }
+        break;
+    }
+    $lx->pos = $pos;
+    $lx->line = $line;
+    $lx->col = $col;
+}
+
+fn lex_double_string(Lexer $lx, Token $t, int $sl, int $sc): void {
+    $src = $lx->src;
+    $len = $lx->len;
+    $pos = $lx->pos + 1; // opening "
+    $line = $lx->line;
+    $col = $lx->col + 1;
+    $body_start = $pos;
+    $has_interp = false;
+    $has_bs = false;
+    while ($pos < $len) {
+        $c = str_u8_at($src, $pos);
+        if ($c == 34) {
+            break;
+        }
+        if ($c == 92) {
+            $has_bs = true;
+            $pos = $pos + 1;
+            $col = $col + 1;
+            if ($pos < $len) {
+                $nb = str_u8_at($src, $pos);
+                $pos = $pos + 1;
+                if ($nb == 10) {
+                    $line = $line + 1;
+                    $col = 1;
+                } else {
+                    $col = $col + 1;
+                }
+            }
+            continue;
+        }
+        if ($c == 123 && ($pos + 1) < $len && str_u8_at($src, $pos + 1) == 36) {
+            $has_interp = true;
+            $pos = $pos + 1;
+            $col = $col + 1;
+            $depth = 1;
+            while ($pos < $len && $depth > 0) {
+                $ic = str_u8_at($src, $pos);
+                if ($ic == 34 || $ic == 39) {
+                    $q = $ic;
+                    $pos = $pos + 1;
+                    $col = $col + 1;
+                    while ($pos < $len && str_u8_at($src, $pos) != $q) {
+                        $qb = str_u8_at($src, $pos);
+                        if ($qb == 92 && ($pos + 1) < $len) {
+                            $pos = $pos + 1;
+                            $col = $col + 1;
+                            $qb = str_u8_at($src, $pos);
+                        }
+                        $pos = $pos + 1;
+                        if ($qb == 10) {
+                            $line = $line + 1;
+                            $col = 1;
+                        } else {
+                            $col = $col + 1;
+                        }
+                    }
+                    if ($pos < $len) {
+                        $pos = $pos + 1;
+                        $col = $col + 1;
+                    }
+                    continue;
+                }
+                if ($ic == 123) {
+                    $depth = $depth + 1;
+                } elseif ($ic == 125) {
+                    $depth = $depth - 1;
+                    if ($depth == 0) {
+                        break;
+                    }
+                }
+                $pos = $pos + 1;
+                if ($ic == 10) {
+                    $line = $line + 1;
+                    $col = 1;
+                } else {
+                    $col = $col + 1;
+                }
+            }
+            if ($pos < $len) {
+                $pos = $pos + 1;
+                $col = $col + 1;
+            }
+            continue;
+        }
+        if ($c == 36 && ($pos + 1) < $len && util_is_alpha(str_u8_at($src, $pos + 1))) {
+            $has_interp = true;
+        }
+        $pos = $pos + 1;
+        if ($c == 10) {
+            $line = $line + 1;
+            $col = 1;
+        } else {
+            $col = $col + 1;
+        }
+    }
+    if ($pos >= $len) {
+        $lx->pos = $pos;
+        $lx->line = $line;
+        $lx->col = $col;
+        diag_error($lx->file, $sl, $sc, 1, "unterminated string literal");
+        $lx->had_error = true;
+        $t->kind = TOK_ERROR();
+        return;
+    }
+    $body_end = $pos;
+    $lx->pos = $pos + 1; // closing "
+    $lx->line = $line;
+    $lx->col = $col + 1;
+    $blen = $body_end - $body_start;
+    $body = $blen > 0 ? substr($src, $body_start, $blen) : "";
+    if ($has_interp) {
+        $t->kind = TOK_TPL();
+        $t->text = $body;
+        $t->raw = $body;
+        $t->len = $blen;
+        lex_template_parts($t, $body);
+    } elseif (!$has_bs) {
+        $t->kind = TOK_STR();
+        $t->text = $body;
+        $t->raw = $body;
+        $t->len = $blen;
+    } else {
+        $t->kind = TOK_STR();
+        $un = lex_unescape_double($body);
+        $t->text = $un;
+        $t->raw = $body;
+        $t->len = strlen($un);
+    }
+}
+
+fn lex_single_string(Lexer $lx, Token $t, int $sl, int $sc): void {
+    $src = $lx->src;
+    $len = $lx->len;
+    $pos = $lx->pos + 1; // opening '
+    $line = $lx->line;
+    $col = $lx->col + 1;
+    $body_start = $pos;
+    $has_bs = false;
+    while ($pos < $len) {
+        $c = str_u8_at($src, $pos);
+        if ($c == 39) {
+            break;
+        }
+        if ($c == 92) {
+            $has_bs = true;
+            $pos = $pos + 1;
+            $col = $col + 1;
+            if ($pos < $len) {
+                $nb = str_u8_at($src, $pos);
+                $pos = $pos + 1;
+                if ($nb == 10) {
+                    $line = $line + 1;
+                    $col = 1;
+                } else {
+                    $col = $col + 1;
+                }
+            }
+            continue;
+        }
+        $pos = $pos + 1;
+        if ($c == 10) {
+            $line = $line + 1;
+            $col = 1;
+        } else {
+            $col = $col + 1;
+        }
+    }
+    if ($pos >= $len) {
+        $lx->pos = $pos;
+        $lx->line = $line;
+        $lx->col = $col;
+        diag_error($lx->file, $sl, $sc, 1, "unterminated string literal");
+        $lx->had_error = true;
+        $t->kind = TOK_ERROR();
+        return;
+    }
+    $body_end = $pos;
+    $lx->pos = $pos + 1; // closing '
+    $lx->line = $line;
+    $lx->col = $col + 1;
+    $blen = $body_end - $body_start;
+    $body = $blen > 0 ? substr($src, $body_start, $blen) : "";
+    $t->kind = TOK_STR();
+    if (!$has_bs) {
+        $t->text = $body;
+        $t->raw = $body;
+        $t->len = $blen;
+    } else {
+        $un = lex_unescape_single($body);
+        $t->text = $un;
+        $t->raw = $body;
+        $t->len = strlen($un);
+    }
+}
+
+fn lex_punct_text(int $k, int $span): string {
+    switch ($k) {
+        case 63: return "(";
+        case 64: return ")";
+        case 65: return "{";
+        case 66: return "}";
+        case 67: return "[";
+        case 68: return "]";
+        case 69: return ",";
+        case 70: return ";";
+        case 71: return ":";
+        case 72: return "::";
+        case 73: return "->";
+        case 74: return "=>";
+        case 76: return "+";
+        case 77: return "-";
+        case 78: return "*";
+        case 79: return "/";
+        case 80: return "%";
+        case 81: return "**";
+        case 82: return "=";
+        case 83: return "+=";
+        case 84: return "-=";
+        case 85: return "*=";
+        case 86: return "/=";
+        case 87: return "%=";
+        case 88: return ".=";
+        case 89: return "**=";
+        case 90: return "<<=";
+        case 91: return ">>=";
+        case 92: return "<<";
+        case 93: return ">>";
+        case 94: return "==";
+        case 95: return "!=";
+        case 96: return "===";
+        case 97: return $span == 2 ? "<>" : "!==";
+        case 98: return "<=>";
+        case 99: return "<";
+        case 100: return ">";
+        case 101: return "<=";
+        case 102: return ">=";
+        case 103: return "&&";
+        case 104: return "||";
+        case 105: return "!";
+        case 106: return "&";
+        case 107: return "|";
+        case 108: return "^";
+        case 109: return "~";
+        case 110: return "?";
+        case 111: return "??";
+        case 112: return "??:";
+        case 113: return "??=";
+        case 114: return ".";
+        case 115: return "++";
+        case 116: return "--";
+        case 117: return "@";
+        case 118: return "...";
+        case 119: return "#";
+        case 120: return "\\";
+        case 121: return "\n";
+        case 122: return "#[";
+        case 24: return "<?=";
+        default: return "";
+    }
+}
+
+fn lex_punct(Lexer $lx, int $c, int $sl, int $sc): int {
+    switch ($c) {
+        case 40: return TOK_LPAREN();
+        case 41: return TOK_RPAREN();
+        case 123: return TOK_LBRACE();
+        case 125: return TOK_RBRACE();
+        case 91: return TOK_LBRACKET();
+        case 93: return TOK_RBRACKET();
+        case 44: return TOK_COMMA();
+        case 59: return TOK_SEMI();
+        case 10: return TOK_NEWLINE();
+        case 64: return TOK_AT();
+        case 92: return TOK_BACKSLASH();
+        case 94: return TOK_CARET();
+        case 126: return TOK_TILDE();
+        case 35:
+            if ($lx->match_byte(91)) { return TOK_ANNOTATION(); }
+            return TOK_HASH();
+        case 58:
+            if ($lx->match_byte(58)) { return TOK_COLONCOLON(); }
+            return TOK_COLON();
+        case 43:
+            if ($lx->match_byte(43)) { return TOK_INCR(); }
+            if ($lx->match_byte(61)) { return TOK_PLUSASSIGN(); }
+            return TOK_PLUS();
+        case 45:
+            if ($lx->match_byte(62)) { return TOK_ARROW(); }
+            if ($lx->match_byte(45)) { return TOK_DECR(); }
+            if ($lx->match_byte(61)) { return TOK_MINUSASSIGN(); }
+            return TOK_MINUS();
+        case 42:
+            if ($lx->match_byte(42)) {
+                if ($lx->match_byte(61)) { return TOK_POWASSIGN(); }
+                return TOK_POW();
+            }
+            if ($lx->match_byte(61)) { return TOK_STARASSIGN(); }
+            return TOK_STAR();
+        case 47:
+            if ($lx->match_byte(61)) { return TOK_SLASHASSIGN(); }
+            return TOK_SLASH();
+        case 37:
+            if ($lx->match_byte(61)) { return TOK_PERCENTASSIGN(); }
+            return TOK_PERCENT();
+        case 61:
+            if ($lx->match_byte(61)) {
+                if ($lx->match_byte(61)) { return TOK_EQ2(); }
+                return TOK_EQ();
+            }
+            if ($lx->match_byte(62)) { return TOK_DOUBLEARROW(); }
+            return TOK_ASSIGN();
+        case 33:
+            if ($lx->match_byte(61)) {
+                if ($lx->match_byte(61)) { return TOK_NEQ2(); }
+                return TOK_NEQ();
+            }
+            return TOK_NOT();
+        case 60:
+            if ($lx->cur() == 63 && $lx->peek(1) == 61) {
+                $lx->adv();
+                $lx->adv();
+                return TOK_KW_ECHO();
+            }
+            if ($lx->match_byte(61)) {
+                if ($lx->match_byte(62)) { return TOK_SPACESHIP(); }
+                return TOK_LE();
+            }
+            if ($lx->match_byte(60)) {
+                if ($lx->match_byte(61)) { return TOK_SHLASSIGN(); }
+                return TOK_SHL();
+            }
+            if ($lx->match_byte(62)) { return TOK_NEQ2(); }
+            return TOK_LT();
+        case 62:
+            if ($lx->match_byte(62)) {
+                if ($lx->match_byte(61)) { return TOK_SHRASSIGN(); }
+                return TOK_SHR();
+            }
+            if ($lx->match_byte(61)) { return TOK_GE(); }
+            return TOK_GT();
+        case 38:
+            if ($lx->match_byte(38)) { return TOK_ANDAND(); }
+            return TOK_AMP();
+        case 124:
+            if ($lx->match_byte(124)) { return TOK_OROR(); }
+            return TOK_PIPE();
+        case 46:
+            if ($lx->match_byte(61)) { return TOK_DOTASSIGN(); }
+            if ($lx->cur() == 46 && $lx->peek(1) == 46) {
+                $lx->adv();
+                $lx->adv();
+                return TOK_ELLIPSIS();
+            }
+            return TOK_DOT();
+        case 63:
+            if ($lx->match_byte(63)) {
+                if ($lx->match_byte(61)) { return TOK_QQASSIGN(); }
+                if ($lx->match_byte(58)) { return TOK_QUESTIONCOLON(); }
+                return TOK_QUESTIONQUESTION();
+            }
+            return TOK_QUESTION();
+        default:
+            diag_error($lx->file, $sl, $sc, 1, "unexpected character '" . chr($c) . "'");
+            $lx->had_error = true;
+            return TOK_ERROR();
+    }
+}
+
+fn lex_next(Lexer $lx): Token {
+    lex_skip_trivia($lx);
+    if ($lx->had_error || $lx->pos >= $lx->len) {
+        return tok_new(TOK_EOF(), $lx->file, $lx->line, $lx->col, $lx->pos, "");
+    }
+    $src = $lx->src;
+    $len = $lx->len;
+    $sp = $lx->pos;
+    $sl = $lx->line;
+    $sc = $lx->col;
+    $c = str_u8_at($src, $sp);
+    $t = tok_new(TOK_ERROR(), $lx->file, $sl, $sc, $sp, "");
+
+    // Identifier or keyword (most common: lowercase, uppercase, underscore)
+    if (($c >= 97 && $c <= 122) || ($c >= 65 && $c <= 90) || $c == 95) {
+        $pos = $sp + 1;
+        while ($pos < $len) {
+            $b = str_u8_at($src, $pos);
+            if (($b >= 97 && $b <= 122) || ($b >= 65 && $b <= 90) || $b == 95 || ($b >= 48 && $b <= 57)) {
+                $pos = $pos + 1;
+            } else {
+                break;
+            }
+        }
+        $n = $pos - $sp;
+        $lx->pos = $pos;
+        $lx->col = $sc + $n;
+        $txt = substr($src, $sp, $n);
+        $t->text = $txt;
+        $t->raw = $txt;
+        $t->len = $n;
+        $t->kind = tok_kw_lookup($txt);
+        return $t;
+    }
+    // Variable: $ident
+    if ($c == 36) {
+        $pos = $sp + 1;
+        if ($pos >= $len || !util_is_alpha(str_u8_at($src, $pos))) {
+            $lx->pos = $pos;
+            $lx->col = $sc + 1;
+            diag_error($lx->file, $sl, $sc, 1, "expected identifier after '$'");
+            $lx->had_error = true;
+            return $t;
+        }
+        $pos = $pos + 1;
+        while ($pos < $len) {
+            $b = str_u8_at($src, $pos);
+            if (($b >= 97 && $b <= 122) || ($b >= 65 && $b <= 90) || $b == 95 || ($b >= 48 && $b <= 57)) {
+                $pos = $pos + 1;
+            } else {
+                break;
+            }
+        }
+        $n = $pos - $sp;
+        $lx->pos = $pos;
+        $lx->col = $sc + $n;
+        $txt = substr($src, $sp + 1, $n - 1);
+        $t->text = $txt;
+        $t->raw = substr($src, $sp, $n);
+        $t->len = $n - 1;
+        $t->kind = TOK_VAR();
+        return $t;
+    }
+    // Number: digit or .digit
+    if (($c >= 48 && $c <= 57) || ($c == 46 && ($sp + 1) < $len && util_is_digit(str_u8_at($src, $sp + 1)))) {
+        lex_number($lx, $t);
+        return $t;
+    }
+    // Strings
+    if ($c == 34) {
+        lex_double_string($lx, $t, $sl, $sc);
+        return $t;
+    }
+    if ($c == 39) {
+        lex_single_string($lx, $t, $sl, $sc);
+        return $t;
+    }
+    // Newline fast path (very frequent!)
+    if ($c == 10) {
+        $lx->pos = $sp + 1;
+        $lx->line = $sl + 1;
+        $lx->col = 1;
+        $t->kind = TOK_NEWLINE();
+        $t->text = "\n";
+        $t->raw = "\n";
+        $t->len = 1;
+        return $t;
+    }
+
+    $lx->pos = $sp + 1;
+    $lx->col = $sc + 1;
+    $k = lex_punct($lx, $c, $sl, $sc);
+    $span = $lx->pos - $sp;
+    $txt = lex_punct_text($k, $span);
+    if (strlen($txt) == 0 && $span > 0) {
+        $txt = substr($src, $sp, $span);
+    }
+    $t->kind = $k;
+    $t->text = $txt;
+    $t->raw = $txt;
+    $t->len = $span;
+    return $t;
+}
+
+// =====================================================================
+// Newline continuation filter (exact parity with lex_all in parser.c)
+// =====================================================================
+
+fn lex_tok_needs_operand(int $k): bool {
+    if ($k >= 76 && $k <= 111) {
+        return true; // TOK_PLUS .. TOK_QUESTIONQUESTION
+    }
+    if ($k == 63 || $k == 67 || $k == 69 || ($k >= 71 && $k <= 75) ||
+        $k == 113 || $k == 114) {
+        return true; // LPAREN, LBRACKET, COMMA, COLON..FATARROW, QQASSIGN, DOT
+    }
+    if (($k >= 14 && $k <= 21) || $k == 24 || $k == 25 || $k == 33 ||
+        $k == 47 || $k == 50 || $k == 51 || $k == 53 || $k == 55 || $k == 58) {
+        return true; // match..as, echo, print, new, use, try, throw, finally, switch, do
+    }
+    return false;
+}
+
+fn lex_tok_continues_with(int $k): bool {
+    if (($k >= 76 && $k <= 81) || ($k >= 92 && $k <= 104)) {
+        return true; // PLUS..POW, SHL..OROR
+    }
+    if ($k == 64 || $k == 68 || ($k >= 69 && $k <= 75) ||
+        ($k >= 106 && $k <= 108) || $k == 110 || $k == 111 || $k == 114) {
+        return true; // RPAREN, RBRACKET, COMMA..FATARROW, AMP..CARET, ?, ??, DOT
+    }
+    return false;
+}
+
+// Lex entire source file and filter continuation newlines.
+fn lex_tokenize(string $src, string $file): [Token] {
+    $lx = new Lexer($src, $file);
+    $raw = [];
+    while (true) {
+        $tk = lex_next($lx);
+        array_push($raw, $tk);
+        if ($tk->kind == 0 || $lx->had_error) {
+            break;
+        }
+    }
+    // Ensure stream terminates with TOK_EOF.
+    $rlen = count($raw);
+    if ($rlen == 0) {
+        array_push($raw, tok_new(0, $file, $lx->line, $lx->col, $lx->pos, ""));
+    } else {
+        $last: Token = $raw[$rlen - 1];
+        if ($last->kind != 0) {
+            array_push($raw, tok_new(0, $file, $lx->line, $lx->col, $lx->pos, ""));
+        }
+    }
+
+    // Filter continuation newlines (matching parser.c lex_all).
+    $toks: [Token];
+    $toks = [];
+    $stack = [];
+    $sdepth = 0;
+    $top = 0;
+    $prev = 0; // TOK_EOF
+    $n = count($raw);
+    for ($i = 0; $i < $n; $i++) {
+        $tk: Token = $raw[$i];
+        $k = $tk->kind;
+        if ($k == 63 || $k == 67) { // LPAREN / LBRACKET
+            array_push($stack, 1);
+            $sdepth = $sdepth + 1;
+            $top = 1;
+        } elseif ($k == 65) { // LBRACE
+            array_push($stack, 2);
+            $sdepth = $sdepth + 1;
+            $top = 2;
+        } elseif ($k == 64 || $k == 68) { // RPAREN / RBRACKET
+            if ($sdepth > 0 && $top == 1) {
+                array_pop($stack);
+                $sdepth = $sdepth - 1;
+                $top = $sdepth > 0 ? intval($stack[$sdepth - 1]) : 0;
+            }
+        } elseif ($k == 66) { // RBRACE
+            if ($sdepth > 0 && $top == 2) {
+                array_pop($stack);
+                $sdepth = $sdepth - 1;
+                $top = $sdepth > 0 ? intval($stack[$sdepth - 1]) : 0;
+            }
+        } elseif ($k == 121) { // TOK_NEWLINE
+            if ($top == 1 || lex_tok_needs_operand($prev)) {
+                continue;
+            }
+            $next = 0;
+            for ($j = $i + 1; $j < $n; $j++) {
+                $ntk: Token = $raw[$j];
+                if ($ntk->kind != 121) {
+                    $next = $ntk->kind;
+                    break;
+                }
+            }
+            if (lex_tok_continues_with($next)) {
+                continue;
+            }
+            array_push($toks, $tk);
+            $prev = 121;
+            continue;
+        }
+        array_push($toks, $tk);
+        $prev = $k;
+    }
+    return $toks;
+}

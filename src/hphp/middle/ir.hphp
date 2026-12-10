@@ -1,0 +1,1175 @@
+<?php
+/* middle/ir.hphp — Frozen SSA / 3-Address-Code IR for self-hosted HolyPHP.
+ *
+ * Prefix: ir_  (classes: Ir*)
+ * Self-contained module (no imports, no top-level statements).
+ * Obeys all Stage 0 bootstrap rules:
+ *   - No enum / Class::CONST (uses fn ir_*(): int tag functions)
+ *   - No prefix nullable class fields (?Class)
+ *   - <40 locals per function
+ *   - intdiv() for integer division
+ */
+
+/* ---------------- IR Value Types ---------------- */
+fn ir_ty_void(): int { return 0; }
+fn ir_ty_i64(): int  { return 1; }
+fn ir_ty_f64(): int  { return 2; }
+fn ir_ty_bool(): int { return 3; }
+fn ir_ty_ptr(): int  { return 4; }
+fn ir_ty_hval(): int { return 5; }
+fn ir_ty_i128(): int { return 6; }
+
+fn ir_ty_name(int $t): string {
+    if ($t == 0) { return "void"; }
+    if ($t == 1) { return "i64"; }
+    if ($t == 2) { return "f64"; }
+    if ($t == 3) { return "bool"; }
+    if ($t == 4) { return "ptr"; }
+    if ($t == 5) { return "hval"; }
+    if ($t == 6) { return "i128"; }
+    return "ty?" . $t;
+}
+
+fn ir_ty_size(int $t): int {
+    if ($t == 0) { return 0; }
+    if ($t == 3) { return 1; }
+    if ($t == 5 || $t == 6) { return 16; }
+    return 8;
+}
+
+fn ir_ty_align(int $t): int {
+    if ($t == 0) { return 1; }
+    if ($t == 3) { return 1; }
+    return 8;
+}
+
+/* ---------------- Runtime HKind Tag Constants (match hphp_rt.h) ---------------- */
+fn ir_hv_null(): int  { return 0; }
+fn ir_hv_int(): int   { return 1; }
+fn ir_hv_float(): int { return 2; }
+fn ir_hv_bool(): int  { return 3; }
+fn ir_hv_str(): int   { return 4; }
+fn ir_hv_arr(): int   { return 5; }
+fn ir_hv_obj(): int   { return 6; }
+fn ir_hv_clo(): int   { return 7; }
+
+/* ---------------- IR Opcode Constants ---------------- */
+/* Constants & moves */
+fn ir_op_const_i64(): int  { return 1; }
+fn ir_op_const_f64(): int  { return 2; }
+fn ir_op_const_bool(): int { return 3; }
+fn ir_op_const_null(): int { return 4; }
+fn ir_op_const_str(): int  { return 5; }
+fn ir_op_const_cstr(): int { return 6; }
+fn ir_op_const_i128(): int { return 7; }
+fn ir_op_fn_addr(): int    { return 8; }
+fn ir_op_global_addr(): int { return 9; }
+fn ir_op_copy(): int       { return 10; }
+fn ir_op_phi(): int        { return 11; }
+
+/* Integer arithmetic & bitwise (I64) */
+fn ir_op_add_i(): int  { return 12; }
+fn ir_op_sub_i(): int  { return 13; }
+fn ir_op_mul_i(): int  { return 14; }
+fn ir_op_div_i(): int  { return 15; }
+fn ir_op_mod_i(): int  { return 16; }
+fn ir_op_neg_i(): int  { return 17; }
+fn ir_op_and_i(): int  { return 18; }
+fn ir_op_or_i(): int   { return 19; }
+fn ir_op_xor_i(): int  { return 20; }
+fn ir_op_not_i(): int  { return 21; }
+fn ir_op_shl_i(): int  { return 22; }
+fn ir_op_shr_i(): int  { return 23; }
+fn ir_op_ushr_i(): int { return 24; }
+
+/* Float arithmetic (F64) */
+fn ir_op_add_f(): int { return 25; }
+fn ir_op_sub_f(): int { return 26; }
+fn ir_op_mul_f(): int { return 27; }
+fn ir_op_div_f(): int { return 28; }
+fn ir_op_neg_f(): int { return 29; }
+
+/* 128-bit integer arithmetic (I128) */
+fn ir_op_add_i128(): int { return 30; }
+fn ir_op_sub_i128(): int { return 31; }
+fn ir_op_mul_i128(): int { return 32; }
+fn ir_op_div_i128(): int { return 33; }
+fn ir_op_mod_i128(): int { return 34; }
+fn ir_op_neg_i128(): int { return 35; }
+fn ir_op_shl_i128(): int { return 36; }
+fn ir_op_shr_i128(): int { return 37; }
+fn ir_op_cmp_i128(): int { return 38; }
+
+/* Comparisons (-> BOOL) */
+fn ir_op_eq_i(): int  { return 39; }
+fn ir_op_ne_i(): int  { return 40; }
+fn ir_op_lt_i(): int  { return 41; }
+fn ir_op_le_i(): int  { return 42; }
+fn ir_op_gt_i(): int  { return 43; }
+fn ir_op_ge_i(): int  { return 44; }
+fn ir_op_eq_f(): int  { return 45; }
+fn ir_op_ne_f(): int  { return 46; }
+fn ir_op_lt_f(): int  { return 47; }
+fn ir_op_le_f(): int  { return 48; }
+fn ir_op_gt_f(): int  { return 49; }
+fn ir_op_ge_f(): int  { return 50; }
+fn ir_op_eq_p(): int  { return 51; }
+fn ir_op_ne_p(): int  { return 52; }
+fn ir_op_not_b(): int { return 53; }
+
+/* Conversions & hval boxing/unboxing */
+fn ir_op_i2f(): int         { return 54; }
+fn ir_op_f2i(): int         { return 55; }
+fn ir_op_i2b(): int         { return 56; }
+fn ir_op_b2i(): int         { return 57; }
+fn ir_op_i64_to_i128(): int { return 58; }
+fn ir_op_i128_to_i64(): int { return 59; }
+fn ir_op_box(): int         { return 60; }
+fn ir_op_unbox(): int       { return 61; }
+fn ir_op_hval_tag(): int    { return 62; }
+
+/* Stack slots, memory & raw intrinsics */
+fn ir_op_alloca(): int        { return 63; }
+fn ir_op_load(): int          { return 64; }
+fn ir_op_store(): int         { return 65; }
+fn ir_op_load_u8(): int       { return 66; }
+fn ir_op_store_u8(): int      { return 67; }
+fn ir_op_load_i64_idx(): int  { return 68; }
+fn ir_op_store_i64_idx(): int { return 69; }
+fn ir_op_gep(): int           { return 70; }
+fn ir_op_load_field(): int    { return 71; }
+fn ir_op_store_field(): int   { return 72; }
+
+/* Fast intrinsics & runtime hooks */
+fn ir_op_str_len(): int           { return 73; }
+fn ir_op_arr_len(): int           { return 74; }
+fn ir_op_arr_get_unchecked(): int { return 75; }
+fn ir_op_cleanup_mark(): int      { return 76; }
+fn ir_op_cleanup_pop(): int       { return 77; }
+fn ir_op_set_loc(): int           { return 78; }
+
+/* Calls */
+fn ir_op_call(): int          { return 79; }
+fn ir_op_call_indirect(): int { return 80; }
+
+/* Terminators */
+fn ir_op_br(): int          { return 81; }
+fn ir_op_br_cond(): int     { return 82; }
+fn ir_op_ret(): int         { return 83; }
+fn ir_op_unreachable(): int { return 84; }
+
+/* Call / instruction flag bits */
+fn ir_flag_none(): int        { return 0; }
+fn ir_flag_sret(): int        { return 1; } /* call args[0] is hidden sret ptr */
+fn ir_flag_nonzero_div(): int { return 1; } /* div_i / mod_i / div_f divisor proven != 0 */
+fn ir_flag_unchecked(): int   { return 1; } /* load_u8 / store_u8 pointer proven non-null */
+fn ir_flag_variadic(): int    { return 2; } /* variadic C call: set al = #xmm */
+
+fn ir_op_is_terminator(int $op): bool {
+    return $op >= 81 && $op <= 84;
+}
+
+fn ir_op_has_side_effects(int $op): bool {
+    if ($op == 15 || $op == 16 || $op == 28) { return true; } /* div/mod may throw */
+    if ($op == 33 || $op == 34) { return true; } /* i128 div/mod may throw */
+    if ($op == 63 || $op == 65 || $op == 67 || $op == 69 || $op == 72) { return true; } /* alloca/stores */
+    if ($op >= 76 && $op <= 84) { return true; } /* cleanup/loc/calls/terminators */
+    return false;
+}
+
+fn ir_op_name_lo(int $op): string {
+    if ($op == 1)  { return "const.i64"; }
+    if ($op == 2)  { return "const.f64"; }
+    if ($op == 3)  { return "const.bool"; }
+    if ($op == 4)  { return "const.null"; }
+    if ($op == 5)  { return "const.str"; }
+    if ($op == 6)  { return "const.cstr"; }
+    if ($op == 7)  { return "const.i128"; }
+    if ($op == 8)  { return "fn.addr"; }
+    if ($op == 9)  { return "global.addr"; }
+    if ($op == 10) { return "copy"; }
+    if ($op == 11) { return "phi"; }
+    if ($op == 12) { return "add.i"; }
+    if ($op == 13) { return "sub.i"; }
+    if ($op == 14) { return "mul.i"; }
+    if ($op == 15) { return "div.i"; }
+    if ($op == 16) { return "mod.i"; }
+    if ($op == 17) { return "neg.i"; }
+    if ($op == 18) { return "and.i"; }
+    if ($op == 19) { return "or.i"; }
+    if ($op == 20) { return "xor.i"; }
+    if ($op == 21) { return "not.i"; }
+    if ($op == 22) { return "shl.i"; }
+    if ($op == 23) { return "shr.i"; }
+    if ($op == 24) { return "ushr.i"; }
+    if ($op == 25) { return "add.f"; }
+    if ($op == 26) { return "sub.f"; }
+    if ($op == 27) { return "mul.f"; }
+    if ($op == 28) { return "div.f"; }
+    if ($op == 29) { return "neg.f"; }
+    if ($op == 30) { return "add.i128"; }
+    if ($op == 31) { return "sub.i128"; }
+    if ($op == 32) { return "mul.i128"; }
+    if ($op == 33) { return "div.i128"; }
+    if ($op == 34) { return "mod.i128"; }
+    if ($op == 35) { return "neg.i128"; }
+    if ($op == 36) { return "shl.i128"; }
+    if ($op == 37) { return "shr.i128"; }
+    if ($op == 38) { return "cmp.i128"; }
+    if ($op == 39) { return "eq.i"; }
+    if ($op == 40) { return "ne.i"; }
+    if ($op == 41) { return "lt.i"; }
+    if ($op == 42) { return "le.i"; }
+    return "";
+}
+
+fn ir_op_name(int $op): string {
+    if ($op <= 42) {
+        $s = ir_op_name_lo($op);
+        if ($s != "") { return $s; }
+    }
+    if ($op == 43) { return "gt.i"; }
+    if ($op == 44) { return "ge.i"; }
+    if ($op == 45) { return "eq.f"; }
+    if ($op == 46) { return "ne.f"; }
+    if ($op == 47) { return "lt.f"; }
+    if ($op == 48) { return "le.f"; }
+    if ($op == 49) { return "gt.f"; }
+    if ($op == 50) { return "ge.f"; }
+    if ($op == 51) { return "eq.p"; }
+    if ($op == 52) { return "ne.p"; }
+    if ($op == 53) { return "not.b"; }
+    if ($op == 54) { return "i2f"; }
+    if ($op == 55) { return "f2i"; }
+    if ($op == 56) { return "i2b"; }
+    if ($op == 57) { return "b2i"; }
+    if ($op == 58) { return "i64_to_i128"; }
+    if ($op == 59) { return "i128_to_i64"; }
+    if ($op == 60) { return "box"; }
+    if ($op == 61) { return "unbox"; }
+    if ($op == 62) { return "hval.tag"; }
+    if ($op == 63) { return "alloca"; }
+    if ($op == 64) { return "load"; }
+    if ($op == 65) { return "store"; }
+    if ($op == 66) { return "load.u8"; }
+    if ($op == 67) { return "store.u8"; }
+    if ($op == 68) { return "load.i64idx"; }
+    if ($op == 69) { return "store.i64idx"; }
+    if ($op == 70) { return "gep"; }
+    if ($op == 71) { return "load.field"; }
+    if ($op == 72) { return "store.field"; }
+    if ($op == 73) { return "str.len"; }
+    if ($op == 74) { return "arr.len"; }
+    if ($op == 75) { return "arr.get_unchecked"; }
+    if ($op == 76) { return "cleanup.mark"; }
+    if ($op == 77) { return "cleanup.pop"; }
+    if ($op == 78) { return "set.loc"; }
+    if ($op == 79) { return "call"; }
+    if ($op == 80) { return "call.indirect"; }
+    if ($op == 81) { return "br"; }
+    if ($op == 82) { return "br.cond"; }
+    if ($op == 83) { return "ret"; }
+    if ($op == 84) { return "unreachable"; }
+    return "op?" . $op;
+}
+
+/* ---------------- IR Data Classes ---------------- */
+
+class IrStrLit {
+    public int $id;
+    public string $label;
+    public string $bytes;
+    public int $byte_len;
+    public int $hash_u32;
+}
+
+class IrSrcLoc {
+    public int $id;
+    public string $file;
+    public int $line;
+    public int $col;
+}
+
+class IrGlobal {
+    public string $name;
+    public int $ty;
+    public int $size;
+    public int $align;
+    public bool $is_const;
+    public int $init_i;
+    public float $init_f;
+    public int $init_str_id; /* -1 if none */
+}
+
+class IrFieldMeta {
+    public string $name;
+    public int $ty;
+    public int $offset;
+    public int $size;
+    public bool $is_weak;
+    public bool $is_managed;
+    public int $hv_tag; /* HKind when managed, 0 otherwise */
+}
+
+class IrClassMeta {
+    public string $name;
+    public int $cls_id;
+    public string $base_name;
+    public int $size;
+    public [IrFieldMeta] $fields;
+    public string $drop_fn;
+    public string $clear_fn;
+    public string $trace_fn;
+    public string $new_fn;
+}
+
+class IrTryMeta {
+    public int $id;
+    public string $body_fn;
+    public string $catch_fn;
+    public int $num_vars;
+}
+
+class IrParam {
+    public string $name;
+    public int $ty;
+    public int $vreg;
+    public bool $by_ref;
+}
+
+class IrInst {
+    public int $op;
+    public int $ty;         /* result type (or store/load value type) */
+    public int $dst;        /* destination vreg, -1 if void */
+    public int $a;          /* operand 1 vreg, -1 if unused */
+    public int $b;          /* operand 2 vreg, -1 if unused */
+    public int $c;          /* operand 3 vreg, -1 if unused */
+    public int $imm_i;      /* primary int immediate (const/offset/size/str_id/tag) */
+    public int $imm_i2;     /* secondary int immediate (i128 hi / gep disp) */
+    public float $imm_f;    /* float immediate (const.f64) */
+    public string $sym;     /* symbol name (call / fn.addr / global.addr / field debug) */
+    public [int] $args;     /* vregs for call / phi */
+    public [int] $arg_types;/* IrType for call args */
+    public [int] $phi_blocks;/* predecessor block IDs for phi */
+    public int $target;     /* branch target block ID, -1 if unused */
+    public int $target_else;/* false-branch target block ID, -1 if unused */
+    public int $flags;      /* ir_flag_* bitmask */
+    public int $loc_id;     /* IrSrcLoc id, 0 if unknown */
+}
+
+class IrBlock {
+    public int $id;
+    public string $name;
+    public [IrInst] $insts;
+    public [int] $preds;
+    public [int] $succs;
+}
+
+class IrFunc {
+    public string $name;
+    public int $ret_type;
+    public [IrParam] $params;
+    public [IrBlock] $blocks;
+    public int $next_vreg;
+    public [int] $vreg_types;
+    public bool $is_external;
+    public bool $is_exported;
+    public bool $is_inline_hint;
+    public bool $has_cleanups;
+}
+
+class IrModule {
+    public [IrFunc] $funcs;
+    public [IrGlobal] $globals;
+    public [IrStrLit] $str_lits;
+    public array $str_map;    /* map<string, int> bytes -> str_lit id */
+    public [IrClassMeta] $classes;
+    public [IrTryMeta] $try_metas;
+    public [IrSrcLoc] $srclocs;
+    public bool $needs_threads;
+    public bool $needs_uring;
+    public bool $needs_sqlite;
+    public bool $deps_scanned;
+}
+
+/* ---------------- Hash Helper (matches hphp_rt.c hp_str_hash) ---------------- */
+
+fn ir_fnv1a_32_nonzero(string $s): int {
+    $n = strlen($s);
+    $h = 2166136261;
+    $i = 0;
+    while ($i < $n) {
+        $b = str_u8_at($s, $i) & 255;
+        $h = (($h ^ $b) * 16777619) & 4294967295;
+        $i = $i + 1;
+    }
+    if ($h == 0) {
+        return 1;
+    }
+    return $h;
+}
+
+/* ---------------- Constructors & Builders ---------------- */
+
+fn ir_module_new(): IrModule {
+    $m = new IrModule();
+    $m->funcs = [];
+    $m->globals = [];
+    $m->str_lits = [];
+    $m->str_map = [];
+    $m->classes = [];
+    $m->try_metas = [];
+    $m->srclocs = [];
+    $m->needs_threads = false;
+    $m->needs_uring = false;
+    $m->needs_sqlite = false;
+    $m->deps_scanned = false;
+    $loc0 = new IrSrcLoc();
+    $loc0->id = 0;
+    $loc0->file = "<unknown>";
+    $loc0->line = 0;
+    $loc0->col = 0;
+    array_push($m->srclocs, $loc0);
+    return $m;
+}
+
+fn ir_intern_str(IrModule $mod, string $bytes): int {
+    /* Prefix key with length so numeric strings don't collide as int keys in PHP maps. */
+    $key = strlen($bytes) . ":" . $bytes;
+    if (array_key_exists($key, $mod->str_map)) {
+        return $mod->str_map[$key];
+    }
+    $id = count($mod->str_lits);
+    $lit = new IrStrLit();
+    $lit->id = $id;
+    $lit->label = ".Lhp_str_" . $id;
+    $lit->bytes = $bytes;
+    $lit->byte_len = strlen($bytes);
+    $lit->hash_u32 = ir_fnv1a_32_nonzero($bytes);
+    array_push($mod->str_lits, $lit);
+    $mod->str_map[$key] = $id;
+    return $id;
+}
+
+fn ir_add_srcloc(IrModule $mod, string $file, int $line, int $col): int {
+    $id = count($mod->srclocs);
+    $loc = new IrSrcLoc();
+    $loc->id = $id;
+    $loc->file = $file;
+    $loc->line = $line;
+    $loc->col = $col;
+    array_push($mod->srclocs, $loc);
+    return $id;
+}
+
+fn ir_add_global(IrModule $mod, string $name, int $ty, bool $is_const): IrGlobal {
+    $g = new IrGlobal();
+    $g->name = $name;
+    $g->ty = $ty;
+    $g->size = ir_ty_size($ty);
+    if ($g->size < 8) {
+        $g->size = 8;
+    }
+    $g->align = ir_ty_align($ty);
+    $g->is_const = $is_const;
+    $g->init_i = 0;
+    $g->init_f = 0.0;
+    $g->init_str_id = -1;
+    array_push($mod->globals, $g);
+    return $g;
+}
+
+fn ir_class_meta_new(string $name, int $cls_id, string $base_name): IrClassMeta {
+    $c = new IrClassMeta();
+    $c->name = $name;
+    $c->cls_id = $cls_id;
+    $c->base_name = $base_name;
+    $c->size = 48; /* 40B hobj + 4B __cls + 4B pad */
+    $c->fields = [];
+    $c->drop_fn = "hpcls_" . $name . "_drop";
+    $c->clear_fn = "hpcls_" . $name . "_clear";
+    $c->trace_fn = "hpcls_" . $name . "_trace";
+    $c->new_fn = "hpcls_" . $name . "_new";
+    return $c;
+}
+
+fn ir_class_add_field(IrClassMeta $c, string $name, int $ty, bool $is_weak, bool $is_managed, int $hv_tag): IrFieldMeta {
+    $sz = $is_weak ? 8 : ir_ty_size($ty);
+    $al = $is_weak ? 8 : ir_ty_align($ty);
+    $off = $c->size;
+    if ($al > 1) {
+        $rem = $off % $al;
+        if ($rem != 0) {
+            $off = $off + ($al - $rem);
+        }
+    }
+    $f = new IrFieldMeta();
+    $f->name = $name;
+    $f->ty = $is_weak ? ir_ty_ptr() : $ty;
+    $f->offset = $off;
+    $f->size = $sz;
+    $f->is_weak = $is_weak;
+    $f->is_managed = $is_managed;
+    $f->hv_tag = $hv_tag;
+    array_push($c->fields, $f);
+    $c->size = $off + $sz;
+    return $f;
+}
+
+fn ir_class_finish_layout(IrClassMeta $c): void {
+    $rem = $c->size % 8;
+    if ($rem != 0) {
+        $c->size = $c->size + (8 - $rem);
+    }
+}
+
+fn ir_add_class(IrModule $mod, IrClassMeta $cls): void {
+    array_push($mod->classes, $cls);
+}
+
+fn ir_add_try_meta(IrModule $mod, int $id, string $body_fn, string $catch_fn, int $num_vars): IrTryMeta {
+    $tm = new IrTryMeta();
+    $tm->id = $id;
+    $tm->body_fn = $body_fn;
+    $tm->catch_fn = $catch_fn;
+    $tm->num_vars = $num_vars;
+    array_push($mod->try_metas, $tm);
+    return $tm;
+}
+
+fn ir_func_new(string $name, int $ret_type, bool $is_exported): IrFunc {
+    $f = new IrFunc();
+    $f->name = $name;
+    $f->ret_type = $ret_type;
+    $f->params = [];
+    $f->blocks = [];
+    $f->next_vreg = 0;
+    $f->vreg_types = [];
+    $f->is_external = false;
+    $f->is_exported = $is_exported;
+    $f->is_inline_hint = false;
+    $f->has_cleanups = false;
+    return $f;
+}
+
+fn ir_add_func(IrModule $mod, IrFunc $fn): void {
+    array_push($mod->funcs, $fn);
+}
+
+fn ir_func_new_vreg(IrFunc $fn, int $ty): int {
+    $id = $fn->next_vreg;
+    $fn->next_vreg = $id + 1;
+    array_push($fn->vreg_types, $ty);
+    return $id;
+}
+
+fn ir_func_add_param(IrFunc $fn, string $name, int $ty, bool $by_ref): IrParam {
+    $p = new IrParam();
+    $p->name = $name;
+    $p->ty = $ty;
+    $p->vreg = ir_func_new_vreg($fn, $ty);
+    $p->by_ref = $by_ref;
+    array_push($fn->params, $p);
+    return $p;
+}
+
+fn ir_func_new_block(IrFunc $fn, string $name): IrBlock {
+    $b = new IrBlock();
+    $b->id = count($fn->blocks);
+    $b->name = $name;
+    $b->insts = [];
+    $b->preds = [];
+    $b->succs = [];
+    array_push($fn->blocks, $b);
+    return $b;
+}
+
+fn ir_empty_ints(): [int] {
+    global $g_ir_empty_ints;
+    if ($g_ir_empty_ints === null) {
+        $b = new IrBlock();
+        $b->preds = [];
+        $g_ir_empty_ints = $b->preds;
+    }
+    $r: [int] = $g_ir_empty_ints;
+    return $r;
+}
+
+fn ir_inst_new(int $op, int $ty, int $dst): IrInst {
+    $ins = new IrInst();
+    $ins->op = $op;
+    $ins->ty = $ty;
+    $ins->dst = $dst;
+    $ins->a = -1;
+    $ins->b = -1;
+    $ins->c = -1;
+    $ins->imm_i = 0;
+    $ins->imm_i2 = 0;
+    $ins->imm_f = 0.0;
+    $ins->sym = "";
+    $ea = ir_empty_ints();
+    if ($op == 79 || $op == 80) {
+        $ins->args = [];
+        $ins->arg_types = [];
+        $ins->phi_blocks = $ea;
+    } else if ($op == 11) {
+        $ins->args = [];
+        $ins->arg_types = $ea;
+        $ins->phi_blocks = [];
+    } else {
+        $ins->args = $ea;
+        $ins->arg_types = $ea;
+        $ins->phi_blocks = $ea;
+    }
+    $ins->target = -1;
+    $ins->target_else = -1;
+    $ins->flags = 0;
+    $ins->loc_id = 0;
+    return $ins;
+}
+
+fn ir_emit(IrBlock $blk, IrInst $ins): IrInst {
+    array_push($blk->insts, $ins);
+    return $ins;
+}
+
+/* ---------------- Ergonomic Emit Helpers ---------------- */
+
+fn ir_emit_const_i64(IrFunc $fn, IrBlock $blk, int $val): int {
+    $dst = ir_func_new_vreg($fn, ir_ty_i64());
+    $ins = ir_inst_new(ir_op_const_i64(), ir_ty_i64(), $dst);
+    $ins->imm_i = $val;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_const_f64(IrFunc $fn, IrBlock $blk, float $val): int {
+    $dst = ir_func_new_vreg($fn, ir_ty_f64());
+    $ins = ir_inst_new(ir_op_const_f64(), ir_ty_f64(), $dst);
+    $ins->imm_f = $val;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_const_bool(IrFunc $fn, IrBlock $blk, bool $val): int {
+    $dst = ir_func_new_vreg($fn, ir_ty_bool());
+    $ins = ir_inst_new(ir_op_const_bool(), ir_ty_bool(), $dst);
+    $ins->imm_i = $val ? 1 : 0;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_const_str(IrModule $mod, IrFunc $fn, IrBlock $blk, string $bytes): int {
+    $sid = ir_intern_str($mod, $bytes);
+    $dst = ir_func_new_vreg($fn, ir_ty_ptr());
+    $ins = ir_inst_new(ir_op_const_str(), ir_ty_ptr(), $dst);
+    $ins->imm_i = $sid;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_unary(IrFunc $fn, IrBlock $blk, int $op, int $ty, int $a): int {
+    $dst = ir_func_new_vreg($fn, $ty);
+    $ins = ir_inst_new($op, $ty, $dst);
+    $ins->a = $a;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_binop(IrFunc $fn, IrBlock $blk, int $op, int $ty, int $a, int $b): int {
+    $dst = ir_func_new_vreg($fn, $ty);
+    $ins = ir_inst_new($op, $ty, $dst);
+    $ins->a = $a;
+    $ins->b = $b;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_box(IrFunc $fn, IrBlock $blk, int $hv_tag, int $val): int {
+    $dst = ir_func_new_vreg($fn, ir_ty_hval());
+    $ins = ir_inst_new(ir_op_box(), ir_ty_hval(), $dst);
+    $ins->imm_i = $hv_tag;
+    $ins->a = $val;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_unbox(IrFunc $fn, IrBlock $blk, int $ty, int $hv): int {
+    $dst = ir_func_new_vreg($fn, $ty);
+    $ins = ir_inst_new(ir_op_unbox(), $ty, $dst);
+    $ins->a = $hv;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_call(IrFunc $fn, IrBlock $blk, int $ret_ty, string $sym, [int] $args, [int] $arg_types): int {
+    $dst = -1;
+    if ($ret_ty != ir_ty_void()) {
+        $dst = ir_func_new_vreg($fn, $ret_ty);
+    }
+    $ins = ir_inst_new(ir_op_call(), $ret_ty, $dst);
+    $ins->sym = $sym;
+    $ins->args = $args;
+    $ins->arg_types = $arg_types;
+    ir_emit($blk, $ins);
+    return $dst;
+}
+
+fn ir_emit_br(IrBlock $blk, int $target): void {
+    $ins = ir_inst_new(ir_op_br(), ir_ty_void(), -1);
+    $ins->target = $target;
+    ir_emit($blk, $ins);
+}
+
+fn ir_emit_br_cond(IrBlock $blk, int $cond, int $then_blk, int $else_blk): void {
+    $ins = ir_inst_new(ir_op_br_cond(), ir_ty_void(), -1);
+    $ins->a = $cond;
+    $ins->target = $then_blk;
+    $ins->target_else = $else_blk;
+    ir_emit($blk, $ins);
+}
+
+fn ir_emit_ret(IrBlock $blk, int $ty, int $val): void {
+    $ins = ir_inst_new(ir_op_ret(), $ty, -1);
+    $ins->a = $val;
+    ir_emit($blk, $ins);
+}
+
+/* ---------------- Runtime Module Dependency Tracker ---------------- */
+
+fn ir_sym_runtime_dep_bits(string $sym): int {
+    $n = strlen($sym);
+    if ($n < 6) { return 0; }
+    if (str_u8_at($sym, 0) != 104 || str_u8_at($sym, 1) != 112) { return 0; }
+    $c2 = str_u8_at($sym, 2);
+    if ($c2 == 95) { // "hp_"
+        $c3 = str_u8_at($sym, 3);
+        if ($c3 == 116) { // 't'
+            return str_starts_with($sym, "hp_thr_") ? 1 : 0;
+        }
+        if ($c3 == 115) { // 's'
+            if (str_starts_with($sym, "hp_stream_")) { return 2; }
+            if (str_starts_with($sym, "hp_sqlite_")) { return 4; }
+            return 0;
+        }
+        if ($c3 == 101) { return str_starts_with($sym, "hp_epoll_") ? 2 : 0; }
+        if ($c3 == 117) { return str_starts_with($sym, "hp_uring_") ? 2 : 0; }
+        if ($c3 == 98) { return str_starts_with($sym, "hp_bt_") ? 4 : 0; }
+        if ($c3 == 110) { return ($sym == "hp_nofile_limit_t") ? 2 : 0; }
+        if ($c3 == 114) { return ($sym == "hp_runtime_stats_t") ? 2 : 0; }
+        return 0;
+    }
+    if ($c2 == 98 && $n >= 8 && str_u8_at($sym, 3) == 105 && str_u8_at($sym, 4) == 95) { // "hpbi_"
+        $c5 = str_u8_at($sym, 5);
+        if ($c5 == 116) { return str_starts_with($sym, "hpbi_thr_") ? 1 : 0; }
+        if ($c5 == 99) { return str_starts_with($sym, "hpbi_chan_") ? 1 : 0; }
+        if ($c5 == 109) { return str_starts_with($sym, "hpbi_mutex_") ? 1 : 0; }
+        if ($c5 == 98) {
+            if (str_starts_with($sym, "hpbi_barrier_")) { return 1; }
+            if (str_starts_with($sym, "hpbi_bt_")) { return 4; }
+            return 0;
+        }
+        if ($c5 == 97) {
+            if (str_starts_with($sym, "hpbi_atomic_")) { return 1; }
+            if ($sym == "hpbi_accept_emfile") { return 2; }
+            return 0;
+        }
+        if ($c5 == 115) {
+            if (str_starts_with($sym, "hpbi_stream_")) { return 2; }
+            if (str_starts_with($sym, "hpbi_sqlite_")) { return 4; }
+            return 0;
+        }
+        if ($c5 == 101) { return str_starts_with($sym, "hpbi_epoll_") ? 2 : 0; }
+        if ($c5 == 117) { return str_starts_with($sym, "hpbi_uring_") ? 2 : 0; }
+        if ($c5 == 110) { return ($sym == "hpbi_nofile_limit") ? 2 : 0; }
+        if ($c5 == 114) {
+            if ($sym == "hpbi_runtime_stats" || $sym == "hpbi_runtime_diag_write") { return 2; }
+            return 0;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+fn ir_mark_runtime_dep(IrModule $mod, string $sym): void {
+    $bits = ir_sym_runtime_dep_bits($sym);
+    if (($bits & 1) != 0) { $mod->needs_threads = true; }
+    if (($bits & 2) != 0) { $mod->needs_uring = true; }
+    if (($bits & 4) != 0) { $mod->needs_sqlite = true; }
+}
+
+fn ir_invalidate_runtime_deps(IrModule $mod): void {
+    $mod->needs_threads = false;
+    $mod->needs_uring = false;
+    $mod->needs_sqlite = false;
+    $mod->deps_scanned = false;
+}
+
+fn ir_scan_runtime_deps(IrModule $mod): void {
+    if ($mod->deps_scanned) { return; }
+    $bits = 0;
+    if ($mod->needs_threads) { $bits = $bits | 1; }
+    if ($mod->needs_uring) { $bits = $bits | 2; }
+    if ($mod->needs_sqlite) { $bits = $bits | 4; }
+    if ($bits == 7) {
+        $mod->deps_scanned = true;
+        return;
+    }
+    $nf = count($mod->funcs);
+    $fi = 0;
+    while ($fi < $nf && $bits != 7) {
+        $fn = $mod->funcs[$fi];
+        $nb = count($fn->blocks);
+        $bi = 0;
+        while ($bi < $nb && $bits != 7) {
+            $blk = $fn->blocks[$bi];
+            $insts = $blk->insts;
+            $ni = count($insts);
+            $ii = 0;
+            while ($ii < $ni) {
+                $ins = $insts[$ii];
+                $op = $ins->op;
+                if ($op == 79 || $op == 8) {
+                    $sym = $ins->sym;
+                    if (strlen($sym) >= 6 && str_u8_at($sym, 0) == 104 && str_u8_at($sym, 1) == 112) {
+                        $c2 = str_u8_at($sym, 2);
+                        if ($c2 == 98) {
+                            $bits = $bits | ir_sym_runtime_dep_bits($sym);
+                            if ($bits == 7) { break; }
+                        } else if ($c2 == 95) {
+                            $c3 = str_u8_at($sym, 3);
+                            if ($c3 == 116 || $c3 == 115 || $c3 == 101 || $c3 == 117 || $c3 == 98 || $c3 == 110 || $c3 == 114) {
+                                $bits = $bits | ir_sym_runtime_dep_bits($sym);
+                                if ($bits == 7) { break; }
+                            }
+                        }
+                    }
+                }
+                $ii = $ii + 1;
+            }
+            $bi = $bi + 1;
+        }
+        $fi = $fi + 1;
+    }
+    if (($bits & 1) != 0) { $mod->needs_threads = true; }
+    if (($bits & 2) != 0) { $mod->needs_uring = true; }
+    if (($bits & 4) != 0) { $mod->needs_sqlite = true; }
+    $mod->deps_scanned = true;
+}
+
+/* ---------------- CFG Predecessor / Successor Builder ---------------- */
+
+fn ir_add_unique_int([int] $arr, int $v): void {
+    $n = count($arr);
+    $i = 0;
+    while ($i < $n) {
+        if ($arr[$i] == $v) { return; }
+        $i = $i + 1;
+    }
+    array_push($arr, $v);
+}
+
+fn ir_compute_cfg(IrFunc $fn): void {
+    $nb = count($fn->blocks);
+    $i = 0;
+    while ($i < $nb) {
+        $blk = $fn->blocks[$i];
+        $blk->preds = [];
+        $blk->succs = [];
+        $i = $i + 1;
+    }
+    $i = 0;
+    while ($i < $nb) {
+        $blk = $fn->blocks[$i];
+        $ni = count($blk->insts);
+        if ($ni > 0) {
+            $term = $blk->insts[$ni - 1];
+            if ($term->op == ir_op_br() && $term->target >= 0 && $term->target < $nb) {
+                ir_add_unique_int($blk->succs, $term->target);
+                $tb = $fn->blocks[$term->target];
+                ir_add_unique_int($tb->preds, $i);
+            } else if ($term->op == ir_op_br_cond()) {
+                if ($term->target >= 0 && $term->target < $nb) {
+                    ir_add_unique_int($blk->succs, $term->target);
+                    $tb1 = $fn->blocks[$term->target];
+                    ir_add_unique_int($tb1->preds, $i);
+                }
+                if ($term->target_else >= 0 && $term->target_else < $nb) {
+                    ir_add_unique_int($blk->succs, $term->target_else);
+                    $tb2 = $fn->blocks[$term->target_else];
+                    ir_add_unique_int($tb2->preds, $i);
+                }
+            }
+        }
+        $i = $i + 1;
+    }
+}
+
+/* ---------------- Pretty Printer (hphp emit & debugging) ---------------- */
+
+fn ir_escape_str(string $s): string {
+    $sb = sb_new();
+    $n = strlen($s);
+    $i = 0;
+    while ($i < $n) {
+        $c = str_u8_at($s, $i) & 255;
+        if ($c == 10) { sb_put($sb, "\\n"); }
+        else if ($c == 13) { sb_put($sb, "\\r"); }
+        else if ($c == 9) { sb_put($sb, "\\t"); }
+        else if ($c == 34) { sb_put($sb, "\\\""); }
+        else if ($c == 92) { sb_put($sb, "\\\\"); }
+        else if ($c >= 32 && $c < 127) { sb_put($sb, chr($c)); }
+        else { sb_put($sb, "\\x" . str_pad(dechex($c), 2, "0")); }
+        $i = $i + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+fn ir_dump_inst_operands(IrInst $ins): string {
+    $op = $ins->op;
+    if ($op == 1) { return "" . $ins->imm_i; }
+    if ($op == 2) { return "" . $ins->imm_f; }
+    if ($op == 3) { return $ins->imm_i != 0 ? "true" : "false"; }
+    if ($op == 4) { return "null"; }
+    if ($op == 5 || $op == 6) { return "@str_" . $ins->imm_i; }
+    if ($op == 7) { return $ins->imm_i . ", hi=" . $ins->imm_i2; }
+    if ($op == 8 || $op == 9) { return "@" . $ins->sym; }
+    if ($op == 11) {
+        $out = "";
+        $n = count($ins->args);
+        $i = 0;
+        while ($i < $n) {
+            if ($i > 0) { $out = $out . ", "; }
+            $out = $out . "[bb" . $ins->phi_blocks[$i] . ": %v" . $ins->args[$i] . "]";
+            $i = $i + 1;
+        }
+        return $out;
+    }
+    if ($op == 60) { return "tag=" . $ins->imm_i . ", %v" . $ins->a; }
+    if ($op == 63) { return "bytes=" . $ins->imm_i; }
+    if ($op == 64 || $op == 71) { return "[%v" . $ins->a . " + " . $ins->imm_i . "]"; }
+    if ($op == 65 || $op == 72) { return "[%v" . $ins->a . " + " . $ins->imm_i . "], %v" . $ins->b; }
+    if ($op == 67 || $op == 69) { return "%v" . $ins->a . ", %v" . $ins->b . ", %v" . $ins->c; }
+    if ($op == 70) { return "%v" . $ins->a . " + %v" . $ins->b . "*" . $ins->imm_i . " + " . $ins->imm_i2; }
+    if ($op == 78) { return "loc=" . $ins->imm_i; }
+    if ($op == 79 || $op == 80) {
+        $head = ($op == 79) ? ("@" . $ins->sym . "(") : ("%v" . $ins->a . "(");
+        $n = count($ins->args);
+        $i = 0;
+        while ($i < $n) {
+            if ($i > 0) { $head = $head . ", "; }
+            $head = $head . ir_ty_name($ins->arg_types[$i]) . " %v" . $ins->args[$i];
+            $i = $i + 1;
+        }
+        return $head . ")";
+    }
+    if ($op == 81) { return "bb" . $ins->target; }
+    if ($op == 82) { return "%v" . $ins->a . " ? bb" . $ins->target . " : bb" . $ins->target_else; }
+    if ($op == 83) { return $ins->a >= 0 ? ("%v" . $ins->a) : "void"; }
+    if ($op == 84) { return ""; }
+    if ($ins->a >= 0 && $ins->b >= 0) { return "%v" . $ins->a . ", %v" . $ins->b; }
+    if ($ins->a >= 0) { return "%v" . $ins->a; }
+    return "";
+}
+
+fn ir_dump_func(IrFunc $fn, int $sb): void {
+    sb_put($sb, "fn ");
+    if ($fn->is_exported) { sb_put($sb, "export "); }
+    sb_put($sb, "@" . $fn->name . "(");
+    $np = count($fn->params);
+    $pi = 0;
+    while ($pi < $np) {
+        if ($pi > 0) { sb_put($sb, ", "); }
+        $p = $fn->params[$pi];
+        sb_put($sb, ir_ty_name($p->ty) . " %v" . $p->vreg);
+        $pi = $pi + 1;
+    }
+    sb_put($sb, ") -> " . ir_ty_name($fn->ret_type) . " {\n");
+    $nb = count($fn->blocks);
+    $bi = 0;
+    while ($bi < $nb) {
+        $blk = $fn->blocks[$bi];
+        sb_put($sb, "  bb" . $blk->id . " (" . $blk->name . "):\n");
+        $ni = count($blk->insts);
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $blk->insts[$ii];
+            sb_put($sb, "    ");
+            if ($ins->dst >= 0) {
+                sb_put($sb, "%v" . $ins->dst . ":" . ir_ty_name($ins->ty) . " = ");
+            }
+            sb_put($sb, ir_op_name($ins->op));
+            $ops = ir_dump_inst_operands($ins);
+            if ($ops != "") {
+                sb_put($sb, " " . $ops);
+            }
+            sb_put($sb, "\n");
+            $ii = $ii + 1;
+        }
+        $bi = $bi + 1;
+    }
+    sb_put($sb, "}\n\n");
+}
+
+fn ir_dump_module(IrModule $mod): string {
+    $sb = sb_new();
+    sb_put($sb, "; HolyPHP IR module (threads=" . ($mod->needs_threads ? "1" : "0") .
+                " uring=" . ($mod->needs_uring ? "1" : "0") .
+                " sqlite=" . ($mod->needs_sqlite ? "1" : "0") . ")\n");
+    $ns = count($mod->str_lits);
+    $si = 0;
+    while ($si < $ns) {
+        $lit = $mod->str_lits[$si];
+        sb_put($sb, "@str_" . $lit->id . " = rodata hstr(len=" . $lit->byte_len .
+                    ", hash=0x" . dechex($lit->hash_u32) . ") \"" .
+                    ir_escape_str($lit->bytes) . "\"\n");
+        $si = $si + 1;
+    }
+    $ng = count($mod->globals);
+    $gi = 0;
+    while ($gi < $ng) {
+        $g = $mod->globals[$gi];
+        sb_put($sb, "global @" . $g->name . " : " . ir_ty_name($g->ty) .
+                    " (size=" . $g->size . ")\n");
+        $gi = $gi + 1;
+    }
+    $nc = count($mod->classes);
+    $ci = 0;
+    while ($ci < $nc) {
+        $c = $mod->classes[$ci];
+        sb_put($sb, "class " . $c->name . " (id=" . $c->cls_id . ", size=" . $c->size . ")\n");
+        $ci = $ci + 1;
+    }
+    if ($ns > 0 || $ng > 0 || $nc > 0) {
+        sb_put($sb, "\n");
+    }
+    $nf = count($mod->funcs);
+    $fi = 0;
+    while ($fi < $nf) {
+        ir_dump_func($mod->funcs[$fi], $sb);
+        $fi = $fi + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+/* ---------------- IR Verifier ---------------- */
+
+fn ir_verify_vreg(array $errs, string $ctx, int $vreg, int $max_vreg): void {
+    if ($vreg < 0 || $vreg >= $max_vreg) {
+        array_push($errs, $ctx . ": vreg %v" . $vreg . " out of range [0," . $max_vreg . ")");
+    }
+}
+
+fn ir_verify_inst(array $errs, IrModule $mod, IrFunc $fn, IrBlock $blk, int $ii, IrInst $ins): void {
+    $ctx = $fn->name . ".bb" . $blk->id . "[" . $ii . "]";
+    $mv = $fn->next_vreg;
+    $nb = count($fn->blocks);
+    if ($ins->op < 1 || $ins->op > 84) {
+        array_push($errs, $ctx . ": invalid opcode " . $ins->op);
+        return;
+    }
+    if ($ins->dst >= 0) {
+        ir_verify_vreg($errs, $ctx . ".dst", $ins->dst, $mv);
+        if ($ins->dst >= 0 && $ins->dst < count($fn->vreg_types)) {
+            if ($fn->vreg_types[$ins->dst] != $ins->ty) {
+                array_push($errs, $ctx . ": dst type mismatch for %v" . $ins->dst);
+            }
+        }
+    }
+    if ($ins->a >= 0) { ir_verify_vreg($errs, $ctx . ".a", $ins->a, $mv); }
+    if ($ins->b >= 0) { ir_verify_vreg($errs, $ctx . ".b", $ins->b, $mv); }
+    if ($ins->c >= 0) { ir_verify_vreg($errs, $ctx . ".c", $ins->c, $mv); }
+    if ($ins->op == ir_op_const_str() || $ins->op == ir_op_const_cstr()) {
+        if ($ins->imm_i < 0 || $ins->imm_i >= count($mod->str_lits)) {
+            array_push($errs, $ctx . ": invalid str_lit id " . $ins->imm_i);
+        }
+    }
+    if ($ins->op == ir_op_call() || $ins->op == ir_op_call_indirect()) {
+        if (count($ins->args) != count($ins->arg_types)) {
+            array_push($errs, $ctx . ": call args/arg_types length mismatch");
+        }
+        $na = count($ins->args);
+        $ai = 0;
+        while ($ai < $na) {
+            ir_verify_vreg($errs, $ctx . ".arg" . $ai, $ins->args[$ai], $mv);
+            $ai = $ai + 1;
+        }
+    }
+    if ($ins->op == ir_op_phi()) {
+        if (count($ins->args) != count($ins->phi_blocks)) {
+            array_push($errs, $ctx . ": phi args/phi_blocks length mismatch");
+        }
+        $na = count($ins->args);
+        $ai = 0;
+        while ($ai < $na) {
+            ir_verify_vreg($errs, $ctx . ".phi" . $ai, $ins->args[$ai], $mv);
+            if ($ins->phi_blocks[$ai] < 0 || $ins->phi_blocks[$ai] >= $nb) {
+                array_push($errs, $ctx . ": phi block out of range " . $ins->phi_blocks[$ai]);
+            }
+            $ai = $ai + 1;
+        }
+    }
+    if ($ins->op == ir_op_br()) {
+        if ($ins->target < 0 || $ins->target >= $nb) {
+            array_push($errs, $ctx . ": br target out of range " . $ins->target);
+        }
+    }
+    if ($ins->op == ir_op_br_cond()) {
+        if ($ins->a < 0) { array_push($errs, $ctx . ": br.cond missing condition"); }
+        if ($ins->target < 0 || $ins->target >= $nb) {
+            array_push($errs, $ctx . ": br.cond then target out of range " . $ins->target);
+        }
+        if ($ins->target_else < 0 || $ins->target_else >= $nb) {
+            array_push($errs, $ctx . ": br.cond else target out of range " . $ins->target_else);
+        }
+    }
+}
+
+fn ir_verify_func(array $errs, IrModule $mod, IrFunc $fn): void {
+    if ($fn->is_external) { return; }
+    if (count($fn->vreg_types) != $fn->next_vreg) {
+        array_push($errs, $fn->name . ": vreg_types length != next_vreg");
+    }
+    $nb = count($fn->blocks);
+    if ($nb == 0) {
+        array_push($errs, $fn->name . ": non-external function has no basic blocks");
+        return;
+    }
+    $bi = 0;
+    while ($bi < $nb) {
+        $blk = $fn->blocks[$bi];
+        if ($blk->id != $bi) {
+            array_push($errs, $fn->name . ".bb" . $bi . ": block id mismatch (" . $blk->id . ")");
+        }
+        $ni = count($blk->insts);
+        if ($ni == 0) {
+            array_push($errs, $fn->name . ".bb" . $bi . ": empty block (missing terminator)");
+        } else {
+            $ii = 0;
+            while ($ii < $ni) {
+                $ins = $blk->insts[$ii];
+                ir_verify_inst($errs, $mod, $fn, $blk, $ii, $ins);
+                if ($ii < $ni - 1 && ir_op_is_terminator($ins->op)) {
+                    array_push($errs, $fn->name . ".bb" . $bi . "[" . $ii . "]: terminator before end of block");
+                }
+                $ii = $ii + 1;
+            }
+            $last = $blk->insts[$ni - 1];
+            if (!ir_op_is_terminator($last->op)) {
+                array_push($errs, $fn->name . ".bb" . $bi . ": block does not end with terminator");
+            }
+        }
+        $bi = $bi + 1;
+    }
+}
+
+fn ir_verify_module(IrModule $mod): array {
+    $errs = [];
+    $nf = count($mod->funcs);
+    $fi = 0;
+    while ($fi < $nf) {
+        ir_verify_func($errs, $mod, $mod->funcs[$fi]);
+        $fi = $fi + 1;
+    }
+    return $errs;
+}

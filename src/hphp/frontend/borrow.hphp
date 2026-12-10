@@ -1,0 +1,3758 @@
+// src/hphp/frontend/borrow.hphp — Control-flow borrow & move checker for HolyPHP.
+// Prefix: borrow_ / Borrow*.
+// 1-to-1 parity with src/hphpc/borrow.c.
+// Requires: core/util.hphp, core/diag.hphp, frontend/token.hphp, frontend/ast.hphp.
+// Rules: No top-level statements, no enum/Class::CONST, no ?Class prefix fields,
+// <40 locals per function, use intdiv(), no param reassignment, no `cond ? null : $obj`,
+// explicit array cloning, borrow-checker-free compiler source.
+
+// =====================================================================
+// Section 1: Tag Helpers & Data Structures
+// =====================================================================
+
+fn borrow_flow_use(): int { return 0; }
+fn borrow_flow_move(): int { return 1; }
+fn borrow_flow_init(): int { return 2; }
+
+// Use 62 bits per int64 word so shifts stay strictly in 0..61 (never touch sign bit).
+fn borrow_bits_per_word(): int { return 62; }
+
+class BorrowAlternative {
+    public int $group;
+    public int $arm;
+
+    public function __construct(int $group, int $arm) {
+        $this->group = $group;
+        $this->arm = $arm;
+    }
+}
+
+class BorrowEvent {
+    public AstVarSym $origin;
+    public AstExpr $place;
+    public AstVarSym $holder;          // null for a full-expression temporary
+    public AstVarSym $parent_sym;
+    public bool $is_mut;
+    public bool $slot_only;            // by-ref call borrows a scalar binding, not its heap value
+    public int $flow_index;
+    public Token $tok;
+    public [BorrowAlternative] $alternatives;
+
+    public function __construct(AstVarSym $origin, AstVarSym $holder, AstExpr $place, bool $is_mut, int $flow_index, Token $tok) {
+        $this->origin = $origin;
+        $this->place = $place;
+        $this->holder = $holder;
+        $this->parent_sym = null;
+        $this->is_mut = $is_mut;
+        $this->slot_only = false;
+        $this->flow_index = $flow_index;
+        $this->tok = $tok;
+        $this->alternatives = [];
+    }
+}
+
+class BorrowFlowEvent {
+    public AstVarSym $var;
+    public AstExpr $place;             // null means the entire root binding
+    public Token $tok;
+    public int $kind;                  // borrow_flow_use / move / init
+    public bool $reborrow_source;
+    public bool $borrow_source;
+    public [BorrowAlternative] $alternatives;
+
+    public function __construct(AstVarSym $var, AstExpr $place, Token $tok, int $kind) {
+        $this->var = $var;
+        $this->place = $place;
+        $this->tok = $tok;
+        $this->kind = $kind;
+        $this->reborrow_source = false;
+        $this->borrow_source = false;
+        $this->alternatives = [];
+    }
+}
+
+class BorrowMovePlace {
+    public AstVarSym $root;
+    public AstExpr $place;
+    public Token $tok;
+    public int $next_root;
+
+    public function __construct(AstVarSym $root, AstExpr $place, Token $tok, int $next_root) {
+        $this->root = $root;
+        $this->place = $place;
+        $this->tok = $tok;
+        $this->next_root = $next_root;
+    }
+}
+
+class BorrowWrite {
+    public AstVarSym $origin;
+    public AstExpr $place;
+    public AstVarSym $through;         // mutref holder authorizing this write, if any
+    public AstType $object_type;
+    public bool $may_alias;
+    public bool $closure_escape_arg;
+    public bool $unknown_global;
+    public bool $unknown_object;
+    public int $flow_index;
+    public bool $shared_receiver_violation;
+    public Token $call_tok;
+    public [BorrowAlternative] $alternatives;
+
+    public function __construct(int $flow_index) {
+        $this->origin = null;
+        $this->place = null;
+        $this->through = null;
+        $this->object_type = null;
+        $this->may_alias = false;
+        $this->closure_escape_arg = false;
+        $this->unknown_global = false;
+        $this->unknown_object = false;
+        $this->flow_index = $flow_index;
+        $this->shared_receiver_violation = false;
+        $this->call_tok = null;
+        $this->alternatives = [];
+    }
+}
+
+class BorrowNode {
+    public AstStmt $stmt;
+    public [int] $succ;
+    public [int] $pred;
+    public [AstVarSym] $uses;
+    public [AstVarSym] $defs;
+    public [BorrowFlowEvent] $flow;
+    public [BorrowWrite] $writes;
+    public [BorrowEvent] $borrows;
+
+    public function __construct(AstStmt $stmt) {
+        $this->stmt = $stmt;
+        $this->succ = [];
+        $this->pred = [];
+        $this->uses = [];
+        $this->defs = [];
+        $this->flow = [];
+        $this->writes = [];
+        $this->borrows = [];
+    }
+}
+
+class BorrowCfg {
+    public int $next_alternative;
+    public int $exit;
+    public bool $failed;
+
+    public function __construct() {
+        borrow_cfg_globals_reset();
+        $this->next_alternative = 0;
+        $this->exit = -1;
+        $this->failed = false;
+    }
+}
+
+fn borrow_cfg_globals_reset(): void {
+    global $g_borrow_nodes;
+    global $g_borrow_active_alts;
+    global $g_borrow_synth;
+    $g_borrow_nodes = [];
+    $g_borrow_active_alts = [];
+    $g_borrow_synth = [];
+}
+
+fn borrow_nodes_count(): int {
+    global $g_borrow_nodes;
+    if ($g_borrow_nodes === null) {
+        return 0;
+    }
+    return count($g_borrow_nodes);
+}
+
+fn borrow_active_alts(): array {
+    global $g_borrow_active_alts;
+    if ($g_borrow_active_alts === null) {
+        $g_borrow_active_alts = [];
+    }
+    return $g_borrow_active_alts;
+}
+
+class BorrowLoopTargets {
+    public [int] $breaks;
+    public [int] $continues;
+
+    public function __construct() {
+        $this->breaks = [];
+        $this->continues = [];
+    }
+}
+
+class BorrowTypeSeen {
+    public [AstType] $a;
+    public [AstType] $b;
+
+    public function __construct() {
+        $this->a = [];
+        $this->b = [];
+    }
+}
+
+class BorrowMoveState {
+    public [BorrowMovePlace] $places;
+    public IntVec $root_heads;
+    public int $uid_count;
+    public int $words;
+    public IntVec $ins;
+    public IntVec $outs;
+
+    public function __construct(int $uid_count) {
+        $this->places = [];
+        $this->root_heads = borrow_intvec_fill($uid_count, -1);
+        $this->uid_count = $uid_count;
+        $this->words = 1;
+        $this->ins = null;
+        $this->outs = null;
+    }
+
+    public function dispose(): void {
+        if ($this->root_heads != null) {
+            $this->root_heads->dispose();
+            $this->root_heads = null;
+        }
+        if ($this->ins != null) {
+            $this->ins->dispose();
+            $this->ins = null;
+        }
+        if ($this->outs != null) {
+            $this->outs->dispose();
+            $this->outs = null;
+        }
+    }
+}
+
+class BorrowLiveState {
+    public [AstVarSym] $holders;
+    public IntVec $holder_by_uid;
+    public int $uid_count;
+    public int $words;
+    public IntVec $lins;
+    public IntVec $louts;
+
+    public function __construct(int $uid_count) {
+        $this->holders = [];
+        $this->holder_by_uid = borrow_intvec_fill($uid_count, -1);
+        $this->uid_count = $uid_count;
+        $this->words = 1;
+        $this->lins = null;
+        $this->louts = null;
+    }
+
+    public function dispose(): void {
+        if ($this->holder_by_uid != null) {
+            $this->holder_by_uid->dispose();
+            $this->holder_by_uid = null;
+        }
+        if ($this->lins != null) {
+            $this->lins->dispose();
+            $this->lins = null;
+        }
+        if ($this->louts != null) {
+            $this->louts->dispose();
+            $this->louts = null;
+        }
+    }
+}
+
+// =====================================================================
+// Section 2: Diagnostics, Global State, Bitsets & Vector Helpers
+// =====================================================================
+
+fn borrow_error(Token $tok, string $msg): void {
+    if ($tok != null && strlen($tok->file) > 0) {
+        diag_error($tok->file, $tok->line, $tok->col, $tok->len, $msg);
+    } else {
+        diag_error("?", 0, 0, 1, $msg);
+    }
+}
+
+fn borrow_note(Token $tok, string $msg): void {
+    if ($tok == null || strlen($tok->file) == 0 || $tok->line == 0) {
+        return;
+    }
+    diag_note($tok->file, $tok->line, $tok->col, $tok->len, $msg);
+}
+
+fn borrow_set_functions(array $fns): void {
+    global $g_borrow_functions;
+    global $g_borrow_methods_by_name;
+    $g_borrow_functions = $fns;
+    $map = [];
+    $nf = count($fns);
+    for ($i = 0; $i < $nf; $i++) {
+        $fn: AstFn = $fns[$i];
+        if ($fn == null || !$fn->is_method || $fn->is_static || $fn->cls == null) {
+            continue;
+        }
+        $k = "m:" . $fn->name;
+        if (!array_key_exists($k, $map)) {
+            $map[$k] = [];
+        }
+        $bucket = $map[$k];
+        array_push($bucket, $fn);
+        $map[$k] = $bucket;
+    }
+    $g_borrow_methods_by_name = $map;
+}
+
+fn borrow_get_functions(): array {
+    global $g_borrow_functions;
+    if ($g_borrow_functions === null) {
+        return [];
+    }
+    return $g_borrow_functions;
+}
+
+fn borrow_get_methods_named(string $name): array {
+    global $g_borrow_methods_by_name;
+    if ($g_borrow_methods_by_name === null) {
+        return borrow_get_functions();
+    }
+    $k = "m:" . $name;
+    if (!array_key_exists($k, $g_borrow_methods_by_name)) {
+        return [];
+    }
+    return $g_borrow_methods_by_name[$k];
+}
+
+fn borrow_type_is_linear(AstType $t): bool {
+    if ($t == null) {
+        return false;
+    }
+    $k = $t->kind;
+    if ($k == TY_OWN()) {
+        return true;
+    }
+    if ($k == TY_ARRAY() || $k == TY_VEC() || $k == TY_SET() ||
+        $k == TY_OPTION() || $k == TY_NULLABLE()) {
+        return borrow_type_is_linear($t->elem);
+    }
+    if ($k == TY_MAP()) {
+        return borrow_type_is_linear($t->key) || borrow_type_is_linear($t->val);
+    }
+    if ($k == TY_RESULT()) {
+        return borrow_type_is_linear($t->ok) || borrow_type_is_linear($t->err);
+    }
+    if ($k == TY_TUPLE() || $k == TY_UNION()) {
+        $nm = count($t->members);
+        for ($i = 0; $i < $nm; $i++) {
+            $m: AstType = $t->members[$i];
+            if (borrow_type_is_linear($m)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+fn borrow_intvec_fill(int $n, int $val): IntVec {
+    $cap = $n > 8 ? $n : 8;
+    $v = new IntVec($cap);
+    for ($i = 0; $i < $n; $i++) {
+        $v->push($val);
+    }
+    return $v;
+}
+
+fn borrow_words_for_bits(int $nbits): int {
+    $bpw = borrow_bits_per_word();
+    if ($nbits <= 0) {
+        return 1;
+    }
+    return intdiv($nbits + $bpw - 1, $bpw);
+}
+
+fn borrow_live_set(IntVec $bits, int $base, int $bit): void {
+    $bpw = borrow_bits_per_word();
+    $idx = $base + intdiv($bit, $bpw);
+    $off = $bit % $bpw;
+    $w = $bits->get($idx);
+    $bits->set($idx, $w | (1 << $off));
+}
+
+fn borrow_live_clear(IntVec $bits, int $base, int $bit): void {
+    $bpw = borrow_bits_per_word();
+    $idx = $base + intdiv($bit, $bpw);
+    $off = $bit % $bpw;
+    $mask = 1 << $off;
+    $w = $bits->get($idx);
+    $bits->set($idx, ($w | $mask) ^ $mask);
+}
+
+fn borrow_live_test(IntVec $bits, int $base, int $bit): bool {
+    $bpw = borrow_bits_per_word();
+    $idx = $base + intdiv($bit, $bpw);
+    $off = $bit % $bpw;
+    $w = $bits->get($idx);
+    return (($w >> $off) & 1) != 0;
+}
+
+fn borrow_bitset_zero(IntVec $bits, int $base, int $words): void {
+    for ($w = 0; $w < $words; $w++) {
+        $bits->set($base + $w, 0);
+    }
+}
+
+fn borrow_bitset_copy(IntVec $dst, int $dst_base, IntVec $src, int $src_base, int $words): void {
+    for ($w = 0; $w < $words; $w++) {
+        $dst->set($dst_base + $w, $src->get($src_base + $w));
+    }
+}
+
+fn borrow_bitset_or_into(IntVec $dst, int $dst_base, IntVec $src, int $src_base, int $words): void {
+    for ($w = 0; $w < $words; $w++) {
+        $dst->set($dst_base + $w, $dst->get($dst_base + $w) | $src->get($src_base + $w));
+    }
+}
+
+fn borrow_bitset_equal(IntVec $a, int $a_base, IntVec $b, int $b_base, int $words): bool {
+    for ($w = 0; $w < $words; $w++) {
+        if ($a->get($a_base + $w) != $b->get($b_base + $w)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn borrow_targets_clone(BorrowLoopTargets $src): BorrowLoopTargets {
+    $out = new BorrowLoopTargets();
+    if ($src == null) {
+        return $out;
+    }
+    $nb = count($src->breaks);
+    for ($i = 0; $i < $nb; $i++) {
+        array_push($out->breaks, $src->breaks[$i]);
+    }
+    $nc = count($src->continues);
+    for ($i = 0; $i < $nc; $i++) {
+        array_push($out->continues, $src->continues[$i]);
+    }
+    return $out;
+}
+
+fn borrow_int_add_unique([int] $arr, int $val): void {
+    $n = count($arr);
+    for ($i = 0; $i < $n; $i++) {
+        if ($arr[$i] == $val) {
+            return;
+        }
+    }
+    array_push($arr, $val);
+}
+
+fn borrow_var_add_unique([AstVarSym] $arr, AstVarSym $v): void {
+    if ($v == null) {
+        return;
+    }
+    $n = count($arr);
+    for ($i = 0; $i < $n; $i++) {
+        if ($arr[$i] === $v) {
+            return;
+        }
+    }
+    array_push($arr, $v);
+}
+
+fn borrow_copy_alts([BorrowAlternative] $dst, array $src): void {
+    $n = count($src);
+    for ($i = 0; $i < $n; $i++) {
+        $alt: BorrowAlternative = $src[$i];
+        array_push($dst, new BorrowAlternative($alt->group, $alt->arm));
+    }
+}
+
+fn borrow_alts_same([BorrowAlternative] $a, array $b): bool {
+    $na = count($a);
+    if ($na != count($b)) {
+        return false;
+    }
+    for ($i = 0; $i < $na; $i++) {
+        $bi: BorrowAlternative = $b[$i];
+        if ($a[$i]->group != $bi->group || $a[$i]->arm != $bi->arm) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn borrow_alts_exclusive([BorrowAlternative] $a, [BorrowAlternative] $b): bool {
+    $na = count($a);
+    $nb = count($b);
+    for ($i = 0; $i < $na; $i++) {
+        $aa = $a[$i];
+        for ($j = 0; $j < $nb; $j++) {
+            $bb = $b[$j];
+            if ($aa->group == $bb->group && $aa->arm != $bb->arm) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// =====================================================================
+// Section 3: Type Overlap, Aliasing & Shared-Ref Predicates
+// =====================================================================
+
+fn borrow_global_storage(AstVarSym $v): bool {
+    return $v != null && ($v->is_program_global || $v->is_global_alias);
+}
+
+fn borrow_same_global(AstVarSym $a, AstVarSym $b): bool {
+    if ($a === $b) {
+        return true;
+    }
+    return borrow_global_storage($a) && borrow_global_storage($b) && $a->uid == $b->uid;
+}
+
+fn borrow_same_var_slot(AstVarSym $a, AstVarSym $b): bool {
+    if ($a === $b) {
+        return true;
+    }
+    return $a != null && $b != null && $a->uid >= 0 && $a->uid == $b->uid;
+}
+
+fn borrow_root_var(AstExpr $e): AstVarSym {
+    if ($e == null) {
+        return null;
+    }
+    $k = $e->kind;
+    if ($k == EX_VAR()) {
+        return $e->sym;
+    }
+    if ($k == EX_FIELD()) {
+        return borrow_root_var($e->obj);
+    }
+    if ($k == EX_INDEX()) {
+        return borrow_root_var($e->obj);
+    }
+    if ($k == EX_DEREF()) {
+        return borrow_root_var($e->operand);
+    }
+    return null;
+}
+
+fn borrow_heap_object_base(AstType $t): AstType {
+    $cur = $t;
+    while ($cur != null && ($cur->kind == TY_REF() || $cur->kind == TY_MUTREF() || $cur->kind == TY_RC())) {
+        $cur = $cur->elem;
+    }
+    if ($cur != null && ($cur->kind == TY_CLASS() || $cur->kind == TY_STRUCT() || $cur->kind == TY_INTERFACE())) {
+        return $cur;
+    }
+    return null;
+}
+
+fn borrow_class_is_subclass(AstClass $cls, AstClass $base): bool {
+    $c = $cls;
+    while ($c != null) {
+        if ($c === $base) {
+            return true;
+        }
+        $c = $c->base;
+    }
+    return false;
+}
+
+fn borrow_class_implements(AstClass $cls, string $iface): bool {
+    $c = $cls;
+    while ($c != null) {
+        $ni = count($c->interfaces);
+        for ($i = 0; $i < $ni; $i++) {
+            if (strval($c->interfaces[$i]) === $iface) {
+                return true;
+            }
+        }
+        $c = $c->base;
+    }
+    return false;
+}
+
+fn borrow_heap_types_overlap(AstType $a_in, AstType $b_in): bool {
+    $a = borrow_heap_object_base($a_in);
+    $b = borrow_heap_object_base($b_in);
+    if ($a == null || $b == null) {
+        return false;
+    }
+    if ($a->kind == TY_INTERFACE() && $b->kind == TY_INTERFACE()) {
+        return true;
+    }
+    if ($a->kind == $b->kind && strlen($a->name) > 0 && $a->name === $b->name) {
+        return true;
+    }
+    $ac = $a->decl;
+    $bc = $b->decl;
+    if ($ac != null && $bc != null &&
+        (borrow_class_is_subclass($ac, $bc) || borrow_class_is_subclass($bc, $ac))) {
+        return true;
+    }
+    if ($ac != null && $b->kind == TY_INTERFACE() && borrow_class_implements($ac, $b->name)) {
+        return true;
+    }
+    if ($bc != null && $a->kind == TY_INTERFACE() && borrow_class_implements($bc, $a->name)) {
+        return true;
+    }
+    return false;
+}
+
+fn borrow_same_mutable_storage_family(int $a, int $b): bool {
+    $ac = $a == TY_ARRAY() || $a == TY_VEC() || $a == TY_MAP() || $a == TY_SET() || $a == TY_TUPLE();
+    $bc = $b == TY_ARRAY() || $b == TY_VEC() || $b == TY_MAP() || $b == TY_SET() || $b == TY_TUPLE();
+    return $ac && $bc;
+}
+
+fn borrow_heap_type_children_related(AstType $t, AstType $other, BorrowTypeSeen $seen, int $depth): bool {
+    if ($t == null) {
+        return false;
+    }
+    $base = borrow_heap_object_base($t);
+    if ($base != null) {
+        $c = $base->decl;
+        while ($c != null) {
+            $nf = count($c->fields);
+            for ($i = 0; $i < $nf; $i++) {
+                $field: AstField = $c->fields[$i];
+                if (borrow_heap_types_related_walk($field->type, $other, $seen, $depth + 1)) {
+                    return true;
+                }
+            }
+            $c = $c->base;
+        }
+    }
+    $k = $t->kind;
+    if ($k == TY_REF() || $k == TY_MUTREF() || $k == TY_PTR() || $k == TY_OWN() ||
+        $k == TY_RC() || $k == TY_OPTION() || $k == TY_NULLABLE() ||
+        $k == TY_ARRAY() || $k == TY_VEC() || $k == TY_SET()) {
+        return borrow_heap_types_related_walk($t->elem, $other, $seen, $depth + 1);
+    }
+    if ($k == TY_MAP()) {
+        return borrow_heap_types_related_walk($t->key, $other, $seen, $depth + 1) ||
+               borrow_heap_types_related_walk($t->val, $other, $seen, $depth + 1);
+    }
+    if ($k == TY_RESULT()) {
+        return borrow_heap_types_related_walk($t->ok, $other, $seen, $depth + 1) ||
+               borrow_heap_types_related_walk($t->err, $other, $seen, $depth + 1);
+    }
+    if ($k == TY_TUPLE() || $k == TY_UNION()) {
+        $nm = count($t->members);
+        for ($i = 0; $i < $nm; $i++) {
+            $m: AstType = $t->members[$i];
+            if (borrow_heap_types_related_walk($m, $other, $seen, $depth + 1)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if ($k == TY_FN()) {
+        return true;
+    }
+    return false;
+}
+
+fn borrow_type_is_scalar_nonheap(AstType $t): bool {
+    if ($t == null) {
+        return true;
+    }
+    $k = $t->kind;
+    return ($k >= TY_INT() && $k <= TY_VOID()) || $k == TY_NULL() || $k == TY_ENUM() || $k == TY_ERROR();
+}
+
+fn borrow_heap_types_related_walk(AstType $a, AstType $b, BorrowTypeSeen $seen, int $depth): bool {
+    if ($a == null || $b == null) {
+        return false;
+    }
+    if ($depth > 64) {
+        return true;
+    }
+    if ($a->kind == TY_MIXED() || $b->kind == TY_MIXED() ||
+        $a->kind == TY_FN() || $b->kind == TY_FN()) {
+        return true;
+    }
+    if (borrow_type_is_scalar_nonheap($a) || borrow_type_is_scalar_nonheap($b)) {
+        return false;
+    }
+    if (borrow_same_mutable_storage_family($a->kind, $b->kind)) {
+        return true;
+    }
+    if (borrow_heap_types_overlap($a, $b)) {
+        return true;
+    }
+    $nseen = count($seen->a);
+    for ($i = 0; $i < $nseen; $i++) {
+        $sa = $seen->a[$i];
+        $sb = $seen->b[$i];
+        if (($sa === $a && $sb === $b) || ($sa === $b && $sb === $a)) {
+            return false;
+        }
+    }
+    if ($nseen >= 128) {
+        return true;
+    }
+    array_push($seen->a, $a);
+    array_push($seen->b, $b);
+    return borrow_heap_type_children_related($a, $b, $seen, $depth) ||
+           borrow_heap_type_children_related($b, $a, $seen, $depth);
+}
+
+fn borrow_heap_types_related(AstType $a, AstType $b): bool {
+    $seen = new BorrowTypeSeen();
+    return borrow_heap_types_related_walk($a, $b, $seen, 0);
+}
+
+fn borrow_scalar_ref_origins_may_alias(AstVarSym $a, AstVarSym $b): bool {
+    if ($a == null || $b == null) {
+        return false;
+    }
+    $a_ref = $a->is_param && ($a->is_param_ref ||
+        ($a->type != null && ($a->type->kind == TY_REF() || $a->type->kind == TY_MUTREF())));
+    $b_ref = $b->is_param && ($b->is_param_ref ||
+        ($b->type != null && ($b->type->kind == TY_REF() || $b->type->kind == TY_MUTREF())));
+    if (!(($a_ref && ($b_ref || borrow_global_storage($b))) ||
+          ($b_ref && borrow_global_storage($a)))) {
+        return false;
+    }
+    $at = $a->type;
+    $bt = $b->type;
+    if ($at != null && ($at->kind == TY_REF() || $at->kind == TY_MUTREF())) {
+        $at = $at->elem;
+    } elseif (!$a->is_param_ref) {
+        return false;
+    }
+    if ($bt != null && ($bt->kind == TY_REF() || $bt->kind == TY_MUTREF())) {
+        $bt = $bt->elem;
+    } elseif (!$b->is_param_ref) {
+        return false;
+    }
+    if ($at == null || $bt == null || $at->kind == TY_MIXED() || $bt->kind == TY_MIXED()) {
+        return true;
+    }
+    if ($at->kind != $bt->kind) {
+        return false;
+    }
+    if ($at->kind == TY_CLASS() || $at->kind == TY_STRUCT() || $at->kind == TY_INTERFACE()) {
+        return borrow_heap_types_related($at, $bt);
+    }
+    return strlen($at->name) == 0 || strlen($bt->name) == 0 || $at->name === $bt->name;
+}
+
+fn borrow_origins_may_alias(AstVarSym $a, AstVarSym $b): bool {
+    if ($a == null || $b == null) {
+        return false;
+    }
+    if (borrow_same_global($a, $b)) {
+        return true;
+    }
+    $ai = $a;
+    if ($a->alias_origin != null) {
+        $ai = $a->alias_origin;
+    }
+    $bi = $b;
+    if ($b->alias_origin != null) {
+        $bi = $b->alias_origin;
+    }
+    if (borrow_same_global($ai, $bi)) {
+        return true;
+    }
+    if (($a->type != null && $a->type->kind == TY_MIXED()) ||
+        ($b->type != null && $b->type->kind == TY_MIXED())) {
+        return true;
+    }
+    if (borrow_heap_types_related($a->type, $b->type) &&
+        ($a->alias_unknown || $b->alias_unknown || $a->is_param || $b->is_param ||
+         $ai->is_param || $bi->is_param)) {
+        return true;
+    }
+    return borrow_scalar_ref_origins_may_alias($a, $b);
+}
+
+fn borrow_expr_uses_shared_ref(AstExpr $e): bool {
+    if ($e == null) {
+        return false;
+    }
+    if ($e->type != null && $e->type->kind == TY_REF()) {
+        return true;
+    }
+    if ($e->borrow_origin != null) {
+        $origin = $e->borrow_origin;
+        if ($origin->shared_alias ||
+            ($origin->type != null && $origin->type->kind == TY_REF())) {
+            return true;
+        }
+    }
+    $k = $e->kind;
+    if ($k == EX_VAR()) {
+        return $e->sym != null && $e->sym->shared_alias;
+    }
+    if ($k == EX_FIELD() || $k == EX_INDEX()) {
+        return borrow_expr_uses_shared_ref($e->obj);
+    }
+    if ($k == EX_DEREF() || $k == EX_CAST()) {
+        return borrow_expr_uses_shared_ref($e->operand);
+    }
+    if ($k == EX_ASSIGN()) {
+        return borrow_expr_uses_shared_ref($e->right);
+    }
+    if ($k == EX_BIN()) {
+        return borrow_expr_uses_shared_ref($e->left) || borrow_expr_uses_shared_ref($e->right);
+    }
+    if ($k == EX_TERNARY()) {
+        return borrow_expr_uses_shared_ref($e->right) || borrow_expr_uses_shared_ref($e->third);
+    }
+    if ($k == EX_MATCH()) {
+        $nc = count($e->cases);
+        for ($i = 0; $i < $nc; $i++) {
+            $mc: AstMatchCase = $e->cases[$i];
+            if (borrow_expr_uses_shared_ref($mc->body)) {
+                return true;
+            }
+        }
+        return borrow_expr_uses_shared_ref($e->third);
+    }
+    if ($k == EX_ARRAY_LIT() || $k == EX_TUPLE_LIT()) {
+        $ne = count($e->elems);
+        for ($i = 0; $i < $ne; $i++) {
+            $el: AstExpr = $e->elems[$i];
+            if (borrow_expr_uses_shared_ref($el)) {
+                return true;
+            }
+        }
+        $nv = count($e->vals);
+        for ($i = 0; $i < $nv; $i++) {
+            $kv: AstExpr = $e->keys[$i];
+            $vv: AstExpr = $e->vals[$i];
+            if (borrow_expr_uses_shared_ref($kv) || borrow_expr_uses_shared_ref($vv)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    if ($k == EX_MAP_LIT()) {
+        $nv = count($e->vals);
+        for ($i = 0; $i < $nv; $i++) {
+            $kv: AstExpr = $e->keys[$i];
+            $vv: AstExpr = $e->vals[$i];
+            if (borrow_expr_uses_shared_ref($kv) || borrow_expr_uses_shared_ref($vv)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+// =====================================================================
+// Section 4: CFG Construction, Effects & Expression/Statement Walkers
+// =====================================================================
+
+fn borrow_node_new(BorrowCfg $cfg, AstStmt $stmt): int {
+    global $g_borrow_nodes;
+    $n = new BorrowNode($stmt);
+    array_push($g_borrow_nodes, $n);
+    return count($g_borrow_nodes) - 1;
+}
+
+fn borrow_node_at(BorrowCfg $cfg, int $id): BorrowNode {
+    global $g_borrow_nodes;
+    $n: BorrowNode = $g_borrow_nodes[$id];
+    return $n;
+}
+
+fn borrow_edge(BorrowCfg $cfg, int $from, int $to): void {
+    if ($from < 0 || $to < 0) {
+        return;
+    }
+    borrow_int_add_unique(borrow_node_at($cfg, $from)->succ, $to);
+    borrow_int_add_unique(borrow_node_at($cfg, $to)->pred, $from);
+}
+
+fn borrow_clear_successors(BorrowCfg $cfg, int $from): void {
+    if ($cfg == null || $from < 0) {
+        return;
+    }
+    $n = borrow_node_at($cfg, $from);
+    $ns = count($n->succ);
+    for ($i = 0; $i < $ns; $i++) {
+        $to = $n->succ[$i];
+        if ($to < 0) {
+            continue;
+        }
+        $target = borrow_node_at($cfg, $to);
+        $new_pred = [];
+        $np = count($target->pred);
+        $removed = false;
+        for ($p = 0; $p < $np; $p++) {
+            if (!$removed && $target->pred[$p] == $from) {
+                $removed = true;
+                continue;
+            }
+            array_push($new_pred, $target->pred[$p]);
+        }
+        $target->pred = [];
+        $nnp = count($new_pred);
+        for ($p = 0; $p < $nnp; $p++) {
+            array_push($target->pred, intval($new_pred[$p]));
+        }
+    }
+    $n->succ = [];
+}
+
+fn borrow_use_var(BorrowNode $n, AstVarSym $v): void {
+    borrow_var_add_unique($n->uses, $v);
+}
+
+fn borrow_def_var(BorrowNode $n, AstVarSym $v): void {
+    borrow_var_add_unique($n->defs, $v);
+}
+
+fn borrow_flow_event(BorrowCfg $cfg, BorrowNode $n, AstVarSym $v, AstExpr $place, Token $tok, int $kind): void {
+    if ($v == null) {
+        return;
+    }
+    $ev = new BorrowFlowEvent($v, $place, $tok, $kind);
+    if ($cfg != null) {
+        borrow_copy_alts($ev->alternatives, borrow_active_alts());
+    }
+    array_push($n->flow, $ev);
+}
+
+fn borrow_init_var(BorrowCfg $cfg, BorrowNode $n, AstVarSym $v, AstExpr $place, Token $tok): void {
+    borrow_flow_event($cfg, $n, $v, $place, $tok, borrow_flow_init());
+}
+
+fn borrow_write_push(BorrowNode $n, BorrowWrite $w): void {
+    if ($n == null || $w == null) {
+        return;
+    }
+    borrow_copy_alts($w->alternatives, borrow_active_alts());
+    array_push($n->writes, $w);
+}
+
+fn borrow_write_var(BorrowNode $n, AstVarSym $v): void {
+    if ($v == null) {
+        return;
+    }
+    $w = new BorrowWrite(count($n->flow));
+    $w->origin = $v;
+    borrow_write_push($n, $w);
+    borrow_def_var($n, $v);
+}
+
+fn borrow_write_global_effect(BorrowNode $n, AstVarSym $g): void {
+    if ($n == null || $g == null) {
+        return;
+    }
+    $alts = borrow_active_alts();
+    $nw = count($n->writes);
+    for ($i = 0; $i < $nw; $i++) {
+        $prior = $n->writes[$i];
+        if (!$prior->unknown_global && borrow_same_global($prior->origin, $g) &&
+            borrow_alts_same($prior->alternatives, $alts)) {
+            return;
+        }
+    }
+    $w = new BorrowWrite(count($n->flow));
+    $w->origin = $g;
+    $w->object_type = $g->type;
+    $w->may_alias = true;
+    borrow_write_push($n, $w);
+}
+
+fn borrow_write_global_escape_effect(BorrowNode $n, AstVarSym $g): void {
+    if ($n == null || $g == null) {
+        return;
+    }
+    borrow_write_global_effect($n, $g);
+    $alts = borrow_active_alts();
+    $nw = count($n->writes);
+    for ($i = 0; $i < $nw; $i++) {
+        $w = $n->writes[$i];
+        if (!borrow_same_global($w->origin, $g) ||
+            !borrow_alts_same($w->alternatives, $alts)) {
+            continue;
+        }
+        $w->closure_escape_arg = true;
+        $w->may_alias = true;
+        return;
+    }
+}
+
+fn borrow_write_unknown_global_effect(BorrowNode $n): void {
+    if ($n == null) {
+        return;
+    }
+    $alts = borrow_active_alts();
+    $nw = count($n->writes);
+    for ($i = 0; $i < $nw; $i++) {
+        $prior = $n->writes[$i];
+        if ($prior->unknown_global &&
+            borrow_alts_same($prior->alternatives, $alts)) {
+            return;
+        }
+    }
+    $w = new BorrowWrite(count($n->flow));
+    $w->unknown_global = true;
+    borrow_write_push($n, $w);
+}
+
+fn borrow_write_object(BorrowNode $n, AstVarSym $root, AstType $object_type, AstExpr $place): void {
+    if ($root == null) {
+        return;
+    }
+    $origin = $root;
+    if ($root->alias_origin != null) {
+        $origin = $root->alias_origin;
+    }
+    $w = new BorrowWrite(count($n->flow));
+    $w->origin = $origin;
+    $w->place = $place;
+    if ($object_type != null) {
+        $w->object_type = $object_type;
+    } else {
+        $w->object_type = $root->type;
+    }
+    $w->may_alias = $root->alias_unknown || $origin->is_param || $origin->alias_unknown ||
+        ($object_type != null && !borrow_heap_types_overlap($root->type, $object_type));
+    borrow_write_push($n, $w);
+}
+
+fn borrow_write_unknown_heap_object(BorrowNode $n, AstType $object_type, AstExpr $place): void {
+    if ($n == null || $object_type == null) {
+        return;
+    }
+    $w = new BorrowWrite(count($n->flow));
+    $w->place = $place;
+    $w->object_type = $object_type;
+    $w->may_alias = true;
+    $w->unknown_object = true;
+    borrow_write_push($n, $w);
+}
+
+fn borrow_write_unknown_heap_escape(BorrowNode $n, AstType $object_type): void {
+    if ($n == null || $object_type == null) {
+        return;
+    }
+    $alts = borrow_active_alts();
+    $nw = count($n->writes);
+    for ($i = 0; $i < $nw; $i++) {
+        $prior = $n->writes[$i];
+        if ($prior->unknown_object && $prior->closure_escape_arg &&
+            $prior->object_type === $object_type &&
+            borrow_alts_same($prior->alternatives, $alts)) {
+            return;
+        }
+    }
+    borrow_write_unknown_heap_object($n, $object_type, null);
+    $last = $n->writes[count($n->writes) - 1];
+    $last->closure_escape_arg = true;
+}
+
+fn borrow_fn_key(AstFn $fn): string {
+    if ($fn->is_closure) {
+        return "c:" . $fn->fn_id;
+    }
+    if ($fn->cls != null) {
+        return "m:" . $fn->cls->name . "::" . $fn->name;
+    }
+    return "f:" . $fn->name;
+}
+
+fn borrow_record_callee(AstFn $callee): void {
+    global $g_borrow_rec_caller;
+    global $g_borrow_fn_to_idx;
+    global $g_borrow_callers;
+    if ($callee == null || $g_borrow_rec_caller === null) {
+        return;
+    }
+    $caller_idx = intval($g_borrow_rec_caller);
+    if ($caller_idx < 0 || $g_borrow_fn_to_idx === null) {
+        return;
+    }
+    $k = borrow_fn_key($callee);
+    if (!array_key_exists($k, $g_borrow_fn_to_idx)) {
+        return;
+    }
+    $callee_idx = intval($g_borrow_fn_to_idx[$k]);
+    if ($callee_idx < 0 || $callee_idx == $caller_idx) {
+        return;
+    }
+    $ck = "c:" . $callee_idx;
+    if (!array_key_exists($ck, $g_borrow_callers)) {
+        $g_borrow_callers[$ck] = [$caller_idx];
+        return;
+    }
+    $list = $g_borrow_callers[$ck];
+    $nl = count($list);
+    if ($nl > 0 && intval($list[$nl - 1]) == $caller_idx) {
+        return;
+    }
+    for ($i = 0; $i < $nl; $i++) {
+        if (intval($list[$i]) == $caller_idx) {
+            return;
+        }
+    }
+    array_push($list, $caller_idx);
+    $g_borrow_callers[$ck] = $list;
+}
+
+fn borrow_collect_global_effects(BorrowNode $n, AstFn $target): void {
+    if ($n == null || $target == null) {
+        return;
+    }
+    borrow_record_callee($target);
+    $ngw = count($target->borrow_global_writes);
+    for ($i = 0; $i < $ngw; $i++) {
+        $gv: AstVarSym = $target->borrow_global_writes[$i];
+        borrow_write_global_effect($n, $gv);
+    }
+    $nge = count($target->borrow_global_escapes);
+    for ($i = 0; $i < $nge; $i++) {
+        $ge: AstVarSym = $target->borrow_global_escapes[$i];
+        borrow_write_global_escape_effect($n, $ge);
+    }
+    $nhe = count($target->borrow_heap_escapes);
+    for ($i = 0; $i < $nhe; $i++) {
+        $ht: AstType = $target->borrow_heap_escapes[$i];
+        borrow_write_unknown_heap_escape($n, $ht);
+    }
+    if ($target->borrow_unknown_global_write || count($target->body) == 0) {
+        borrow_write_unknown_global_effect($n);
+    }
+}
+
+fn borrow_method_builtin_mutates_receiver(AstExpr $call): bool {
+    if ($call == null || strlen($call->builtin) == 0) {
+        return true;
+    }
+    $name = $call->builtin;
+    return $name !== "count" &&
+           $name !== "array_key_exists" &&
+           $name !== "array_get" &&
+           $name !== "array_keys" &&
+           $name !== "array_values" &&
+           $name !== "exception_get_message";
+}
+
+fn borrow_collect_method_effects(BorrowNode $n, AstExpr $call): bool {
+    if ($n == null || $call == null) {
+        return true;
+    }
+    $target = $call->target_fn;
+    if (strlen($call->builtin) > 0) {
+        return borrow_method_builtin_mutates_receiver($call);
+    }
+    if ($target == null && $call->field_res != null) {
+        borrow_write_unknown_global_effect($n);
+        borrow_write_unknown_heap_object($n, ast_ty_mixed(), null);
+        return true;
+    }
+    $mutates = ($target == null) || $target->borrow_mutates_receiver;
+    $recv_type: AstType = null;
+    if ($call->obj != null) {
+        $recv_type = $call->obj->type;
+    }
+    $recv = borrow_heap_object_base($recv_type);
+    $static_cls: AstClass = null;
+    if ($recv != null) {
+        $static_cls = $recv->decl;
+    }
+    if ($static_cls == null || ($recv->kind != TY_CLASS() && $recv->kind != TY_INTERFACE())) {
+        borrow_collect_global_effects($n, $target);
+        borrow_write_unknown_global_effect($n);
+        return true;
+    }
+
+    $saw_impl = $target != null && count($target->body) > 0 && !$target->is_abstract;
+    $target_collected = false;
+    if ($saw_impl) {
+        borrow_collect_global_effects($n, $target);
+        $target_collected = true;
+    }
+    $fns = borrow_get_methods_named($call->name);
+    $nf = count($fns);
+    for ($i = 0; $i < $nf; $i++) {
+        $cand: AstFn = $fns[$i];
+        if ($cand == null || !$cand->is_method || $cand->is_static ||
+            $cand->name !== $call->name || $cand->cls == null) {
+            continue;
+        }
+        $dispatchable = borrow_class_is_subclass($cand->cls, $static_cls) ||
+            ($recv->kind == TY_INTERFACE() && borrow_class_implements($cand->cls, $static_cls->name));
+        if (!$dispatchable || ($cand->is_abstract && count($cand->body) == 0)) {
+            continue;
+        }
+        $saw_impl = true;
+        if ($cand !== $target || !$target_collected) {
+            borrow_collect_global_effects($n, $cand);
+            if ($cand === $target) {
+                $target_collected = true;
+            }
+        }
+        if (count($cand->body) == 0) {
+            $mutates = true;
+            borrow_write_unknown_heap_object($n, $recv, null);
+        } elseif ($cand->borrow_mutates_receiver) {
+            $mutates = true;
+        }
+    }
+    if (!$saw_impl) {
+        borrow_collect_global_effects($n, $target);
+        borrow_write_unknown_global_effect($n);
+        borrow_write_unknown_heap_object($n, $recv, null);
+    }
+    return $mutates || !$saw_impl;
+}
+
+fn borrow_clone_place_node(AstExpr $src, AstExpr $new_obj): AstExpr {
+    $c = ast_expr_new($src->kind, $src->tok);
+    $c->type = $src->type;
+    $c->name = $src->name;
+    $c->name_tok = $src->name_tok;
+    $c->sym = $src->sym;
+    $c->obj = $new_obj;
+    $c->idx = $src->idx;
+    $c->field_res = $src->field_res;
+    return $c;
+}
+
+fn borrow_compose_place(BorrowCfg $cfg, AstExpr $base, AstExpr $relative): AstExpr {
+    if ($relative == null || $relative->kind == EX_VAR()) {
+        return $base;
+    }
+    $rel_base: AstExpr = null;
+    if ($relative->kind == EX_FIELD() || $relative->kind == EX_INDEX()) {
+        $rel_base = $relative->obj;
+    }
+    if ($rel_base == null) {
+        return $base;
+    }
+    $composed_base = borrow_compose_place($cfg, $base, $rel_base);
+    $composed = borrow_clone_place_node($relative, $composed_base);
+    global $g_borrow_synth;
+    array_push($g_borrow_synth, $composed);
+    return $composed;
+}
+
+fn borrow_write_through(BorrowCfg $cfg, BorrowNode $n, AstVarSym $holder, AstExpr $rel_place): void {
+    if ($holder == null) {
+        return;
+    }
+    $origin: AstVarSym = null;
+    if ($holder->borrow_origin != null) {
+        $origin = $holder->borrow_origin;
+    } elseif ($holder->is_param && $holder->type != null && $holder->type->kind == TY_MUTREF()) {
+        $origin = $holder;
+    }
+    if ($origin == null) {
+        return;
+    }
+    $w = new BorrowWrite(count($n->flow));
+    $w->origin = $origin;
+    if (borrow_root_var($rel_place) === $holder) {
+        if ($holder->borrow_place != null) {
+            $w->place = borrow_compose_place($cfg, $holder->borrow_place, $rel_place);
+        } else {
+            $w->place = $rel_place;
+        }
+    } else {
+        $w->place = $holder->borrow_place;
+    }
+    $w->through = $holder;
+    if ($holder->type != null &&
+        ($holder->type->kind == TY_REF() || $holder->type->kind == TY_MUTREF())) {
+        $w->object_type = $holder->type->elem;
+    } else {
+        $w->object_type = $origin->type;
+    }
+    $w->may_alias = $origin->is_param || $origin->alias_unknown;
+    borrow_write_push($n, $w);
+}
+
+fn borrow_event_add(BorrowCfg $cfg, BorrowNode $n, AstVarSym $origin, AstVarSym $holder, AstExpr $place, bool $is_mut, Token $tok): void {
+    if ($origin == null) {
+        return;
+    }
+    $ev = new BorrowEvent($origin, $holder, $place, $is_mut, count($n->flow), $tok);
+    if ($cfg != null) {
+        borrow_copy_alts($ev->alternatives, borrow_active_alts());
+    }
+    array_push($n->borrows, $ev);
+}
+
+fn borrow_alternative_push(BorrowCfg $cfg, int $group, int $arm): void {
+    global $g_borrow_active_alts;
+    array_push($g_borrow_active_alts, new BorrowAlternative($group, $arm));
+}
+
+fn borrow_alternative_pop(BorrowCfg $cfg): void {
+    global $g_borrow_active_alts;
+    if ($cfg == null || $g_borrow_active_alts === null || count($g_borrow_active_alts) == 0) {
+        return;
+    }
+    array_pop($g_borrow_active_alts);
+}
+
+fn borrow_builtin_mutates_first(string $name): bool {
+    if (strlen($name) == 0) {
+        return false;
+    }
+    switch ($name) {
+        case "sort": return true;
+        case "rsort": return true;
+        case "asort": return true;
+        case "arsort": return true;
+        case "ksort": return true;
+        case "krsort": return true;
+        case "usort": return true;
+        case "uasort": return true;
+        case "uksort": return true;
+        case "shuffle": return true;
+        case "array_pop": return true;
+        case "array_push": return true;
+        case "array_shift": return true;
+        case "array_unshift": return true;
+        case "array_splice": return true;
+        case "array_walk": return true;
+        case "array_walk_recursive": return true;
+        case "unset": return true;
+        default: return false;
+    }
+}
+
+fn borrow_constructor_of(AstClass $c): AstFn {
+    if ($c == null) {
+        return null;
+    }
+    $nm = count($c->methods);
+    for ($i = 0; $i < $nm; $i++) {
+        $fn: AstFn = $c->methods[$i];
+        if ($fn != null && $fn->name === "__construct") {
+            return $fn;
+        }
+    }
+    if ($c->base != null) {
+        return borrow_constructor_of($c->base);
+    }
+    return null;
+}
+
+fn borrow_collect_ref_call_result(BorrowCfg $cfg, BorrowNode $n, AstExpr $e, array $args, AstVarSym $holder): void {
+    if ($holder == null || $e == null || $e->borrow_origin == null || $e->type == null) {
+        return;
+    }
+    if ($e->type->kind != TY_REF() && $e->type->kind != TY_MUTREF()) {
+        return;
+    }
+    $has_barg = $e->has_borrow_param && $e->borrow_param_index >= 0 && $e->borrow_param_index < count($args);
+    $global_result = borrow_global_storage($e->borrow_origin);
+    if (!$has_barg && !$global_result && !$e->has_borrow_receiver) {
+        return;
+    }
+    borrow_event_add($cfg, $n, $e->borrow_origin, $holder, $e->borrow_place,
+                     $e->type->kind == TY_MUTREF(), $e->tok);
+    $nb = count($n->borrows);
+    if ($nb > 0) {
+        $n->borrows[$nb - 1]->parent_sym = $e->borrow_parent;
+    }
+}
+
+fn borrow_collect_place_indices(BorrowCfg $cfg, BorrowNode $n, AstExpr $place): void {
+    if ($place == null) {
+        return;
+    }
+    if ($place->kind == EX_FIELD()) {
+        borrow_collect_place_indices($cfg, $n, $place->obj);
+    } elseif ($place->kind == EX_INDEX()) {
+        borrow_collect_place_indices($cfg, $n, $place->obj);
+        borrow_collect_expr($cfg, $n, $place->idx, null);
+    } elseif ($place->kind == EX_DEREF()) {
+        borrow_collect_expr($cfg, $n, $place->operand, null);
+    } elseif ($place->kind != EX_VAR()) {
+        borrow_collect_expr($cfg, $n, $place, null);
+    }
+}
+
+fn borrow_param_effective_type(AstParam $pm): AstType {
+    if ($pm == null) {
+        return null;
+    }
+    if ($pm->resolved != null) {
+        return $pm->resolved;
+    }
+    return $pm->type;
+}
+
+fn borrow_collect_call_arg(BorrowCfg $cfg, BorrowNode $n, AstExpr $arg, int $idx, AstFn $target, string $name, int $ret_param, AstVarSym $ret_holder, bool $may_escape): void {
+    $flow_start = count($n->flow);
+    $arg_holder: AstVarSym = null;
+    if ($idx == $ret_param) {
+        $arg_holder = $ret_holder;
+    }
+    borrow_collect_expr($cfg, $n, $arg, $arg_holder);
+    if ($arg != null && $arg->is_move_source && borrow_root_var($arg) != null) {
+        borrow_write_var($n, borrow_root_var($arg));
+    }
+    $pm: AstParam = null;
+    if ($target != null && $idx < count($target->params)) {
+        $pm = $target->params[$idx];
+    }
+    $param_type = borrow_param_effective_type($pm);
+    $is_ref_arg = ($arg != null && $arg->type != null &&
+        ($arg->type->kind == TY_REF() || $arg->type->kind == TY_MUTREF()));
+    $is_ref_param = ($param_type != null &&
+        ($param_type->kind == TY_REF() || $param_type->kind == TY_MUTREF()));
+    $borrow_arg = ($pm != null && $pm->by_ref) || $is_ref_param || ($pm == null && $is_ref_arg);
+    if ($borrow_arg) {
+        $nf = count($n->flow);
+        for ($fi = $flow_start; $fi < $nf; $fi++) {
+            $fl = $n->flow[$fi];
+            if ($fl->kind == borrow_flow_use()) {
+                $fl->borrow_source = true;
+            }
+        }
+    }
+    $may_mut_heap = ($target == null) || ($pm == null) || !$target->has_body ||
+        $target->is_method || $pm->mutates_heap_alias || $pm->captures_heap_alias;
+    if ($may_mut_heap && $arg != null && !($pm != null && $pm->by_ref) && !$is_ref_arg &&
+        (borrow_heap_object_base($arg->type) != null ||
+         ($arg->type != null && $arg->type->kind == TY_MIXED()) ||
+         borrow_heap_types_related($arg->type, $arg->type))) {
+        $root = borrow_root_var($arg);
+        if ($root != null) {
+            borrow_write_object($n, $root, $arg->type, $arg);
+        } else {
+            borrow_write_unknown_heap_object($n, $arg->type, null);
+        }
+        $nw = count($n->writes);
+        if ($may_escape && $nw > 0) {
+            $w = $n->writes[$nw - 1];
+            $w->closure_escape_arg = true;
+            $w->may_alias = true;
+        }
+        if ($pm != null && $pm->captures_heap_alias && $nw > 0) {
+            $w = $n->writes[$nw - 1];
+            $w->closure_escape_arg = true;
+            $w->may_alias = true;
+        }
+    }
+    borrow_collect_call_arg_post($cfg, $n, $arg, $idx, $target, $pm, $param_type, $name, $ret_param, $ret_holder);
+}
+
+fn borrow_collect_call_arg_post(BorrowCfg $cfg, BorrowNode $n, AstExpr $arg, int $idx, AstFn $target, AstParam $pm, AstType $param_type, string $name, int $ret_param, AstVarSym $ret_holder): void {
+    $is_ref_param = ($param_type != null &&
+        ($param_type->kind == TY_REF() || $param_type->kind == TY_MUTREF()));
+    $is_ref_arg = ($arg != null && $arg->type != null &&
+        ($arg->type->kind == TY_REF() || $arg->type->kind == TY_MUTREF()));
+    if ($pm != null && $pm->by_ref && $arg != null && $arg->kind == EX_VAR()) {
+        if (!($idx == $ret_param && $ret_holder != null)) {
+            $v = $arg->sym;
+            borrow_event_add($cfg, $n, $v, null, $arg, true, $arg->tok);
+            $nb = count($n->borrows);
+            if ($nb > 0 && $param_type != null &&
+                ($param_type->kind == TY_BOOL() || $param_type->kind == TY_INT() ||
+                 $param_type->kind == TY_FLOAT() || $param_type->kind == TY_STRING())) {
+                $n->borrows[$nb - 1]->slot_only = true;
+            }
+        }
+    } elseif (($is_ref_param || ($pm == null && $is_ref_arg)) && $arg != null && $arg->kind == EX_VAR()) {
+        $v = $arg->sym;
+        $pt = $arg->type;
+        if ($pm != null) {
+            $pt = $param_type;
+        }
+        $is_mut = ($pt != null && $pt->kind == TY_MUTREF());
+        $origin = $v;
+        if ($v != null && $v->borrow_origin != null) {
+            $origin = $v->borrow_origin;
+        }
+        if (!($idx == $ret_param && $ret_holder != null)) {
+            $vplace: AstExpr = null;
+            if ($v != null) {
+                $vplace = $v->borrow_place;
+            }
+            borrow_event_add($cfg, $n, $origin, null, $vplace, $is_mut, $arg->tok);
+            $nb = count($n->borrows);
+            if ($nb > 0 && $v != null && $v->type != null &&
+                ($v->type->kind == TY_REF() || $v->type->kind == TY_MUTREF())) {
+                $n->borrows[$nb - 1]->parent_sym = $v;
+            }
+        }
+    } elseif ($target == null && borrow_builtin_mutates_first($name) && $idx == 0 &&
+              $arg != null && $arg->kind == EX_VAR()) {
+        borrow_write_var($n, $arg->sym);
+    } elseif ($target == null && borrow_builtin_mutates_first($name) && $idx == 0 &&
+              $arg != null && ($arg->kind == EX_FIELD() || $arg->kind == EX_INDEX() || $arg->kind == EX_DEREF())) {
+        $root = borrow_root_var($arg);
+        if ($root != null && $root->type != null && $root->type->kind == TY_MUTREF()) {
+            borrow_write_through($cfg, $n, $root, $arg);
+        } else {
+            borrow_write_object($n, $root, $arg->type, $arg);
+        }
+    }
+    if ($target == null && ($name === "preg_match" || $name === "preg_match_all") &&
+        $idx == 2 && $arg != null && $arg->kind == EX_VAR()) {
+        borrow_write_var($n, $arg->sym);
+    }
+}
+
+fn borrow_collect_call_args(BorrowCfg $cfg, BorrowNode $n, array $args, AstFn $target, string $name, int $ret_param, AstVarSym $ret_holder, bool $may_escape): void {
+    borrow_record_callee($target);
+    $na = count($args);
+    for ($i = 0; $i < $na; $i++) {
+        $arg: AstExpr = $args[$i];
+        borrow_collect_call_arg($cfg, $n, $arg, $i, $target, $name, $ret_param, $ret_holder, $may_escape);
+    }
+}
+
+fn borrow_collect_closure(BorrowCfg $cfg, BorrowNode $n, AstExpr $e): void {
+    $fn = $e->target_fn;
+    if ($fn == null) {
+        return;
+    }
+    $nc = count($fn->captures);
+    $ntm = count($fn->thread_moves);
+    for ($i = 0; $i < $nc; $i++) {
+        $cap: AstVarSym = $fn->captures[$i];
+        $thread_move = false;
+        for ($j = 0; $j < $ntm; $j++) {
+            $tm: AstVarSym = $fn->thread_moves[$j];
+            if ($tm === $cap) {
+                $thread_move = true;
+                break;
+            }
+        }
+        if ($cap == null || $cap->captured_byref ||
+            (!borrow_type_is_linear($cap->type) && !$thread_move)) {
+            continue;
+        }
+        borrow_use_var($n, $cap);
+        borrow_flow_event($cfg, $n, $cap, null, $e->tok, borrow_flow_use());
+        borrow_flow_event($cfg, $n, $cap, null, $e->tok, borrow_flow_move());
+        borrow_write_var($n, $cap);
+    }
+}
+
+fn borrow_collect_method(BorrowCfg $cfg, BorrowNode $n, AstExpr $e, AstVarSym $holder): void {
+    borrow_collect_expr($cfg, $n, $e->obj, null);
+    borrow_collect_ref_call_result($cfg, $n, $e, $e->args, $holder);
+    $effect_start = count($n->writes);
+    $mutates_recv = borrow_collect_method_effects($n, $e);
+    $before_recv = count($n->writes);
+    $recv = borrow_root_var($e->obj);
+    if ($mutates_recv && $recv != null) {
+        if ($recv->type != null && $recv->type->kind == TY_MUTREF()) {
+            borrow_write_through($cfg, $n, $recv, $e->obj);
+        } else {
+            $obj_ty: AstType = null;
+            if ($e->obj != null) {
+                $obj_ty = $e->obj->type;
+            }
+            borrow_write_object($n, $recv, $obj_ty, $e->obj);
+        }
+    } elseif ($mutates_recv && $e->obj != null &&
+              borrow_heap_types_related($e->obj->type, $e->obj->type)) {
+        borrow_write_unknown_heap_object($n, $e->obj->type, null);
+    }
+    if ($mutates_recv && borrow_expr_uses_shared_ref($e->obj) && count($n->writes) > $before_recv) {
+        $w = $n->writes[count($n->writes) - 1];
+        $w->shared_receiver_violation = true;
+        $w->call_tok = $e->name_tok;
+    }
+    $effect_end = count($n->writes);
+    $ret_idx = -1;
+    if ($e->has_borrow_param) {
+        $ret_idx = $e->borrow_param_index;
+    }
+    $may_esc = strlen($e->builtin) == 0 && $e->target_fn != null && !$e->target_fn->has_body;
+    borrow_collect_call_args($cfg, $n, $e->args, $e->target_fn, $e->name, $ret_idx, $holder, $may_esc);
+    $end_flow = count($n->flow);
+    for ($i = $effect_start; $i < $effect_end; $i++) {
+        $n->writes[$i]->flow_index = $end_flow;
+    }
+}
+
+fn borrow_collect_assign(BorrowCfg $cfg, BorrowNode $n, AstExpr $e, AstVarSym $holder): void {
+    $target = $e->left;
+    $writes_before = count($n->writes);
+    if ($target != null && $target->kind == EX_VAR()) {
+        $v = $target->sym;
+        borrow_def_var($n, $v);
+        if ($e->op != null && $e->op->kind != TOK_ASSIGN() && $e->op->kind != TOK_QQASSIGN()) {
+            borrow_use_var($n, $v);
+            borrow_flow_event($cfg, $n, $v, $target, $target->tok, borrow_flow_use());
+        }
+        borrow_write_var($n, $v);
+    } else {
+        if ($target != null && borrow_root_var($target) != null &&
+            ($target->kind == EX_FIELD() || $target->kind == EX_INDEX())) {
+            borrow_collect_place_indices($cfg, $n, $target);
+        } else {
+            borrow_collect_expr($cfg, $n, $target, null);
+        }
+        $root = borrow_root_var($target);
+        if ($root != null && $root->type != null && $root->type->kind == TY_MUTREF()) {
+            borrow_write_through($cfg, $n, $root, $target);
+        } elseif ($target != null && ($target->kind == EX_FIELD() || $target->kind == EX_INDEX())) {
+            $obj_type: AstType = null;
+            if ($target->obj != null) {
+                $obj_type = $target->obj->type;
+            }
+            if ($root != null) {
+                borrow_write_object($n, $root, $obj_type, $target);
+            } else {
+                borrow_write_unknown_heap_object($n, $obj_type, $target);
+            }
+        } else {
+            borrow_write_var($n, $root);
+        }
+    }
+    $target_write: BorrowWrite = null;
+    if (count($n->writes) > $writes_before) {
+        $target_write = $n->writes[count($n->writes) - 1];
+    }
+    $target_holder: AstVarSym = null;
+    if ($target != null && $target->kind == EX_VAR()) {
+        $target_holder = $target->sym;
+    }
+    $rhs = $e->right;
+    if ($target_holder != null && $target_holder->borrow_origin != null && $rhs != null &&
+        ($rhs->kind == EX_BORROW() || $rhs->kind == EX_MUTBORROW())) {
+        $target_holder = null;
+    }
+    $rhs_holder = $holder;
+    if ($target_holder != null && $target_holder->borrow_origin != null) {
+        $rhs_holder = $target_holder;
+    }
+    borrow_collect_expr($cfg, $n, $rhs, $rhs_holder);
+    if ($target_write != null) {
+        $target_write->flow_index = count($n->flow);
+    }
+    if ($target != null && $target->kind == EX_VAR()) {
+        borrow_init_var($cfg, $n, $target->sym, null, $target->tok);
+    } elseif ($target != null && ($target->kind == EX_FIELD() || $target->kind == EX_INDEX()) &&
+              borrow_root_var($target) != null) {
+        borrow_init_var($cfg, $n, borrow_root_var($target), $target, $target->tok);
+    }
+    if ($rhs != null && $rhs->is_move_source) {
+        $rhs_root = borrow_root_var($rhs);
+        if ($rhs_root != null && $rhs_root !== $target_holder) {
+            borrow_write_var($n, $rhs_root);
+        }
+    }
+}
+
+fn borrow_collect_borrow(BorrowCfg $cfg, BorrowNode $n, AstExpr $e, AstVarSym $holder): void {
+    $op = $e->operand;
+    $source = borrow_root_var($op);
+    $origin: AstVarSym = null;
+    if ($e->borrow_origin != null) {
+        $origin = $e->borrow_origin;
+    } elseif ($source != null && $source->borrow_origin != null) {
+        $origin = $source->borrow_origin;
+    } else {
+        $origin = $source;
+    }
+    $flow_start = count($n->flow);
+    borrow_collect_expr($cfg, $n, $op, null);
+    $nf = count($n->flow);
+    for ($i = $flow_start; $i < $nf; $i++) {
+        $use = $n->flow[$i];
+        if ($use->kind == borrow_flow_use()) {
+            $use->borrow_source = true;
+        }
+    }
+    if ($source != null && $source->type != null &&
+        ($source->type->kind == TY_REF() || $source->type->kind == TY_MUTREF())) {
+        for ($i = $flow_start; $i < $nf; $i++) {
+            $use = $n->flow[$i];
+            if ($use->kind == borrow_flow_use() && $use->var === $source) {
+                $use->reborrow_source = true;
+            }
+        }
+    }
+    $bplace = $op;
+    if ($e->borrow_place != null) {
+        $bplace = $e->borrow_place;
+    }
+    borrow_event_add($cfg, $n, $origin, $holder, $bplace, $e->kind == EX_MUTBORROW(), $e->tok);
+    $nb = count($n->borrows);
+    if ($nb > 0) {
+        $n->borrows[$nb - 1]->parent_sym = $e->borrow_parent;
+    }
+}
+
+fn borrow_collect_match(BorrowCfg $cfg, BorrowNode $n, AstExpr $e): void {
+    borrow_collect_expr($cfg, $n, $e->left, null);
+    $cfg->next_alternative = $cfg->next_alternative + 1;
+    $group = $cfg->next_alternative;
+    $nc = count($e->cases);
+    for ($i = 0; $i < $nc; $i++) {
+        $mc: AstMatchCase = $e->cases[$i];
+        $np = count($mc->patterns);
+        for ($j = 0; $j < $np; $j++) {
+            $pat: AstExpr = $mc->patterns[$j];
+            borrow_collect_expr($cfg, $n, $pat, null);
+        }
+        borrow_alternative_push($cfg, $group, $i);
+        borrow_collect_expr($cfg, $n, $mc->body, null);
+        borrow_alternative_pop($cfg);
+    }
+    if ($e->third != null) {
+        borrow_alternative_push($cfg, $group, $nc);
+        borrow_collect_expr($cfg, $n, $e->third, null);
+        borrow_alternative_pop($cfg);
+    }
+}
+
+fn borrow_collect_call(BorrowCfg $cfg, BorrowNode $n, AstExpr $e, AstVarSym $holder): void {
+    borrow_collect_expr($cfg, $n, $e->callee, null);
+    borrow_collect_ref_call_result($cfg, $n, $e, $e->args, $holder);
+    $cname = "";
+    if ($e->callee != null && $e->callee->kind == EX_VAR()) {
+        $cname = $e->callee->name;
+    }
+    $ret_idx = -1;
+    if ($e->has_borrow_param) {
+        $ret_idx = $e->borrow_param_index;
+    }
+    $is_dyn_fn = ($e->target_fn == null && $e->callee != null &&
+        $e->callee->type != null && $e->callee->type->kind == TY_FN());
+    $no_body = ($e->target_fn != null && !$e->target_fn->has_body);
+    $may_esc = strlen($e->builtin) == 0 && ($is_dyn_fn || $no_body);
+    borrow_collect_call_args($cfg, $n, $e->args, $e->target_fn, $cname, $ret_idx, $holder, $may_esc);
+    borrow_collect_global_effects($n, $e->target_fn);
+    if ($e->target_fn == null && strlen($e->builtin) == 0) {
+        borrow_write_unknown_global_effect($n);
+        borrow_write_unknown_heap_object($n, ast_ty_mixed(), null);
+    }
+}
+
+fn borrow_collect_expr(BorrowCfg $cfg, BorrowNode $n, AstExpr $e, AstVarSym $holder): void {
+    if ($e == null) {
+        return;
+    }
+    $k = $e->kind;
+    if ($k == EX_VAR()) {
+        borrow_use_var($n, $e->sym);
+        borrow_flow_event($cfg, $n, $e->sym, $e, $e->tok, borrow_flow_use());
+        if ($e->is_move_source) {
+            borrow_flow_event($cfg, $n, $e->sym, $e, $e->tok, borrow_flow_move());
+        }
+        return;
+    }
+    if ($k == EX_INDEX()) {
+        $root = borrow_root_var($e);
+        if ($root != null) {
+            borrow_use_var($n, $root);
+            borrow_flow_event($cfg, $n, $root, $e, $e->tok, borrow_flow_use());
+            if ($e->is_move_source) {
+                borrow_flow_event($cfg, $n, $root, $e, $e->tok, borrow_flow_move());
+            }
+        } else {
+            borrow_collect_expr($cfg, $n, $e->obj, null);
+        }
+        borrow_collect_expr($cfg, $n, $e->idx, null);
+        return;
+    }
+    if ($k == EX_FIELD()) {
+        $root = borrow_root_var($e);
+        if ($root != null) {
+            borrow_use_var($n, $root);
+            borrow_flow_event($cfg, $n, $root, $e, $e->tok, borrow_flow_use());
+            if ($e->is_move_source) {
+                borrow_flow_event($cfg, $n, $root, $e, $e->tok, borrow_flow_move());
+            }
+        } else {
+            borrow_collect_expr($cfg, $n, $e->obj, null);
+        }
+        return;
+    }
+    if ($k == EX_CALL()) {
+        borrow_collect_call($cfg, $n, $e, $holder);
+        return;
+    }
+    if ($k == EX_CLOSURE()) {
+        borrow_collect_closure($cfg, $n, $e);
+        return;
+    }
+    if ($k == EX_METHOD()) {
+        borrow_collect_method($cfg, $n, $e, $holder);
+        return;
+    }
+    if ($k == EX_STATIC()) {
+        borrow_collect_ref_call_result($cfg, $n, $e, $e->args, $holder);
+        $ret_idx = -1;
+        if ($e->has_borrow_param) {
+            $ret_idx = $e->borrow_param_index;
+        }
+        $may_esc = strlen($e->builtin) == 0 && $e->target_fn != null && !$e->target_fn->has_body;
+        borrow_collect_call_args($cfg, $n, $e->args, $e->target_fn, $e->name, $ret_idx, $holder, $may_esc);
+        borrow_collect_global_effects($n, $e->target_fn);
+        if ($e->target_fn == null && strlen($e->builtin) == 0) {
+            borrow_write_unknown_global_effect($n);
+            borrow_write_unknown_heap_object($n, ast_ty_mixed(), null);
+        }
+        return;
+    }
+    if ($k == EX_NEW()) {
+        $ctor = borrow_constructor_of($e->cls_res);
+        $may_esc = $ctor != null && !$ctor->has_body;
+        borrow_collect_call_args($cfg, $n, $e->args, $ctor, "__construct", -1, null, $may_esc);
+        borrow_collect_global_effects($n, $ctor);
+        return;
+    }
+    if ($k == EX_ASSIGN()) {
+        borrow_collect_assign($cfg, $n, $e, $holder);
+        return;
+    }
+    if ($k == EX_BORROW() || $k == EX_MUTBORROW()) {
+        borrow_collect_borrow($cfg, $n, $e, $holder);
+        return;
+    }
+    if ($k == EX_MATCH()) {
+        borrow_collect_match($cfg, $n, $e);
+        return;
+    }
+    borrow_collect_expr_misc($cfg, $n, $e);
+}
+
+fn borrow_collect_expr_misc(BorrowCfg $cfg, BorrowNode $n, AstExpr $e): void {
+    $k = $e->kind;
+    if ($k == EX_TPL()) {
+        $ne = count($e->tpl_exprs);
+        for ($i = 0; $i < $ne; $i++) {
+            $te: AstExpr = $e->tpl_exprs[$i];
+            borrow_collect_expr($cfg, $n, $te, null);
+        }
+        return;
+    }
+    if ($k == EX_BIN()) {
+        borrow_collect_expr($cfg, $n, $e->left, null);
+        borrow_collect_expr($cfg, $n, $e->right, null);
+        borrow_collect_expr($cfg, $n, $e->third, null);
+        return;
+    }
+    if ($k == EX_UN() || $k == EX_DEREF() || $k == EX_CAST() || $k == EX_IS() || $k == EX_ELLIPSIS()) {
+        borrow_collect_expr($cfg, $n, $e->operand, null);
+        return;
+    }
+    if ($k == EX_TERNARY()) {
+        borrow_collect_expr($cfg, $n, $e->left, null);
+        $cfg->next_alternative = $cfg->next_alternative + 1;
+        $group = $cfg->next_alternative;
+        borrow_alternative_push($cfg, $group, 0);
+        borrow_collect_expr($cfg, $n, $e->right, null);
+        borrow_alternative_pop($cfg);
+        borrow_alternative_push($cfg, $group, 1);
+        borrow_collect_expr($cfg, $n, $e->third, null);
+        borrow_alternative_pop($cfg);
+        return;
+    }
+    if ($k == EX_ARRAY_LIT()) {
+        $nv = count($e->vals);
+        if ($nv > 0) {
+            for ($i = 0; $i < $nv; $i++) {
+                $ke: AstExpr = $e->keys[$i];
+                $ve: AstExpr = $e->vals[$i];
+                borrow_collect_expr($cfg, $n, $ke, null);
+                borrow_collect_expr($cfg, $n, $ve, null);
+            }
+        } else {
+            $ne = count($e->elems);
+            for ($i = 0; $i < $ne; $i++) {
+                $el: AstExpr = $e->elems[$i];
+                borrow_collect_expr($cfg, $n, $el, null);
+            }
+        }
+        return;
+    }
+    if ($k == EX_MAP_LIT()) {
+        $nk = count($e->keys);
+        for ($i = 0; $i < $nk; $i++) {
+            $ke: AstExpr = $e->keys[$i];
+            $ve: AstExpr = $e->vals[$i];
+            borrow_collect_expr($cfg, $n, $ke, null);
+            borrow_collect_expr($cfg, $n, $ve, null);
+        }
+        return;
+    }
+    if ($k == EX_TUPLE_LIT()) {
+        $ne = count($e->elems);
+        for ($i = 0; $i < $ne; $i++) {
+            $el: AstExpr = $e->elems[$i];
+            borrow_collect_expr($cfg, $n, $el, null);
+        }
+    }
+}
+
+fn borrow_cfg_simple(BorrowCfg $cfg, AstStmt $s, int $next, BorrowLoopTargets $targets): int {
+    $id = borrow_node_new($cfg, $s);
+    borrow_edge($cfg, $id, $next);
+    $n = borrow_node_at($cfg, $id);
+    $k = $s->kind;
+    if ($k == ST_EXPR()) {
+        borrow_collect_expr($cfg, $n, $s->expr, null);
+    } elseif ($k == ST_LET()) {
+        $v = $s->sym;
+        $init = $s->expr;
+        if ($init != null) {
+            $let_holder: AstVarSym = null;
+            if ($v != null && $v->borrow_origin != null) {
+                $let_holder = $v;
+            }
+            borrow_collect_expr($cfg, $n, $init, $let_holder);
+        }
+        borrow_def_var($n, $v);
+        borrow_init_var($cfg, $n, $v, null, $s->tok);
+        if ($init != null && $init->is_move_source && borrow_root_var($init) != null) {
+            borrow_write_var($n, borrow_root_var($init));
+        }
+    } elseif ($k == ST_RETURN()) {
+        borrow_collect_expr($cfg, $n, $s->expr, null);
+        borrow_clear_successors($cfg, $id);
+    } elseif ($k == ST_ECHO()) {
+        $ne = count($s->exprs);
+        for ($i = 0; $i < $ne; $i++) {
+            $ex: AstExpr = $s->exprs[$i];
+            borrow_collect_expr($cfg, $n, $ex, null);
+        }
+    } elseif ($k == ST_PRINT()) {
+        borrow_collect_expr($cfg, $n, $s->expr, null);
+    } elseif ($k == ST_THROW()) {
+        borrow_collect_expr($cfg, $n, $s->expr, null);
+        borrow_clear_successors($cfg, $id);
+    } elseif ($k == ST_BREAK()) {
+        borrow_clear_successors($cfg, $id);
+        $nb = count($targets->breaks);
+        if ($nb > 0) {
+            $depth = $s->depth > 0 ? $s->depth : 1;
+            if ($depth <= $nb) {
+                borrow_edge($cfg, $id, $targets->breaks[$nb - $depth]);
+            } else {
+                borrow_edge($cfg, $id, $next);
+            }
+        } else {
+            borrow_edge($cfg, $id, $next);
+        }
+    } elseif ($k == ST_CONTINUE()) {
+        borrow_clear_successors($cfg, $id);
+        $nc = count($targets->continues);
+        if ($nc > 0) {
+            $depth = $s->depth > 0 ? $s->depth : 1;
+            if ($depth <= $nc) {
+                borrow_edge($cfg, $id, $targets->continues[$nc - $depth]);
+            } else {
+                borrow_edge($cfg, $id, $next);
+            }
+        } else {
+            borrow_edge($cfg, $id, $next);
+        }
+    }
+    return $id;
+}
+
+fn borrow_cfg_build_switch(BorrowCfg $cfg, AstStmt $s, int $next, BorrowLoopTargets $targets): int {
+    $id = borrow_node_new($cfg, $s);
+    $n = borrow_node_at($cfg, $id);
+    borrow_collect_expr($cfg, $n, $s->expr, null);
+    $entry = $next;
+    $case_targets = borrow_targets_clone($targets);
+    array_push($case_targets->breaks, $next);
+    $nc = count($s->switch_cases);
+    $case_entries = [];
+    for ($i = 0; $i < $nc; $i++) {
+        array_push($case_entries, $next);
+    }
+    for ($i = $nc - 1; $i >= 0; $i--) {
+        $sc: AstSwitchCase = $s->switch_cases[$i];
+        $np = count($sc->patterns);
+        for ($j = 0; $j < $np; $j++) {
+            $pat: AstExpr = $sc->patterns[$j];
+            borrow_collect_expr($cfg, $n, $pat, null);
+        }
+        $entry = borrow_cfg_build_seq($cfg, $sc->body, $entry, $case_targets);
+        $case_entries[$i] = $entry;
+    }
+    for ($i = 0; $i < $nc; $i++) {
+        borrow_edge($cfg, $id, intval($case_entries[$i]));
+    }
+    borrow_edge($cfg, $id, $next);
+    return $id;
+}
+
+fn borrow_cfg_build_try(BorrowCfg $cfg, AstStmt $s, int $next, BorrowLoopTargets $targets): int {
+    $fin = borrow_cfg_build_seq($cfg, $s->els, $next, $targets);
+    $has_fin = count($s->els) > 0;
+    $catch_start = borrow_nodes_count();
+    $nc = count($s->catches);
+    $catch_entries = [];
+    for ($i = 0; $i < $nc; $i++) {
+        array_push($catch_entries, $fin);
+    }
+    for ($i = $nc - 1; $i >= 0; $i--) {
+        $cc: AstCatchClause = $s->catches[$i];
+        $ci = borrow_cfg_build_seq($cfg, $cc->body, $fin, $targets);
+        $catch_entries[$i] = $ci;
+    }
+    $catch_end = borrow_nodes_count();
+    if ($has_fin) {
+        for ($i = $catch_start; $i < $catch_end; $i++) {
+            borrow_edge($cfg, $i, $fin);
+        }
+    }
+    $before = borrow_nodes_count();
+    $body = borrow_cfg_build_seq($cfg, $s->body, $fin, $targets);
+    $after = borrow_nodes_count();
+    for ($i = $before; $i < $after; $i++) {
+        for ($j = 0; $j < $nc; $j++) {
+            borrow_edge($cfg, $i, intval($catch_entries[$j]));
+        }
+        if ($has_fin) {
+            borrow_edge($cfg, $i, $fin);
+        }
+    }
+    return $body;
+}
+
+fn borrow_cfg_build_stmt(BorrowCfg $cfg, AstStmt $s, int $next, BorrowLoopTargets $targets): int {
+    if ($s == null) {
+        return $next;
+    }
+    $k = $s->kind;
+    if ($k == ST_BLOCK() || $k == ST_UNSAFE_BLOCK()) {
+        return borrow_cfg_build_seq($cfg, $s->body, $next, $targets);
+    }
+    if ($k == ST_IF()) {
+        $id = borrow_node_new($cfg, $s);
+        borrow_collect_expr($cfg, borrow_node_at($cfg, $id), $s->expr, null);
+        $then_entry = borrow_cfg_build_seq($cfg, $s->body, $next, $targets);
+        $else_entry = borrow_cfg_build_seq($cfg, $s->els, $next, $targets);
+        borrow_edge($cfg, $id, $then_entry);
+        borrow_edge($cfg, $id, $else_entry);
+        return $id;
+    }
+    if ($k == ST_WHILE()) {
+        $cond = borrow_node_new($cfg, $s);
+        borrow_collect_expr($cfg, borrow_node_at($cfg, $cond), $s->expr, null);
+        $bt = borrow_targets_clone($targets);
+        array_push($bt->breaks, $next);
+        array_push($bt->continues, $cond);
+        $body = borrow_cfg_build_seq($cfg, $s->body, $cond, $bt);
+        borrow_edge($cfg, $cond, $body);
+        borrow_edge($cfg, $cond, $next);
+        return $cond;
+    }
+    if ($k == ST_DO()) {
+        $cond = borrow_node_new($cfg, $s);
+        borrow_collect_expr($cfg, borrow_node_at($cfg, $cond), $s->expr, null);
+        $bt = borrow_targets_clone($targets);
+        array_push($bt->breaks, $next);
+        array_push($bt->continues, $cond);
+        $body = borrow_cfg_build_seq($cfg, $s->body, $cond, $bt);
+        borrow_edge($cfg, $cond, $body);
+        borrow_edge($cfg, $cond, $next);
+        return $body;
+    }
+    if ($k == ST_FOR()) {
+        $cond = borrow_node_new($cfg, $s);
+        borrow_collect_expr($cfg, borrow_node_at($cfg, $cond), $s->expr, null);
+        $step = borrow_cfg_build_seq($cfg, $s->for_step, $cond, $targets);
+        $bt = borrow_targets_clone($targets);
+        array_push($bt->breaks, $next);
+        array_push($bt->continues, $step);
+        $body = borrow_cfg_build_seq($cfg, $s->body, $step, $bt);
+        borrow_edge($cfg, $cond, $body);
+        borrow_edge($cfg, $cond, $next);
+        return borrow_cfg_build_seq($cfg, $s->for_init, $cond, $targets);
+    }
+    if ($k == ST_FOREACH()) {
+        $head = borrow_node_new($cfg, $s);
+        $n = borrow_node_at($cfg, $head);
+        borrow_collect_expr($cfg, $n, $s->expr, null);
+        borrow_def_var($n, $s->vsym);
+        borrow_def_var($n, $s->ksym);
+        borrow_init_var($cfg, $n, $s->vsym, null, $s->tok);
+        borrow_init_var($cfg, $n, $s->ksym, null, $s->tok);
+        $bt = borrow_targets_clone($targets);
+        array_push($bt->breaks, $next);
+        array_push($bt->continues, $head);
+        $body = borrow_cfg_build_seq($cfg, $s->body, $head, $bt);
+        borrow_edge($cfg, $head, $body);
+        borrow_edge($cfg, $head, $next);
+        return $head;
+    }
+    if ($k == ST_SWITCH()) {
+        return borrow_cfg_build_switch($cfg, $s, $next, $targets);
+    }
+    if ($k == ST_TRY()) {
+        return borrow_cfg_build_try($cfg, $s, $next, $targets);
+    }
+    return borrow_cfg_simple($cfg, $s, $next, $targets);
+}
+
+fn borrow_cfg_build_seq(BorrowCfg $cfg, array $stmts, int $next, BorrowLoopTargets $targets): int {
+    $entry = $next;
+    $ns = count($stmts);
+    for ($i = $ns - 1; $i >= 0; $i--) {
+        $st: AstStmt = $stmts[$i];
+        $entry = borrow_cfg_build_stmt($cfg, $st, $entry, $targets);
+    }
+    return $entry;
+}
+
+fn borrow_cfg_build_function(BorrowCfg $cfg, AstFn $fn): void {
+    $cfg->exit = borrow_node_new($cfg, null);
+    $targets = new BorrowLoopTargets();
+    borrow_cfg_build_seq($cfg, $fn->body, $cfg->exit, $targets);
+}
+
+// =====================================================================
+// Section 5: Place Paths & Forward May-Moved Analysis
+// =====================================================================
+
+fn borrow_ancestor(AstVarSym $ancestor, AstVarSym $child): bool {
+    $v = $child;
+    while ($v != null) {
+        if ($v === $ancestor) {
+            return true;
+        }
+        $v = $v->borrow_parent;
+    }
+    return false;
+}
+
+fn borrow_place_segments_walk(AstExpr $e, array $out, int $cap): void {
+    if ($e == null || $e->kind == EX_VAR()) {
+        return;
+    }
+    $base: AstExpr = null;
+    if ($e->kind == EX_FIELD() || $e->kind == EX_INDEX()) {
+        $base = $e->obj;
+    }
+    if ($base == null) {
+        return;
+    }
+    borrow_place_segments_walk($base, $out, $cap);
+    if (count($out) < $cap) {
+        array_push($out, $e);
+    }
+}
+
+fn borrow_place_segment_count(AstExpr $e): int {
+    if ($e == null || ($e->kind != EX_FIELD() && $e->kind != EX_INDEX())) {
+        return 0;
+    }
+    return 1 + borrow_place_segment_count($e->obj);
+}
+
+fn borrow_same_index_key(AstExpr $a, AstExpr $b): bool {
+    if ($a === $b) {
+        return true;
+    }
+    if ($a == null || $b == null || $a->kind != $b->kind) {
+        return false;
+    }
+    $k = $a->kind;
+    if ($k == EX_INT()) {
+        return $a->ival == $b->ival;
+    }
+    if ($k == EX_STR()) {
+        return $a->sval === $b->sval;
+    }
+    if ($k == EX_VAR()) {
+        return false;
+    }
+    if ($k == EX_BOOL()) {
+        return $a->bval == $b->bval;
+    }
+    if ($k == EX_NULL()) {
+        return true;
+    }
+    return false;
+}
+
+fn borrow_same_place_segment(AstExpr $a, AstExpr $b): bool {
+    if ($a == null || $b == null || $a->kind != $b->kind) {
+        return false;
+    }
+    if ($a->kind == EX_FIELD()) {
+        return strlen($a->name) > 0 && $a->name === $b->name;
+    }
+    if ($a->kind == EX_INDEX()) {
+        return borrow_same_index_key($a->idx, $b->idx);
+    }
+    return false;
+}
+
+fn borrow_place_prefix(AstVarSym $root, AstExpr $prefix, AstExpr $place): bool {
+    if ($root == null) {
+        return false;
+    }
+    if ($prefix == null) {
+        return true;
+    }
+    if ($place == null || !borrow_same_var_slot(borrow_root_var($prefix), $root) ||
+        !borrow_same_var_slot(borrow_root_var($place), $root)) {
+        return false;
+    }
+    $prefix_count = borrow_place_segment_count($prefix);
+    $place_count = borrow_place_segment_count($place);
+    if ($prefix_count > $place_count) {
+        return false;
+    }
+    if ($prefix_count > 128) {
+        return false;
+    }
+    $prefix_parts = [];
+    $place_parts = [];
+    borrow_place_segments_walk($prefix, $prefix_parts, $prefix_count);
+    borrow_place_segments_walk($place, $place_parts, $prefix_count);
+    for ($i = 0; $i < $prefix_count; $i++) {
+        $pp: AstExpr = $prefix_parts[$i];
+        $plp: AstExpr = $place_parts[$i];
+        if (!borrow_same_place_segment($pp, $plp)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn borrow_place_paths_overlap(AstExpr $a, AstExpr $b): bool {
+    $as = [];
+    $bs = [];
+    borrow_place_segments_walk($a, $as, 128);
+    borrow_place_segments_walk($b, $bs, 128);
+    $an = count($as);
+    $bn = count($bs);
+    $n = $an < $bn ? $an : $bn;
+    for ($i = 0; $i < $n; $i++) {
+        $ai: AstExpr = $as[$i];
+        $bi: AstExpr = $bs[$i];
+        if ($ai->kind == EX_FIELD() && $bi->kind == EX_FIELD() &&
+            strlen($ai->name) > 0 && strlen($bi->name) > 0 &&
+            $ai->name !== $bi->name) {
+            $a_ind = ($i + 1 < $an) && borrow_heap_object_base($ai->type) != null;
+            $b_ind = ($i + 1 < $bn) && borrow_heap_object_base($bi->type) != null;
+            if ($a_ind || $b_ind) {
+                return true;
+            }
+            return false;
+        }
+    }
+    return true;
+}
+
+fn borrow_places_overlap(AstVarSym $a_root, AstExpr $a_place, AstVarSym $b_root, AstExpr $b_place): bool {
+    if (!borrow_origins_may_alias($a_root, $b_root)) {
+        return false;
+    }
+    if ($a_place == null || $b_place == null) {
+        return true;
+    }
+    $a_is_root = ($a_place->kind == EX_VAR());
+    $b_is_root = ($b_place->kind == EX_VAR());
+    if (($a_place->kind == EX_INDEX() && $b_is_root) ||
+        ($b_place->kind == EX_INDEX() && $a_is_root)) {
+        return false;
+    }
+    return borrow_place_paths_overlap($a_place, $b_place);
+}
+
+fn borrow_borrowed_places_overlap(AstVarSym $a_origin, AstExpr $a_place, AstVarSym $b_origin, AstExpr $b_place): bool {
+    return borrow_origins_may_alias($a_origin, $b_origin) &&
+           borrow_place_paths_overlap($a_place, $b_place);
+}
+
+fn borrow_place_path_str(AstExpr $place): string {
+    if ($place == null) {
+        return "";
+    }
+    if ($place->kind == EX_FIELD()) {
+        return borrow_place_path_str($place->obj) . "->" . $place->name;
+    }
+    if ($place->kind == EX_INDEX()) {
+        return borrow_place_path_str($place->obj) . "[?]";
+    }
+    return "";
+}
+
+fn borrow_describe_place(AstVarSym $root, AstExpr $place): string {
+    $rname = "?";
+    if ($root != null && strlen($root->name) > 0) {
+        $rname = $root->name;
+    }
+    return "$" . $rname . borrow_place_path_str($place);
+}
+
+fn borrow_place_equal_parts(BorrowMovePlace $a, AstVarSym $b_var, AstExpr $b_place): bool {
+    if ($a == null || !borrow_same_var_slot($a->root, $b_var)) {
+        return false;
+    }
+    if ($a->place == null) {
+        return $b_place == null ||
+            ($b_place->kind == EX_VAR() && borrow_same_var_slot(borrow_root_var($b_place), $a->root));
+    }
+    return borrow_place_prefix($a->root, $a->place, $b_place) &&
+           borrow_place_prefix($a->root, $b_place, $a->place);
+}
+
+fn borrow_move_place_index(BorrowMoveState $st, AstVarSym $root, AstExpr $place): int {
+    if ($root != null && $root->uid >= 0 && $root->uid < $st->uid_count) {
+        $i = $st->root_heads->get($root->uid);
+        while ($i >= 0) {
+            $mp = $st->places[$i];
+            if (borrow_place_equal_parts($mp, $root, $place)) {
+                return $i;
+            }
+            $i = $mp->next_root;
+        }
+        return -1;
+    }
+    $np = count($st->places);
+    for ($i = 0; $i < $np; $i++) {
+        if (borrow_place_equal_parts($st->places[$i], $root, $place)) {
+            return $i;
+        }
+    }
+    return -1;
+}
+
+fn borrow_move_collect_places(BorrowCfg $cfg, BorrowMoveState $st): void {
+    $count = borrow_nodes_count();
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nf = count($n->flow);
+        for ($j = 0; $j < $nf; $j++) {
+            $ev = $n->flow[$j];
+            if ($ev->kind != borrow_flow_move() || $ev->var == null) {
+                continue;
+            }
+            if ($ev->place != null && $ev->place->kind != EX_VAR() &&
+                $ev->var->type != null &&
+                ($ev->var->type->kind == TY_REF() || $ev->var->type->kind == TY_MUTREF())) {
+                borrow_error($ev->tok,
+                    "cannot move an ownership value out through borrowed reference $" . $ev->var->name);
+                borrow_note($ev->var->tok,
+                    "the reference does not transfer ownership of its referent");
+            } elseif ($ev->place != null && $ev->place->kind != EX_VAR() &&
+                      (($ev->var->type != null && $ev->var->type->kind == TY_RC()) ||
+                       $ev->var->is_param || $ev->var->alias_unknown ||
+                       ($ev->var->alias_origin != null && $ev->var->alias_origin !== $ev->var))) {
+                borrow_error($ev->tok,
+                    "cannot move an ownership value out of possibly aliased $" . $ev->var->name);
+                borrow_note($ev->var->tok,
+                    "this object may be reachable through another binding");
+            }
+            if (borrow_move_place_index($st, $ev->var, $ev->place) >= 0) {
+                continue;
+            }
+            $next_root = -1;
+            $indexed = ($ev->var->uid >= 0 && $ev->var->uid < $st->uid_count);
+            if ($indexed) {
+                $next_root = $st->root_heads->get($ev->var->uid);
+            }
+            $mp = new BorrowMovePlace($ev->var, $ev->place, $ev->tok, $next_root);
+            array_push($st->places, $mp);
+            if ($indexed) {
+                $st->root_heads->set($ev->var->uid, count($st->places) - 1);
+            }
+        }
+    }
+}
+
+fn borrow_move_transfer_node(BorrowNode $n, BorrowMoveState $st, IntVec $next_out): void {
+    $nf = count($n->flow);
+    $np = count($st->places);
+    for ($e = 0; $e < $nf; $e++) {
+        $ev = $n->flow[$e];
+        if ($ev->kind == borrow_flow_move()) {
+            $bit = borrow_move_place_index($st, $ev->var, $ev->place);
+            if ($bit >= 0) {
+                borrow_live_set($next_out, 0, $bit);
+            }
+        } elseif ($ev->kind == borrow_flow_init() && count($ev->alternatives) == 0) {
+            if ($ev->var != null && $ev->var->uid >= 0 && $ev->var->uid < $st->uid_count) {
+                $m = $st->root_heads->get($ev->var->uid);
+                while ($m >= 0) {
+                    $moved = $st->places[$m];
+                    if (borrow_place_prefix($moved->root, $ev->place, $moved->place)) {
+                        borrow_live_clear($next_out, 0, $m);
+                    }
+                    $m = $moved->next_root;
+                }
+            } else {
+                for ($m = 0; $m < $np; $m++) {
+                    $moved = $st->places[$m];
+                    if (borrow_same_var_slot($moved->root, $ev->var) &&
+                        borrow_place_prefix($moved->root, $ev->place, $moved->place)) {
+                        borrow_live_clear($next_out, 0, $m);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn borrow_move_solve_dataflow(BorrowCfg $cfg, BorrowMoveState $st): void {
+    $count = borrow_nodes_count();
+    $words = borrow_words_for_bits(count($st->places));
+    $st->words = $words;
+    $st->ins = borrow_intvec_fill($count * $words, 0);
+    $st->outs = borrow_intvec_fill($count * $words, 0);
+    $next_in = borrow_intvec_fill($words, 0);
+    $next_out = borrow_intvec_fill($words, 0);
+    $queued = borrow_intvec_fill($count, 1);
+    $queue = borrow_intvec_fill($count, 0);
+    for ($i = 0; $i < $count; $i++) {
+        $queue->set($i, $i);
+    }
+    $head = 0;
+    $tail = 0;
+    $pending = $count;
+    while ($pending > 0) {
+        $id = $queue->get($head);
+        $head = ($head + 1) % $count;
+        $pending = $pending - 1;
+        $queued->set($id, 0);
+        $n = borrow_node_at($cfg, $id);
+        borrow_bitset_zero($next_in, 0, $words);
+        $npred = count($n->pred);
+        for ($p = 0; $p < $npred; $p++) {
+            $pred = $n->pred[$p];
+            if ($pred < 0) {
+                continue;
+            }
+            borrow_bitset_or_into($next_in, 0, $st->outs, $pred * $words, $words);
+        }
+        borrow_bitset_copy($next_out, 0, $next_in, 0, $words);
+        borrow_move_transfer_node($n, $st, $next_out);
+        $base = $id * $words;
+        $in_ch = !borrow_bitset_equal($st->ins, $base, $next_in, 0, $words);
+        $out_ch = !borrow_bitset_equal($st->outs, $base, $next_out, 0, $words);
+        if ($in_ch) {
+            borrow_bitset_copy($st->ins, $base, $next_in, 0, $words);
+        }
+        if ($out_ch) {
+            borrow_bitset_copy($st->outs, $base, $next_out, 0, $words);
+            $nsucc = count($n->succ);
+            for ($s = 0; $s < $nsucc; $s++) {
+                $succ = $n->succ[$s];
+                if ($succ < 0 || $queued->get($succ) != 0) {
+                    continue;
+                }
+                $queue->set($tail, $succ);
+                $tail = ($tail + 1) % $count;
+                $queued->set($succ, 1);
+                $pending = $pending + 1;
+            }
+        }
+    }
+    $next_in->dispose();
+    $next_out->dispose();
+    $queued->dispose();
+    $queue->dispose();
+}
+
+fn borrow_check_parent_move_candidate(BorrowMovePlace $moved, int $moved_idx, BorrowFlowEvent $init, BorrowNode $node, int $event_idx, int $node_idx, BorrowMoveState $st): void {
+    if (!borrow_place_prefix($moved->root, $moved->place, $init->place) ||
+        borrow_place_prefix($moved->root, $init->place, $moved->place)) {
+        return;
+    }
+    $moved_now = borrow_live_test($st->ins, $node_idx * $st->words, $moved_idx);
+    for ($p = 0; $p < $event_idx; $p++) {
+        $prior = $node->flow[$p];
+        if (borrow_alts_exclusive($prior->alternatives, $init->alternatives) ||
+            !borrow_same_var_slot($prior->var, $moved->root)) {
+            continue;
+        }
+        if ($prior->kind == borrow_flow_move() &&
+            borrow_place_equal_parts($moved, $prior->var, $prior->place)) {
+            $moved_now = true;
+        } elseif ($prior->kind == borrow_flow_init() &&
+                  borrow_place_prefix($moved->root, $prior->place, $moved->place)) {
+            $moved_now = false;
+        }
+    }
+    if (!$moved_now) {
+        return;
+    }
+    $moved_desc = borrow_describe_place($moved->root, $moved->place);
+    $init_desc = borrow_describe_place($init->var, $init->place);
+    borrow_error($init->tok,
+        "cannot initialize " . $init_desc . " while its parent place " . $moved_desc . " is moved");
+    borrow_note($moved->tok, "the parent place was moved here");
+}
+
+fn borrow_move_check_parent_inits(BorrowCfg $cfg, BorrowMoveState $st): void {
+    $count = borrow_nodes_count();
+    $np = count($st->places);
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nf = count($n->flow);
+        for ($e = 0; $e < $nf; $e++) {
+            $init = $n->flow[$e];
+            if ($init->kind != borrow_flow_init() || $init->var == null) {
+                continue;
+            }
+            if ($init->var->uid >= 0 && $init->var->uid < $st->uid_count) {
+                $m = $st->root_heads->get($init->var->uid);
+                while ($m >= 0) {
+                    $mp = $st->places[$m];
+                    borrow_check_parent_move_candidate($mp, $m, $init, $n, $e, $i, $st);
+                    $m = $mp->next_root;
+                }
+            } else {
+                for ($m = 0; $m < $np; $m++) {
+                    $mp = $st->places[$m];
+                    if (!borrow_same_var_slot($mp->root, $init->var)) {
+                        continue;
+                    }
+                    borrow_check_parent_move_candidate($mp, $m, $init, $n, $e, $i, $st);
+                }
+            }
+        }
+    }
+}
+
+fn borrow_move_candidate_active(BorrowMovePlace $cand, int $m, BorrowFlowEvent $use, BorrowNode $n, int $e, int $node_idx, BorrowMoveState $st): bool {
+    $moved = borrow_live_test($st->ins, $node_idx * $st->words, $m);
+    for ($p = 0; $p < $e; $p++) {
+        $prior = $n->flow[$p];
+        if (borrow_alts_exclusive($prior->alternatives, $use->alternatives) ||
+            !borrow_same_var_slot($prior->var, $cand->root)) {
+            continue;
+        }
+        if ($prior->kind == borrow_flow_move() &&
+            borrow_place_equal_parts($cand, $prior->var, $prior->place)) {
+            $moved = true;
+        } elseif ($prior->kind == borrow_flow_init() &&
+                  borrow_place_prefix($cand->root, $prior->place, $cand->place)) {
+            $moved = false;
+        }
+    }
+    return $moved;
+}
+
+fn borrow_move_check_uses(BorrowCfg $cfg, BorrowMoveState $st): void {
+    $count = borrow_nodes_count();
+    $np = count($st->places);
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nf = count($n->flow);
+        for ($e = 0; $e < $nf; $e++) {
+            $use = $n->flow[$e];
+            if ($use->kind != borrow_flow_use() || $use->var == null) {
+                continue;
+            }
+            $moved_by: BorrowMovePlace = null;
+            $indexed = ($use->var->uid >= 0 && $use->var->uid < $st->uid_count);
+            if ($indexed) {
+                $m = $st->root_heads->get($use->var->uid);
+                while ($m >= 0) {
+                    $cand = $st->places[$m];
+                    if (borrow_places_overlap($cand->root, $cand->place, $use->var, $use->place) &&
+                        borrow_move_candidate_active($cand, $m, $use, $n, $e, $i, $st)) {
+                        $moved_by = $cand;
+                    }
+                    $m = $cand->next_root;
+                }
+            } else {
+                for ($m = 0; $m < $np; $m++) {
+                    $cand = $st->places[$m];
+                    if (!borrow_same_var_slot($cand->root, $use->var)) {
+                        continue;
+                    }
+                    if (borrow_places_overlap($cand->root, $cand->place, $use->var, $use->place) &&
+                        borrow_move_candidate_active($cand, $m, $use, $n, $e, $i, $st)) {
+                        $moved_by = $cand;
+                    }
+                }
+            }
+            if ($moved_by != null) {
+                $used_desc = borrow_describe_place($use->var, $use->place);
+                $moved_desc = borrow_describe_place($moved_by->root, $moved_by->place);
+                borrow_error($use->tok,
+                    "use of " . $used_desc . " while overlapping place " . $moved_desc . " is moved");
+                borrow_note($moved_by->tok, "the overlapping place was moved here");
+            }
+        }
+    }
+}
+
+fn borrow_check_moved_values(BorrowCfg $cfg): void {
+    $count = borrow_nodes_count();
+    $has_move = false;
+    $uid_count = 1;
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nf = count($n->flow);
+        for ($j = 0; $j < $nf; $j++) {
+            $ev = $n->flow[$j];
+            if ($ev->kind == borrow_flow_move()) {
+                $has_move = true;
+            }
+            if ($ev->var != null && $ev->var->uid >= $uid_count) {
+                $uid_count = $ev->var->uid + 1;
+            }
+        }
+    }
+    if (!$has_move || $count == 0) {
+        return;
+    }
+    $st = new BorrowMoveState($uid_count);
+    borrow_move_collect_places($cfg, $st);
+    if (count($st->places) == 0) {
+        $st->dispose();
+        return;
+    }
+    borrow_move_solve_dataflow($cfg, $st);
+    borrow_move_check_parent_inits($cfg, $st);
+    borrow_move_check_uses($cfg, $st);
+    $st->dispose();
+}
+
+// =====================================================================
+// Section 6: Backward Liveness, Closure Escape & Conflict Checking
+// =====================================================================
+
+fn borrow_add_unique_holder([AstVarSym] $holders, AstVarSym $cand): void {
+    if ($cand == null) {
+        return;
+    }
+    $nh = count($holders);
+    for ($i = 0; $i < $nh; $i++) {
+        $ex = $holders[$i];
+        if ($ex === $cand || ($cand->uid >= 0 && $ex->uid == $cand->uid)) {
+            return;
+        }
+    }
+    array_push($holders, $cand);
+}
+
+fn borrow_add_indexed_holder(BorrowLiveState $st, AstVarSym $cand): void {
+    if ($cand == null) {
+        return;
+    }
+    if ($cand->uid < 0 || $cand->uid >= $st->uid_count) {
+        borrow_add_unique_holder($st->holders, $cand);
+        return;
+    }
+    if ($st->holder_by_uid->get($cand->uid) >= 0) {
+        return;
+    }
+    $st->holder_by_uid->set($cand->uid, count($st->holders));
+    array_push($st->holders, $cand);
+}
+
+fn borrow_liveness_all(BorrowCfg $cfg, BorrowLiveState $st): void {
+    $count = borrow_nodes_count();
+    if ($count == 0) {
+        return;
+    }
+    $words = $st->words;
+    $new_out = borrow_intvec_fill($words, 0);
+    $new_in = borrow_intvec_fill($words, 0);
+    $queue = borrow_intvec_fill($count, 0);
+    $queued = borrow_intvec_fill($count, 1);
+    for ($i = 0; $i < $count; $i++) {
+        $queue->set($i, $i);
+    }
+    $head = 0;
+    $tail = 0;
+    $pending = $count;
+    while ($pending > 0) {
+        $id = $queue->get($head);
+        $head = ($head + 1) % $count;
+        $pending = $pending - 1;
+        $queued->set($id, 0);
+        $n = borrow_node_at($cfg, $id);
+        borrow_bitset_zero($new_out, 0, $words);
+        $nsucc = count($n->succ);
+        for ($j = 0; $j < $nsucc; $j++) {
+            $to = $n->succ[$j];
+            if ($to < 0) {
+                continue;
+            }
+            borrow_bitset_or_into($new_out, 0, $st->lins, $to * $words, $words);
+        }
+        borrow_bitset_copy($new_in, 0, $new_out, 0, $words);
+        $ndef = count($n->defs);
+        for ($j = 0; $j < $ndef; $j++) {
+            $v = $n->defs[$j];
+            if ($v != null && $v->uid >= 0 && $v->uid < $st->uid_count) {
+                $hidx = $st->holder_by_uid->get($v->uid);
+                if ($hidx >= 0) {
+                    borrow_live_clear($new_in, 0, $hidx);
+                }
+            }
+        }
+        $nuse = count($n->uses);
+        for ($j = 0; $j < $nuse; $j++) {
+            $v = $n->uses[$j];
+            if ($v != null && $v->uid >= 0 && $v->uid < $st->uid_count) {
+                $hidx = $st->holder_by_uid->get($v->uid);
+                if ($hidx >= 0) {
+                    borrow_live_set($new_in, 0, $hidx);
+                }
+            }
+        }
+        $base = $id * $words;
+        $in_ch = !borrow_bitset_equal($st->lins, $base, $new_in, 0, $words);
+        $out_ch = !borrow_bitset_equal($st->louts, $base, $new_out, 0, $words);
+        if ($in_ch) {
+            borrow_bitset_copy($st->lins, $base, $new_in, 0, $words);
+        }
+        if ($out_ch) {
+            borrow_bitset_copy($st->louts, $base, $new_out, 0, $words);
+        }
+        if ($in_ch) {
+            $npred = count($n->pred);
+            for ($j = 0; $j < $npred; $j++) {
+                $pred = $n->pred[$j];
+                if ($pred < 0 || $queued->get($pred) != 0) {
+                    continue;
+                }
+                $queue->set($tail, $pred);
+                $tail = ($tail + 1) % $count;
+                $queued->set($pred, 1);
+                $pending = $pending + 1;
+            }
+        }
+    }
+    $queued->dispose();
+    $queue->dispose();
+    $new_in->dispose();
+    $new_out->dispose();
+}
+
+fn borrow_fn_captures_symbol(AstFn $fn, AstVarSym $sym): bool {
+    if ($fn == null || $sym == null) {
+        return false;
+    }
+    $identity = $sym;
+    if ($sym->alias_origin != null) {
+        $identity = $sym->alias_origin;
+    }
+    $nc = count($fn->captures);
+    for ($i = 0; $i < $nc; $i++) {
+        $cap: AstVarSym = $fn->captures[$i];
+        if ($cap === $sym || $cap === $identity ||
+            ($cap != null && $cap->alias_origin === $identity)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn borrow_escape_may_alias(BorrowWrite $escape, AstVarSym $origin): bool {
+    if ($escape == null || $origin == null) {
+        return false;
+    }
+    if ($escape->unknown_object) {
+        if (!$origin->is_param && !borrow_global_storage($origin)) {
+            return false;
+        }
+        return $escape->object_type == null ||
+               $escape->object_type->kind == TY_MIXED() ||
+               ($origin->type != null && $origin->type->kind == TY_MIXED()) ||
+               borrow_heap_types_related($origin->type, $escape->object_type);
+    }
+    if ($escape->origin == null) {
+        return false;
+    }
+    $esc_id = $escape->origin;
+    if ($escape->origin->alias_origin != null) {
+        $esc_id = $escape->origin->alias_origin;
+    }
+    $orig_id = $origin;
+    if ($origin->alias_origin != null) {
+        $orig_id = $origin->alias_origin;
+    }
+    if (borrow_same_global($esc_id, $orig_id) || $esc_id === $orig_id) {
+        return true;
+    }
+    if (!$origin->is_param && !borrow_global_storage($origin)) {
+        return false;
+    }
+    return $escape->may_alias && $escape->object_type != null &&
+           ($origin->is_param || $origin->alias_unknown ||
+            $escape->origin->is_param || $escape->origin->alias_unknown) &&
+           borrow_heap_types_related($origin->type, $escape->object_type);
+}
+
+fn borrow_cfg_mark_reachable(BorrowCfg $cfg, int $from, IntVec $seen, IntVec $queue): void {
+    $count = borrow_nodes_count();
+    for ($i = 0; $i < $count; $i++) {
+        $seen->set($i, 0);
+    }
+    $head = 0;
+    $tail = 0;
+    $seen->set($from, 1);
+    $queue->set($tail, $from);
+    $tail = $tail + 1;
+    while ($head < $tail) {
+        $at = $queue->get($head);
+        $head = $head + 1;
+        $n = borrow_node_at($cfg, $at);
+        $ns = count($n->succ);
+        for ($i = 0; $i < $ns; $i++) {
+            $next = $n->succ[$i];
+            if ($next < 0 || $seen->get($next) != 0) {
+                continue;
+            }
+            $seen->set($next, 1);
+            $queue->set($tail, $next);
+            $tail = $tail + 1;
+        }
+    }
+}
+
+fn borrow_check_escape_against_node(BorrowWrite $escape, Token $escape_tok, BorrowNode $to, AstFn $fn): void {
+    $nb = count($to->borrows);
+    for ($b = 0; $b < $nb; $b++) {
+        $ev = $to->borrows[$b];
+        if (borrow_escape_may_alias($escape, $ev->origin)) {
+            borrow_error($ev->tok,
+                "cannot borrow $" . $ev->origin->name . " after it escapes into a closure");
+            borrow_note($escape_tok, "the closure receives this object here");
+        }
+    }
+    $nw = count($to->writes);
+    for ($w = 0; $w < $nw; $w++) {
+        $write = $to->writes[$w];
+        if ($write === $escape || $write->closure_escape_arg ||
+            borrow_fn_captures_symbol($fn, $write->origin)) {
+            continue;
+        }
+        if (borrow_escape_may_alias($escape, $write->origin)) {
+            $wtok = $escape_tok;
+            if ($to->stmt != null) {
+                $wtok = $to->stmt->tok;
+            }
+            borrow_error($wtok,
+                "cannot mutate $" . $write->origin->name . " after it escapes into a closure");
+            borrow_note($escape_tok, "the closure receives this object here");
+        }
+    }
+}
+
+fn borrow_check_closure_escapes(BorrowCfg $cfg, AstFn $fn): void {
+    $count = borrow_nodes_count();
+    $any_escape = false;
+    for ($i = 0; $i < $count; $i++) {
+        $from = borrow_node_at($cfg, $i);
+        $nw = count($from->writes);
+        for ($wi = 0; $wi < $nw; $wi++) {
+            if ($from->writes[$wi]->closure_escape_arg) {
+                $any_escape = true;
+                break;
+            }
+        }
+        if ($any_escape) {
+            break;
+        }
+    }
+    if (!$any_escape || $count == 0) {
+        return;
+    }
+    $seen = borrow_intvec_fill($count, 0);
+    $queue = borrow_intvec_fill($count, 0);
+    for ($i = 0; $i < $count; $i++) {
+        $from = borrow_node_at($cfg, $i);
+        $has_escape = false;
+        $nw = count($from->writes);
+        for ($wi = 0; $wi < $nw; $wi++) {
+            if ($from->writes[$wi]->closure_escape_arg) {
+                $has_escape = true;
+                break;
+            }
+        }
+        if (!$has_escape) {
+            continue;
+        }
+        borrow_cfg_mark_reachable($cfg, $i, $seen, $queue);
+        for ($wi = 0; $wi < $nw; $wi++) {
+            $escape = $from->writes[$wi];
+            if (!$escape->closure_escape_arg) {
+                continue;
+            }
+            $escape_tok: Token = null;
+            if ($from->stmt != null) {
+                $escape_tok = $from->stmt->tok;
+            } elseif ($escape->origin != null) {
+                $escape_tok = $escape->origin->tok;
+            }
+            for ($j = 0; $j < $count; $j++) {
+                if ($seen->get($j) == 0) {
+                    continue;
+                }
+                borrow_check_escape_against_node($escape, $escape_tok, borrow_node_at($cfg, $j), $fn);
+            }
+        }
+    }
+    $queue->dispose();
+    $seen->dispose();
+}
+
+fn borrow_check_event_in_expr_writes(BorrowNode $n, BorrowEvent $ev): void {
+    $nw = count($n->writes);
+    $stmt_tok: Token = null;
+    if ($n->stmt != null) {
+        $stmt_tok = $n->stmt->tok;
+    }
+    for ($w = 0; $w < $nw; $w++) {
+        $write = $n->writes[$w];
+        if ($write->flow_index < $ev->flow_index ||
+            borrow_alts_exclusive($ev->alternatives, $write->alternatives)) {
+            continue;
+        }
+        $overlaps = borrow_borrowed_places_overlap(
+            $ev->origin, $ev->place, $write->origin, $write->place);
+        if ($write->unknown_global &&
+            (borrow_global_storage($ev->origin) ||
+             borrow_global_storage($ev->origin->alias_origin))) {
+            $overlaps = true;
+        }
+        if ($write->unknown_object &&
+            borrow_place_paths_overlap($ev->place, $write->place) &&
+            $write->object_type != null &&
+            ($write->object_type->kind == TY_MIXED() ||
+             ($ev->origin->type != null && $ev->origin->type->kind == TY_MIXED()) ||
+             borrow_heap_types_related($ev->origin->type, $write->object_type))) {
+            $overlaps = true;
+        }
+        if (!$overlaps) {
+            continue;
+        }
+        $ev_kind = $ev->is_mut ? "mutable" : "shared";
+        borrow_error($stmt_tok,
+            "cannot write $" . $ev->origin->name . " while a " . $ev_kind . " borrow is active in this expression");
+        borrow_note($ev->tok, "the borrow starts here");
+    }
+}
+
+fn borrow_check_node_borrows(BorrowNode $n, int $node_idx, BorrowLiveState $st): void {
+    $nb = count($n->borrows);
+    $nh = count($st->holders);
+    $nf = count($n->flow);
+    $base = $node_idx * $st->words;
+    for ($a = 0; $a < $nb; $a++) {
+        $ev = $n->borrows[$a];
+        for ($h = 0; $h < $nh; $h++) {
+            $holder = $st->holders[$h];
+            if ($holder === $ev->holder || !borrow_live_test($st->lins, $base, $h) ||
+                !borrow_borrowed_places_overlap($holder->borrow_origin, $holder->borrow_place,
+                                                $ev->origin, $ev->place)) {
+                continue;
+            }
+            if (borrow_ancestor($holder, $ev->parent_sym)) {
+                continue;
+            }
+            if ($ev->is_mut || $holder->borrow_mut) {
+                $ev_kind = $ev->is_mut ? "mutable" : "shared";
+                $h_kind = $holder->borrow_mut ? "mutable" : "shared";
+                borrow_error($ev->tok,
+                    "conflicting " . $ev_kind . " borrow of $" . $ev->origin->name .
+                    ": $" . $holder->name . " still holds a live " . $h_kind . " borrow");
+                borrow_note($holder->tok, "this binding keeps the earlier borrow live");
+            }
+        }
+        for ($b = 0; $b < $a; $b++) {
+            $other = $n->borrows[$b];
+            if (borrow_alts_exclusive($other->alternatives, $ev->alternatives)) {
+                continue;
+            }
+            $distinct_slots = $other->slot_only && $ev->slot_only &&
+                $other->origin !== $ev->origin &&
+                !$other->origin->is_param && !$ev->origin->is_param &&
+                !$other->origin->alias_unknown && !$ev->origin->alias_unknown &&
+                $other->origin->alias_origin == null && $ev->origin->alias_origin == null &&
+                !borrow_same_global($other->origin, $ev->origin);
+            if (!$distinct_slots &&
+                borrow_borrowed_places_overlap($other->origin, $other->place,
+                                               $ev->origin, $ev->place) &&
+                ($other->is_mut || $ev->is_mut)) {
+                borrow_error($ev->tok,
+                    "conflicting borrows of $" . $ev->origin->name . " in one expression");
+                borrow_note($other->tok, "the other borrow starts here");
+            }
+        }
+        if ($ev->is_mut) {
+            for ($u = $ev->flow_index; $u < $nf; $u++) {
+                $use = $n->flow[$u];
+                if ($use->kind != borrow_flow_use() || $use->borrow_source ||
+                    $use->reborrow_source || borrow_alts_exclusive($ev->alternatives, $use->alternatives) ||
+                    !borrow_borrowed_places_overlap($ev->origin, $ev->place, $use->var, $use->place)) {
+                    continue;
+                }
+                borrow_error($use->tok,
+                    "cannot access $" . $ev->origin->name . " while an exclusive borrow is active in this expression");
+                borrow_note($ev->tok, "the exclusive borrow starts here");
+            }
+        }
+        borrow_check_event_in_expr_writes($n, $ev);
+    }
+}
+
+fn borrow_check_node_flow_uses(BorrowCfg $cfg, BorrowNode $n, int $node_idx, BorrowLiveState $st): void {
+    $nf = count($n->flow);
+    $nh = count($st->holders);
+    $base = $node_idx * $st->words;
+    for ($u = 0; $u < $nf; $u++) {
+        $use = $n->flow[$u];
+        if ($use->kind != borrow_flow_use() || $use->reborrow_source || $use->var == null) {
+            continue;
+        }
+        $used = $use->var;
+        for ($h = 0; $h < $nh; $h++) {
+            $child = $st->holders[$h];
+            $suspends = $child->borrow_mut ||
+                ($used->type != null && $used->type->kind == TY_MUTREF());
+            if (!$suspends || !borrow_ancestor($used, $child) ||
+                borrow_same_var_slot($child, $used) || !borrow_live_test($st->lins, $base, $h)) {
+                continue;
+            }
+            $parent_origin = $used;
+            if ($used->borrow_origin != null) {
+                $parent_origin = $used->borrow_origin;
+            }
+            $parent_place = $use->place;
+            if ($used->borrow_origin != null && $used->borrow_place != null) {
+                if ($use->place != null && borrow_root_var($use->place) === $used) {
+                    $parent_place = borrow_compose_place($cfg, $used->borrow_place, $use->place);
+                } else {
+                    $parent_place = $used->borrow_place;
+                }
+            }
+            if (borrow_borrowed_places_overlap($child->borrow_origin, $child->borrow_place,
+                                               $parent_origin, $parent_place)) {
+                borrow_error($use->tok,
+                    "cannot use reborrowed reference $" . $used->name .
+                    " while child borrow $" . $child->name . " is live");
+                borrow_note($child->tok, "this binding holds the child reborrow");
+            }
+        }
+        if ($use->borrow_source) {
+            continue;
+        }
+        for ($h = 0; $h < $nh; $h++) {
+            $holder = $st->holders[$h];
+            if (!$holder->borrow_mut || !borrow_live_test($st->lins, $base, $h) ||
+                borrow_same_var_slot($holder, $used) || borrow_ancestor($holder, $used) ||
+                borrow_ancestor($used, $holder) ||
+                !borrow_borrowed_places_overlap($holder->borrow_origin, $holder->borrow_place,
+                                                $used, $use->place)) {
+                continue;
+            }
+            $accessed = borrow_describe_place($used, $use->place);
+            $borrowed = borrow_describe_place($holder->borrow_origin, $holder->borrow_place);
+            borrow_error($use->tok,
+                "cannot access " . $accessed . " while $" . $holder->name .
+                " holds a mutable borrow of " . $borrowed);
+            borrow_note($holder->tok, "this binding keeps the mutable borrow live");
+        }
+    }
+}
+
+fn borrow_write_conflicts_holder(BorrowWrite $write, AstVarSym $holder): bool {
+    $ho = $holder->borrow_origin;
+    if ($ho == null) {
+        return false;
+    }
+    $paths_overlap = borrow_place_paths_overlap($holder->borrow_place, $write->place);
+    if ($write->unknown_global &&
+        (borrow_global_storage($ho) || borrow_global_storage($ho->alias_origin))) {
+        return true;
+    }
+    if ($write->unknown_object && $paths_overlap && $write->object_type != null &&
+        ($write->object_type->kind == TY_MIXED() ||
+         ($ho->type != null && $ho->type->kind == TY_MIXED()) ||
+         borrow_heap_types_related($ho->type, $write->object_type))) {
+        return true;
+    }
+    if (borrow_borrowed_places_overlap($ho, $holder->borrow_place, $write->origin, $write->place)) {
+        return true;
+    }
+    if ($write->object_type != null && $write->object_type->kind == TY_MIXED() && $paths_overlap) {
+        return true;
+    }
+    if ($ho->type != null && $paths_overlap &&
+        $ho->type->kind == TY_MIXED() && $write->object_type != null) {
+        return true;
+    }
+    if ($write->object_type != null && $paths_overlap &&
+        borrow_heap_types_related($ho->type, $write->object_type) &&
+        ($write->may_alias || $ho->is_param || $ho->alias_unknown)) {
+        return true;
+    }
+    return false;
+}
+
+fn borrow_check_node_writes(BorrowNode $n, int $node_idx, BorrowLiveState $st): void {
+    $nw = count($n->writes);
+    $nh = count($st->holders);
+    $base = $node_idx * $st->words;
+    $stmt_tok: Token = null;
+    if ($n->stmt != null) {
+        $stmt_tok = $n->stmt->tok;
+    }
+    for ($w = 0; $w < $nw; $w++) {
+        $write = $n->writes[$w];
+        if ($write->shared_receiver_violation) {
+            borrow_error($write->call_tok,
+                "cannot call a method that mutates its receiver through a shared reference");
+        }
+        for ($h = 0; $h < $nh; $h++) {
+            $holder = $st->holders[$h];
+            if (!borrow_live_test($st->lins, $base, $h)) {
+                continue;
+            }
+            if (borrow_ancestor($holder, $write->through)) {
+                continue;
+            }
+            if (borrow_write_conflicts_holder($write, $holder)) {
+                if ($write->unknown_global) {
+                    borrow_error($stmt_tok,
+                        "cannot prove this call preserves a borrowed global ($" . $holder->borrow_origin->name . ")");
+                } elseif ($write->unknown_object) {
+                    borrow_error($stmt_tok,
+                        "cannot prove this call preserves a borrowed heap object through $" . $holder->name);
+                } else {
+                    $h_kind = $holder->borrow_mut ? "mutable" : "shared";
+                    borrow_error($stmt_tok,
+                        "cannot mutate $" . $write->origin->name .
+                        " while a " . $h_kind . " borrow through $" . $holder->name . " is live");
+                }
+                borrow_note($holder->tok, "this binding keeps the borrow live at the write");
+            }
+        }
+    }
+}
+
+fn borrow_build_live_state(BorrowCfg $cfg): BorrowLiveState {
+    $count = borrow_nodes_count();
+    $uid_count = 0;
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nu = count($n->uses);
+        for ($j = 0; $j < $nu; $j++) {
+            $v = $n->uses[$j];
+            if ($v != null && $v->borrow_origin != null && $v->uid >= $uid_count) {
+                $uid_count = $v->uid + 1;
+            }
+        }
+        $nd = count($n->defs);
+        for ($j = 0; $j < $nd; $j++) {
+            $v = $n->defs[$j];
+            if ($v != null && $v->borrow_origin != null && $v->uid >= $uid_count) {
+                $uid_count = $v->uid + 1;
+            }
+        }
+    }
+    if ($uid_count == 0) {
+        return new BorrowLiveState(1);
+    }
+    $st = new BorrowLiveState($uid_count);
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nu = count($n->uses);
+        for ($j = 0; $j < $nu; $j++) {
+            $v = $n->uses[$j];
+            if ($v != null && $v->borrow_origin != null) {
+                borrow_add_indexed_holder($st, $v);
+            }
+        }
+        $nd = count($n->defs);
+        for ($j = 0; $j < $nd; $j++) {
+            $v = $n->defs[$j];
+            if ($v != null && $v->borrow_origin != null) {
+                borrow_add_indexed_holder($st, $v);
+            }
+        }
+    }
+    $words = borrow_words_for_bits(count($st->holders));
+    $st->words = $words;
+    $sz = ($count > 0 ? $count : 1) * $words;
+    $st->lins = borrow_intvec_fill($sz, 0);
+    $st->louts = borrow_intvec_fill($sz, 0);
+    return $st;
+}
+
+fn borrow_check_cfg(BorrowCfg $cfg, AstFn $fn): void {
+    borrow_check_moved_values($cfg);
+    $st = borrow_build_live_state($cfg);
+    $has_holders = count($st->holders) > 0;
+    if ($has_holders) {
+        borrow_liveness_all($cfg, $st);
+    }
+    borrow_check_closure_escapes($cfg, $fn);
+    $count = borrow_nodes_count();
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        borrow_check_node_borrows($n, $i, $st);
+        if ($has_holders) {
+            borrow_check_node_flow_uses($cfg, $n, $i, $st);
+        }
+        borrow_check_node_writes($n, $i, $st);
+    }
+    $st->dispose();
+}
+
+// =====================================================================
+// Section 7: Interprocedural Summaries & Public Entrypoints
+// =====================================================================
+
+fn borrow_mark_escaping_params(AstFn $fn, BorrowCfg $cfg): bool {
+    $changed = false;
+    $count = borrow_nodes_count();
+    $np = count($fn->params);
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nw = count($n->writes);
+        for ($w = 0; $w < $nw; $w++) {
+            $escape = $n->writes[$w];
+            if (!$escape->closure_escape_arg) {
+                continue;
+            }
+            for ($p = 0; $p < $np; $p++) {
+                $pm: AstParam = $fn->params[$p];
+                $param = $pm->sym;
+                if ($param == null || $pm->captures_heap_alias) {
+                    continue;
+                }
+                if ($escape->unknown_object) {
+                    $uncertain = $escape->object_type == null ||
+                        $escape->object_type->kind == TY_MIXED() ||
+                        ($param->type != null && $param->type->kind == TY_MIXED()) ||
+                        borrow_heap_types_related($param->type, $escape->object_type);
+                    if ($uncertain) {
+                        $pm->captures_heap_alias = true;
+                        $changed = true;
+                    }
+                    continue;
+                }
+                if ($escape->origin == null) {
+                    continue;
+                }
+                $identity = $escape->origin;
+                if ($escape->origin->alias_origin != null) {
+                    $identity = $escape->origin->alias_origin;
+                }
+                $exact = $param === $escape->origin || $param === $identity ||
+                         $param->alias_origin === $identity;
+                $uncertain = $escape->may_alias &&
+                    ($escape->origin->alias_unknown || $param->alias_unknown || $param->is_param) &&
+                    borrow_heap_types_related($param->type, $escape->object_type);
+                if ($exact || $uncertain) {
+                    $pm->captures_heap_alias = true;
+                    $changed = true;
+                }
+            }
+        }
+    }
+    return $changed;
+}
+
+fn borrow_add_global_write_summary(AstFn $fn, AstVarSym $g): bool {
+    if ($fn == null || !borrow_global_storage($g)) {
+        return false;
+    }
+    $n = count($fn->borrow_global_writes);
+    for ($i = 0; $i < $n; $i++) {
+        $ex: AstVarSym = $fn->borrow_global_writes[$i];
+        if (borrow_same_global($ex, $g)) {
+            return false;
+        }
+    }
+    array_push($fn->borrow_global_writes, $g);
+    return true;
+}
+
+fn borrow_add_global_escape_summary(AstFn $fn, AstVarSym $g): bool {
+    if ($fn == null || !borrow_global_storage($g)) {
+        return false;
+    }
+    $n = count($fn->borrow_global_escapes);
+    for ($i = 0; $i < $n; $i++) {
+        $ex: AstVarSym = $fn->borrow_global_escapes[$i];
+        if (borrow_same_global($ex, $g)) {
+            return false;
+        }
+    }
+    array_push($fn->borrow_global_escapes, $g);
+    return true;
+}
+
+fn borrow_infer_global_writes(AstFn $fn, BorrowCfg $cfg): bool {
+    $changed = false;
+    $count = borrow_nodes_count();
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nw = count($n->writes);
+        for ($j = 0; $j < $nw; $j++) {
+            $w = $n->writes[$j];
+            if ($w->unknown_global && !$fn->borrow_unknown_global_write) {
+                $fn->borrow_unknown_global_write = true;
+                $changed = true;
+            }
+            if (borrow_global_storage($w->origin) && borrow_add_global_write_summary($fn, $w->origin)) {
+                $changed = true;
+            }
+            if ($w->closure_escape_arg && borrow_global_storage($w->origin) &&
+                borrow_add_global_escape_summary($fn, $w->origin)) {
+                $changed = true;
+            }
+        }
+    }
+    return $changed;
+}
+
+fn borrow_add_heap_escape_summary(AstFn $fn, AstType $type): bool {
+    if ($fn == null || $type == null) {
+        return false;
+    }
+    $n = count($fn->borrow_heap_escapes);
+    for ($i = 0; $i < $n; $i++) {
+        $ex: AstType = $fn->borrow_heap_escapes[$i];
+        if ($ex === $type) {
+            return false;
+        }
+    }
+    array_push($fn->borrow_heap_escapes, $type);
+    return true;
+}
+
+fn borrow_infer_heap_escapes(AstFn $fn, BorrowCfg $cfg): bool {
+    $changed = false;
+    $count = borrow_nodes_count();
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nw = count($n->writes);
+        for ($j = 0; $j < $nw; $j++) {
+            $w = $n->writes[$j];
+            if ($w->closure_escape_arg && $w->unknown_object &&
+                borrow_add_heap_escape_summary($fn, $w->object_type)) {
+                $changed = true;
+            }
+        }
+    }
+    return $changed;
+}
+
+fn borrow_infer_heap_mutations(AstFn $fn, BorrowCfg $cfg): bool {
+    $changed = false;
+    $receiver = $fn->this_sym;
+    $recv_id = $receiver;
+    if ($receiver != null && $receiver->alias_origin != null) {
+        $recv_id = $receiver->alias_origin;
+    }
+    $count = borrow_nodes_count();
+    $np = count($fn->params);
+    for ($i = 0; $i < $count; $i++) {
+        $n = borrow_node_at($cfg, $i);
+        $nw = count($n->writes);
+        for ($j = 0; $j < $nw; $j++) {
+            $w = $n->writes[$j];
+            if ($w->origin == null || $w->object_type == null ||
+                $w->unknown_object || $w->unknown_global) {
+                continue;
+            }
+            $identity = $w->origin;
+            if ($w->origin->alias_origin != null) {
+                $identity = $w->origin->alias_origin;
+            }
+            if ($receiver != null && !$fn->borrow_mutates_receiver &&
+                ($receiver === $w->origin || $receiver === $identity || $recv_id === $identity)) {
+                $fn->borrow_mutates_receiver = true;
+                $changed = true;
+            }
+            for ($p = 0; $p < $np; $p++) {
+                $pm: AstParam = $fn->params[$p];
+                if ($pm == null || $pm->sym == null || $pm->mutates_heap_alias) {
+                    continue;
+                }
+                $param = $pm->sym;
+                $param_id = $param;
+                if ($param->alias_origin != null) {
+                    $param_id = $param->alias_origin;
+                }
+                if ($param === $w->origin || $param === $identity || $param_id === $identity) {
+                    $pm->mutates_heap_alias = true;
+                    $changed = true;
+                }
+            }
+        }
+    }
+    return $changed;
+}
+
+fn borrow_infer_one(AstFn $fn): bool {
+    if ($fn == null || count($fn->body) == 0) {
+        return false;
+    }
+    $cfg = new BorrowCfg();
+    borrow_cfg_build_function($cfg, $fn);
+    $changed = false;
+    if (borrow_infer_global_writes($fn, $cfg)) {
+        $changed = true;
+    }
+    if (borrow_mark_escaping_params($fn, $cfg)) {
+        $changed = true;
+    }
+    if (borrow_infer_heap_escapes($fn, $cfg)) {
+        $changed = true;
+    }
+    if (borrow_infer_heap_mutations($fn, $cfg)) {
+        $changed = true;
+    }
+    borrow_cfg_globals_reset();
+    return $changed;
+}
+
+fn borrow_wl_enqueue_callers(int $callee_idx, IntVec $wl, IntVec $in_wl): void {
+    global $g_borrow_callers;
+    $ck = "c:" . $callee_idx;
+    if ($g_borrow_callers === null || !array_key_exists($ck, $g_borrow_callers)) {
+        return;
+    }
+    $list = $g_borrow_callers[$ck];
+    $nl = count($list);
+    for ($i = 0; $i < $nl; $i++) {
+        $ci = intval($list[$i]);
+        if ($in_wl->get($ci) == 0) {
+            $in_wl->set($ci, 1);
+            $wl->push($ci);
+        }
+    }
+}
+
+fn borrow_infer_summaries(array $fns): void {
+    global $g_borrow_rec_caller;
+    global $g_borrow_fn_to_idx;
+    global $g_borrow_callers;
+    borrow_set_functions($fns);
+    $nf = count($fns);
+    if ($nf == 0) {
+        return;
+    }
+
+    // Build fn -> index map for worklist call-graph propagation.
+    $fn_to_idx = [];
+    $has_key_collision = false;
+    for ($i = 0; $i < $nf; $i++) {
+        $fn: AstFn = $fns[$i];
+        if ($fn == null) {
+            continue;
+        }
+        $k = borrow_fn_key($fn);
+        if (array_key_exists($k, $fn_to_idx)) {
+            $has_key_collision = true;
+        } else {
+            $fn_to_idx[$k] = $i;
+        }
+    }
+
+    if ($has_key_collision) {
+        $g_borrow_rec_caller = -1;
+        for ($pass = 0; $pass <= $nf; $pass++) {
+            $changed = false;
+            for ($i = 0; $i < $nf; $i++) {
+                $fn: AstFn = $fns[$i];
+                if (borrow_infer_one($fn)) {
+                    $changed = true;
+                }
+            }
+            if (!$changed) {
+                break;
+            }
+        }
+        return;
+    }
+
+    $g_borrow_fn_to_idx = $fn_to_idx;
+    $g_borrow_callers = [];
+
+    // Pass 0: analyze every function once while recording caller->callee edges.
+    $changed_vec = util_intvec_new($nf);
+    for ($i = 0; $i < $nf; $i++) {
+        $g_borrow_rec_caller = $i;
+        $fn: AstFn = $fns[$i];
+        if (borrow_infer_one($fn)) {
+            $changed_vec->push($i);
+        }
+    }
+    $g_borrow_rec_caller = -1;
+
+    // Worklist fixed point: only re-analyze callers of functions whose summary changed.
+    $wl = util_intvec_new($nf);
+    $in_wl = borrow_intvec_fill($nf, 0);
+    $nc0 = $changed_vec->size();
+    for ($i = 0; $i < $nc0; $i++) {
+        borrow_wl_enqueue_callers($changed_vec->get($i), $wl, $in_wl);
+    }
+    $changed_vec->dispose();
+
+    $head = 0;
+    while ($head < $wl->size()) {
+        $idx = $wl->get($head);
+        $head = $head + 1;
+        $in_wl->set($idx, 0);
+        $fn: AstFn = $fns[$idx];
+        if (borrow_infer_one($fn)) {
+            borrow_wl_enqueue_callers($idx, $wl, $in_wl);
+        }
+    }
+    $wl->dispose();
+    $in_wl->dispose();
+    $g_borrow_fn_to_idx = [];
+    $g_borrow_callers = [];
+}
+
+fn borrow_check_function(AstFn $fn): void {
+    if ($fn == null || count($fn->body) == 0) {
+        return;
+    }
+    $cfg = new BorrowCfg();
+    borrow_cfg_build_function($cfg, $fn);
+    borrow_check_cfg($cfg, $fn);
+    borrow_cfg_globals_reset();
+}
+
+fn borrow_check_script(array $stmts): void {
+    if (count($stmts) == 0) {
+        return;
+    }
+    $cfg = new BorrowCfg();
+    $cfg->exit = borrow_node_new($cfg, null);
+    $targets = new BorrowLoopTargets();
+    borrow_cfg_build_seq($cfg, $stmts, $cfg->exit, $targets);
+    borrow_check_cfg($cfg, null);
+    borrow_cfg_globals_reset();
+}
+
+fn borrow_fn_list_add_global(AstFn $fn): bool {
+    global $g_borrow_scan_fns;
+    global $g_borrow_scan_by_id;
+    if ($fn == null) {
+        return false;
+    }
+    if ($fn->fn_id > 0) {
+        $k = "i:" . $fn->fn_id;
+        if (array_key_exists($k, $g_borrow_scan_by_id)) {
+            $ex: AstFn = $g_borrow_scan_by_id[$k];
+            if ($ex === $fn) {
+                return false;
+            }
+        } else {
+            $g_borrow_scan_by_id[$k] = $fn;
+            array_push($g_borrow_scan_fns, $fn);
+            return true;
+        }
+    }
+    $n = count($g_borrow_scan_fns);
+    for ($i = 0; $i < $n; $i++) {
+        $ex2: AstFn = $g_borrow_scan_fns[$i];
+        if ($ex2 === $fn) {
+            return false;
+        }
+    }
+    array_push($g_borrow_scan_fns, $fn);
+    return true;
+}
+
+fn borrow_type_needs_check(AstType $t): bool {
+    if ($t == null) {
+        return false;
+    }
+    $k = $t->kind;
+    if ($k == TY_REF() || $k == TY_MUTREF() || $k == TY_OWN() || $k == TY_FN()) {
+        return true;
+    }
+    return borrow_type_is_linear($t);
+}
+
+fn borrow_mark_needs_check(): void {
+    global $g_borrow_prog_needs_check;
+    $g_borrow_prog_needs_check = true;
+}
+
+fn borrow_scan_fn_sig(AstFn $fn): void {
+    if ($fn == null) {
+        return;
+    }
+    if ($fn->is_closure || $fn->enforce_memory_safety || borrow_type_needs_check($fn->ret)) {
+        borrow_mark_needs_check();
+    }
+    $np = count($fn->params);
+    for ($i = 0; $i < $np; $i++) {
+        $pm: AstParam = $fn->params[$i];
+        if ($pm == null) {
+            continue;
+        }
+        if ($pm->by_ref || $pm->is_own ||
+            borrow_type_needs_check($pm->type) || borrow_type_needs_check($pm->resolved)) {
+            borrow_mark_needs_check();
+        }
+    }
+}
+
+fn borrow_scan_expr_closures(AstExpr $e): void {
+    if ($e == null) {
+        return;
+    }
+    $k = $e->kind;
+    if ($k == EX_CLOSURE() && $e->target_fn != null) {
+        borrow_mark_needs_check();
+        if (borrow_fn_list_add_global($e->target_fn)) {
+            borrow_scan_fn_sig($e->target_fn);
+            borrow_scan_stmts_closures($e->target_fn->body);
+        }
+        return;
+    }
+    if ($k == EX_BORROW() || $k == EX_MUTBORROW() || $k == EX_CLOSURE() ||
+        $e->is_move_source || $e->borrow_origin != null ||
+        $e->has_borrow_param || $e->has_borrow_receiver ||
+        borrow_type_needs_check($e->type)) {
+        borrow_mark_needs_check();
+    }
+    borrow_scan_expr_closures($e->obj);
+    borrow_scan_expr_closures($e->idx);
+    borrow_scan_expr_closures($e->callee);
+    borrow_scan_expr_closures($e->left);
+    borrow_scan_expr_closures($e->right);
+    borrow_scan_expr_closures($e->third);
+    borrow_scan_expr_closures($e->operand);
+    borrow_scan_expr_list_closures($e->args);
+    borrow_scan_expr_list_closures($e->elems);
+    borrow_scan_expr_list_closures($e->keys);
+    borrow_scan_expr_list_closures($e->vals);
+    borrow_scan_expr_list_closures($e->tpl_exprs);
+    $nc = count($e->cases);
+    for ($i = 0; $i < $nc; $i++) {
+        $mc: AstMatchCase = $e->cases[$i];
+        borrow_scan_expr_list_closures($mc->patterns);
+        borrow_scan_expr_closures($mc->body);
+    }
+}
+
+fn borrow_scan_expr_list_closures(array $exprs): void {
+    $n = count($exprs);
+    for ($i = 0; $i < $n; $i++) {
+        $ex: AstExpr = $exprs[$i];
+        borrow_scan_expr_closures($ex);
+    }
+}
+
+fn borrow_scan_stmt_closures(AstStmt $s): void {
+    if ($s == null) {
+        return;
+    }
+    if ($s->is_own || borrow_type_needs_check($s->ann) ||
+        ($s->sym != null && ($s->sym->borrow_origin != null || borrow_type_needs_check($s->sym->type)))) {
+        borrow_mark_needs_check();
+    }
+    borrow_scan_expr_closures($s->expr);
+    borrow_scan_expr_list_closures($s->exprs);
+    borrow_scan_stmts_closures($s->body);
+    borrow_scan_stmts_closures($s->els);
+    borrow_scan_stmts_closures($s->for_init);
+    borrow_scan_stmts_closures($s->for_step);
+    $nc = count($s->catches);
+    for ($i = 0; $i < $nc; $i++) {
+        $cc: AstCatchClause = $s->catches[$i];
+        borrow_scan_stmts_closures($cc->body);
+    }
+    $nsc = count($s->switch_cases);
+    for ($i = 0; $i < $nsc; $i++) {
+        $sc: AstSwitchCase = $s->switch_cases[$i];
+        borrow_scan_expr_list_closures($sc->patterns);
+        borrow_scan_stmts_closures($sc->body);
+    }
+}
+
+fn borrow_scan_stmts_closures(array $stmts): void {
+    $n = count($stmts);
+    for ($i = 0; $i < $n; $i++) {
+        $s: AstStmt = $stmts[$i];
+        borrow_scan_stmt_closures($s);
+    }
+}
+
+fn borrow_collect_program_fns(AstProgram $prog): array {
+    global $g_borrow_scan_fns;
+    global $g_borrow_scan_by_id;
+    global $g_borrow_prog_needs_check;
+    $g_borrow_scan_fns = [];
+    $g_borrow_scan_by_id = [];
+    $g_borrow_prog_needs_check = false;
+    if ($prog == null) {
+        return [];
+    }
+    if ($prog->enforce_memory_safety || count($prog->closures) > 0) {
+        $g_borrow_prog_needs_check = true;
+    }
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d == null) {
+            continue;
+        }
+        if ($d->kind == DK_FN() && $d->fn_decl != null) {
+            borrow_scan_fn_sig($d->fn_decl);
+            borrow_scan_stmts_closures($d->fn_decl->body);
+            borrow_fn_list_add_global($d->fn_decl);
+        } elseif (($d->kind == DK_CLASS() || $d->kind == DK_TRAIT() ||
+                   $d->kind == DK_INTERFACE() || $d->kind == DK_STRUCT()) &&
+                  $d->cls_decl != null) {
+            $nm = count($d->cls_decl->methods);
+            for ($m = 0; $m < $nm; $m++) {
+                $mfn: AstFn = $d->cls_decl->methods[$m];
+                if ($mfn != null) {
+                    borrow_scan_fn_sig($mfn);
+                    borrow_scan_stmts_closures($mfn->body);
+                    borrow_fn_list_add_global($mfn);
+                }
+            }
+        }
+    }
+    borrow_scan_stmts_closures($prog->stmts);
+    $ncl = count($prog->closures);
+    for ($i = 0; $i < $ncl; $i++) {
+        $cfn: AstFn = $prog->closures[$i];
+        if (borrow_fn_list_add_global($cfn)) {
+            borrow_scan_fn_sig($cfn);
+            borrow_scan_stmts_closures($cfn->body);
+        }
+    }
+    $res = $g_borrow_scan_fns;
+    $g_borrow_scan_fns = [];
+    $g_borrow_scan_by_id = [];
+    return $res;
+}
+
+fn borrow_check(AstProgram $prog): bool {
+    global $g_borrow_prog_needs_check;
+    if ($prog == null) {
+        return true;
+    }
+    $before = diag_errors();
+    $fns = borrow_collect_program_fns($prog);
+    if (!$g_borrow_prog_needs_check) {
+        return diag_errors() == $before;
+    }
+    borrow_infer_summaries($fns);
+    borrow_check_script($prog->stmts);
+    $nf = count($fns);
+    for ($i = 0; $i < $nf; $i++) {
+        $fn: AstFn = $fns[$i];
+        borrow_check_function($fn);
+    }
+    return diag_errors() == $before;
+}

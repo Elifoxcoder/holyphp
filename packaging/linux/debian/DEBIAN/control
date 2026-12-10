@@ -1,22 +1,18 @@
 Package: holyphp
-Version: 1.1.3
+Version: 2.0.0
 Section: devel
 Priority: optional
 Architecture: amd64
 Maintainer: HolyPHP <holyphp@localhost>
 Installed-Size: 4096
-Depends: libc6 (>= 2.17), libsqlite3-0, liburing2
-Recommends: gcc
-Suggests: build-essential
+Depends: libc6 (>= 2.17), binutils, libc6-dev
 Homepage: https://localhost/holyphp
 Description: compiled, memory-safe programming language with the soul of PHP
- HolyPHP compiles .hphp source to native machine code through its own C
- backend: PHP-flavored syntax ($variables, echo, foreach), a compile-time
- borrow checker, ownership (own<T>), and raw pointers only inside unsafe.
+ HolyPHP is a self-hosted native x86-64 compiled language with PHP-flavored
+ syntax ($variables, echo, foreach), a compile-time borrow checker,
+ ownership (own<T>), and raw pointers only inside unsafe.
  .
- The package contains the self-contained `hphp` compiler (runtime and
- standard library embedded). It installs /usr/bin/hphp so `hphp run`,
- `hphp build` and `hphp pkg` work immediately in any shell.
- .
- Libraries such as ui and websocket are NOT included; install them with
- the built-in package manager: `hphp install ui`.
+ The package contains the single-binary standalone `hphp` compiler with its
+ precompiled runtime archives (including vendored SQLite and io_uring) and
+ standard libraries embedded. No GCC or C compiler is required; only the
+ system ELF linker (ld) and libc startup objects are used to link outputs.
