@@ -2567,6 +2567,24 @@ fn lower_builtin_min_args(string $name): int {
         case "print": return 1;
         case "println": return 1;
         case "input": return 1;
+        case "array_diff_key": return 1;
+        case "array_intersect_key": return 1;
+        case "array_diff_assoc": return 1;
+        case "array_intersect_assoc": return 1;
+        case "array_change_key_case": return 1;
+        case "array_rand": return 1;
+        case "stripos": return 2;
+        case "strrpos": return 2;
+        case "strripos": return 2;
+        case "substr_replace": return 3;
+        case "chunk_split": return 1;
+        case "str_word_count": return 1;
+        case "stristr": return 2;
+        case "strtr": return 2;
+        case "preg_quote": return 1;
+        case "str_getcsv": return 1;
+        case "file": return 1;
+        case "hash": return 2;
         default: return 0;
     }
 }
@@ -2629,6 +2647,24 @@ fn lower_builtin_max_args(string $name): int {
         case "print": return 2;
         case "println": return 2;
         case "input": return 2;
+        case "array_diff_key": return 4;
+        case "array_intersect_key": return 4;
+        case "array_diff_assoc": return 4;
+        case "array_intersect_assoc": return 4;
+        case "array_change_key_case": return 2;
+        case "array_rand": return 2;
+        case "stripos": return 3;
+        case "strrpos": return 3;
+        case "strripos": return 3;
+        case "substr_replace": return 4;
+        case "chunk_split": return 3;
+        case "str_word_count": return 3;
+        case "stristr": return 3;
+        case "strtr": return 3;
+        case "preg_quote": return 2;
+        case "str_getcsv": return 4;
+        case "file": return 2;
+        case "hash": return 3;
         default: return -1;
     }
 }
@@ -2935,6 +2971,28 @@ fn lower_builtin_special_arr_preg(LowerCtx $c, string $name, array $args, AstTyp
             }
             return lower_project_hval($c, $pr, $ret);
         }
+    }
+    if ($name === "parse_str" && $na == 2) {
+        $p0 = lower_to_hval_expr($c, $args[0]);
+        $pr = lower_emit_call($c, ir_ty_hval(), "hpbi_parse_str", [$p0], [ir_ty_hval()]);
+        if (lower_expr_is_fresh_owned($args[0])) {
+            lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$p0], [ir_ty_hval()]);
+        }
+        $out_e: AstExpr = $args[1];
+        if ($out_e->kind == EX_VAR() && $out_e->sym != null) {
+            $vptr = lower_get_var_ptr($c, $out_e->sym);
+            $vty = lower_get_var_slot_ty($c, $out_e->sym);
+            $tv = lower_emit_const_bool($c, true);
+            if ($vty == ir_ty_ptr()) {
+                $mptr = lower_emit_unbox($c, ir_ty_ptr(), $pr);
+                $tag = lower_managed_hv_tag($out_e->sym->type);
+                if ($tag == 0) { $tag = ir_hv_arr(); }
+                lower_emit_call($c, ir_ty_ptr(), "hp_assign_ptr", [$vptr, $mptr, lower_emit_const_i64($c, $tag), $tv], [ir_ty_ptr(), ir_ty_ptr(), ir_ty_i64(), ir_ty_bool()]);
+            } else {
+                lower_emit_call($c, ir_ty_hval(), "hp_assign_hval", [$vptr, $pr, $tv], [ir_ty_ptr(), ir_ty_hval(), ir_ty_bool()]);
+            }
+        }
+        return lower_project_hval($c, $pr, $ret);
     }
     return null;
 }

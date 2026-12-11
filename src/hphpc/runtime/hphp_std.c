@@ -233,9 +233,86 @@ static hstr *hp_replace_t(hstr *subject, hstr *search, hstr *replace) {
     }
     return hp_str_take_buf(&b);
 }
+/* Case-insensitive substring replacement helper. */
+static hstr *hp_ireplace_t(hstr *subject, hstr *search, hstr *replace) {
+    if (!subject) return hp_str_lit("");
+    if (!search || search->len == 0) return hp_str_copy(subject);
+    if (!replace) replace = hp_str_lit("");
+    Buf b;
+    buf_init(&b);
+    size_t i = 0;
+    while (i < subject->len) {
+        if (i + search->len <= subject->len) {
+            size_t j = 0;
+            while (j < search->len) {
+                unsigned char a = (unsigned char)subject->data[i + j];
+                unsigned char c = (unsigned char)search->data[j];
+                if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + 32);
+                if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+                if (a != c) break;
+                j++;
+            }
+            if (j == search->len) {
+                buf_write(&b, replace->data, replace->len);
+                i += search->len;
+                continue;
+            }
+        }
+        buf_putc(&b, subject->data[i++]);
+    }
+    return hp_str_take_buf(&b);
+}
+static hstr *hp_replace_multi(hval search, hval replace, hval subject, bool ci) {
+    hstr *cur = hp_str_copy(hp_val_to_str(subject));
+    if (subject.tag != HV_STR) {
+        /* hp_val_to_str above may have allocated a temporary; avoid double call */
+    }
+    if (search.tag == HV_ARR && search.u.a) {
+        harr *sa = search.u.a;
+        harr *ra = (replace.tag == HV_ARR && replace.u.a) ? replace.u.a : NULL;
+        hstr *rsingle = ra ? NULL : hp_val_to_str(replace);
+        for (size_t i = 0; i < sa->len; i++) {
+            hval sv = sa->vals[i];
+            hstr *ss = hp_val_to_str(sv);
+            hval rv = hp_null;
+            hstr *rs = NULL;
+            if (ra) {
+                if (i < ra->len) {
+                    rv = ra->vals[i];
+                    rs = hp_val_to_str(rv);
+                } else {
+                    rs = hp_null_str();
+                }
+            } else {
+                rs = rsingle;
+            }
+            hstr *next = ci ? hp_ireplace_t(cur, ss, rs) : hp_replace_t(cur, ss, rs);
+            hp_str_free(cur);
+            cur = next;
+            if (sv.tag != HV_STR && ss && ss->cap != 0) hp_str_free(ss);
+            if (ra && i < ra->len && rv.tag != HV_STR && rs && rs->cap != 0) hp_str_free(rs);
+        }
+        if (!ra && replace.tag != HV_STR && rsingle && rsingle->cap != 0) hp_str_free(rsingle);
+        return cur;
+    }
+    hstr *ss = hp_val_to_str(search);
+    hstr *rs = hp_val_to_str(replace);
+    hstr *out = ci ? hp_ireplace_t(cur, ss, rs) : hp_replace_t(cur, ss, rs);
+    hp_str_free(cur);
+    if (search.tag != HV_STR && ss && ss->cap != 0) hp_str_free(ss);
+    if (replace.tag != HV_STR && rs && rs->cap != 0) hp_str_free(rs);
+    return out;
+}
 hval hpbi_str_replace(hval search, hval replace, hval subject) {
-    RETS(hp_replace_t(hp_val_to_str(subject), hp_val_to_str(search),
-                      hp_val_to_str(replace)));
+    if (__builtin_expect(search.tag != HV_ARR && subject.tag == HV_STR &&
+                         search.tag == HV_STR && replace.tag == HV_STR, 1)) {
+        RETS(hp_replace_t(subject.u.s, search.u.s, replace.u.s));
+    }
+    hstr *sub = hp_val_to_str(subject);
+    hval sub_v = hp_of_str(sub);
+    hstr *out = hp_replace_multi(search, replace, sub_v, false);
+    if (subject.tag != HV_STR && sub && sub->cap != 0) hp_str_free(sub);
+    RETS(out);
 }
 /* Same, with C-string pattern/replacement (used by the entity helpers). */
 static hstr *hp_replace_c(hstr *subject, const char *search, const char *replace) {
@@ -3520,33 +3597,42 @@ hval hpbi_array_column(hval rows, hval col, hval index_key) {
 }
 hval hpbi_array_chunk(hval a, hval size, hval preserve) {
     harr *r = hp_arr_new();
-    if (a.tag != HV_ARR) return hp_of_arr(r);
+    if (a.tag != HV_ARR || !a.u.a) return hp_of_arr(r);
     int64_t sz = hp_val_to_int(size);
     if (sz < 1) sz = 1;
-    bool pk = preserve.tag == HV_INT && preserve.u.i != 0;
+    bool pk = hp_val_to_bool(preserve);
+    harr *src = a.u.a;
     harr *cur = hp_arr_new();
     if (pk) cur->is_map = true;
-    for (size_t i = 0; i < a.u.a->len; i++) {
-        if (pk) hp_arr_set(cur, a.u.a->keys[i], a.u.a->vals[i]);
-        else hp_arr_push(cur, a.u.a->vals[i]);
+    for (size_t i = 0; i < src->len; i++) {
+        if (pk) {
+            hval k = (src->is_map && src->keys) ? src->keys[i] : hp_of_int((int64_t)i);
+            hp_arr_set(cur, k, src->vals[i]);
+        } else {
+            hp_arr_push(cur, src->vals[i]);
+        }
         if ((int64_t)cur->len >= sz) {
-            hp_arr_push(r, hp_of_arr(cur));
+            hp_arr_push_take(r, hp_of_arr(cur));
             cur = hp_arr_new();
             if (pk) cur->is_map = true;
         }
     }
-    if (cur->len) hp_arr_push(r, hp_of_arr(cur));
+    if (cur->len) hp_arr_push_take(r, hp_of_arr(cur));
+    else hp_val_rc_dec(hp_of_arr(cur));
     return hp_of_arr(r);
 }
 hval hpbi_array_pad(hval a, hval size, hval v) {
     harr *r = hp_arr_new();
-    if (a.tag == HV_ARR)
-        for (size_t i = 0; i < a.u.a->len; i++) hp_arr_push(r, a.u.a->vals[i]);
+    size_t slen = (a.tag == HV_ARR && a.u.a) ? a.u.a->len : 0;
     int64_t want = hp_val_to_int(size);
-    if (want >= 0)
+    if (want >= 0) {
+        for (size_t i = 0; i < slen; i++) hp_arr_push(r, a.u.a->vals[i]);
         while ((int64_t)r->len < want) hp_arr_push(r, v);
-    else {
-        while ((int64_t)r->len < -want) { harr *t = hp_arr_new(); hp_arr_push(t, v); for (size_t i = 0; i < r->len; i++) hp_arr_push(t, r->vals[i]); r = t; }
+    } else {
+        int64_t target = -want;
+        int64_t pad_cnt = target - (int64_t)slen;
+        for (int64_t i = 0; i < pad_cnt; i++) hp_arr_push(r, v);
+        for (size_t i = 0; i < slen; i++) hp_arr_push(r, a.u.a->vals[i]);
     }
     return hp_of_arr(r);
 }
@@ -3642,7 +3728,7 @@ hval hpbi_html_entity_decode(hval s) {
 /* ---- filesystem additions ---- */
 hval hpbi_mkdir(hval path, hval recursive, hval mode) {
     hstr *p = hp_val_to_str(path);
-    bool rec = recursive.tag == HV_INT && recursive.u.i != 0;
+    bool rec = (mode.tag != HV_NULL) ? hp_val_to_bool(mode) : hp_val_to_bool(recursive);
 #if defined(_WIN32)
     if (!rec) RETB(_mkdir(p->data) == 0 || errno == EEXIST);
     char tmp[MAX_PATH];
@@ -3697,23 +3783,60 @@ hval hpbi_basename(hval path, hval suffix) {
 }
 hval hpbi_pathinfo(hval path, hval flags) {
     hstr *p = hp_val_to_str(path);
-    hstr *base = hp_val_to_str(hpbi_basename(hp_of_str(p), hp_null));
+    hval base_v = hpbi_basename(hp_of_str(p), hp_null);
+    hstr *base = base_v.u.s;
+    hval dir_v = hpbi_dirname(hp_of_str(p));
+    /* Find last '.' in basename (PHP semantics: archive.tar.gz -> ext "gz", filename "archive.tar") */
+    const char *dot = NULL;
+    for (size_t i = base->len; i > 0; i--) {
+        if (base->data[i - 1] == '.') { dot = base->data + (i - 1); break; }
+    }
+    hstr *ext_s = NULL;
+    hstr *fname_s = NULL;
+    if (dot && dot != base->data) {
+        ext_s = hp_str_new(dot + 1, base->len - (size_t)(dot - base->data) - 1);
+        fname_s = hp_str_new(base->data, (size_t)(dot - base->data));
+    } else {
+        fname_s = hp_str_copy(base);
+    }
+    if (flags.tag == HV_INT) {
+        int64_t fl = flags.u.i;
+        if (fl == 1) { /* PATHINFO_DIRNAME */
+            hp_val_rc_dec(base_v);
+            if (ext_s) hp_str_free(ext_s);
+            hp_str_free(fname_s);
+            if (path.tag != HV_STR && p && p->cap != 0) hp_str_free(p);
+            return dir_v;
+        }
+        if (fl == 2) { /* PATHINFO_BASENAME */
+            hp_val_rc_dec(dir_v);
+            if (ext_s) hp_str_free(ext_s);
+            hp_str_free(fname_s);
+            if (path.tag != HV_STR && p && p->cap != 0) hp_str_free(p);
+            return base_v;
+        }
+        if (fl == 4) { /* PATHINFO_EXTENSION */
+            hp_val_rc_dec(dir_v);
+            hp_val_rc_dec(base_v);
+            hp_str_free(fname_s);
+            if (path.tag != HV_STR && p && p->cap != 0) hp_str_free(p);
+            RETS(ext_s ? ext_s : hp_str_lit(""));
+        }
+        if (fl == 8) { /* PATHINFO_FILENAME */
+            hp_val_rc_dec(dir_v);
+            hp_val_rc_dec(base_v);
+            if (ext_s) hp_str_free(ext_s);
+            if (path.tag != HV_STR && p && p->cap != 0) hp_str_free(p);
+            RETS(fname_s);
+        }
+    }
     harr *m = hp_arr_new();
     m->is_map = true;
-    hp_arr_set(m, hp_of_str(hp_str_lit("basename")), hp_of_str(base));
-    hp_arr_set_take(m, hp_of_str(hp_str_lit("dirname")), hpbi_dirname(hp_of_str(p)));
-    const char *dot = memchr(base->data, '.', base->len);
-    if (dot && dot != base->data) {
-        hp_arr_set_take(m, hp_of_str(hp_str_lit("extension")),
-                   hp_of_str(hp_str_new(dot + 1, base->len - (size_t)(dot - base->data) - 1)));
-        hp_arr_set_take(m, hp_of_str(hp_str_lit("filename")),
-                   hp_of_str(hp_str_new(base->data, (size_t)(dot - base->data))));
-    }
-    if (flags.tag == HV_INT && flags.u.i == 2) {
-        hp_arr_free(m);   /* the map is not returned in this mode */
-        return hp_of_str(base);
-    }
-    hp_val_rc_dec(hp_of_str(base));
+    hp_arr_set_take(m, hp_of_str(hp_str_lit("dirname")), dir_v);
+    hp_arr_set_take(m, hp_of_str(hp_str_lit("basename")), base_v);
+    if (ext_s) hp_arr_set_take(m, hp_of_str(hp_str_lit("extension")), hp_of_str(ext_s));
+    hp_arr_set_take(m, hp_of_str(hp_str_lit("filename")), hp_of_str(fname_s));
+    if (path.tag != HV_STR && p && p->cap != 0) hp_str_free(p);
     return hp_of_arr(m);
 }
 hval hpbi_realpath(hval path) {
@@ -3779,26 +3902,32 @@ static bool wc_match(const char *pat, const char *s) {
 hval hpbi_glob(hval pattern) {
     hstr *pat = hp_val_to_str(pattern);
     harr *out = hp_arr_new();
-    hstr *dir = hp_val_to_str(hpbi_dirname(hp_of_str(pat)));
-    hstr *base = hp_val_to_str(hpbi_basename(hp_of_str(pat), hp_null));
+    hval dir_v = hpbi_dirname(hp_of_str(pat));
+    hval base_v = hpbi_basename(hp_of_str(pat), hp_null);
+    hstr *base = base_v.u.s;
     const char *bpat = base->len ? base->data : "*";
-    hval files = hpbi_scandir(hp_of_str(dir));
-    if (files.tag != HV_ARR) return hp_of_arr(out);
-    for (size_t i = 0; i < files.u.a->len; i++) {
-        hstr *n = files.u.a->vals[i].u.s;
-        if (wc_match(bpat, n->data))
-            hp_arr_push(out, files.u.a->vals[i]);
-    }
-    /* sort alphabetically like PHP glob */
-    for (size_t i = 1; i < out->len; i++) {
-        hval tv = out->vals[i];
-        size_t j = i;
-        while (j > 0 && hp_str_cmp(out->vals[j - 1].u.s, tv.u.s) > 0) {
-            out->vals[j] = out->vals[j - 1];
-            j--;
+    hval files = hpbi_scandir(dir_v);
+    if (files.tag == HV_ARR && files.u.a) {
+        for (size_t i = 0; i < files.u.a->len; i++) {
+            hstr *n = files.u.a->vals[i].u.s;
+            if (wc_match(bpat, n->data))
+                hp_arr_push(out, files.u.a->vals[i]);
         }
-        out->vals[j] = tv;
+        /* sort alphabetically like PHP glob */
+        for (size_t i = 1; i < out->len; i++) {
+            hval tv = out->vals[i];
+            size_t j = i;
+            while (j > 0 && hp_str_cmp(out->vals[j - 1].u.s, tv.u.s) > 0) {
+                out->vals[j] = out->vals[j - 1];
+                j--;
+            }
+            out->vals[j] = tv;
+        }
     }
+    hp_val_rc_dec(files);
+    hp_val_rc_dec(base_v);
+    hp_val_rc_dec(dir_v);
+    if (pattern.tag != HV_STR && pat && pat->cap != 0) hp_str_free(pat);
     return hp_of_arr(out);
 }
 hval hpbi_sys_get_temp_dir(void) {
@@ -5204,18 +5333,19 @@ hval hpbi_parse_url(hval url) {
 
 /* http_build_query(map) -> "a=1&b=x%20y" */
 hval hpbi_http_build_query(hval d) {
-    if (d.tag != HV_ARR) RETS(hp_str_lit(""));
+    if (d.tag != HV_ARR || !d.u.a) RETS(hp_str_lit(""));
     harr *a = d.u.a;
     Buf b;
     buf_init(&b);
     for (size_t i = 0; i < a->len; i++) {
         if (i) buf_putc(&b, '&');
-        hstr *k = hp_val_to_str(a->keys[i]);
+        hval kv = (a->is_map && a->keys) ? a->keys[i] : hp_of_int((int64_t)i);
+        hstr *k = hp_val_to_str(kv);
         hstr *v = hp_val_to_str(a->vals[i]);
         hstr *ke = hp_val_to_str(hpbi_urlencode(hp_of_str(k)));
         hstr *ve = hp_val_to_str(hpbi_urlencode(hp_of_str(v)));
-        if (a->keys[i].tag != HV_STR) hp_str_free(k);
-        if (a->vals[i].tag != HV_STR) hp_str_free(v);
+        if (kv.tag != HV_STR && k && k->cap != 0) hp_str_free(k);
+        if (a->vals[i].tag != HV_STR && v && v->cap != 0) hp_str_free(v);
         buf_write(&b, ke->data, ke->len);
         buf_putc(&b, '=');
         buf_write(&b, ve->data, ve->len);
@@ -6746,3 +6876,1153 @@ void hp_scope_end(void) { hp_st[HP_ST_SCOPE_END]++; }
 hstr *hp_str_persist(hstr *s) { return s; }
 int64_t hp_live_allocs(void) { return 0; }   /* no live counter in this core */
 int64_t hp_live_bytes(void) { return 0; }
+
+/* ============================================================================
+ * PHP 8 Standard Library Compatibility Builtins
+ * ============================================================================ */
+
+static inline void hp_std_release_str(hval orig, hstr *s) {
+    if (orig.tag != HV_STR && s && s->cap != 0) hp_val_rc_dec(hp_of_str(s));
+}
+
+static inline hval hp_arr_key_at(const harr *a, size_t i) {
+    return (a->is_map && a->keys) ? a->keys[i] : hp_of_int((int64_t)i);
+}
+
+static inline unsigned char hp_ascii_lower(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') ? (unsigned char)(c + 32) : c;
+}
+
+static inline int hp_hex_val(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* ---------- PHP 8 Array Builtins ---------- */
+
+hval hpbi_array_diff_key(hval a, hval b, hval c, hval d) {
+    harr *r = hp_arr_new();
+    r->is_map = true;
+    if (a.tag == HV_ARR && a.u.a) {
+        harr *src = a.u.a;
+        hval others[3] = { b, c, d };
+        for (size_t i = 0; i < src->len; i++) {
+            hval k = hp_arr_key_at(src, i);
+            bool found = false;
+            for (int j = 0; j < 3 && !found; j++) {
+                if (others[j].tag == HV_ARR && others[j].u.a && hp_arr_has(others[j].u.a, k))
+                    found = true;
+            }
+            if (!found) hp_arr_set(r, k, src->vals[i]);
+        }
+    }
+    return hp_of_arr(r);
+}
+
+hval hpbi_array_intersect_key(hval a, hval b, hval c, hval d) {
+    harr *r = hp_arr_new();
+    r->is_map = true;
+    if (a.tag == HV_ARR && a.u.a) {
+        harr *src = a.u.a;
+        hval others[3] = { b, c, d };
+        for (size_t i = 0; i < src->len; i++) {
+            hval k = hp_arr_key_at(src, i);
+            bool in_all = true;
+            for (int j = 0; j < 3 && in_all; j++) {
+                if (others[j].tag == HV_ARR && others[j].u.a && !hp_arr_has(others[j].u.a, k))
+                    in_all = false;
+            }
+            if (in_all) hp_arr_set(r, k, src->vals[i]);
+        }
+    }
+    return hp_of_arr(r);
+}
+
+hval hpbi_array_diff_assoc(hval a, hval b, hval c, hval d) {
+    harr *r = hp_arr_new();
+    r->is_map = true;
+    if (a.tag == HV_ARR && a.u.a) {
+        harr *src = a.u.a;
+        hval others[3] = { b, c, d };
+        for (size_t i = 0; i < src->len; i++) {
+            hval k = hp_arr_key_at(src, i);
+            hval v = src->vals[i];
+            bool found = false;
+            for (int j = 0; j < 3 && !found; j++) {
+                if (others[j].tag == HV_ARR && others[j].u.a &&
+                    hp_arr_has(others[j].u.a, k) &&
+                    hp_val_eq(hp_arr_get(others[j].u.a, k), v))
+                    found = true;
+            }
+            if (!found) hp_arr_set(r, k, v);
+        }
+    }
+    return hp_of_arr(r);
+}
+
+hval hpbi_array_intersect_assoc(hval a, hval b, hval c, hval d) {
+    harr *r = hp_arr_new();
+    r->is_map = true;
+    if (a.tag == HV_ARR && a.u.a) {
+        harr *src = a.u.a;
+        hval others[3] = { b, c, d };
+        for (size_t i = 0; i < src->len; i++) {
+            hval k = hp_arr_key_at(src, i);
+            hval v = src->vals[i];
+            bool in_all = true;
+            for (int j = 0; j < 3 && in_all; j++) {
+                if (others[j].tag == HV_ARR && others[j].u.a) {
+                    if (!hp_arr_has(others[j].u.a, k) ||
+                        !hp_val_eq(hp_arr_get(others[j].u.a, k), v))
+                        in_all = false;
+                }
+            }
+            if (in_all) hp_arr_set(r, k, v);
+        }
+    }
+    return hp_of_arr(r);
+}
+
+hval hpbi_array_count_values(hval a) {
+    harr *r = hp_arr_new();
+    r->is_map = true;
+    if (a.tag == HV_ARR && a.u.a) {
+        harr *src = a.u.a;
+        for (size_t i = 0; i < src->len; i++) {
+            hval v = src->vals[i];
+            if (v.tag != HV_INT && v.tag != HV_STR) continue;
+            if (hp_arr_has(r, v)) {
+                hval prev = hp_arr_get(r, v);
+                hp_arr_set(r, v, hp_of_int(hp_val_to_int(prev) + 1));
+            } else {
+                hp_arr_set(r, v, hp_of_int(1));
+            }
+        }
+    }
+    return hp_of_arr(r);
+}
+
+hval hpbi_array_is_list(hval a) {
+    if (a.tag != HV_ARR || !a.u.a) RETB(false);
+    harr *x = a.u.a;
+    if (x->len == 0 || !x->is_map) RETB(true);
+    if (!x->keys) RETB(true);
+    for (size_t i = 0; i < x->len; i++) {
+        if (x->keys[i].tag != HV_INT || x->keys[i].u.i != (int64_t)i)
+            RETB(false);
+    }
+    RETB(true);
+}
+
+hval hpbi_array_find(hval a, hval fn) {
+    if (a.tag != HV_ARR || !a.u.a || fn.tag != HV_CLO) return hp_null;
+    harr *x = a.u.a;
+    for (size_t i = 0; i < x->len; i++) {
+        hval v = x->vals[i];
+        hval k = hp_arr_key_at(x, i);
+        hp_val_rc_inc(v);
+        hp_val_rc_inc(k);
+        hval args2[2] = { v, k };
+        hval keep = hp_closure_call(fn.u.p, 2, args2);
+        bool ok = hp_val_to_bool(keep);
+        hp_val_rc_dec(keep);
+        if (ok) {
+            hp_val_rc_inc(v);
+            return v;
+        }
+    }
+    return hp_null;
+}
+
+hval hpbi_array_find_key(hval a, hval fn) {
+    if (a.tag != HV_ARR || !a.u.a || fn.tag != HV_CLO) return hp_null;
+    harr *x = a.u.a;
+    for (size_t i = 0; i < x->len; i++) {
+        hval v = x->vals[i];
+        hval k = hp_arr_key_at(x, i);
+        hp_val_rc_inc(v);
+        hp_val_rc_inc(k);
+        hval args2[2] = { v, k };
+        hval keep = hp_closure_call(fn.u.p, 2, args2);
+        bool ok = hp_val_to_bool(keep);
+        hp_val_rc_dec(keep);
+        if (ok) {
+            hp_val_rc_inc(k);
+            return k;
+        }
+    }
+    return hp_null;
+}
+
+hval hpbi_array_any(hval a, hval fn) {
+    if (a.tag != HV_ARR || !a.u.a || fn.tag != HV_CLO) RETB(false);
+    harr *x = a.u.a;
+    for (size_t i = 0; i < x->len; i++) {
+        hval v = x->vals[i];
+        hval k = hp_arr_key_at(x, i);
+        hp_val_rc_inc(v);
+        hp_val_rc_inc(k);
+        hval args2[2] = { v, k };
+        hval keep = hp_closure_call(fn.u.p, 2, args2);
+        bool ok = hp_val_to_bool(keep);
+        hp_val_rc_dec(keep);
+        if (ok) RETB(true);
+    }
+    RETB(false);
+}
+
+hval hpbi_array_all(hval a, hval fn) {
+    if (a.tag != HV_ARR || !a.u.a) RETB(true);
+    harr *x = a.u.a;
+    if (x->len == 0) RETB(true);
+    if (fn.tag != HV_CLO) RETB(false);
+    for (size_t i = 0; i < x->len; i++) {
+        hval v = x->vals[i];
+        hval k = hp_arr_key_at(x, i);
+        hp_val_rc_inc(v);
+        hp_val_rc_inc(k);
+        hval args2[2] = { v, k };
+        hval keep = hp_closure_call(fn.u.p, 2, args2);
+        bool ok = hp_val_to_bool(keep);
+        hp_val_rc_dec(keep);
+        if (!ok) RETB(false);
+    }
+    RETB(true);
+}
+
+hval hpbi_array_change_key_case(hval a, hval case_flag) {
+    harr *r = hp_arr_new();
+    if (a.tag != HV_ARR || !a.u.a) return hp_of_arr(r);
+    harr *x = a.u.a;
+    bool upper = (case_flag.tag != HV_NULL && hp_val_to_int(case_flag) != 0);
+    r->is_map = x->is_map;
+    for (size_t i = 0; i < x->len; i++) {
+        if (!x->is_map || !x->keys) {
+            hp_arr_push(r, x->vals[i]);
+        } else if (x->keys[i].tag == HV_STR && x->keys[i].u.s) {
+            hstr *ks = upper ? hp_str_toupper(x->keys[i].u.s)
+                             : hp_str_tolower(x->keys[i].u.s);
+            hp_arr_set(r, hp_of_str(ks), x->vals[i]);
+            hp_val_rc_dec(hp_of_str(ks));
+        } else {
+            hp_arr_set(r, x->keys[i], x->vals[i]);
+        }
+    }
+    return hp_of_arr(r);
+}
+
+hval hpbi_array_rand(hval a, hval num) {
+    if (a.tag != HV_ARR || !a.u.a || a.u.a->len == 0) return hp_null;
+    harr *x = a.u.a;
+    size_t len = x->len;
+    int64_t want = (num.tag == HV_NULL) ? 1 : hp_val_to_int(num);
+    if (want <= 0) return hp_null;
+    hp_seed_once();
+    if (want == 1) {
+        size_t idx = (size_t)hp_rand_range(0, (int64_t)len - 1);
+        hval k = hp_arr_key_at(x, idx);
+        hp_val_rc_inc(k);
+        return k;
+    }
+    if (want > (int64_t)len) want = (int64_t)len;
+    harr *r = hp_arr_new();
+    size_t rem = (size_t)want;
+    for (size_t i = 0; i < len && rem > 0; i++) {
+        size_t left = len - i;
+        if ((size_t)hp_rand_range(0, (int64_t)left - 1) < rem) {
+            hp_arr_push(r, hp_arr_key_at(x, i));
+            rem--;
+        }
+    }
+    return hp_of_arr(r);
+}
+
+/* ---------- PHP 8 String Builtins ---------- */
+
+hval hpbi_stripos(hval h, hval n, hval off) {
+    hstr *hay = hp_val_to_str(h);
+    hstr *nee = hp_val_to_str(n);
+    int64_t o = (off.tag == HV_NULL) ? 0 : hp_val_to_int(off);
+    if (o < 0) {
+        o += (int64_t)hay->len;
+        if (o < 0) o = 0;
+    }
+    hval res = hp_of_bool(false);
+    if ((size_t)o <= hay->len) {
+        if (nee->len == 0) {
+            res = hp_of_int(o);
+        } else if (nee->len <= hay->len - (size_t)o) {
+            size_t lim = hay->len - nee->len;
+            unsigned char n0 = hp_ascii_lower((unsigned char)nee->data[0]);
+            for (size_t i = (size_t)o; i <= lim; i++) {
+                if (hp_ascii_lower((unsigned char)hay->data[i]) != n0) continue;
+                size_t j = 1;
+                while (j < nee->len &&
+                       hp_ascii_lower((unsigned char)hay->data[i + j]) ==
+                       hp_ascii_lower((unsigned char)nee->data[j])) j++;
+                if (j == nee->len) { res = hp_of_int((int64_t)i); break; }
+            }
+        }
+    }
+    hp_std_release_str(h, hay);
+    hp_std_release_str(n, nee);
+    return res;
+}
+
+static hval hp_strrpos_impl(hval h, hval n, hval off, bool ci) {
+    hstr *hay = hp_val_to_str(h);
+    hstr *nee = hp_val_to_str(n);
+    size_t hlen = hay->len, nlen = nee->len;
+    int64_t o = (off.tag == HV_NULL) ? 0 : hp_val_to_int(off);
+    hval res = hp_of_bool(false);
+    size_t min_i = 0, max_i = 0;
+    bool valid = false;
+    if (o >= 0) {
+        if ((size_t)o <= hlen) {
+            if (nlen == 0) {
+                res = hp_of_int((int64_t)hlen);
+            } else if ((size_t)o + nlen <= hlen) {
+                min_i = (size_t)o;
+                max_i = hlen - nlen;
+                valid = true;
+            }
+        }
+    } else {
+        int64_t end_start = (int64_t)hlen + o;
+        if (end_start >= 0) {
+            if (nlen == 0) {
+                res = hp_of_int(end_start);
+            } else if (nlen <= hlen) {
+                min_i = 0;
+                max_i = (size_t)end_start;
+                if (max_i > hlen - nlen) max_i = hlen - nlen;
+                valid = true;
+            }
+        }
+    }
+    if (valid) {
+        for (size_t i = max_i + 1; i > min_i; i--) {
+            size_t idx = i - 1;
+            if (!ci) {
+                if (memcmp(hay->data + idx, nee->data, nlen) == 0) {
+                    res = hp_of_int((int64_t)idx);
+                    break;
+                }
+            } else {
+                size_t j = 0;
+                while (j < nlen &&
+                       hp_ascii_lower((unsigned char)hay->data[idx + j]) ==
+                       hp_ascii_lower((unsigned char)nee->data[j])) j++;
+                if (j == nlen) {
+                    res = hp_of_int((int64_t)idx);
+                    break;
+                }
+            }
+        }
+    }
+    hp_std_release_str(h, hay);
+    hp_std_release_str(n, nee);
+    return res;
+}
+
+hval hpbi_strrpos(hval h, hval n, hval off) {
+    return hp_strrpos_impl(h, n, off, false);
+}
+
+hval hpbi_strripos(hval h, hval n, hval off) {
+    return hp_strrpos_impl(h, n, off, true);
+}
+
+hval hpbi_str_ireplace(hval search, hval replace, hval subject) {
+    if (__builtin_expect(search.tag != HV_ARR && subject.tag == HV_STR &&
+                         search.tag == HV_STR && replace.tag == HV_STR, 1)) {
+        RETS(hp_ireplace_t(subject.u.s, search.u.s, replace.u.s));
+    }
+    hstr *sub = hp_val_to_str(subject);
+    hval sub_v = hp_of_str(sub);
+    hstr *out = hp_replace_multi(search, replace, sub_v, true);
+    hp_std_release_str(subject, sub);
+    RETS(out);
+}
+
+hval hpbi_substr_replace(hval str, hval rep, hval off, hval len) {
+    hstr *s = hp_val_to_str(str);
+    hstr *r = hp_val_to_str(rep);
+    int64_t slen = (int64_t)s->len;
+    int64_t st = hp_val_to_int(off);
+    if (st < 0) {
+        st += slen;
+        if (st < 0) st = 0;
+    }
+    if (st > slen) st = slen;
+    int64_t rem = slen - st;
+    int64_t l;
+    if (len.tag == HV_NULL) {
+        l = rem;
+    } else {
+        l = hp_val_to_int(len);
+        if (l < 0) {
+            l = rem + l;
+            if (l < 0) l = 0;
+        } else if (l > rem) {
+            l = rem;
+        }
+    }
+    Buf b;
+    buf_init(&b);
+    if (st > 0) buf_write(&b, s->data, (size_t)st);
+    if (r->len > 0) buf_write(&b, r->data, r->len);
+    size_t tail_off = (size_t)(st + l);
+    if (tail_off < s->len) buf_write(&b, s->data + tail_off, s->len - tail_off);
+    hp_std_release_str(str, s);
+    hp_std_release_str(rep, r);
+    RETS(hp_str_take_buf(&b));
+}
+
+hval hpbi_chunk_split(hval str, hval length, hval sep) {
+    hstr *s = hp_val_to_str(str);
+    int64_t clen = (length.tag == HV_NULL) ? 76 : hp_val_to_int(length);
+    hstr *end_s = (sep.tag == HV_NULL) ? hp_str_lit("\r\n") : hp_val_to_str(sep);
+    if (clen <= 0) {
+        hstr *out = hp_str_copy(s);
+        hp_std_release_str(str, s);
+        if (sep.tag != HV_NULL) hp_std_release_str(sep, end_s);
+        RETS(out);
+    }
+    Buf b;
+    buf_init(&b);
+    if (s->len == 0) {
+        buf_write(&b, end_s->data, end_s->len);
+    } else {
+        for (size_t i = 0; i < s->len; i += (size_t)clen) {
+            size_t take = s->len - i;
+            if (take > (size_t)clen) take = (size_t)clen;
+            buf_write(&b, s->data + i, take);
+            buf_write(&b, end_s->data, end_s->len);
+        }
+    }
+    hp_std_release_str(str, s);
+    if (sep.tag != HV_NULL) hp_std_release_str(sep, end_s);
+    RETS(hp_str_take_buf(&b));
+}
+
+static bool hp_is_word_start(unsigned char c, const char *extra, size_t elen) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
+    return elen > 0 && memchr(extra, (int)c, elen) != NULL;
+}
+
+static bool hp_is_word_cont(unsigned char c, const char *extra, size_t elen) {
+    if (hp_is_word_start(c, extra, elen)) return true;
+    return c == '\'' || c == '-';
+}
+
+hval hpbi_str_word_count(hval str, hval format, hval chars) {
+    hstr *s = hp_val_to_str(str);
+    int64_t fmt = (format.tag == HV_NULL) ? 0 : hp_val_to_int(format);
+    hstr *ex = (chars.tag == HV_NULL) ? NULL : hp_val_to_str(chars);
+    const char *extra = ex ? ex->data : "";
+    size_t elen = ex ? ex->len : 0;
+    harr *out = (fmt == 1 || fmt == 2) ? hp_arr_new() : NULL;
+    if (fmt == 2 && out) out->is_map = true;
+    int64_t count = 0;
+    size_t i = 0;
+    while (i < s->len) {
+        if (!hp_is_word_start((unsigned char)s->data[i], extra, elen)) {
+            i++;
+            continue;
+        }
+        size_t start = i++;
+        while (i < s->len && hp_is_word_cont((unsigned char)s->data[i], extra, elen)) i++;
+        size_t end = i;
+        while (end > start && (s->data[end - 1] == '\'' || s->data[end - 1] == '-') &&
+               !(elen > 0 && memchr(extra, (unsigned char)s->data[end - 1], elen) != NULL)) {
+            end--;
+        }
+        count++;
+        if (fmt == 1 && out) {
+            hp_arr_push_take(out, hp_of_str(hp_str_new(s->data + start, end - start)));
+        } else if (fmt == 2 && out) {
+            hp_arr_set_take(out, hp_of_int((int64_t)start),
+                            hp_of_str(hp_str_new(s->data + start, end - start)));
+        }
+    }
+    hp_std_release_str(str, s);
+    if (ex) hp_std_release_str(chars, ex);
+    if (out) return hp_of_arr(out);
+    RETI(count);
+}
+
+static bool hp_is_ascii_alnum(unsigned char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+hval hpbi_str_increment(hval s) {
+    hstr *x = hp_val_to_str(s);
+    if (x->len == 0) {
+        hp_std_release_str(s, x);
+        hp_throw_str("str_increment(): argument must be a non-empty alphanumeric string");
+    }
+    for (size_t i = 0; i < x->len; i++) {
+        if (!hp_is_ascii_alnum((unsigned char)x->data[i])) {
+            hp_std_release_str(s, x);
+            hp_throw_str("str_increment(): argument must be composed only of alphanumeric ASCII characters");
+        }
+    }
+    hstr *r = hp_str_copy(x);
+    bool carry = true;
+    for (size_t i = r->len; i > 0 && carry; i--) {
+        char c = r->data[i - 1];
+        if (c == '9') { r->data[i - 1] = '0'; }
+        else if (c == 'z') { r->data[i - 1] = 'a'; }
+        else if (c == 'Z') { r->data[i - 1] = 'A'; }
+        else { r->data[i - 1] = (char)(c + 1); carry = false; }
+    }
+    if (carry) {
+        char first = x->data[0];
+        char lead = (first >= '0' && first <= '9') ? '1'
+                  : (first >= 'a' && first <= 'z') ? 'a' : 'A';
+        Buf b;
+        buf_init(&b);
+        buf_putc(&b, lead);
+        buf_write(&b, r->data, r->len);
+        hp_str_free(r);
+        r = hp_str_take_buf(&b);
+    }
+    hp_std_release_str(s, x);
+    RETS(r);
+}
+
+hval hpbi_str_decrement(hval s) {
+    hstr *x = hp_val_to_str(s);
+    if (x->len == 0) {
+        hp_std_release_str(s, x);
+        hp_throw_str("str_decrement(): argument must be a non-empty alphanumeric string");
+    }
+    for (size_t i = 0; i < x->len; i++) {
+        if (!hp_is_ascii_alnum((unsigned char)x->data[i])) {
+            hp_std_release_str(s, x);
+            hp_throw_str("str_decrement(): argument must be composed only of alphanumeric ASCII characters");
+        }
+    }
+    if (x->data[0] == '0' ||
+        (x->len == 1 && (x->data[0] == 'a' || x->data[0] == 'A'))) {
+        hp_std_release_str(s, x);
+        hp_throw_str("str_decrement(): string is out of decrement range");
+    }
+    hstr *r = hp_str_copy(x);
+    bool drop_lead = false;
+    bool carry = true;
+    for (size_t i = r->len; i > 0 && carry; i--) {
+        size_t idx = i - 1;
+        char c = r->data[idx];
+        if (idx == 0 && (c == '1' || c == 'a' || c == 'A')) {
+            drop_lead = true;
+            carry = false;
+        } else if (c == '0') {
+            r->data[idx] = '9';
+        } else if (c == 'a') {
+            r->data[idx] = 'z';
+        } else if (c == 'A') {
+            r->data[idx] = 'Z';
+        } else {
+            r->data[idx] = (char)(c - 1);
+            carry = false;
+        }
+    }
+    if (drop_lead) {
+        hstr *trimmed = hp_str_new(r->data + 1, r->len - 1);
+        hp_str_free(r);
+        r = trimmed;
+    }
+    hp_std_release_str(s, x);
+    RETS(r);
+}
+
+hval hpbi_stristr(hval h, hval n, hval before_needle) {
+    hstr *hay = hp_val_to_str(h);
+    hstr *nee = hp_val_to_str(n);
+    bool before = (before_needle.tag != HV_NULL && hp_val_to_bool(before_needle));
+    int64_t pos = -1;
+    if (nee->len == 0) {
+        pos = 0;
+    } else if (nee->len <= hay->len) {
+        size_t lim = hay->len - nee->len;
+        unsigned char n0 = hp_ascii_lower((unsigned char)nee->data[0]);
+        for (size_t i = 0; i <= lim; i++) {
+            if (hp_ascii_lower((unsigned char)hay->data[i]) != n0) continue;
+            size_t j = 1;
+            while (j < nee->len &&
+                   hp_ascii_lower((unsigned char)hay->data[i + j]) ==
+                   hp_ascii_lower((unsigned char)nee->data[j])) j++;
+            if (j == nee->len) { pos = (int64_t)i; break; }
+        }
+    }
+    hval res;
+    if (pos < 0) {
+        res = hp_of_bool(false);
+    } else if (before) {
+        res = hp_of_str(hp_str_new(hay->data, (size_t)pos));
+    } else {
+        res = hp_of_str(hp_str_new(hay->data + pos, hay->len - (size_t)pos));
+    }
+    hp_std_release_str(h, hay);
+    hp_std_release_str(n, nee);
+    return res;
+}
+
+typedef struct {
+    hstr *k;
+    hstr *v;
+    bool k_owned;
+    bool v_owned;
+} HpStrtrPair;
+
+hval hpbi_strtr(hval str, hval from, hval to) {
+    hstr *s = hp_val_to_str(str);
+    if (to.tag == HV_NULL && from.tag == HV_ARR && from.u.a) {
+        harr *map = from.u.a;
+        if (map->len == 0 || s->len == 0) {
+            hstr *out = hp_str_copy(s);
+            hp_std_release_str(str, s);
+            RETS(out);
+        }
+        HpStrtrPair *pairs = (HpStrtrPair *)malloc(map->len * sizeof(HpStrtrPair));
+        size_t np = 0;
+        for (size_t i = 0; i < map->len; i++) {
+            hval kv = hp_arr_key_at(map, i);
+            hstr *ks = hp_val_to_str(kv);
+            if (ks->len == 0) {
+                hp_std_release_str(kv, ks);
+                continue;
+            }
+            hval vv = map->vals[i];
+            hstr *vs = hp_val_to_str(vv);
+            pairs[np].k = ks;
+            pairs[np].v = vs;
+            pairs[np].k_owned = (kv.tag != HV_STR && ks->cap != 0);
+            pairs[np].v_owned = (vv.tag != HV_STR && vs->cap != 0);
+            np++;
+        }
+        /* Sort pairs descending by key length (insertion sort, stable) */
+        for (size_t i = 1; i < np; i++) {
+            HpStrtrPair tmp = pairs[i];
+            size_t j = i;
+            while (j > 0 && pairs[j - 1].k->len < tmp.k->len) {
+                pairs[j] = pairs[j - 1];
+                j--;
+            }
+            pairs[j] = tmp;
+        }
+        Buf b;
+        buf_init(&b);
+        size_t i = 0;
+        while (i < s->len) {
+            bool matched = false;
+            size_t rem = s->len - i;
+            for (size_t p = 0; p < np; p++) {
+                size_t kl = pairs[p].k->len;
+                if (kl <= rem && memcmp(s->data + i, pairs[p].k->data, kl) == 0) {
+                    buf_write(&b, pairs[p].v->data, pairs[p].v->len);
+                    i += kl;
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) buf_putc(&b, s->data[i++]);
+        }
+        for (size_t p = 0; p < np; p++) {
+            if (pairs[p].k_owned) hp_str_free(pairs[p].k);
+            if (pairs[p].v_owned) hp_str_free(pairs[p].v);
+        }
+        free(pairs);
+        hp_std_release_str(str, s);
+        RETS(hp_str_take_buf(&b));
+    }
+    /* 3-arg character translation form */
+    hstr *fs = hp_val_to_str(from);
+    hstr *ts = hp_val_to_str(to);
+    unsigned char lut[256];
+    for (int i = 0; i < 256; i++) lut[i] = (unsigned char)i;
+    size_t n = fs->len < ts->len ? fs->len : ts->len;
+    for (size_t i = 0; i < n; i++) {
+        lut[(unsigned char)fs->data[i]] = (unsigned char)ts->data[i];
+    }
+    hstr *out = hp_str_copy(s);
+    for (size_t i = 0; i < out->len; i++) {
+        out->data[i] = (char)lut[(unsigned char)out->data[i]];
+    }
+    hp_std_release_str(str, s);
+    hp_std_release_str(from, fs);
+    hp_std_release_str(to, ts);
+    RETS(out);
+}
+
+hval hpbi_preg_quote(hval str, hval delim) {
+    hstr *s = hp_val_to_str(str);
+    hstr *d = (delim.tag == HV_NULL) ? NULL : hp_val_to_str(delim);
+    unsigned char dch = (d && d->len > 0) ? (unsigned char)d->data[0] : 0;
+    static const char meta[] = ".\\+*?[^]$(){}=!<>|:-#";
+    Buf b;
+    buf_init(&b);
+    for (size_t i = 0; i < s->len; i++) {
+        unsigned char c = (unsigned char)s->data[i];
+        if (c == 0) {
+            buf_puts(&b, "\\000");
+        } else if ((dch && c == dch) || strchr(meta, (int)c) != NULL) {
+            buf_putc(&b, '\\');
+            buf_putc(&b, (char)c);
+        } else {
+            buf_putc(&b, (char)c);
+        }
+    }
+    hp_std_release_str(str, s);
+    if (d) hp_std_release_str(delim, d);
+    RETS(hp_str_take_buf(&b));
+}
+
+hval hpbi_str_getcsv(hval str, hval sep, hval enc, hval esc) {
+    hstr *s = hp_val_to_str(str);
+    hstr *sp = (sep.tag == HV_NULL) ? NULL : hp_val_to_str(sep);
+    hstr *en = (enc.tag == HV_NULL) ? NULL : hp_val_to_str(enc);
+    hstr *es = (esc.tag == HV_NULL) ? NULL : hp_val_to_str(esc);
+    char c_sep = (sp && sp->len > 0) ? sp->data[0] : ',';
+    char c_enc = (en && en->len > 0) ? en->data[0] : '"';
+    char c_esc = (es && es->len > 0) ? es->data[0] : '\\';
+    bool has_esc = !(es && es->len == 0);
+
+    harr *out = hp_arr_new();
+    size_t len = s->len;
+    while (len > 0 && (s->data[len - 1] == '\n' || s->data[len - 1] == '\r')) len--;
+    if (len == 0) {
+        hp_arr_push(out, hp_null);
+        hp_std_release_str(str, s);
+        if (sp) hp_std_release_str(sep, sp);
+        if (en) hp_std_release_str(enc, en);
+        if (es) hp_std_release_str(esc, es);
+        return hp_of_arr(out);
+    }
+    size_t i = 0;
+    for (;;) {
+        Buf field;
+        buf_init(&field);
+        if (i < len && s->data[i] == c_enc) {
+            i++; /* skip opening enclosure */
+            while (i < len) {
+                char c = s->data[i];
+                if (has_esc && c == c_esc && c_esc != c_enc && i + 1 < len) {
+                    buf_putc(&field, s->data[i + 1]);
+                    i += 2;
+                } else if (c == c_enc) {
+                    if (i + 1 < len && s->data[i + 1] == c_enc) {
+                        buf_putc(&field, c_enc);
+                        i += 2;
+                    } else {
+                        i++; /* closing enclosure */
+                        break;
+                    }
+                } else {
+                    buf_putc(&field, c);
+                    i++;
+                }
+            }
+            while (i < len && s->data[i] != c_sep) {
+                buf_putc(&field, s->data[i++]);
+            }
+        } else {
+            while (i < len && s->data[i] != c_sep) {
+                buf_putc(&field, s->data[i++]);
+            }
+        }
+        hp_arr_push_take(out, hp_of_str(hp_str_take_buf(&field)));
+        if (i < len && s->data[i] == c_sep) {
+            i++;
+            continue;
+        }
+        break;
+    }
+    hp_std_release_str(str, s);
+    if (sp) hp_std_release_str(sep, sp);
+    if (en) hp_std_release_str(enc, en);
+    if (es) hp_std_release_str(esc, es);
+    return hp_of_arr(out);
+}
+
+/* ---------- PHP 8 URL / Query / FS / Crypto Builtins ---------- */
+
+hval hpbi_rawurlencode(hval s) {
+    hstr *x = hp_val_to_str(s);
+    Buf b;
+    buf_init(&b);
+    static const char hex[] = "0123456789ABCDEF";
+    for (size_t i = 0; i < x->len; i++) {
+        unsigned char c = (unsigned char)x->data[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+            buf_putc(&b, (char)c);
+        } else {
+            buf_putc(&b, '%');
+            buf_putc(&b, hex[(c >> 4) & 15]);
+            buf_putc(&b, hex[c & 15]);
+        }
+    }
+    hp_std_release_str(s, x);
+    RETS(hp_str_take_buf(&b));
+}
+
+hval hpbi_rawurldecode(hval s) {
+    hstr *x = hp_val_to_str(s);
+    Buf b;
+    buf_init(&b);
+    for (size_t i = 0; i < x->len; i++) {
+        if (x->data[i] == '%' && i + 2 < x->len) {
+            int hi = hp_hex_val((unsigned char)x->data[i + 1]);
+            int lo = hp_hex_val((unsigned char)x->data[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                buf_putc(&b, (char)((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+        }
+        buf_putc(&b, x->data[i]);
+    }
+    hp_std_release_str(s, x);
+    RETS(hp_str_take_buf(&b));
+}
+
+static hstr *hp_urldecode_slice(const char *p, size_t n) {
+    Buf b;
+    buf_init(&b);
+    for (size_t i = 0; i < n; i++) {
+        if (p[i] == '+') {
+            buf_putc(&b, ' ');
+        } else if (p[i] == '%' && i + 2 < n) {
+            int hi = hp_hex_val((unsigned char)p[i + 1]);
+            int lo = hp_hex_val((unsigned char)p[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                buf_putc(&b, (char)((hi << 4) | lo));
+                i += 2;
+                continue;
+            }
+            buf_putc(&b, p[i]);
+        } else {
+            buf_putc(&b, p[i]);
+        }
+    }
+    return hp_str_take_buf(&b);
+}
+
+hval hpbi_parse_str(hval query) {
+    hstr *q = hp_val_to_str(query);
+    harr *m = hp_arr_new();
+    m->is_map = true;
+    size_t i = 0;
+    while (i < q->len) {
+        size_t seg_start = i;
+        while (i < q->len && q->data[i] != '&') i++;
+        size_t seg_len = i - seg_start;
+        if (i < q->len && q->data[i] == '&') i++;
+        if (seg_len == 0) continue;
+
+        const char *seg = q->data + seg_start;
+        const char *eq = (const char *)memchr(seg, '=', seg_len);
+        size_t klen = eq ? (size_t)(eq - seg) : seg_len;
+        hstr *key = hp_urldecode_slice(seg, klen);
+        hstr *val = eq ? hp_urldecode_slice(eq + 1, seg_len - klen - 1) : hp_str_new("", 0);
+        if (key->len == 0) {
+            hp_val_rc_dec(hp_of_str(key));
+            hp_val_rc_dec(hp_of_str(val));
+            continue;
+        }
+        /* Handle simple bracket notation: name[] or name[sub] */
+        const char *lb = (const char *)memchr(key->data, '[', key->len);
+        const char *rb = lb ? (const char *)memchr(lb + 1, ']', key->len - (size_t)(lb - key->data) - 1) : NULL;
+        if (lb && rb && lb > key->data) {
+            hstr *base_k = hp_str_new(key->data, (size_t)(lb - key->data));
+            hval base_kv = hp_of_str(base_k);
+            harr *sub = NULL;
+            if (hp_arr_has(m, base_kv)) {
+                hval ex = hp_arr_get(m, base_kv);
+                if (ex.tag == HV_ARR && ex.u.a) sub = ex.u.a;
+            }
+            if (!sub) {
+                sub = hp_arr_new();
+                hp_arr_set_take(m, base_kv, hp_of_arr(sub));
+            }
+            size_t sub_len = (size_t)(rb - lb - 1);
+            if (sub_len == 0) {
+                hp_arr_push_take(sub, hp_of_str(val));
+            } else {
+                sub->is_map = true;
+                hstr *sub_k = hp_str_new(lb + 1, sub_len);
+                hp_arr_set_take(sub, hp_of_str(sub_k), hp_of_str(val));
+                hp_val_rc_dec(hp_of_str(sub_k));
+            }
+            hp_val_rc_dec(hp_of_str(base_k));
+            hp_val_rc_dec(hp_of_str(key));
+        } else {
+            hp_arr_set_take(m, hp_of_str(key), hp_of_str(val));
+            hp_val_rc_dec(hp_of_str(key));
+        }
+    }
+    hp_std_release_str(query, q);
+    return hp_of_arr(m);
+}
+
+hval hpbi_filemtime(hval path) {
+    hstr *p = hp_val_to_str(path);
+    hval res = hp_of_bool(false);
+#if defined(_WIN32)
+    struct _stat st;
+    if (_stat(p->data, &st) == 0) res = hp_of_int((int64_t)st.st_mtime);
+#else
+    struct stat st;
+    if (stat(p->data, &st) == 0) res = hp_of_int((int64_t)st.st_mtime);
+#endif
+    hp_std_release_str(path, p);
+    return res;
+}
+
+hval hpbi_tempnam(hval dir, hval prefix) {
+    hstr *ds = hp_val_to_str(dir);
+    hstr *ps = hp_val_to_str(prefix);
+    const char *base_dir = ds->data;
+    size_t dlen = ds->len;
+    bool dir_ok = false;
+    if (dlen > 0) {
+#if defined(_WIN32)
+        struct _stat st;
+        dir_ok = (_stat(base_dir, &st) == 0 && (st.st_mode & _S_IFDIR));
+#else
+        struct stat st;
+        dir_ok = (stat(base_dir, &st) == 0 && S_ISDIR(st.st_mode));
+#endif
+    }
+    hval fallback_v = hp_null;
+    if (!dir_ok) {
+        fallback_v = hpbi_sys_get_temp_dir();
+        base_dir = fallback_v.u.s->data;
+        dlen = fallback_v.u.s->len;
+    }
+    while (dlen > 1 && (base_dir[dlen - 1] == '/' || base_dir[dlen - 1] == '\\')) dlen--;
+
+    /* Strip any directory separators from prefix */
+    const char *pstr = ps->data;
+    size_t plen = ps->len;
+    for (size_t i = plen; i > 0; i--) {
+        if (pstr[i - 1] == '/' || pstr[i - 1] == '\\') {
+            pstr += i;
+            plen -= i;
+            break;
+        }
+    }
+
+    Buf tpl;
+    buf_init(&tpl);
+    buf_write(&tpl, base_dir, dlen);
+    buf_putc(&tpl, '/');
+    if (plen > 0) buf_write(&tpl, pstr, plen);
+    buf_puts(&tpl, "XXXXXX");
+    char *path_buf = hbuf_take(&tpl);
+
+    hval res = hp_of_bool(false);
+#if defined(_WIN32)
+    if (_mktemp_s(path_buf, strlen(path_buf) + 1) == 0) {
+        FILE *f = fopen(path_buf, "wb");
+        if (f) {
+            fclose(f);
+            res = hp_of_str(hp_str_cstr(path_buf));
+        }
+    }
+#else
+    int fd = mkstemp(path_buf);
+    if (fd >= 0) {
+        close(fd);
+        res = hp_of_str(hp_str_cstr(path_buf));
+    }
+#endif
+    free(path_buf);
+    hp_val_rc_dec(fallback_v);
+    hp_std_release_str(dir, ds);
+    hp_std_release_str(prefix, ps);
+    return res;
+}
+
+hval hpbi_file(hval path, hval flags) {
+    hstr *p = hp_val_to_str(path);
+    int64_t fl = (flags.tag == HV_NULL) ? 0 : hp_val_to_int(flags);
+    bool ignore_nl = (fl & 2) != 0;   /* FILE_IGNORE_NEW_LINES */
+    bool skip_empty = (fl & 4) != 0;  /* FILE_SKIP_EMPTY_LINES */
+    FILE *f = fopen(p->data, "rb");
+    hp_std_release_str(path, p);
+    if (!f) RETB(false);
+
+    harr *out = hp_arr_new();
+    Buf line;
+    buf_init(&line);
+    int ch;
+    while ((ch = fgetc(f)) != EOF) {
+        buf_putc(&line, (char)ch);
+        if (ch == '\n') {
+            size_t ln = line.len;
+            if (ignore_nl) {
+                if (ln > 0 && line.data[ln - 1] == '\n') ln--;
+                if (ln > 0 && line.data[ln - 1] == '\r') ln--;
+            }
+            bool is_empty = (ln == 0) ||
+                (!ignore_nl && ((ln == 1 && line.data[0] == '\n') ||
+                                (ln == 2 && line.data[0] == '\r' && line.data[1] == '\n')));
+            if (!skip_empty || !is_empty) {
+                hp_arr_push_take(out, hp_of_str(hp_str_new(line.data ? line.data : "", ln)));
+            }
+            line.len = 0;
+        }
+    }
+    if (line.len > 0) {
+        size_t ln = line.len;
+        if (ignore_nl) {
+            if (ln > 0 && line.data[ln - 1] == '\r') ln--;
+        }
+        if (!skip_empty || ln > 0) {
+            hp_arr_push_take(out, hp_of_str(hp_str_new(line.data, ln)));
+        }
+    }
+    free(line.data);
+    fclose(f);
+    return hp_of_arr(out);
+}
+
+hval hpbi_hash(hval algo, hval data, hval binary) {
+    hstr *al = hp_val_to_str(algo);
+    hstr *d = hp_val_to_str(data);
+    bool raw = (binary.tag != HV_NULL && hp_val_to_bool(binary));
+    char aname[32];
+    size_t alen = al->len < sizeof(aname) - 1 ? al->len : sizeof(aname) - 1;
+    for (size_t i = 0; i < alen; i++) aname[i] = (char)hp_ascii_lower((unsigned char)al->data[i]);
+    aname[alen] = 0;
+
+    hval res = hp_of_bool(false);
+    if (strcmp(aname, "sha256") == 0) {
+        unsigned char dig[32];
+        hp_sha256_digest((const unsigned char *)d->data, d->len, dig);
+        res = raw ? hp_of_str(hp_str_new((const char *)dig, 32)) : hp_of_str(hp_hex(dig, 32));
+    } else if (strcmp(aname, "sha1") == 0) {
+        unsigned char dig[20];
+        hp_sha1_digest((const unsigned char *)d->data, d->len, dig);
+        res = raw ? hp_of_str(hp_str_new((const char *)dig, 20)) : hp_of_str(hp_hex(dig, 20));
+    } else if (strcmp(aname, "md5") == 0) {
+        unsigned char dig[16];
+        hp_md5_digest((const unsigned char *)d->data, d->len, dig);
+        res = raw ? hp_of_str(hp_str_new((const char *)dig, 16)) : hp_of_str(hp_hex(dig, 16));
+    } else if (strcmp(aname, "crc32b") == 0 || strcmp(aname, "crc32") == 0) {
+        uint32_t crc = 0xFFFFFFFFu;
+        for (size_t i = 0; i < d->len; i++) {
+            crc ^= (unsigned char)d->data[i];
+            for (int k = 0; k < 8; k++)
+                crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+        }
+        crc = ~crc;
+        unsigned char dig[4] = {
+            (unsigned char)((crc >> 24) & 0xFF),
+            (unsigned char)((crc >> 16) & 0xFF),
+            (unsigned char)((crc >> 8) & 0xFF),
+            (unsigned char)(crc & 0xFF)
+        };
+        res = raw ? hp_of_str(hp_str_new((const char *)dig, 4)) : hp_of_str(hp_hex(dig, 4));
+    }
+    hp_std_release_str(algo, al);
+    hp_std_release_str(data, d);
+    return res;
+}
+
+/* ---------- PHP 8 Math / Type / Misc Builtins ---------- */
+
+hval hpbi_clamp(hval value, hval min_v, hval max_v) {
+    if (hp_val_cmp(value, min_v) < 0) {
+        hp_val_rc_inc(min_v);
+        return min_v;
+    }
+    if (hp_val_cmp(value, max_v) > 0) {
+        hp_val_rc_inc(max_v);
+        return max_v;
+    }
+    hp_val_rc_inc(value);
+    return value;
+}
+
+hval hpbi_fdiv(hval a, hval b) {
+    RETF(hp_val_to_float(a) / hp_val_to_float(b));
+}
+
+hval hpbi_base_convert(hval num, hval from_base, hval to_base) {
+    int64_t fb = hp_val_to_int(from_base);
+    int64_t tb = hp_val_to_int(to_base);
+    if (fb < 2 || fb > 36 || tb < 2 || tb > 36) RETS(hp_str_lit(""));
+    hstr *ns = hp_val_to_str(num);
+    /* Collect valid digits in from_base (PHP ignores invalid chars) */
+    unsigned char *digs = (unsigned char *)malloc(ns->len + 1);
+    size_t nd = 0;
+    for (size_t i = 0; i < ns->len; i++) {
+        unsigned char c = (unsigned char)ns->data[i];
+        int d = -1;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
+        else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
+        if (d >= 0 && d < fb) digs[nd++] = (unsigned char)d;
+    }
+    hp_std_release_str(num, ns);
+    if (nd == 0) {
+        free(digs);
+        RETS(hp_str_new("0", 1));
+    }
+    /* Arbitrary-precision base conversion via repeated division by to_base */
+    static const char alpha[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    Buf rev;
+    buf_init(&rev);
+    size_t start = 0;
+    while (start < nd && digs[start] == 0) start++;
+    if (start == nd) {
+        free(digs);
+        free(rev.data);
+        RETS(hp_str_new("0", 1));
+    }
+    while (start < nd) {
+        int64_t rem = 0;
+        for (size_t i = start; i < nd; i++) {
+            int64_t cur = rem * fb + digs[i];
+            digs[i] = (unsigned char)(cur / tb);
+            rem = cur % tb;
+        }
+        buf_putc(&rev, alpha[rem]);
+        while (start < nd && digs[start] == 0) start++;
+    }
+    free(digs);
+    /* Reverse rev into final hstr */
+    hstr *out = hp_str_new(rev.data, rev.len);
+    for (size_t i = 0; i < out->len / 2; i++) {
+        char t = out->data[i];
+        out->data[i] = out->data[out->len - 1 - i];
+        out->data[out->len - 1 - i] = t;
+    }
+    free(rev.data);
+    RETS(out);
+}
+
+hval hpbi_get_debug_type(hval v) {
+    switch (v.tag) {
+    case HV_NULL:  RETS(hp_str_lit("null"));
+    case HV_BOOL:  RETS(hp_str_lit("bool"));
+    case HV_INT:   RETS(hp_str_lit("int"));
+    case HV_FLOAT: RETS(hp_str_lit("float"));
+    case HV_STR:   RETS(hp_str_lit("string"));
+    case HV_ARR:   RETS(hp_str_lit("array"));
+    case HV_CLO:   RETS(hp_str_lit("Closure"));
+    case HV_OBJ:   RETS(hp_str_lit("object"));
+    default:       RETS(hp_str_lit("unknown"));
+    }
+}
+
+hval hpbi_is_scalar(hval v) {
+    RETB(v.tag == HV_INT || v.tag == HV_FLOAT || v.tag == HV_STR || v.tag == HV_BOOL);
+}
