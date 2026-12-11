@@ -16,8 +16,8 @@ hphp pkg install <name>
 ## Build (on Linux or WSL)
 
 ```bash
-bash packaging/linux/make-deb.sh        # -> packaging/linux/out/holyphp_2.0.0_amd64.deb
-bash packaging/linux/make-appimage.sh   # -> packaging/linux/out/HolyPHP-2.0.0-x86_64.AppImage
+bash packaging/linux/make-deb.sh        # -> packaging/linux/out/holyphp_2.1.0_amd64.deb
+bash packaging/linux/make-appimage.sh   # -> packaging/linux/out/HolyPHP-2.1.0-x86_64.AppImage
 ```
 
 Both scripts build `./hphp` automatically if missing or outdated via
@@ -29,7 +29,7 @@ bundle). Building from source requires `gcc` (only for `build-runtime.sh`),
 ## The `.deb` — system install
 
 ```bash
-sudo apt install ./holyphp_2.0.0_amd64.deb
+sudo apt install ./holyphp_2.1.0_amd64.deb
 ```
 
 | Installs | Role |
@@ -47,9 +47,9 @@ survive removal.
 ## The AppImage — portable + optional install wizard
 
 ```bash
-./HolyPHP-2.0.0-x86_64.AppImage run hello.hphp   # zero-install: runs from anywhere
-./HolyPHP-2.0.0-x86_64.AppImage install          # wizard: adds to PATH, checks ld/libc6-dev
-./HolyPHP-2.0.0-x86_64.AppImage uninstall        # undo the PATH entries
+./HolyPHP-2.1.0-x86_64.AppImage run hello.hphp   # zero-install: runs from anywhere
+./HolyPHP-2.1.0-x86_64.AppImage install          # wizard: adds to PATH, checks ld/libc6-dev
+./HolyPHP-2.1.0-x86_64.AppImage uninstall        # undo the PATH entries
 ```
 
 `install` (in `AppDir/AppRun`) prepends the AppImage's own directory to `PATH`

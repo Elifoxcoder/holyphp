@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 2.1.0 — 2026-12-11
+
 - **Adaptive Radix / pdqsort / SWAR sorting engine:** Replaced `qsort()` in
   `sort()`, `rsort()`, `asort()`, `ksort()`, and `krsort()` with a specialized
   radix sort, pattern-defeating quicksort (pdqsort), and SWAR string-key sort
@@ -24,10 +26,10 @@ behaves differently, what they have to change.
 - **Native x86-64 compiler optimizations:** Added tail-recursion elimination
   (TRE), stronger LICM and scalar/loop optimizations, leaf frame-pointer
   elision, loop-header alignment, and tighter x86-64 register allocation and
-  instruction encoding — beating `rustc 1.93.1 -C opt-level=3` on recursive
-  `fib(38)`, 100M integer loops, Borrow/RC, and String/Region benchmarks while
-  compiling 3.6x–5.5x faster.
-- **Stability, sanitizer, and memory-leak fixes:**
+  instruction encoding — beating `rustc 1.93.1 -C opt-level=3` on 5/6 core
+  workloads (recursive `fib(38)`, 100M integer loops, Borrow/RC, String/Region,
+  and sorting) while compiling 3.6x–5.5x faster.
+- **7 stability, sanitizer, and memory-leak fixes:**
   - Cyclic class inheritance now reports a clean compile-time error instead of
     hanging.
   - `break`/`continue` out of nested `try/finally` blocks now executes all
@@ -38,6 +40,40 @@ behaves differently, what they have to change.
   - Fixed a SwissTable `unset()` memory-safety edge case and replaced a
     non-thread-safe static buffer in `levenshtein()` with stack-local storage
     (0 ASan/UBSan/LSan errors).
+- **`<?hphp` opening tag:** Added support for the `<?hphp` opening tag
+  (case-insensitive, requiring whitespace/newline/EOF) alongside `<?php`, `<?`,
+  `<?=`, and `?>` in both the self-hosted and C bootstrap lexers, formatter,
+  LSP, and VS Code grammar.
+- **Lean core bundled libraries & embedded builtin docs:** Standalone `hphp`
+  binaries now embed the lean core library set (`testing`, `cli`, `http`,
+  `dotenv`, `sqlite`, `async`, `thread`, `websocket`, `html`) plus the full
+  embedded builtin documentation index (`docs/builtins.tsv`, 624 entries),
+  shrinking the bundle by ~559 KB while keeping the remaining official libraries
+  one command away via `hphp install <name>`.
+- **Full CLI, formatter, docs, diagnostics & manpage:** Added `-O0`/`-O1`/`-O2`,
+  `--release`/`--debug`, `--no-cache`, `--verbose`, `--time`,
+  `--diag=rich|compact|quiet|json`, `--strict`, `--emit=ir|asm`, `--watch`, and
+  new subcommands `hphp help [cmd|topic]`, `hphp doc <name>|--search <q>`,
+  `hphp doctor`, `hphp fmt [file|dir] [--check] [--write]`, and `hphp lsp`,
+  plus a complete `man hphp` manual page (`/usr/share/man/man1/hphp.1.gz`).
+- **37 new PHP 8 standard library builtins (595 total) & 7 compatibility fixes:**
+  Added `array_diff_key`, `array_intersect_key`, `array_diff_assoc`,
+  `array_intersect_assoc`, `array_count_values`, `array_is_list`, `array_find`,
+  `array_find_key`, `array_any`, `array_all`, `array_change_key_case`,
+  `array_rand`, `stripos`, `strrpos`, `strripos`, `str_ireplace`,
+  `substr_replace`, `chunk_split`, `str_word_count`, `str_increment`,
+  `str_decrement`, `stristr`, `strtr`, `preg_quote`, `str_getcsv`, `parse_str`
+  (1-arg return and 2-arg out-param), `rawurlencode`, `rawurldecode`,
+  `filemtime`, `tempnam`, `file`, `hash`, `clamp`, `fdiv`, `base_convert`,
+  `get_debug_type`, and `is_scalar`; fixed PHP compatibility and leak paper-cuts
+  in `http_build_query`, `array_chunk`, `array_pad`, `pathinfo`, `str_replace`
+  (array search/replace), `mkdir`, and `glob`.
+- **Native compiler-backed `hphp lsp` & VS Code extension 0.4.0:** Shipped a
+  native LSP 3.17 server (`hphp lsp`) powered directly by the self-hosted
+  compiler's parser, semantic analyzer, borrow checker, and formatter, along
+  with the rebuilt VS Code extension `0.4.0` (`holyphp-0.4.0.vsix`) featuring
+  method/class/builtin doc-comment hover, cross-file navigation, `<?hphp`
+  highlighting, zero-dependency fallback LSP, and 108/108 passing tests.
 
 ## 2.0.0 — 2026-12-10
 
