@@ -1632,7 +1632,8 @@ fn lower_find_class_decl(AstProgram $prog, string $name): AstClass {
 
 fn lower_class_find_ctor(AstClass $cls): AstFn {
     $cur = $cls;
-    while ($cur != null) {
+    $depth = 0;
+    while ($cur != null && $depth < 256) {
         $nm = count($cur->methods);
         for ($i = 0; $i < $nm; $i++) {
             $m: AstFn = $cur->methods[$i];
@@ -1641,24 +1642,28 @@ fn lower_class_find_ctor(AstClass $cls): AstFn {
             }
         }
         $cur = $cur->base;
+        $depth = $depth + 1;
     }
     return null;
 }
 
 fn lower_class_derives_from(AstClass $sub, AstClass $base): bool {
     $p = $sub->base;
-    while ($p != null) {
+    $depth = 0;
+    while ($p != null && $depth < 256) {
         if ($p === $base || $p->name === $base->name) {
             return true;
         }
         $p = $p->base;
+        $depth = $depth + 1;
     }
     return false;
 }
 
 fn lower_class_implements(AstClass $cls, string $iface_name): bool {
     $cur = $cls;
-    while ($cur != null) {
+    $depth = 0;
+    while ($cur != null && $depth < 256) {
         $ni = count($cur->interfaces);
         for ($i = 0; $i < $ni; $i++) {
             if (strval($cur->interfaces[$i]) === $iface_name) {
@@ -1666,6 +1671,7 @@ fn lower_class_implements(AstClass $cls, string $iface_name): bool {
             }
         }
         $cur = $cur->base;
+        $depth = $depth + 1;
     }
     return false;
 }
@@ -1718,9 +1724,11 @@ fn lower_layout_single_class(LowerCtx $c, AstClass $cls, int $cid): LowerClassIn
     // Collect ancestor chain root-first so inherited field offsets match base identically
     $chain = [];
     $cur = $cls;
-    while ($cur != null) {
+    $depth = 0;
+    while ($cur != null && $depth < 256) {
         array_push($chain, $cur);
         $cur = $cur->base;
+        $depth = $depth + 1;
     }
     $cls->all_fields = [];
     $nc = count($chain);
@@ -2559,6 +2567,24 @@ fn lower_builtin_min_args(string $name): int {
         case "print": return 1;
         case "println": return 1;
         case "input": return 1;
+        case "array_diff_key": return 1;
+        case "array_intersect_key": return 1;
+        case "array_diff_assoc": return 1;
+        case "array_intersect_assoc": return 1;
+        case "array_change_key_case": return 1;
+        case "array_rand": return 1;
+        case "stripos": return 2;
+        case "strrpos": return 2;
+        case "strripos": return 2;
+        case "substr_replace": return 3;
+        case "chunk_split": return 1;
+        case "str_word_count": return 1;
+        case "stristr": return 2;
+        case "strtr": return 2;
+        case "preg_quote": return 1;
+        case "str_getcsv": return 1;
+        case "file": return 1;
+        case "hash": return 2;
         default: return 0;
     }
 }
@@ -2621,6 +2647,24 @@ fn lower_builtin_max_args(string $name): int {
         case "print": return 2;
         case "println": return 2;
         case "input": return 2;
+        case "array_diff_key": return 4;
+        case "array_intersect_key": return 4;
+        case "array_diff_assoc": return 4;
+        case "array_intersect_assoc": return 4;
+        case "array_change_key_case": return 2;
+        case "array_rand": return 2;
+        case "stripos": return 3;
+        case "strrpos": return 3;
+        case "strripos": return 3;
+        case "substr_replace": return 4;
+        case "chunk_split": return 3;
+        case "str_word_count": return 3;
+        case "stristr": return 3;
+        case "strtr": return 3;
+        case "preg_quote": return 2;
+        case "str_getcsv": return 4;
+        case "file": return 2;
+        case "hash": return 3;
         default: return -1;
     }
 }
@@ -2869,15 +2913,34 @@ fn lower_builtin_special_arr_preg(LowerCtx $c, string $name, array $args, AstTyp
         $arr = lower_emit_call($c, ir_ty_ptr(), "hp_arr_of", [$nv, $buf], [ir_ty_i64(), ir_ty_ptr()]);
         $ahv = lower_emit_box($c, ir_hv_arr(), $arr);
         $r = lower_emit_call($c, ir_ty_hval(), "hpbi_" . $name, [$ahv], [ir_ty_hval()]);
+        lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$ahv], [ir_ty_hval()]);
         return lower_project_hval($c, $r, $ret);
     }
     if (($name === "sprintf" || $name === "printf") && $na >= 1) {
+        $drops = [];
         $f0 = lower_to_hval_expr($c, $args[0]);
-        $buf = lower_pack_hval_array($c, $args, 1);
-        $nv = lower_emit_const_i64($c, $na - 1);
+        if (lower_expr_is_fresh_owned($args[0])) {
+            array_push($drops, $f0);
+        }
+        $n_va = $na - 1;
+        $buf = lower_emit_alloca($c, $n_va > 0 ? $n_va * 16 : 16);
+        for ($i = 0; $i < $n_va; $i++) {
+            $ae: AstExpr = $args[1 + $i];
+            $hv = lower_to_hval_expr($c, $ae);
+            lower_emit_store($c, ir_ty_hval(), $buf, $i * 16, $hv);
+            if (lower_expr_is_fresh_owned($ae)) {
+                array_push($drops, $hv);
+            }
+        }
+        $nv = lower_emit_const_i64($c, $n_va);
         $arr = lower_emit_call($c, ir_ty_ptr(), "hp_arr_of", [$nv, $buf], [ir_ty_i64(), ir_ty_ptr()]);
         $ahv = lower_emit_box($c, ir_hv_arr(), $arr);
         $r = lower_emit_call($c, ir_ty_hval(), "hpbi_" . $name, [$f0, $ahv], [ir_ty_hval(), ir_ty_hval()]);
+        lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$ahv], [ir_ty_hval()]);
+        $nd = count($drops);
+        for ($i = 0; $i < $nd; $i++) {
+            lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$drops[$i]], [ir_ty_hval()]);
+        }
         return lower_project_hval($c, $r, $ret);
     }
     if (($name === "preg_match" || $name === "preg_match_all") && $na == 3) {
@@ -2888,16 +2951,48 @@ fn lower_builtin_special_arr_preg(LowerCtx $c, string $name, array $args, AstTyp
             $mslot = lower_emit_alloca($c, 16);
             lower_emit_store($c, ir_ty_hval(), $mslot, 0, lower_emit_const_null($c, ir_ty_hval()));
             $pr = lower_emit_call($c, ir_ty_hval(), "hpbi_" . $name . "3", [$p0, $p1, $mslot], [ir_ty_hval(), ir_ty_hval(), ir_ty_ptr()]);
+            if (lower_expr_is_fresh_owned($args[0])) {
+                lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$p0], [ir_ty_hval()]);
+            }
+            if (lower_expr_is_fresh_owned($args[1])) {
+                lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$p1], [ir_ty_hval()]);
+            }
             $mv = lower_emit_load($c, ir_ty_hval(), $mslot, 0);
             $vptr = lower_get_var_ptr($c, $pm2->sym);
             $vty = lower_get_var_slot_ty($c, $pm2->sym);
+            $fv = lower_emit_const_bool($c, false);
             if ($vty == ir_ty_ptr()) {
-                lower_emit_store($c, ir_ty_ptr(), $vptr, 0, lower_emit_unbox($c, ir_ty_ptr(), $mv));
+                $mptr = lower_emit_unbox($c, ir_ty_ptr(), $mv);
+                $tag = lower_managed_hv_tag($pm2->sym->type);
+                if ($tag == 0) { $tag = ir_hv_arr(); }
+                lower_emit_call($c, ir_ty_ptr(), "hp_assign_ptr", [$vptr, $mptr, lower_emit_const_i64($c, $tag), $fv], [ir_ty_ptr(), ir_ty_ptr(), ir_ty_i64(), ir_ty_bool()]);
             } else {
-                lower_emit_store($c, ir_ty_hval(), $vptr, 0, $mv);
+                lower_emit_call($c, ir_ty_hval(), "hp_assign_hval", [$vptr, $mv, $fv], [ir_ty_ptr(), ir_ty_hval(), ir_ty_bool()]);
             }
             return lower_project_hval($c, $pr, $ret);
         }
+    }
+    if ($name === "parse_str" && $na == 2) {
+        $p0 = lower_to_hval_expr($c, $args[0]);
+        $pr = lower_emit_call($c, ir_ty_hval(), "hpbi_parse_str", [$p0], [ir_ty_hval()]);
+        if (lower_expr_is_fresh_owned($args[0])) {
+            lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$p0], [ir_ty_hval()]);
+        }
+        $out_e: AstExpr = $args[1];
+        if ($out_e->kind == EX_VAR() && $out_e->sym != null) {
+            $vptr = lower_get_var_ptr($c, $out_e->sym);
+            $vty = lower_get_var_slot_ty($c, $out_e->sym);
+            $tv = lower_emit_const_bool($c, true);
+            if ($vty == ir_ty_ptr()) {
+                $mptr = lower_emit_unbox($c, ir_ty_ptr(), $pr);
+                $tag = lower_managed_hv_tag($out_e->sym->type);
+                if ($tag == 0) { $tag = ir_hv_arr(); }
+                lower_emit_call($c, ir_ty_ptr(), "hp_assign_ptr", [$vptr, $mptr, lower_emit_const_i64($c, $tag), $tv], [ir_ty_ptr(), ir_ty_ptr(), ir_ty_i64(), ir_ty_bool()]);
+            } else {
+                lower_emit_call($c, ir_ty_hval(), "hp_assign_hval", [$vptr, $pr, $tv], [ir_ty_ptr(), ir_ty_hval(), ir_ty_bool()]);
+            }
+        }
+        return lower_project_hval($c, $pr, $ret);
     }
     return null;
 }
@@ -5249,7 +5344,7 @@ fn lower_stmt_try(LowerCtx $c, AstStmt $s): void {
     }
 
     lower_set_blk($c, $after_ret_bb);
-    if (!$c->in_try_helper && count($c->loops) > 0) {
+    if (count($c->loops) > 0) {
         $lp = $c->loops[count($c->loops) - 1];
         $is_brk = lower_emit_bin($c, ir_op_eq_i(), ir_ty_bool(), $act, lower_emit_const_i64($c, 2));
         $brk_bb = lower_new_blk($c, "try_brk_" . $tid);
@@ -5267,6 +5362,22 @@ fn lower_stmt_try(LowerCtx $c, AstStmt $s): void {
         lower_set_blk($c, $cnt_bb);
         lower_emit_cleanup_pop($c, $lp->loop_mark);
         lower_emit_br($c, $lp->cont_bb);
+        lower_set_blk($c, $done_bb);
+    } elseif ($c->in_try_helper) {
+        $is_brk = lower_emit_bin($c, ir_op_eq_i(), ir_ty_bool(), $act, lower_emit_const_i64($c, 2));
+        $prop_bb = lower_new_blk($c, "try_bc_prop_" . $tid);
+        $chk_c_bb = lower_new_blk($c, "try_chkc_" . $tid);
+        lower_emit_br_cond($c, $is_brk, $prop_bb->id, $chk_c_bb->id);
+
+        lower_set_blk($c, $chk_c_bb);
+        $is_cnt = lower_emit_bin($c, ir_op_eq_i(), ir_ty_bool(), $act, lower_emit_const_i64($c, 3));
+        $done_bb = lower_new_blk($c, "try_done_" . $tid);
+        lower_emit_br_cond($c, $is_cnt, $prop_bb->id, $done_bb->id);
+
+        lower_set_blk($c, $prop_bb);
+        lower_emit_store($c, ir_ty_i64(), $c->try_env_vreg, 24, $act);
+        lower_emit_cleanup_pop($c, $c->fn_mark_vreg);
+        lower_emit_ret($c, ir_ty_hval(), lower_emit_const_null($c, ir_ty_hval()));
         lower_set_blk($c, $done_bb);
     }
 }

@@ -1,29 +1,39 @@
-# HolyPHP for Visual Studio Code
+# HolyPHP Language Support for VS Code
 
-Language support for `.hphp` powered by a real Language Server Protocol process and the HolyPHP compiler.
+Production-grade VS Code language tooling for **HolyPHP 2.1+**, powered by the **native compiler-backed `hphp lsp`** language server (with an automatic zero-dependency Node.js fallback for older `hphp` binaries).
 
-## Language tools
+## Features
 
-- LSP completion for builtins, constants, local declarations, members, types, and keywords; function completions insert argument snippets.
-- Hover and signature help. Builtin documentation includes parameter notes, return behavior, runnable examples, expected output, and related functions where the reference provides them.
-- Document symbols, workspace symbols, go to definition, find references, and rename across project files.
-- On-demand project indexing lets definition, reference, and workspace-symbol queries include closed `.hphp` files. `holyphp.maxIndexedFiles` limits the scan.
-- Quick fixes suggest a uniquely close builtin/function, variable, or local type name. Document formatting safely normalizes indentation and trailing whitespace.
-- Import completion suggests relative `.hphp` modules in the current workspace.
-- Live compiler diagnostics run `hphp check` against the current buffer. Checks are debounced and stale results are discarded.
-- `HolyPHP: Check current file`, `HolyPHP: Run current file`, and `HolyPHP: Browse Built-in Reference` commands.
-- TextMate highlighting and starter snippets.
-
-The builtin reference is generated from `scripts/builtin-examples.js` and `docs/builtin/*.html`, which are the authored sources for each builtin page. All 426 compiler builtins have a signature and summary; 308 provide structured return notes and examples, while interactive, blocking, and unsafe functions may omit runnable samples. Compiler names come from the compiler's builtin table. Regenerate bundled metadata with `node scripts/genext.js` from the repository root.
-
-## Setup
-
-Install the HolyPHP compiler and ensure `hphp` is on `PATH`, or set `holyphp.hphpPath` to its executable. Diagnostics can be disabled or limited to file saves with `holyphp.diagnostics` and `holyphp.diagnosticsMode`.
+- **Real Compiler Diagnostics** — live syntax, type-checker, and borrow-checker diagnostics as you type, automatically clearing stale errors when fixed.
+- **Method & Symbol Documentation** — extracts `/** ... */`, `/* ... */`, `///`, and `//` doc-comments for classes, interfaces, traits, structs, enums, **methods**, **fields**, constants, and functions (`fn` and `function`) across open and imported files.
+- **Rich Hover** — hover over `$obj->method()`, `$this->method()`, `Class::staticMethod()`, inherited methods, classes, fields, locals (with inferred types), keywords, and all 550+ HolyPHP builtins (signature, parameters, return type, unsafe warning, and examples).
+- **Type-Aware Autocomplete** — `$obj->` / `$this->` member completion (walking inheritance), `Class::` static & enum completion, `import "..."` path completion, `new Class`, locals, functions, and builtins with clean snippet placeholders.
+- **Signature Help** — live active-parameter highlighting for functions, methods (`$obj->foo(`), static calls (`Class::bar(`), `new Class(`, and builtins.
+- **Navigation & Refactoring** — cross-file Go-to-Definition (including `import "..."` paths and inherited methods), hierarchical Document Symbols outline, Find References, Rename, Quick Fixes, Inlay Hints, and Document Formatting (`hphp fmt`).
+- **`<?hphp` & `<?php` Syntax Highlighting** — full TextMate grammar including `<?hphp` tags, PHPDoc `@param`/`@return` tags, generics, and all compiler builtins.
 
 ## Commands
 
-Open the Command Palette (`Ctrl+Shift+P`) and search for `HolyPHP`. The builtin browser filters by name, signature, and summary, then opens a full Markdown page for the selected function.
+- `HolyPHP: Run current file` (`Ctrl+F5`)
+- `HolyPHP: Build native executable`
+- `HolyPHP: Check current file` (`Ctrl+Shift+M`)
+- `HolyPHP: Format current file`
+- `HolyPHP: Show IR (hphp emit)`
+- `HolyPHP: Show Assembly (hphp emit --asm)`
+- `HolyPHP: Create new project`
+- `HolyPHP: Install package`
+- `HolyPHP: Run Doctor`
+- `HolyPHP: Restart Language Server`
+- `HolyPHP: Browse Built-in Reference`
 
-## Language server
+## Settings
 
-The bundled `server.js` speaks LSP over stdio and serves completion, hover, signature help, document/workspace symbols, definition, references, rename, quick fixes, and indentation formatting. Project files are indexed lazily on the first workspace query; the scan limit is configurable. Compiler-backed diagnostics and run/check commands are hosted by the VS Code client so they can use the editor's compiler setting and status bar.
+| Setting | Default | Description |
+|---|---|---|
+| `holyphp.compilerPath` | `""` | Explicit path to `hphp` binary (overrides `holyphp.hphpPath`, workspace `./hphp`, and `PATH`). |
+| `holyphp.hphpPath` | `"hphp"` | Path to the `hphp` compiler binary. |
+| `holyphp.lspMode` | `"auto"` | `"auto"` (native `hphp lsp` when supported, fallback otherwise), `"native"`, or `"fallback"`. |
+| `holyphp.diagnostics` | `true` | Enable live compiler diagnostics. |
+| `holyphp.diagnosticsMode` | `"type"` | Check on typing (`"type"`) or save (`"save"`) in fallback mode. |
+| `holyphp.diagnosticsDebounce` | `300` | Debounce delay (ms) in fallback mode. |
+| `holyphp.maxIndexedFiles` | `5000` | Maximum workspace `.hphp` files indexed for navigation. |

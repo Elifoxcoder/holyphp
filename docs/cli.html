@@ -12,16 +12,22 @@
 <script src="assets/nav.html.js?v=5"></script>
 <main>
   <h1><span class="ph">hphp</span> command line</h1>
-  <p class="lead">One binary does everything: check, run, build. The runtime and all 59 bundled
-  standard libraries are embedded inside <code>hphp</code> — nothing else to install.</p>
+  <p class="lead">One binary does everything: check, run, build, format, inspect docs, and serve LSP.
+  The runtime, lean core standard libraries, and all 624 builtin doc entries are embedded inside
+  <code>hphp</code> — additional official libraries install on demand with <code>hphp install &lt;name&gt;</code>.</p>
 
   <h2>Commands</h2>
   <table>
     <tr><th>Command</th><th>What it does</th></tr>
-    <tr><td><code>hphp check file.hphp</code></td><td>Type + borrow check only. Fastest feedback loop; prints <code>OK (types and borrows check)</code> or precise diagnostics with line numbers.</td></tr>
+    <tr><td><code>hphp check file.hphp</code></td><td>Type + borrow check only. Fastest feedback loop; prints <code>OK (types and borrows check)</code> or precise diagnostics with line numbers. Supports both <code>&lt;?hphp</code> and <code>&lt;?php</code> tags.</td></tr>
     <tr><td><code>hphp run file.hphp</code></td><td>Compile to a temp binary and execute it. Perfect for scripts and quick iteration.</td></tr>
     <tr><td><code>hphp build file.hphp -o app</code></td><td>Produce a standalone native executable. Ships with the runtime linked in — no dependencies on the target machine.</td></tr>
-    <tr><td><code>hphp emit file.hphp</code></td><td>Print the compiler's internal representation (IR on the self-hosted Linux compiler, generated C on the Windows C backend).</td></tr>
+    <tr><td><code>hphp emit file.hphp</code></td><td>Print the compiler's internal representation (<code>--emit=ir</code> or <code>--emit=asm</code> on the self-hosted Linux compiler, generated C on the Windows C backend).</td></tr>
+    <tr><td><code>hphp fmt [file|dir] [--check] [--write]</code></td><td>Deterministic 4-space code formatter (preserves strings, interpolation, comments, docblocks, heredocs, and <code>&lt;?hphp</code>/<code>&lt;?php</code> tags).</td></tr>
+    <tr><td><code>hphp doc &lt;name&gt;</code> / <code>--search &lt;q&gt;</code></td><td>Instant offline documentation lookup and search across all 595 builtins (624 embedded entries).</td></tr>
+    <tr><td><code>hphp doctor</code></td><td>Verify toolchain health: embedded runtime archives, core libraries, system linker (<code>ld</code>), CRT objects, and build cache.</td></tr>
+    <tr><td><code>hphp lsp</code></td><td>Start the native compiler-backed Language Server Protocol (LSP 3.17) server over stdio.</td></tr>
+    <tr><td><code>hphp help [cmd|topic]</code></td><td>Built-in manual for commands, flags, and topics (also available via <code>man hphp</code> on Linux).</td></tr>
     <tr><td><code>hphp create [name]</code></td><td>New project folder from a template (console, web, lib, empty). Asks a few questions in a terminal; <code>--yes</code> and the options from <code>hphp create --help</code> for scripts.</td></tr>
     <tr><td><code>hphp run</code> / <code>build</code> / <code>check</code></td><td>Without a file, inside a project: use the <code>entry</code> from <code>hphp.yaml</code>. <code>hphp build</code> then writes <code>build/&lt;name&gt;</code>.</td></tr>
     <tr><td><code>hphp install [pkg[@version]]</code></td><td>In a project: install everything from <code>hphp.yaml</code> into <code>.hphp/packages/</code> (keeping <code>hphp.lock</code>), or add one dependency (<code>--dev</code> for <code>require-dev</code>, a folder such as <code>../mylib</code> for a local package). Outside a project: install a package for your user, as before.</td></tr>
@@ -30,6 +36,19 @@
     <tr><td><code>hphp deps</code></td><td>List the locked dependencies and where they came from.</td></tr>
     <tr><td><code>hphp test [filter] [-v]</code></td><td>Run every <code>tests/*.hphp</code> of the project; a test passes when it exits 0.</td></tr>
     <tr><td><code>hphp pkg ...</code></td><td>Package manager: <code>init</code>, <code>check</code>, <code>pack</code>, <code>publish</code>, <code>install</code>, <code>remove</code>, <code>search</code>, <code>registry</code>, <code>list</code>, <code>home</code>. See the <a href="pkg.html">Packages</a> page.</td></tr>
+  </table>
+
+  <h2>Compiler flags</h2>
+  <table>
+    <tr><th>Flag</th><th>Effect</th></tr>
+    <tr><td><code>-O0</code> / <code>-O1</code> / <code>-O2</code>, <code>--debug</code> / <code>--release</code></td><td>Select optimization level (<code>-O2</code> / <code>--release</code> enables full native optimizations).</td></tr>
+    <tr><td><code>--no-cache</code></td><td>Bypass the incremental build cache and force a clean compile.</td></tr>
+    <tr><td><code>--verbose</code></td><td>Print compiler pipeline details and linker invocations.</td></tr>
+    <tr><td><code>--time</code></td><td>Print per-phase compilation timings (<code>load/parse</code>, <code>sema</code>, <code>borrow</code>, <code>lower</code>, <code>opt</code>, <code>backend</code>, <code>link</code>, <code>total</code>).</td></tr>
+    <tr><td><code>--diag=rich|compact|quiet|json</code></td><td>Control diagnostic format (including machine-readable JSON output for editors and CI).</td></tr>
+    <tr><td><code>--strict</code></td><td>Enable strict compile-time checking.</td></tr>
+    <tr><td><code>--emit=ir|asm</code></td><td>Emit intermediate representation or native x86-64 assembly.</td></tr>
+    <tr><td><code>--watch</code></td><td>Re-run <code>check</code>, <code>run</code>, or <code>build</code> automatically when source files change.</td></tr>
   </table>
 
   <h2>Environment variables</h2>
@@ -48,18 +67,20 @@ hphp run app.hphp            # quick run
 hphp build app.hphp -o app   # ship it</code></pre>
 
   <h2>Editor support</h2>
-  <p>A VS Code extension lives in <code>packages/extension/hphp</code>: syntax highlighting,
-  completions for all 558 builtins (generated from the compiler's own table), hover
-  signatures, and live diagnostics that run <code>hphp check</code> as you type.</p>
+  <p>VS Code extension <code>0.4.0</code> (<code>packages/extension/hphp/holyphp-0.4.0.vsix</code>)
+  connects directly to native <code>hphp lsp</code> (with a zero-dependency Node.js fallback) for
+  <code>&lt;?hphp</code>/<code>&lt;?php</code> syntax highlighting, completions for all 595 builtins,
+  method/class/builtin doc-comment hover, cross-file go-to-definition, formatting via
+  <code>hphp fmt</code>, and real-time type &amp; borrow diagnostics.</p>
 
   <h2>Under the hood</h2>
-  <p>On Linux x86-64, HolyPHP 2.0 is <b>self-hosted in HolyPHP</b>: <b>lexer &rarr;
+  <p>On Linux x86-64, HolyPHP 2.1.0 is <b>self-hosted in HolyPHP</b>: <b>lexer &rarr;
   recursive-descent parser &rarr; semantic analysis (types, borrows, ownership) &rarr;
-  native x86-64 codegen (ELF64 <code>.o</code>) &rarr; <code>ld</code></b>. Prebuilt
-  runtime archives and all 59 official bundled libraries are embedded inside the standalone
-  <code>hphp</code> binary — no GCC or assembler required, with compact output binaries
-  starting around 26 KB. On Windows, <code>hphp.exe</code> uses the C11 backend
-  (<b>C codegen &rarr; cc + ld</b>).</p>
+  optimizing IR &amp; native x86-64 codegen (ELF64 <code>.o</code>) &rarr; <code>ld</code></b>.
+  Prebuilt runtime archives, lean core standard libraries, and the 624-entry builtin docs index
+  are embedded inside the standalone <code>hphp</code> binary — no GCC or assembler required,
+  with compact output binaries starting around 26 KB. On Windows, <code>hphp.exe</code> uses the
+  C11 backend (<b>C codegen &rarr; cc + ld</b>).</p>
 </main>
 </div>
 <script src="assets/site.js?v=4"></script>

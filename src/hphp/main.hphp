@@ -29,12 +29,14 @@ import "./backend/elf64.hphp";
 import "./backend/x86_asm.hphp";
 import "./backend/link.hphp";
 
-// Driver (Build Cache, Package Manager, Project Manager, Import Loader, CLI)
+// Driver (Build Cache, Package Manager, Project Manager, Import Loader, Formatter, CLI, LSP)
 import "./driver/cache.hphp";
 import "./driver/pkg.hphp";
 import "./driver/project.hphp";
 import "./driver/loader.hphp";
+import "./driver/fmt.hphp";
 import "./driver/cli.hphp";
+import "./driver/lsp.hphp";
 
 diag_init();
 bi_init();

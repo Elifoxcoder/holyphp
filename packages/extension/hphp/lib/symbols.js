@@ -1,9 +1,8 @@
-/* lib/symbols.js — best-effort structure of one HolyPHP file.
+/* lib/symbols.js — best-effort structure & doc-comment extractor for one HolyPHP file.
  *
- * A real parser lives in the compiler; this is the editor's quick view: which
- * functions, classes, methods, fields, constants, imports and variables a file
- * declares. It runs on every keystroke, so it is regex-based over a copy of the
- * text with comments and strings blanked out (lib/text.stripNonCode).
+ * Extracts classes, interfaces, traits, structs, enums (with cases), methods,
+ * fields, constants, functions (`function` and `fn`), imports, variables, and
+ * preceding doc-comments (`/** ... * /`, `/* ... * /`, `///`, `//`).
  */
 "use strict";
 
@@ -28,6 +27,63 @@ function lineOf(text, offset) {
     if (text.charCodeAt(i) === 10) line++;
   }
   return line;
+}
+
+function formatDocTag(raw) {
+  const t = raw.trim();
+  if (t.startsWith("@param ")) return `- **@param** \`${t.slice(7).trim()}\``;
+  if (t.startsWith("@return ")) return `- **@return** ${t.slice(8).trim()}`;
+  if (t.startsWith("@returns ")) return `- **@return** ${t.slice(9).trim()}`;
+  if (t.startsWith("@throws ")) return `- **@throws** ${t.slice(8).trim()}`;
+  return raw;
+}
+
+/* Extract /** ... * / or contiguous // comment block immediately preceding `declLine` (0-based). */
+function extractDocComment(text, declLine) {
+  if (declLine <= 0) return "";
+  const lines = text.split(/\r?\n/);
+  let idx = Math.min(declLine - 1, lines.length - 1);
+  /* Skip attribute lines like #[inline] immediately above the declaration. */
+  while (idx >= 0 && /^\s*#\[/.test(lines[idx])) idx--;
+  if (idx < 0) return "";
+  const first = lines[idx].trim();
+  if (!first) return "";
+
+  if (first.endsWith("*/")) {
+    let start = idx;
+    while (start >= 0 && !lines[start].includes("/*")) start--;
+    if (start < 0) return "";
+    const out = [];
+    for (let i = start; i <= idx; i++) {
+      let s = lines[i].trim();
+      if (i === start) s = s.replace(/^\/\*\*?/, "");
+      if (i === idx) s = s.replace(/\*\/$/, "");
+      s = s.trimStart();
+      if (s.startsWith("*")) {
+        s = s.slice(1);
+        if (s.startsWith(" ")) s = s.slice(1);
+      }
+      s = s.trimEnd();
+      if ((i === start || i === idx) && !s) continue;
+      out.push(formatDocTag(s));
+    }
+    return out.join("\n").trim();
+  }
+
+  if (first.startsWith("//")) {
+    let start = idx;
+    while (start > 0 && lines[start - 1].trim().startsWith("//")) start--;
+    const out = [];
+    for (let i = start; i <= idx; i++) {
+      let s = lines[i].trim();
+      s = s.replace(/^\/\/\/?/, "");
+      if (s.startsWith(" ")) s = s.slice(1);
+      out.push(formatDocTag(s.trimEnd()));
+    }
+    return out.join("\n").trim();
+  }
+
+  return "";
 }
 
 /* "int $a, string $b = \"x\"" -> [{name,type,optional,default}] */
@@ -57,7 +113,7 @@ function parseParams(raw) {
   return out;
 }
 
-/* Collect the document's declarations. */
+/* Collect the document's declarations and doc-comments. */
 function collectSymbols(text) {
   const code = stripNonCode(text);
   const classes = [];
@@ -66,75 +122,108 @@ function collectSymbols(text) {
   const imports = [];
   const variables = [];
 
-  /* classes / interfaces / traits / enums, with their members */
-  const classRe = /\b(class|interface|trait|enum)\s+([A-Za-z_]\w*)([^{]*)\{/g;
+  /* classes / interfaces / traits / structs / enums, with their members */
+  const classRe = /\b(class|interface|trait|struct|enum)\s+([A-Za-z_]\w*)([^{]*)\{/g;
   let m;
   while ((m = classRe.exec(code)) !== null) {
     const open = code.indexOf("{", m.index + m[0].length - 1);
     const close = matchBrace(code, open);
     const body = code.slice(open + 1, close);
     const bodyOffset = open + 1;
+    const clsLine = lineOf(text, m.index);
     const cls = {
       name: m[2],
       kind: m[1],
-      line: lineOf(text, m.index),
+      line: clsLine,
       offset: m.index,
       nameOffset: m.index + m[0].indexOf(m[2]),
       endOffset: close,
       extends: (/extends\s+([A-Za-z_]\w*)/.exec(m[3] || "") || [])[1] || "",
+      doc: extractDocComment(text, clsLine),
       methods: [],
       fields: [],
       constants: [],
     };
 
-    const methodRe = /\bfunction\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z_][\w<>\[\]|?]*))?/g;
+    const methodRe = /\b(?:function|fn)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?/g;
     let mm;
     while ((mm = methodRe.exec(body)) !== null) {
+      const mLine = lineOf(text, bodyOffset + mm.index);
+      const prefix = body.slice(Math.max(0, mm.index - 40), mm.index);
+      const visMatch = /\b(public|protected|private)\b/.exec(prefix);
       cls.methods.push({
         name: mm[1],
         params: parseParams(mm[2]),
         paramsRaw: (mm[2] || "").trim(),
         ret: mm[3] || "mixed",
-        line: lineOf(text, bodyOffset + mm.index),
+        line: mLine,
         offset: bodyOffset + mm.index,
         nameOffset: bodyOffset + mm.index + mm[0].indexOf(mm[1]),
-        static: /\bstatic\s+$/.test(body.slice(Math.max(0, mm.index - 20), mm.index)),
+        static: /\bstatic\s+$/.test(prefix),
+        visibility: visMatch ? visMatch[1] : "public",
+        doc: extractDocComment(text, mLine),
       });
     }
 
-    const fieldRe = /\b(?:public|protected|private|static|readonly)\s+(?:static\s+)?([A-Za-z_][\w<>\[\]|?]*)\s+\$([A-Za-z_]\w*)/g;
+    const fieldRe = /\b(public|protected|private|static|readonly)\s+(?:static\s+)?([?&A-Za-z_\[\]][\w<>\[\]|?]*)\s+\$([A-Za-z_]\w*)/g;
     let fm;
     while ((fm = fieldRe.exec(body)) !== null) {
+      const fLine = lineOf(text, bodyOffset + fm.index);
       cls.fields.push({
-        name: fm[2],
-        type: fm[1],
-        line: lineOf(text, bodyOffset + fm.index),
-        nameOffset: bodyOffset + fm.index + fm[0].lastIndexOf(fm[2]),
+        name: fm[3],
+        type: fm[2],
+        visibility: fm[1],
+        line: fLine,
+        nameOffset: bodyOffset + fm.index + fm[0].lastIndexOf(fm[3]),
+        doc: extractDocComment(text, fLine),
       });
     }
 
     const constRe = /\bconst\s+([A-Za-z_]\w*)/g;
     let cm;
     while ((cm = constRe.exec(body)) !== null) {
-      cls.constants.push({ name: cm[1], line: lineOf(text, bodyOffset + cm.index), nameOffset: bodyOffset + cm.index + cm[0].indexOf(cm[1]) });
+      const cLine = lineOf(text, bodyOffset + cm.index);
+      cls.constants.push({
+        name: cm[1],
+        line: cLine,
+        nameOffset: bodyOffset + cm.index + cm[0].indexOf(cm[1]),
+        doc: extractDocComment(text, cLine),
+      });
+    }
+
+    if (m[1] === "enum") {
+      const caseRe = /\bcase\s+([A-Za-z_]\w*)/g;
+      let em;
+      while ((em = caseRe.exec(body)) !== null) {
+        const eLine = lineOf(text, bodyOffset + em.index);
+        cls.constants.push({
+          name: em[1],
+          enumCase: true,
+          line: eLine,
+          nameOffset: bodyOffset + em.index + em[0].indexOf(em[1]),
+          doc: extractDocComment(text, eLine),
+        });
+      }
     }
 
     classes.push(cls);
   }
 
-  /* functions outside every class body */
-  const fnRe = /\bfunction\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z_][\w<>\[\]|?]*))?/g;
+  /* functions (`function` and `fn`) outside every class body */
+  const fnRe = /\b(?:function|fn)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?/g;
   while ((m = fnRe.exec(code)) !== null) {
     const inside = classes.some((c) => m.index > c.offset && m.index < c.endOffset);
     if (inside) continue;
+    const fLine = lineOf(text, m.index);
     functions.push({
       name: m[1],
       params: parseParams(m[2]),
       paramsRaw: (m[2] || "").trim(),
       ret: m[3] || "mixed",
-      line: lineOf(text, m.index),
+      line: fLine,
       offset: m.index,
       nameOffset: m.index + m[0].indexOf(m[1]),
+      doc: extractDocComment(text, fLine),
     });
   }
 
@@ -142,7 +231,14 @@ function collectSymbols(text) {
   const constRe = /\bconst\s+([A-Za-z_]\w*)/g;
   while ((m = constRe.exec(code)) !== null) {
     if (classes.some((c) => m.index > c.offset && m.index < c.endOffset)) continue;
-    constants.push({ name: m[1], line: lineOf(text, m.index), offset: m.index, nameOffset: m.index + m[0].indexOf(m[1]) });
+    const cLine = lineOf(text, m.index);
+    constants.push({
+      name: m[1],
+      line: cLine,
+      offset: m.index,
+      nameOffset: m.index + m[0].indexOf(m[1]),
+      doc: extractDocComment(text, cLine),
+    });
   }
 
   /* imports / use — read the name from the original text (the string content
@@ -155,12 +251,12 @@ function collectSymbols(text) {
 
   /* variables: `let $x: T`, `$x = ...` and parameters */
   const seen = new Set();
-  const letRe = /\blet\s+\$([A-Za-z_]\w*)(?:\s*:\s*([A-Za-z_][\w<>\[\]|?]*))?/g;
+  const letRe = /\blet\s+(?:mut\s+)?\$([A-Za-z_]\w*)(?:\s*:\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?/g;
   while ((m = letRe.exec(code)) !== null) {
     seen.add(m[1]);
     variables.push({ name: m[1], type: m[2] || "", line: lineOf(text, m.index), declared: true });
   }
-  const assignRe = /\$([A-Za-z_]\w*)\s*(?::\s*([A-Za-z_][\w<>\[\]|?]*))?\s*=(?!=)/g;
+  const assignRe = /\$([A-Za-z_]\w*)\s*(?::\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?\s*=(?!=)/g;
   while ((m = assignRe.exec(code)) !== null) {
     if (seen.has(m[1])) continue;
     seen.add(m[1]);
@@ -192,13 +288,22 @@ function enclosingClass(symbols, offset) {
 function variableType(symbols, text, name, offset) {
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const code = stripNonCode(text);
-  let m = new RegExp("\\blet\\s+\\$" + esc + "\\s*:\\s*([A-Za-z_][\\w<>\\[\\]|?]*)").exec(code);
-  if (m) return m[1];
-  m = new RegExp("\\$" + esc + "\\s*=\\s*new\\s+([A-Za-z_][\\w]*)").exec(code);
-  if (m) return m[1];
-  m = new RegExp("([A-Za-z_][\\w<>\\[\\]|?]*)\\s+\\$" + esc + "\\b").exec(code);
-  if (m && !/^(if|while|for|foreach|switch|return|echo|print|match)$/.test(m[1])) return m[1];
-  return "";
+  const search = (src) => {
+    let m = new RegExp("\\blet\\s+(?:mut\\s+)?\\$" + esc + "\\s*:\\s*([?&A-Za-z_\\[\\]][\\w<>\\[\\]|?]*)").exec(src);
+    if (m) return m[1].replace(/^\?/, "");
+    m = new RegExp("\\$" + esc + "\\s*=\\s*new\\s+([A-Za-z_][\\w]*)").exec(src);
+    if (m) return m[1];
+    m = new RegExp("([?&A-Za-z_\\[\\]][\\w<>\\[\\]|?]*)\\s+\\$" + esc + "\\b").exec(src);
+    if (m && !/^(if|while|for|foreach|switch|return|echo|print|match|let|mut|own|global|as)$/.test(m[1])) {
+      return m[1].replace(/^\?/, "");
+    }
+    return "";
+  };
+  if (typeof offset === "number" && offset > 0) {
+    const before = search(code.slice(0, offset + 200));
+    if (before) return before;
+  }
+  return search(code);
 }
 
-module.exports = { collectSymbols, enclosingClass, variableType, parseParams, matchBrace };
+module.exports = { collectSymbols, enclosingClass, variableType, parseParams, matchBrace, extractDocComment };

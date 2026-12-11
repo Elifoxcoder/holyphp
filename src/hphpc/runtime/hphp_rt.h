@@ -30,6 +30,9 @@ void hbuf_grow_slow(Buf *b, size_t need);
  * inline instead of a libc memcpy call: response builders append many short
  * pieces (keys, numbers, punctuation). Every access stays inside [s, s+n)
  * and [d, d+n). */
+#if defined(__GNUC__)
+__attribute__((always_inline))
+#endif
 static inline void hbuf_copy(char *d, const char *s, size_t n) {
     if (n >= 8 && n <= 16) {
         uint64_t a, z;

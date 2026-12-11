@@ -16,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."          # repo root
 
-VERSION=2.0.0
+VERSION=2.1.0
 ARCH=x86_64
 APPDIR=packaging/linux/AppDir
 OUT=packaging/linux/out/HolyPHP-$VERSION-$ARCH.AppImage

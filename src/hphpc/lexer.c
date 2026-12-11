@@ -269,12 +269,13 @@ static void lex_number(Lexer *lx, Token *t) {
     free(clean);
 }
 
-/* PHP's tags. HolyPHP needs none of them - a file with no tags at all is the
- * normal case - but every pasted PHP snippet carries them, and dying on a stray
- * `<` is a terrible first impression. They are skipped here, where whitespace
- * and comments are skipped, so a tagged file lexes exactly like an untagged one.
+/* PHP / HolyPHP tags. HolyPHP needs none of them - a file with no tags at all is
+ * the normal case - but tagged files (native `<?hphp` and pasted PHP `<?php`) are
+ * first-class. They are skipped here, where whitespace and comments are skipped, so
+ * a tagged file lexes exactly like an untagged one.
  *
- *   <?php   open (must be followed by whitespace, as in PHP)
+ *   <?hphp  native HolyPHP open tag (must be followed by whitespace or EOF)
+ *   <?php   PHP open tag (must be followed by whitespace or EOF)
  *   <?      short open tag (same rule)
  *   <?=     open + echo; lex_next turns it into the `echo` keyword
  *   ?>      close tag; the rest of its line goes with it, because past that tag
@@ -282,15 +283,18 @@ static void lex_number(Lexer *lx, Token *t) {
  */
 static bool php_open_tag(Lexer *lx) {
     if (cur(lx) != '<' || peek(lx, 1) != '?') return false;
-    char a = peek(lx, 2), b = peek(lx, 3), c = peek(lx, 4), d = peek(lx, 5);
-    bool php = tolower((unsigned char)a) == 'p' && tolower((unsigned char)b) == 'h' &&
+    char a = peek(lx, 2), b = peek(lx, 3), c = peek(lx, 4), d = peek(lx, 5), e = peek(lx, 6);
+    bool hphp = tolower((unsigned char)a) == 'h' && tolower((unsigned char)b) == 'p' &&
+                tolower((unsigned char)c) == 'h' && tolower((unsigned char)d) == 'p';
+    bool php = !hphp && tolower((unsigned char)a) == 'p' && tolower((unsigned char)b) == 'h' &&
                tolower((unsigned char)c) == 'p';
-    /* whitespace (or end of file) has to follow, so `<?phpx` stays an error */
-    char after = php ? d : a;
+    /* whitespace (or end of file) has to follow, so `<?hphpx` / `<?phpx` stay errors */
+    char after = hphp ? e : (php ? d : a);
     if (!(after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == '\0'))
         return false;
-    adv(lx); adv(lx);                       /* <? */
-    if (php) { adv(lx); adv(lx); adv(lx); } /* php */
+    adv(lx); adv(lx);                                   /* <? */
+    if (hphp) { adv(lx); adv(lx); adv(lx); adv(lx); }   /* hphp */
+    else if (php) { adv(lx); adv(lx); adv(lx); }        /* php */
     return true;
 }
 

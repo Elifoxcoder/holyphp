@@ -2383,6 +2383,75 @@ fn sema_declare_decls(SemaCtx $ctx, AstProgram $prog): void {
             }
         }
     }
+    // Detect and break cyclic class inheritance (direct A->A and mutual A->B->A)
+    for ($i = 0; $i < $nc; $i++) {
+        $c: AstClass = $g_sema_cls_list[$i];
+        if ($c->base == null) {
+            continue;
+        }
+        $seen = [];
+        $seen["c:" . $c->class_id] = 1;
+        $prev = $c;
+        $cur = $c->base;
+        while ($cur != null) {
+            $ck = "c:" . $cur->class_id;
+            if (array_key_exists($ck, $seen)) {
+                sema_error($ctx, $prev->name_tok, "cyclic class inheritance involving '" . $prev->name . "'");
+                $prev->base = null;
+                $prev->extends_name = "";
+                break;
+            }
+            $seen[$ck] = 1;
+            $prev = $cur;
+            $cur = $cur->base;
+        }
+    }
+    // Detect and break cyclic interface inheritance (3-color iterative DFS)
+    $iface_state = [];
+    for ($i = 0; $i < $nc; $i++) {
+        $ic: AstClass = $g_sema_cls_list[$i];
+        if (!$ic->is_interface || count($ic->interfaces) == 0) {
+            continue;
+        }
+        $rk = "c:" . $ic->class_id;
+        if (array_key_exists($rk, $iface_state)) {
+            continue;
+        }
+        $stk_cls = [$ic];
+        $stk_idx = [0];
+        $iface_state[$rk] = 1;
+        while (count($stk_cls) > 0) {
+            $top = count($stk_cls) - 1;
+            $cur_ic: AstClass = $stk_cls[$top];
+            $edge_i = intval($stk_idx[$top]);
+            if ($edge_i >= count($cur_ic->interfaces)) {
+                $iface_state["c:" . $cur_ic->class_id] = 2;
+                array_pop($stk_cls);
+                array_pop($stk_idx);
+                continue;
+            }
+            $stk_idx[$top] = $edge_i + 1;
+            $iname = strval($cur_ic->interfaces[$edge_i]);
+            if (strlen($iname) == 0) {
+                continue;
+            }
+            $target = sema_find_class($ctx, $iname);
+            if ($target == null || !$target->is_interface) {
+                continue;
+            }
+            $tk = "c:" . $target->class_id;
+            if (array_key_exists($tk, $iface_state)) {
+                if (intval($iface_state[$tk]) == 1) {
+                    sema_error($ctx, $cur_ic->name_tok, "cyclic interface inheritance involving '" . $cur_ic->name . "'");
+                    $cur_ic->interfaces[$edge_i] = "";
+                }
+                continue;
+            }
+            $iface_state[$tk] = 1;
+            array_push($stk_cls, $target);
+            array_push($stk_idx, 0);
+        }
+    }
     // Propagate has_sub transitively up ancestor chains
     for ($i = 0; $i < $nc; $i++) {
         $c: AstClass = $g_sema_cls_list[$i];

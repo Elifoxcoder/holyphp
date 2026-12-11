@@ -12,13 +12,14 @@
 #   /usr/bin/hphp                               the standalone compiler
 #   /usr/lib/holyphp/common-install-wizard.sh   helper for postinst
 #   /usr/share/doc/holyphp/README
+#   /usr/share/man/man1/hphp.1.gz               manpage
 #
 # No GCC is required at install or compile time — only binutils (ld) and
 # libc6-dev (crt*.o, libc, libm).
 set -euo pipefail
 cd "$(dirname "$0")/../.."          # repo root
 
-VERSION=2.0.0
+VERSION=2.1.0
 STAGE=/tmp/holyphp-deb-stage
 OUT=packaging/linux/out/holyphp_${VERSION}_amd64.deb
 
@@ -37,18 +38,20 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/bin" \
          "$STAGE/usr/lib/holyphp" \
-         "$STAGE/usr/share/doc/holyphp"
+         "$STAGE/usr/share/doc/holyphp" \
+         "$STAGE/usr/share/man/man1"
 
 cp hphp "$STAGE/usr/bin/hphp"
 cp packaging/linux/common-install-wizard.sh "$STAGE/usr/lib/holyphp/"
 cp README.md "$STAGE/usr/share/doc/holyphp/README"
+gzip -cn9 packaging/linux/hphp.1 > "$STAGE/usr/share/man/man1/hphp.1.gz"
 
 # maintainer scripts (control, postinst, prerm)
 cp packaging/linux/debian/DEBIAN/* "$STAGE/DEBIAN/"
 
 # normalize permissions even under permissive umask (e.g. WSL / containers)
 find "$STAGE" -type d -exec chmod 755 {} +
-chmod 644 "$STAGE/DEBIAN/control" "$STAGE/usr/share/doc/holyphp/README"
+chmod 644 "$STAGE/DEBIAN/control" "$STAGE/usr/share/doc/holyphp/README" "$STAGE/usr/share/man/man1/hphp.1.gz"
 chmod 755 "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm"
 chmod 755 "$STAGE/usr/bin/hphp" "$STAGE/usr/lib/holyphp/common-install-wizard.sh"
 

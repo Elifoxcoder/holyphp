@@ -1,8 +1,8 @@
 {
   "name": "holyphp",
   "displayName": "HolyPHP Language Support",
-  "description": "HolyPHP language tooling: built-in reference, completion, hover, signature help, symbols, definitions, and compiler diagnostics.",
-  "version": "0.3.5",
+  "description": "Native compiler-backed HolyPHP Language Server (LSP 3.17): live type & borrow diagnostics, method doc-comments, hover, completion, signature help, go-to-definition, formatting, inlay hints, and CLI commands.",
+  "version": "0.4.0",
   "publisher": "holyphp",
   "license": "MIT",
   "private": true,
@@ -32,6 +32,7 @@
         "extensions": [
           ".hphp"
         ],
+        "firstLine": "^<\\?(?:hphp|php)\\b",
         "configuration": "./language-configuration.json"
       }
     ],
@@ -51,15 +52,30 @@
     "configuration": {
       "title": "HolyPHP",
       "properties": {
+        "holyphp.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Explicit path to the `hphp` compiler binary (overrides `holyphp.hphpPath`, workspace `./hphp`, and `PATH`)."
+        },
         "holyphp.hphpPath": {
           "type": "string",
           "default": "hphp",
-          "description": "Path to the hphp compiler binary (used for `hphp check` and Run)."
+          "description": "Path to the hphp compiler binary (used for native `hphp lsp`, `hphp check`, `hphp fmt`, and Run/Build commands)."
+        },
+        "holyphp.lspMode": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "native",
+            "fallback"
+          ],
+          "default": "auto",
+          "description": "Language server mode: `auto` uses native `hphp lsp` when supported (HolyPHP 2.1+) and falls back to the built-in Node.js LSP otherwise."
         },
         "holyphp.diagnostics": {
           "type": "boolean",
           "default": true,
-          "description": "Run `hphp check` and show errors as squiggles."
+          "description": "Enable live compiler diagnostics (type & borrow errors)."
         },
         "holyphp.diagnosticsMode": {
           "type": "string",
@@ -68,32 +84,64 @@
             "save"
           ],
           "default": "type",
-          "description": "Check on every pause in typing (debounced) or only when the file is saved."
+          "description": "Check on every pause in typing (debounced) or only when the file is saved (fallback mode)."
         },
         "holyphp.diagnosticsDebounce": {
           "type": "number",
           "default": 300,
           "minimum": 0,
           "maximum": 5000,
-          "description": "Milliseconds to wait after the last keystroke before `hphp check` runs."
+          "description": "Milliseconds to wait after the last keystroke before fallback `hphp check` runs."
         },
         "holyphp.maxIndexedFiles": {
           "type": "number",
           "default": 5000,
           "minimum": 100,
           "maximum": 20000,
-          "description": "Maximum project files to inspect on demand for navigation and references. The project index is built only when needed."
+          "description": "Maximum project files to inspect on demand for workspace navigation and references."
         }
       }
     },
     "commands": [
       {
+        "command": "holyphp.run",
+        "title": "HolyPHP: Run current file"
+      },
+      {
+        "command": "holyphp.build",
+        "title": "HolyPHP: Build native executable"
+      },
+      {
         "command": "holyphp.check",
         "title": "HolyPHP: Check current file"
       },
       {
-        "command": "holyphp.run",
-        "title": "HolyPHP: Run current file"
+        "command": "holyphp.format",
+        "title": "HolyPHP: Format current file"
+      },
+      {
+        "command": "holyphp.showIr",
+        "title": "HolyPHP: Show IR (hphp emit)"
+      },
+      {
+        "command": "holyphp.showAsm",
+        "title": "HolyPHP: Show Assembly (hphp emit --asm)"
+      },
+      {
+        "command": "holyphp.createProject",
+        "title": "HolyPHP: Create new project"
+      },
+      {
+        "command": "holyphp.installPackage",
+        "title": "HolyPHP: Install package"
+      },
+      {
+        "command": "holyphp.doctor",
+        "title": "HolyPHP: Run Doctor"
+      },
+      {
+        "command": "holyphp.restartLsp",
+        "title": "HolyPHP: Restart Language Server"
       },
       {
         "command": "holyphp.builtins",

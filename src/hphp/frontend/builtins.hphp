@@ -835,6 +835,43 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "i64_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "str_i64_at", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "i64_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "array_diff_key", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_intersect_key", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_diff_assoc", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_intersect_assoc", BI_SHAPE_MISC(), $t_mix, false, true, "core");
+    bi_add($r, "array_count_values", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_is_list", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "array_find", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_find_key", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_any", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "array_all", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "array_change_key_case", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "array_rand", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "stripos", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "strrpos", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "strripos", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "str_ireplace", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "substr_replace", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "chunk_split", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "str_word_count", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "str_increment", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "str_decrement", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "stristr", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "strtr", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "preg_quote", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "str_getcsv", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "parse_str", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "rawurlencode", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "rawurldecode", BI_SHAPE_STR1(), $t_str, false, false, "core");
+    bi_add($r, "filemtime", BI_SHAPE_STR1(), $t_mix, false, false, "core");
+    bi_add($r, "tempnam", BI_SHAPE_STR2(), $t_mix, false, false, "core");
+    bi_add($r, "file", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "hash", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "clamp", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "fdiv", BI_SHAPE_MISC(), $t_flt, false, false, "core");
+    bi_add($r, "base_convert", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "get_debug_type", BI_SHAPE_ABS(), $t_str, false, false, "core");
+    bi_add($r, "is_scalar", BI_SHAPE_ABS(), $t_bool, false, false, "core");
 }
 
 fn bi_init_twins(BiRegistry $r): void {
@@ -960,6 +997,24 @@ fn bi_init_c_meta(BiRegistry $r): void {
     bi_set_c_meta($r, "ui_browser_devtools_fit", "", 0, 5);
     bi_set_c_meta($r, "ui_browser_fit", "", 0, 3);
     bi_set_c_meta($r, "var_export", "", 0, 2);
+    bi_set_c_meta($r, "array_diff_key", "", 1, 4);
+    bi_set_c_meta($r, "array_intersect_key", "", 1, 4);
+    bi_set_c_meta($r, "array_diff_assoc", "", 1, 4);
+    bi_set_c_meta($r, "array_intersect_assoc", "", 1, 4);
+    bi_set_c_meta($r, "array_change_key_case", "", 1, 2);
+    bi_set_c_meta($r, "array_rand", "", 1, 2);
+    bi_set_c_meta($r, "stripos", "", 2, 3);
+    bi_set_c_meta($r, "strrpos", "", 2, 3);
+    bi_set_c_meta($r, "strripos", "", 2, 3);
+    bi_set_c_meta($r, "substr_replace", "", 3, 4);
+    bi_set_c_meta($r, "chunk_split", "", 1, 3);
+    bi_set_c_meta($r, "str_word_count", "", 1, 3);
+    bi_set_c_meta($r, "stristr", "", 2, 3);
+    bi_set_c_meta($r, "strtr", "", 2, 3);
+    bi_set_c_meta($r, "preg_quote", "", 1, 2);
+    bi_set_c_meta($r, "str_getcsv", "", 1, 4);
+    bi_set_c_meta($r, "file", "", 1, 2);
+    bi_set_c_meta($r, "hash", "", 2, 3);
 }
 
 fn bi_init(): void {

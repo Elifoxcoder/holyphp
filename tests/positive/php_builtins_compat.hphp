@@ -1,0 +1,249 @@
+<?php
+// php_builtins_compat.hphp — comprehensive test for PHP 8 standard library builtins
+// and paper-cut fixes in hphp_std.c.
+
+$fails = 0;
+fn ck(bool $ok, string $label): void {
+    global $fails;
+    if (!$ok) {
+        echo "FAIL: " . $label . "\n";
+        $fails++;
+    }
+}
+
+// ===== 1. Arrays =====
+
+// array_diff_key / array_intersect_key
+$a1 = ["a" => 1, "b" => 2, "c" => 3, "d" => 4];
+$dk = array_diff_key($a1, ["b" => 99], ["d" => 0]);
+ck(count($dk) == 2 && $dk["a"] == 1 && $dk["c"] == 3 && !array_key_exists("b", $dk), "array_diff_key multi");
+
+$ik = array_intersect_key($a1, ["b" => 99, "c" => 88, "z" => 77], ["c" => 0, "b" => 1]);
+ck(count($ik) == 2 && $ik["b"] == 2 && $ik["c"] == 3, "array_intersect_key multi");
+
+// array_diff_assoc / array_intersect_assoc
+$da = array_diff_assoc(["a" => 1, "b" => 2, "c" => 3], ["a" => 1, "b" => 99]);
+ck(count($da) == 2 && $da["b"] == 2 && $da["c"] == 3 && !array_key_exists("a", $da), "array_diff_assoc");
+
+$ia = array_intersect_assoc(["a" => 1, "b" => 2, "c" => 3], ["a" => 1, "b" => 99, "c" => 3]);
+ck(count($ia) == 2 && $ia["a"] == 1 && $ia["c"] == 3, "array_intersect_assoc");
+
+// array_count_values
+$cv = array_count_values(["red", "blue", "red", "green", "blue", "red"]);
+ck($cv["red"] == 3 && $cv["blue"] == 2 && $cv["green"] == 1 && count($cv) == 3, "array_count_values strings");
+$cvi = array_count_values([1, 2, 1, 3, 1, 2]);
+ck($cvi[1] == 3 && $cvi[2] == 2 && $cvi[3] == 1, "array_count_values ints");
+
+// array_is_list
+ck(array_is_list([]) === true, "array_is_list empty");
+ck(array_is_list([10, 20, 30]) === true, "array_is_list list");
+ck(array_is_list([0 => "a", 1 => "b"]) === true, "array_is_list explicit 0..n-1");
+ck(array_is_list([1 => "a", 2 => "b"]) === false, "array_is_list non-zero start");
+ck(array_is_list(["a" => 1]) === false, "array_is_list string key");
+
+// array_find / array_find_key / array_any / array_all (PHP 8.4)
+$nums = ["x" => 3, "y" => 12, "z" => 25];
+$found = array_find($nums, fn($v, $k) => $v > 10);
+ck($found === 12, "array_find hit");
+ck(array_find($nums, fn($v) => $v > 100) === null, "array_find miss");
+
+$fkey = array_find_key($nums, fn($v, $k) => $v > 10);
+ck($fkey === "y", "array_find_key hit");
+ck(array_find_key($nums, fn($v) => $v > 100) === null, "array_find_key miss");
+
+// dynamic string ownership check on array_find / array_find_key
+$dyn = [strtoupper("k1") => strtoupper("val1"), strtoupper("k2") => strtoupper("val2")];
+ck(array_find($dyn, fn($v) => $v === "VAL2") === "VAL2", "array_find dynamic str");
+ck(array_find_key($dyn, fn($v) => $v === "VAL2") === "K2", "array_find_key dynamic str");
+
+ck(array_any($nums, fn($v) => $v == 25) === true, "array_any true");
+ck(array_any($nums, fn($v) => $v == 99) === false, "array_any false");
+ck(array_any([], fn($v) => true) === false, "array_any empty");
+
+ck(array_all($nums, fn($v) => $v > 0) === true, "array_all true");
+ck(array_all($nums, fn($v) => $v > 10) === false, "array_all false");
+ck(array_all([], fn($v) => false) === true, "array_all empty");
+
+// array_change_key_case
+$kc_lo = array_change_key_case(["Foo" => 1, "BAR" => 2]);
+ck($kc_lo["foo"] == 1 && $kc_lo["bar"] == 2 && count($kc_lo) == 2, "array_change_key_case lower");
+$kc_hi = array_change_key_case(["Foo" => 1, "bar" => 2], 1);
+ck($kc_hi["FOO"] == 1 && $kc_hi["BAR"] == 2, "array_change_key_case upper");
+
+// array_rand
+$rk1 = array_rand($nums);
+ck(array_key_exists($rk1, $nums), "array_rand single");
+$rk2 = array_rand($nums, 2);
+ck(count($rk2) == 2 && $rk2[0] !== $rk2[1] && array_key_exists($rk2[0], $nums) && array_key_exists($rk2[1], $nums), "array_rand multi");
+ck(array_rand([]) === null, "array_rand empty");
+
+// ===== 2. Strings =====
+
+// stripos
+ck(stripos("Hello HolyPHP World", "holyphp") === 6, "stripos basic");
+ck(stripos("abcABC", "abc", 1) === 3, "stripos offset");
+ck(stripos("abcABC", "abc", -3) === 3, "stripos neg offset");
+ck(stripos("hello", "xyz") === false, "stripos miss");
+
+// strrpos / strripos
+ck(strrpos("ababa", "ba") === 3, "strrpos basic");
+ck(strrpos("ababa", "a", -2) === 2, "strrpos neg offset a");
+ck(strrpos("ababa", "ba", -2) === 3, "strrpos neg offset ba");
+ck(strrpos("ababa", "ba", 2) === 3, "strrpos pos offset");
+ck(strrpos("ababa", "ba", 4) === false, "strrpos pos offset miss");
+ck(strripos("FooBarFOO", "foo") === 6, "strripos basic");
+ck(strripos("FooBarFOO", "foo", -4) === 0, "strripos neg offset");
+ck(strripos("hello", "xyz") === false, "strripos miss");
+
+// str_ireplace + array str_replace
+ck(str_ireplace("php", "HolyPHP", "PHP and php!") === "HolyPHP and HolyPHP!", "str_ireplace basic");
+ck(str_ireplace(["A", "B"], ["x", "y"], "aAbB") === "xxyy", "str_ireplace array");
+ck(str_replace(["foo", "bar"], ["FOO", "BAR"], "foo+bar") === "FOO+BAR", "str_replace array");
+ck(str_replace(["a", "e", "i"], "", "aeioux") === "oux", "str_replace array scalar repl");
+
+// substr_replace
+ck(substr_replace("abcdef", "XY", 2, 2) === "abXYef", "substr_replace mid");
+ck(substr_replace("abcdef", "!", -1) === "abcde!", "substr_replace neg start");
+ck(substr_replace("abcdef", "Z", 1, -1) === "aZf", "substr_replace neg len");
+ck(substr_replace("abcdef", "INS", 3, 0) === "abcINSdef", "substr_replace insert");
+
+// chunk_split
+ck(chunk_split("abcde", 2, "-") === "ab-cd-e-", "chunk_split basic");
+ck(chunk_split("", 2, "-") === "-", "chunk_split empty");
+ck(chunk_split("hello", 3) === "hel\r\nlo\r\n", "chunk_split default sep");
+
+// str_word_count
+ck(str_word_count("Hello, HolyPHP world!") === 3, "str_word_count fmt 0");
+$wc1 = str_word_count("don't stop-now 123!", 1);
+ck(count($wc1) == 2 && $wc1[0] === "don't" && $wc1[1] === "stop-now", "str_word_count fmt 1");
+$wc2 = str_word_count("hello world", 2);
+ck($wc2[0] === "hello" && $wc2[6] === "world", "str_word_count fmt 2");
+$wc3 = str_word_count("a1 b2", 1, "0123456789");
+ck(count($wc3) == 2 && $wc3[0] === "a1" && $wc3[1] === "b2", "str_word_count extra chars");
+
+// str_increment / str_decrement (PHP 8.3)
+ck(str_increment("a") === "b", "str_increment a");
+ck(str_increment("z") === "aa", "str_increment z");
+ck(str_increment("AZ") === "BA", "str_increment AZ");
+ck(str_increment("ZZ") === "AAA", "str_increment ZZ");
+ck(str_increment("99") === "100", "str_increment 99");
+ck(str_increment("Z9") === "AA0", "str_increment Z9");
+
+ck(str_decrement("b") === "a", "str_decrement b");
+ck(str_decrement("aa") === "z", "str_decrement aa");
+ck(str_decrement("AA") === "Z", "str_decrement AA");
+ck(str_decrement("10") === "9", "str_decrement 10");
+ck(str_decrement("100") === "99", "str_decrement 100");
+ck(str_decrement("1a") === "z", "str_decrement 1a");
+ck(str_decrement("10a") === "9z", "str_decrement 10a");
+ck(str_decrement("ba") === "az", "str_decrement ba");
+
+// stristr
+ck(stristr("user@EXAMPLE.com", "example") === "EXAMPLE.com", "stristr after");
+ck(stristr("user@EXAMPLE.com", "EXAMPLE", true) === "user@", "stristr before");
+ck(stristr("hello", "xyz") === false, "stristr miss");
+
+// strtr
+ck(strtr("hilla warld", "ia", "eo") === "hello world", "strtr 3-arg");
+ck(strtr("hello world", ["he" => "X", "hello" => "HI", "world" => "PHP"]) === "HI PHP", "strtr 2-arg longest-first");
+
+// preg_quote
+ck(preg_quote("a.b+c?d/e", "/") === "a\\.b\\+c\\?d\\/e", "preg_quote with delim");
+ck(preg_quote("[test]$100") === "\\[test\\]\\$100", "preg_quote default");
+
+// str_getcsv
+$csv = str_getcsv("one,\"two,three\",\"four\"\"five\",six");
+ck(count($csv) == 4 && $csv[0] === "one" && $csv[1] === "two,three" && $csv[2] === "four\"five" && $csv[3] === "six", "str_getcsv basic");
+$csv2 = str_getcsv("a;b;c", ";");
+ck(count($csv2) == 3 && $csv2[1] === "b", "str_getcsv custom sep");
+
+// ===== 3. URL / Query / FS / Crypto =====
+
+// rawurlencode / rawurldecode
+ck(rawurlencode("a b+c/d~e") === "a%20b%2Bc%2Fd~e", "rawurlencode");
+ck(rawurldecode("a%20b+c%2Fd~e") === "a b+c/d~e", "rawurldecode");
+
+// parse_str (both 1-arg return and 2-arg out-param!)
+$ps1 = parse_str("a=1&b=hello+world&c=%2Fpath");
+ck($ps1["a"] === "1" && $ps1["b"] === "hello world" && $ps1["c"] === "/path", "parse_str 1-arg");
+$ps2 = [];
+parse_str("tags[]=fast&tags[]=safe&user[name]=Ada", $ps2);
+ck(count($ps2["tags"]) == 2 && $ps2["tags"][0] === "fast" && $ps2["tags"][1] === "safe" && $ps2["user"]["name"] === "Ada", "parse_str 2-arg nested");
+
+// tempnam / filemtime / file
+$tf = tempnam(sys_get_temp_dir(), "hphp_compat_");
+ck($tf !== false && is_file($tf), "tempnam creates file");
+$mt = filemtime($tf);
+ck($mt !== false && $mt > 1000000000, "filemtime valid");
+ck(filemtime("/nonexistent_holyphp_path_99999") === false, "filemtime missing");
+
+file_put_contents($tf, "alpha\n\nbeta\r\ngamma\n");
+$fl_raw = file($tf);
+ck(count($fl_raw) == 4 && $fl_raw[0] === "alpha\n" && $fl_raw[1] === "\n", "file raw");
+$fl_clean = file($tf, 6); // FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES
+ck(count($fl_clean) == 3 && $fl_clean[0] === "alpha" && $fl_clean[1] === "beta" && $fl_clean[2] === "gamma", "file flags");
+ck(file("/nonexistent_holyphp_path_99999") === false, "file missing");
+unlink($tf);
+
+// hash
+ck(hash("md5", "hello") === "5d41402abc4b2a76b9719d911017c592", "hash md5");
+ck(hash("sha1", "hello") === "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", "hash sha1");
+ck(hash("sha256", "hello") === "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "hash sha256");
+ck(strlen(hash("sha256", "hello", true)) === 32, "hash sha256 raw");
+ck(hash("crc32b", "hello") === "3610a686", "hash crc32b");
+ck(hash("unknown_algo", "hello") === false, "hash unknown");
+
+// ===== 4. Math / Type / Misc =====
+
+// clamp
+ck(clamp(-5, 0, 10) === 0, "clamp low int");
+ck(clamp(5, 0, 10) === 5, "clamp mid int");
+ck(clamp(99, 0, 10) === 10, "clamp high int");
+ck(clamp(1.5, 2.0, 3.0) === 2.0, "clamp float");
+ck(clamp(strtoupper("z"), "A", "M") === "M", "clamp string");
+
+// fdiv
+ck(fdiv(7, 2) === 3.5, "fdiv normal");
+ck(is_infinite(fdiv(1.0, 0.0)) === true, "fdiv +inf");
+ck(is_infinite(fdiv(-1.0, 0.0)) === true, "fdiv -inf");
+ck(is_nan(fdiv(0.0, 0.0)) === true, "fdiv nan");
+
+// base_convert
+ck(base_convert("ff", 16, 10) === "255", "base_convert hex->dec");
+ck(base_convert("255", 10, 2) === "11111111", "base_convert dec->bin");
+ck(base_convert("z", 36, 10) === "35", "base_convert 36->10");
+ck(base_convert("100000000000000000000", 10, 16) === "56bc75e2d63100000", "base_convert bigint");
+
+// get_debug_type / is_scalar
+ck(get_debug_type(42) === "int", "get_debug_type int");
+ck(get_debug_type(3.14) === "float", "get_debug_type float");
+ck(get_debug_type("hi") === "string", "get_debug_type string");
+ck(get_debug_type(true) === "bool", "get_debug_type bool");
+ck(get_debug_type(null) === "null", "get_debug_type null");
+ck(get_debug_type([1, 2]) === "array", "get_debug_type array");
+ck(get_debug_type(fn($x) => $x) === "Closure", "get_debug_type closure");
+
+ck(is_scalar(42) === true, "is_scalar int");
+ck(is_scalar(3.14) === true, "is_scalar float");
+ck(is_scalar("hi") === true, "is_scalar string");
+ck(is_scalar(false) === true, "is_scalar bool");
+ck(is_scalar(null) === false, "is_scalar null");
+ck(is_scalar([1]) === false, "is_scalar array");
+
+// ===== 5. Paper-cut fixes =====
+ck(http_build_query(["x", "y"]) === "0=x&1=y", "http_build_query list");
+$ck_pk = array_chunk(["a" => 1, "b" => 2, "c" => 3], 2, true);
+ck(count($ck_pk) == 2 && $ck_pk[0]["a"] == 1 && $ck_pk[0]["b"] == 2 && $ck_pk[1]["c"] == 3, "array_chunk preserve_keys bool");
+$ck_list_pk = array_chunk([10, 20, 30], 2, true);
+ck($ck_list_pk[1][2] == 30, "array_chunk preserve_keys list");
+$pad_neg = array_pad([1, 2], -5, 0);
+ck(count($pad_neg) == 5 && $pad_neg[0] == 0 && $pad_neg[2] == 0 && $pad_neg[3] == 1 && $pad_neg[4] == 2, "array_pad negative");
+$pi = pathinfo("/var/archive.tar.gz");
+ck($pi["extension"] === "gz" && $pi["filename"] === "archive.tar", "pathinfo multi-dot");
+ck(pathinfo("/var/archive.tar.gz", 4) === "gz" && pathinfo("/var/archive.tar.gz", 8) === "archive.tar", "pathinfo flags");
+
+if ($fails > 0) {
+    echo "TOTAL FAILS: " . $fails . "\n";
+    exit(1);
+}
+echo "php_builtins_compat ok\n";

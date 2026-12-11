@@ -648,6 +648,45 @@ void builtins_init(void) {
     add("i64_at",                     B_MISC,  ty_int, true, false);
     add("str_i64_at",                 B_MISC,  ty_int, false, false);
     add("i64_set",                    B_MISC,  ty_int, true, false);
+
+    /* PHP 8 standard library compatibility builtins */
+    add("array_diff_key",             B_MISC,  ty_mixed,  false, true);
+    add("array_intersect_key",        B_MISC,  ty_mixed,  false, true);
+    add("array_diff_assoc",           B_MISC,  ty_mixed,  false, true);
+    add("array_intersect_assoc",      B_MISC,  ty_mixed,  false, true);
+    add("array_count_values",         B_MISC,  ty_mixed,  false, false);
+    add("array_is_list",              B_MISC,  ty_bool,   false, false);
+    add("array_find",                 B_MISC,  ty_mixed,  false, false);
+    add("array_find_key",             B_MISC,  ty_mixed,  false, false);
+    add("array_any",                  B_MISC,  ty_bool,   false, false);
+    add("array_all",                  B_MISC,  ty_bool,   false, false);
+    add("array_change_key_case",      B_MISC,  ty_mixed,  false, false);
+    add("array_rand",                 B_MISC,  ty_mixed,  false, false);
+    add("stripos",                    B_MISC,  ty_mixed,  false, false);
+    add("strrpos",                    B_MISC,  ty_mixed,  false, false);
+    add("strripos",                   B_MISC,  ty_mixed,  false, false);
+    add("str_ireplace",               B_MISC,  ty_string, false, false);
+    add("substr_replace",             B_MISC,  ty_string, false, false);
+    add("chunk_split",                B_MISC,  ty_string, false, false);
+    add("str_word_count",             B_MISC,  ty_mixed,  false, false);
+    add("str_increment",              B_STR1,  ty_string, false, false);
+    add("str_decrement",              B_STR1,  ty_string, false, false);
+    add("stristr",                    B_MISC,  ty_mixed,  false, false);
+    add("strtr",                      B_MISC,  ty_string, false, false);
+    add("preg_quote",                 B_MISC,  ty_string, false, false);
+    add("str_getcsv",                 B_MISC,  ty_mixed,  false, false);
+    add("parse_str",                  B_MISC,  ty_mixed,  false, false);
+    add("rawurlencode",               B_STR1,  ty_string, false, false);
+    add("rawurldecode",               B_STR1,  ty_string, false, false);
+    add("filemtime",                  B_STR1,  ty_mixed,  false, false);
+    add("tempnam",                    B_STR2,  ty_mixed,  false, false);
+    add("file",                       B_MISC,  ty_mixed,  false, false);
+    add("hash",                       B_MISC,  ty_mixed,  false, false);
+    add("clamp",                      B_MISC,  ty_mixed,  false, false);
+    add("fdiv",                       B_MISC,  ty_float,  false, false);
+    add("base_convert",               B_MISC,  ty_string, false, false);
+    add("get_debug_type",             B_ABS,   ty_string, false, false);
+    add("is_scalar",                  B_ABS,   ty_bool,   false, false);
 }
 
 const Builtin *builtin_lookup(const char *name) {

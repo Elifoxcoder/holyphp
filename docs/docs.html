@@ -15,7 +15,7 @@
 <aside class="doc-side" aria-label="Documentation topics">
   <label class="doc-search"><span class="sr-only">Search functions</span><input id="doc-q" type="search" placeholder="Search functions…" autocomplete="off"></label>
   <div class="doc-group"><h3>Language</h3><a class="doc-link" href="#variables-and-types" data-tab-button="variables-and-types">Variables &amp; types</a><a class="doc-link" href="#functions" data-tab-button="functions">Functions</a><a class="doc-link" href="#operators" data-tab-button="operators">Operators</a><a class="doc-link" href="#control-flow" data-tab-button="control-flow">Control flow</a><a class="doc-link" href="#classes-and-oop" data-tab-button="classes-and-oop">Classes &amp; OOP</a><a class="doc-link" href="#closures-and-captures" data-tab-button="closures-and-captures">Closures &amp; captures</a><a class="doc-link" href="#exceptions" data-tab-button="exceptions">Exceptions</a><a class="doc-link" href="#enums" data-tab-button="enums">Enums</a><a class="doc-link" href="#memory-model" data-tab-button="memory-model">Memory model</a><a class="doc-link" href="#imports-and-the-stdlib" data-tab-button="imports-and-the-stdlib">Imports &amp; the stdlib</a><a class="doc-link" href="#strings" data-tab-button="strings">Strings</a><a class="doc-link" href="#arrays-and-maps" data-tab-button="arrays-and-maps">Arrays &amp; maps</a></div>
-<div class="doc-group"><h3>Standard library</h3><a class="doc-link" href="#std-strings" data-tab-button="std-strings">Strings <small>92</small></a><a class="doc-link" href="#std-math" data-tab-button="std-math">Math <small>35</small></a><a class="doc-link" href="#std-arrays" data-tab-button="std-arrays">Arrays <small>69</small></a><a class="doc-link" href="#std-regex" data-tab-button="std-regex">Regex <small>5</small></a><a class="doc-link" href="#std-time" data-tab-button="std-time">Time <small>10</small></a><a class="doc-link" href="#std-hash-encode" data-tab-button="std-hash-encode">Hash &amp; encode <small>8</small></a><a class="doc-link" href="#std-types-vars" data-tab-button="std-types-vars">Types &amp; vars <small>25</small></a><a class="doc-link" href="#std-system-i-o" data-tab-button="std-system-i-o">System &amp; I/O <small>52</small></a><a class="doc-link" href="#std-http-mysql" data-tab-button="std-http-mysql">HTTP &amp; MySQL <small>11</small></a><a class="doc-link" href="#sqlite" data-tab-button="sqlite">SQLite</a><a class="doc-link" href="#std-predefined-constants" data-tab-button="std-predefined-constants">Predefined constants <small>14</small></a><a class="doc-link" href="#std-ui-desktop" data-tab-button="std-ui-desktop">UI (desktop) <small>103</small></a><a class="doc-link" href="#std-unsafe-ffi" data-tab-button="std-unsafe-ffi">Unsafe / FFI <small>6</small></a><a class="doc-link" href="#std-other" data-tab-button="std-other">Other <small>142</small></a></div>
+<div class="doc-group"><h3>Standard library</h3><a class="doc-link" href="#std-strings" data-tab-button="std-strings">Strings <small>106</small></a><a class="doc-link" href="#std-math" data-tab-button="std-math">Math <small>35</small></a><a class="doc-link" href="#std-arrays" data-tab-button="std-arrays">Arrays <small>82</small></a><a class="doc-link" href="#std-regex" data-tab-button="std-regex">Regex <small>6</small></a><a class="doc-link" href="#std-time" data-tab-button="std-time">Time <small>10</small></a><a class="doc-link" href="#std-hash-encode" data-tab-button="std-hash-encode">Hash &amp; encode <small>8</small></a><a class="doc-link" href="#std-types-vars" data-tab-button="std-types-vars">Types &amp; vars <small>26</small></a><a class="doc-link" href="#std-system-i-o" data-tab-button="std-system-i-o">System &amp; I/O <small>54</small></a><a class="doc-link" href="#std-http-mysql" data-tab-button="std-http-mysql">HTTP &amp; MySQL <small>11</small></a><a class="doc-link" href="#sqlite" data-tab-button="sqlite">SQLite</a><a class="doc-link" href="#std-predefined-constants" data-tab-button="std-predefined-constants">Predefined constants <small>14</small></a><a class="doc-link" href="#std-ui-desktop" data-tab-button="std-ui-desktop">UI (desktop) <small>103</small></a><a class="doc-link" href="#std-unsafe-ffi" data-tab-button="std-unsafe-ffi">Unsafe / FFI <small>6</small></a><a class="doc-link" href="#std-other" data-tab-button="std-other">Other <small>148</small></a></div>
 <div class="doc-group"><h3>Tooling</h3><a class="doc-link" href="#command-line" data-tab-button="command-line">Command line</a><a class="doc-link" href="#projects" data-tab-button="projects">Projects &amp; packages</a><a class="doc-link" href="#holyide" data-tab-button="holyide">HolyIDE</a><a class="doc-link" href="libraries/">Libraries ↗</a></div>
 </aside>
 <div class="doc-body">
@@ -351,7 +351,7 @@ $b = $a;                     // COW: shares until one writes
 $b[0] = 99;                  // clones now; $a unchanged</code></pre>
   </section>
   <section class="tab-panel" data-tab-panel="std-strings">
-<h2>Strings <span class="muted small">(92 functions)</span></h2>
+<h2>Strings <span class="muted small">(106 functions)</span></h2>
 <p class="bi-intro">Everything around byte strings: searching, cutting, comparing, padding, formatting and escaping. Strings are byte-oriented (UTF-8 text passes through untouched, but length/count are bytes).</p>
 <div class="bi-row" id="fn-strlen" data-name="strlen"><div class="sig"><span class="n">strlen</span>(string|array $v): <span class="r">int</span></div><div class="d">Length of a string in bytes (not characters). For arrays use count().</div></div>
 <div class="bi-row" id="fn-strtoupper" data-name="strtoupper"><div class="sig"><span class="n">strtoupper</span>(string $s): <span class="r">string</span></div><div class="d">Converts every ASCII letter in the string to uppercase.</div></div>
@@ -445,6 +445,20 @@ $b[0] = 99;                  // clones now; $a unchanged</code></pre>
 <div class="bi-row" id="fn-stream_socket_server_reuseport" data-name="stream_socket_server_reuseport"><div class="sig"><span class="n">stream_socket_server_reuseport</span>(...$args): <span class="r">int</span></div><div class="d">Creates a listening SO_REUSEPORT socket (one of N accepts the connection).</div></div>
 <div class="bi-row" id="fn-str_u8_at" data-name="str_u8_at"><div class="sig"><span class="n">str_u8_at</span>(string $s, int $off): <span class="r">int</span></div><div class="d">Reads one unsigned byte from a string at a checked byte offset; throws when the offset is outside the string.</div></div>
 <div class="bi-row" id="fn-str_i64_at" data-name="str_i64_at"><div class="sig"><span class="n">str_i64_at</span>(string $s, int $off): <span class="r">int</span></div><div class="d">Reads a native-endian signed 64-bit word from a string at a checked word index; throws unless all eight bytes are present.</div></div>
+<div class="bi-row" id="fn-stripos" data-name="stripos"><div class="sig"><span class="n">stripos</span>(string $haystack, string $needle[, int $offset]): <span class="r">mixed</span></div><div class="d">stripos($haystack, $needle[, $offset]) — case-insensitive position of the first occurrence of $needle in $haystack, or false if not found.</div></div>
+<div class="bi-row" id="fn-strrpos" data-name="strrpos"><div class="sig"><span class="n">strrpos</span>(string $haystack, string $needle[, int $offset]): <span class="r">mixed</span></div><div class="d">strrpos($haystack, $needle[, $offset]) — position of the last occurrence of $needle in $haystack, or false if not found.</div></div>
+<div class="bi-row" id="fn-strripos" data-name="strripos"><div class="sig"><span class="n">strripos</span>(string $haystack, string $needle[, int $offset]): <span class="r">mixed</span></div><div class="d">strripos($haystack, $needle[, $offset]) — case-insensitive position of the last occurrence of $needle in $haystack, or false if not found.</div></div>
+<div class="bi-row" id="fn-str_ireplace" data-name="str_ireplace"><div class="sig"><span class="n">str_ireplace</span>(string|array $search, string|array $replace, string $subject): <span class="r">string</span></div><div class="d">str_ireplace($search, $replace, $subject) — case-insensitive replacement of $search with $replace in $subject; accepts strings or arrays for $search/$replace.</div></div>
+<div class="bi-row" id="fn-substr_replace" data-name="substr_replace"><div class="sig"><span class="n">substr_replace</span>(string $string, string $replace, int $offset[, int $length]): <span class="r">string</span></div><div class="d">substr_replace($string, $replace, $offset[, $length]) — replaces a slice of $string starting at $offset (with optional $length, negative values allowed) with $replace.</div></div>
+<div class="bi-row" id="fn-str_word_count" data-name="str_word_count"><div class="sig"><span class="n">str_word_count</span>(string $string[, int $format, string $characters]): <span class="r">mixed</span></div><div class="d">str_word_count($string[, $format[, $characters]]) — counts words (format 0), returns a list of words (format 1), or returns an offset =&gt; word map (format 2).</div></div>
+<div class="bi-row" id="fn-str_increment" data-name="str_increment"><div class="sig"><span class="n">str_increment</span>(string $string): <span class="r">string</span></div><div class="d">str_increment($string) — increments an ASCII alphanumeric string using PHP 8.3 carry rules (e.g. "z" -&gt; "aa", "99" -&gt; "100").</div></div>
+<div class="bi-row" id="fn-str_decrement" data-name="str_decrement"><div class="sig"><span class="n">str_decrement</span>(string $string): <span class="r">string</span></div><div class="d">str_decrement($string) — decrements an ASCII alphanumeric string using PHP 8.3 borrow rules (e.g. "aa" -&gt; "z", "100" -&gt; "99").</div></div>
+<div class="bi-row" id="fn-stristr" data-name="stristr"><div class="sig"><span class="n">stristr</span>(string $haystack, string $needle[, bool $before_needle]): <span class="r">mixed</span></div><div class="d">stristr($haystack, $needle[, $before_needle]) — case-insensitive strstr(); returns the portion of $haystack from (or before) the first match of $needle, or false.</div></div>
+<div class="bi-row" id="fn-strtr" data-name="strtr"><div class="sig"><span class="n">strtr</span>(string $string, string|array $from[, string $to]): <span class="r">string</span></div><div class="d">strtr($string, $from[, $to]) — translates characters with 3 arguments, or replaces substrings using a search =&gt; replace map (longest key first) with 2 arguments.</div></div>
+<div class="bi-row" id="fn-str_getcsv" data-name="str_getcsv"><div class="sig"><span class="n">str_getcsv</span>(string $string[, string $separator, string $enclosure, string $escape]): <span class="r">mixed</span></div><div class="d">str_getcsv($string[, $separator[, $enclosure[, $escape]]]) — parses a single CSV record into an array of field strings.</div></div>
+<div class="bi-row" id="fn-parse_str" data-name="parse_str"><div class="sig"><span class="n">parse_str</span>(string $string[, array $result]): <span class="r">mixed</span></div><div class="d">parse_str($string[, &amp;$result]) — parses a URL query string into an associative array (supporting [] and [key] notation); returns the array and also fills $result when passed.</div></div>
+<div class="bi-row" id="fn-rawurlencode" data-name="rawurlencode"><div class="sig"><span class="n">rawurlencode</span>(string $string): <span class="r">string</span></div><div class="d">rawurlencode($string) — RFC 3986 percent-encoding (spaces become %20; unreserved A-Za-z0-9-_.~ are unchanged).</div></div>
+<div class="bi-row" id="fn-rawurldecode" data-name="rawurldecode"><div class="sig"><span class="n">rawurldecode</span>(string $string): <span class="r">string</span></div><div class="d">rawurldecode($string) — decodes RFC 3986 %XX sequences while leaving '+' untouched.</div></div>
 
 
   </section>
@@ -490,7 +504,7 @@ $b[0] = 99;                  // clones now; $a unchanged</code></pre>
 
   </section>
   <section class="tab-panel" data-tab-panel="std-arrays">
-<h2>Arrays <span class="muted small">(69 functions)</span></h2>
+<h2>Arrays <span class="muted small">(82 functions)</span></h2>
 <p class="bi-intro">One array type covers lists and maps (string keys allowed). The in-place sorts (sort, ksort, usort, …) modify the array and return true. Closures passed to map/filter/reduce/walk/usort are normal fn() closures.</p>
 <div class="bi-row" id="fn-count" data-name="count"><div class="sig"><span class="n">count</span>(array|string $v): <span class="r">int</span></div><div class="d">Number of elements in an array, or length of a string. Aliased by sizeof().</div></div>
 <div class="bi-row" id="fn-sizeof" data-name="sizeof"><div class="sig"><span class="n">sizeof</span>(array|string $v): <span class="r">int</span></div><div class="d">Alias of count(): elements in an array, bytes in a string.</div></div>
@@ -561,17 +575,31 @@ $b[0] = 99;                  // clones now; $a unchanged</code></pre>
 <div class="bi-row" id="fn-sqlite_column_text" data-name="sqlite_column_text"><div class="sig"><span class="n">sqlite_column_text</span>(...$args): <span class="r">string</span></div><div class="d">Text value of a column in the current row.</div></div>
 <div class="bi-row" id="fn-sqlite_extended_errcode" data-name="sqlite_extended_errcode"><div class="sig"><span class="n">sqlite_extended_errcode</span>(...$args): <span class="r">int</span></div><div class="d">Extended SQLite error code of the connection.</div></div>
 <div class="bi-row" id="fn-sqlite_reset" data-name="sqlite_reset"><div class="sig"><span class="n">sqlite_reset</span>(...$args): <span class="r">int</span></div><div class="d">Resets a statement so it can be stepped again; bindings are kept.</div></div>
+<div class="bi-row" id="fn-array_diff_key" data-name="array_diff_key"><div class="sig"><span class="n">array_diff_key</span>(array $array, ...array $arrays): <span class="r">mixed</span></div><div class="d">array_diff_key($array, ...$arrays) — returns entries from $array whose keys are not present in any of the other arrays, preserving keys.</div></div>
+<div class="bi-row" id="fn-array_intersect_key" data-name="array_intersect_key"><div class="sig"><span class="n">array_intersect_key</span>(array $array, ...array $arrays): <span class="r">mixed</span></div><div class="d">array_intersect_key($array, ...$arrays) — returns entries from $array whose keys are present in all of the other arrays, preserving keys.</div></div>
+<div class="bi-row" id="fn-array_diff_assoc" data-name="array_diff_assoc"><div class="sig"><span class="n">array_diff_assoc</span>(array $array, ...array $arrays): <span class="r">mixed</span></div><div class="d">array_diff_assoc($array, ...$arrays) — returns entries from $array whose key and value pair does not appear in any of the other arrays.</div></div>
+<div class="bi-row" id="fn-array_intersect_assoc" data-name="array_intersect_assoc"><div class="sig"><span class="n">array_intersect_assoc</span>(array $array, ...array $arrays): <span class="r">mixed</span></div><div class="d">array_intersect_assoc($array, ...$arrays) — returns entries from $array whose key and value pair appears in all of the other arrays.</div></div>
+<div class="bi-row" id="fn-array_count_values" data-name="array_count_values"><div class="sig"><span class="n">array_count_values</span>(array $array): <span class="r">mixed</span></div><div class="d">array_count_values($array) — counts occurrences of each int or string value in $array and returns a value =&gt; count map.</div></div>
+<div class="bi-row" id="fn-array_is_list" data-name="array_is_list"><div class="sig"><span class="n">array_is_list</span>(array $array): <span class="r">bool</span></div><div class="d">array_is_list($array) — returns true if $array is a list (empty or consecutive integer keys 0..n-1), false otherwise.</div></div>
+<div class="bi-row" id="fn-array_find" data-name="array_find"><div class="sig"><span class="n">array_find</span>(array $array, callable $callback): <span class="r">mixed</span></div><div class="d">array_find($array, $callback) — returns the first element for which $callback($value, $key) is truthy, or null if none matches.</div></div>
+<div class="bi-row" id="fn-array_find_key" data-name="array_find_key"><div class="sig"><span class="n">array_find_key</span>(array $array, callable $callback): <span class="r">mixed</span></div><div class="d">array_find_key($array, $callback) — returns the key of the first element for which $callback($value, $key) is truthy, or null if none matches.</div></div>
+<div class="bi-row" id="fn-array_any" data-name="array_any"><div class="sig"><span class="n">array_any</span>(array $array, callable $callback): <span class="r">bool</span></div><div class="d">array_any($array, $callback) — returns true if $callback($value, $key) is truthy for at least one element, false otherwise.</div></div>
+<div class="bi-row" id="fn-array_all" data-name="array_all"><div class="sig"><span class="n">array_all</span>(array $array, callable $callback): <span class="r">bool</span></div><div class="d">array_all($array, $callback) — returns true if $callback($value, $key) is truthy for every element (or $array is empty), false otherwise.</div></div>
+<div class="bi-row" id="fn-array_change_key_case" data-name="array_change_key_case"><div class="sig"><span class="n">array_change_key_case</span>(array $array[, int $case]): <span class="r">mixed</span></div><div class="d">array_change_key_case($array[, $case]) — converts all string keys to lowercase (0, default) or uppercase (1), keeping integer keys unchanged.</div></div>
+<div class="bi-row" id="fn-array_rand" data-name="array_rand"><div class="sig"><span class="n">array_rand</span>(array $array[, int $num]): <span class="r">mixed</span></div><div class="d">array_rand($array[, $num]) — picks one random key (returned directly) or $num distinct random keys (returned as an array in original order).</div></div>
+<div class="bi-row" id="fn-chunk_split" data-name="chunk_split"><div class="sig"><span class="n">chunk_split</span>(string $string[, int $length, string $separator]): <span class="r">string</span></div><div class="d">chunk_split($string[, $length[, $separator]]) — splits $string into chunks of $length bytes (default 76) terminated by $separator (default "\r\n").</div></div>
 
 
   </section>
   <section class="tab-panel" data-tab-panel="std-regex">
-<h2>Regex <span class="muted small">(5 functions)</span></h2>
+<h2>Regex <span class="muted small">(6 functions)</span></h2>
 <p class="bi-intro">PCRE-style pattern matching on the built-in backtracking engine. Patterns use /.../ delimiters with trailing flags i, s, m; \d \w \s classes, captures and alternation are supported. A bad pattern returns false, it does not throw.</p>
 <div class="bi-row" id="fn-preg_match" data-name="preg_match"><div class="sig"><span class="n">preg_match</span>(string $pattern, string $subject[, array $matches]): <span class="r">mixed</span></div><div class="d">preg_match($pattern, $subject[, &amp;$matches]) — tries the pattern once on $subject. Returns 1 and fills $matches (index 0 = full match, 1..n = capture groups) on success, false on no match or bad pattern. Patterns use /.../ delimiters with flags i (case-insensitive), s (dotall), m (multiline).</div></div>
 <div class="bi-row" id="fn-preg_match_all" data-name="preg_match_all"><div class="sig"><span class="n">preg_match_all</span>(string $pattern, string $subject[, array $matches]): <span class="r">mixed</span></div><div class="d">preg_match_all($pattern, $subject[, &amp;$matches]) — finds every non-overlapping match. Returns the number of matches and fills $matches with one array per match (each like preg_match's $matches).</div></div>
 <div class="bi-row" id="fn-preg_replace" data-name="preg_replace"><div class="sig"><span class="n">preg_replace</span>(string $pattern, string $replacement, string $subject): <span class="r">mixed</span></div><div class="d">preg_replace($pattern, $replacement, $subject) — replaces every match. $replacement may reference captures as $1, $2, … Returns the modified string.</div></div>
 <div class="bi-row" id="fn-preg_split" data-name="preg_split"><div class="sig"><span class="n">preg_split</span>(string $pattern, string $subject): <span class="r">mixed</span></div><div class="d">preg_split($pattern, $subject) — splits $subject at every match of the pattern and returns the pieces as an array.</div></div>
 <div class="bi-row" id="fn-preg_grep" data-name="preg_grep"><div class="sig"><span class="n">preg_grep</span>(string $pattern, array $arr): <span class="r">mixed</span></div><div class="d">preg_grep($pattern, $array) — returns the elements of $array that match the pattern (keys are re-indexed 0..n).</div></div>
+<div class="bi-row" id="fn-preg_quote" data-name="preg_quote"><div class="sig"><span class="n">preg_quote</span>(string $str[, string $delimiter]): <span class="r">string</span></div><div class="d">preg_quote($str[, $delimiter]) — escapes regular expression metacharacters and an optional delimiter character with backslashes.</div></div>
 
 
   </section>
@@ -606,7 +634,7 @@ $b[0] = 99;                  // clones now; $a unchanged</code></pre>
 
   </section>
   <section class="tab-panel" data-tab-panel="std-types-vars">
-<h2>Types &amp; vars <span class="muted small">(25 functions)</span></h2>
+<h2>Types &amp; vars <span class="muted small">(26 functions)</span></h2>
 <p class="bi-intro">Introspection and conversion. var_dump() is your debugging friend. The compiler also checks types statically — these functions matter at runtime when values arrive untyped (JSON, user input, mixed params).</p>
 <div class="bi-row" id="fn-unset" data-name="unset"><div class="sig"><span class="n">unset</span>(mixed $var): <span class="r">void</span></div><div class="d">unset($arr["k"]) removes the key from the array; unset($var) is not needed for locals.</div></div>
 <div class="bi-row" id="fn-json_encode" data-name="json_encode"><div class="sig"><span class="n">json_encode</span>(mixed $v[, int $flags]): <span class="r">string</span></div><div class="d">Encodes a value as JSON. Flags: JSON_PRETTY_PRINT (indented), JSON_UNESCAPED_SLASHES (keep /), JSON_NUMERIC_CHECK, JSON_FORCE_OBJECT. Combine with |.</div></div>
@@ -633,11 +661,12 @@ $b[0] = 99;                  // clones now; $a unchanged</code></pre>
 <div class="bi-row" id="fn-is_readable" data-name="is_readable"><div class="sig"><span class="n">is_readable</span>(string $path): <span class="r">bool</span></div><div class="d">true when the file exists and can be read.</div></div>
 <div class="bi-row" id="fn-is_writable" data-name="is_writable"><div class="sig"><span class="n">is_writable</span>(string $path): <span class="r">bool</span></div><div class="d">true when the file exists and can be written.</div></div>
 <div class="bi-row" id="fn-json_num_field" data-name="json_num_field"><div class="sig"><span class="n">json_num_field</span>(string $j, string $key): <span class="r">int</span></div><div class="d">Reads one integer field of a flat JSON object without a full parse.</div></div>
+<div class="bi-row" id="fn-is_scalar" data-name="is_scalar"><div class="sig"><span class="n">is_scalar</span>(mixed $value): <span class="r">bool</span></div><div class="d">is_scalar($value) — returns true if $value is an int, float, string, or bool; false for null, array, object, or Closure.</div></div>
 
 
   </section>
   <section class="tab-panel" data-tab-panel="std-system-i-o">
-<h2>System &amp; I/O <span class="muted small">(52 functions)</span></h2>
+<h2>System &amp; I/O <span class="muted small">(54 functions)</span></h2>
 <p class="bi-intro">Files (whole-file helpers plus fopen-style streaming), directories, process environment and external commands. The stream_* family is the raw TCP layer the registry server and WebSocket library are built on.</p>
 <div class="bi-row" id="fn-fgetc" data-name="fgetc"><div class="sig"><span class="n">fgetc</span>(resource $handle): <span class="r">mixed</span></div><div class="d">Reads a single character from a file handle.</div></div>
 <div class="bi-row" id="fn-readline" data-name="readline"><div class="sig"><span class="n">readline</span>(string $prompt): <span class="r">string</span></div><div class="d">Prints the prompt and reads one line from stdin (for interactive scripts).</div></div>
@@ -691,6 +720,8 @@ $b[0] = 99;                  // clones now; $a unchanged</code></pre>
 <div class="bi-row" id="fn-proc_exit" data-name="proc_exit"><div class="sig"><span class="n">proc_exit</span>(...$args): <span class="r">int</span></div><div class="d">proc_exit($h) — exit code once it finished, -1 while it is still running.</div></div>
 <div class="bi-row" id="fn-proc_close" data-name="proc_close"><div class="sig"><span class="n">proc_close</span>(...$args): <span class="r">int</span></div><div class="d">proc_close($h) — releases the handle slot of a process.</div></div>
 <div class="bi-row" id="fn-proc_kill" data-name="proc_kill"><div class="sig"><span class="n">proc_kill</span>(...$args): <span class="r">int</span></div><div class="d">proc_kill($h) — terminates the process and its children.</div></div>
+<div class="bi-row" id="fn-filemtime" data-name="filemtime"><div class="sig"><span class="n">filemtime</span>(string $filename): <span class="r">mixed</span></div><div class="d">filemtime($filename) — returns the Unix timestamp of the file's last modification time, or false on failure.</div></div>
+<div class="bi-row" id="fn-file" data-name="file"><div class="sig"><span class="n">file</span>(string $filename[, int $flags]): <span class="r">mixed</span></div><div class="d">file($filename[, $flags]) — reads a file into an array of lines (flags: 2 = ignore newlines, 4 = skip empty lines), or returns false on failure.</div></div>
 
 
   </section>
@@ -1020,7 +1051,7 @@ hphp run tests/positive/bt_cursor.hphp</code></pre>
 
   </section>
   <section class="tab-panel" data-tab-panel="std-other">
-<h2>Other <span class="muted small">(142 functions)</span></h2>
+<h2>Other <span class="muted small">(148 functions)</span></h2>
 <div class="bi-row" id="fn-chop" data-name="chop"><div class="sig"><span class="n">chop</span>(string $s): <span class="r">string</span></div><div class="d">Alias of rtrim(): strips trailing whitespace.</div></div>
 <div class="bi-row" id="fn-split" data-name="split"><div class="sig"><span class="n">split</span>(string $separator, string $s): <span class="r">mixed</span></div><div class="d">Alias of explode(); an empty separator splits the string into single characters.</div></div>
 <div class="bi-row" id="fn-M_PI" data-name="M_PI"><div class="sig"><span class="n">M_PI</span>(): <span class="r">float</span></div><div class="d">The constant π as a callable fallback — prefer the constant.</div></div>
@@ -1163,6 +1194,12 @@ hphp run tests/positive/bt_cursor.hphp</code></pre>
 <div class="bi-row" id="fn-u8_set" data-name="u8_set"><div class="sig"><span class="n">u8_set</span>(int $p, int $off, int $v): <span class="r">int</span> <span class="badge" title="requires an unsafe block">unsafe</span></div><div class="d">Unsafely writes one byte at address+offset.</div></div>
 <div class="bi-row" id="fn-i64_at" data-name="i64_at"><div class="sig"><span class="n">i64_at</span>(int $p, int $off): <span class="r">int</span> <span class="badge" title="requires an unsafe block">unsafe</span></div><div class="d">Unsafely reads a 64-bit integer at address+8*offset.</div></div>
 <div class="bi-row" id="fn-i64_set" data-name="i64_set"><div class="sig"><span class="n">i64_set</span>(int $p, int $off, int $v): <span class="r">int</span> <span class="badge" title="requires an unsafe block">unsafe</span></div><div class="d">Unsafely writes a 64-bit integer at address+8*offset.</div></div>
+<div class="bi-row" id="fn-tempnam" data-name="tempnam"><div class="sig"><span class="n">tempnam</span>(string $directory, string $prefix): <span class="r">mixed</span></div><div class="d">tempnam($directory, $prefix) — creates a unique empty temporary file in $directory (or the system temp dir) and returns its full path, or false on failure.</div></div>
+<div class="bi-row" id="fn-hash" data-name="hash"><div class="sig"><span class="n">hash</span>(string $algo, string $data[, bool $binary]): <span class="r">mixed</span></div><div class="d">hash($algo, $data[, $binary]) — computes a digest using sha256, sha1, md5, or crc32b/crc32 as lowercase hex (or raw bytes when $binary is true); false for unknown algorithms.</div></div>
+<div class="bi-row" id="fn-clamp" data-name="clamp"><div class="sig"><span class="n">clamp</span>(mixed $value, mixed $min, mixed $max): <span class="r">mixed</span></div><div class="d">clamp($value, $min, $max) — clamps $value to the inclusive range [$min, $max].</div></div>
+<div class="bi-row" id="fn-fdiv" data-name="fdiv"><div class="sig"><span class="n">fdiv</span>(float $num1, float $num2): <span class="r">float</span></div><div class="d">fdiv($num1, $num2) — IEEE 754 floating-point division; dividing by zero yields INF, -INF, or NAN instead of an error.</div></div>
+<div class="bi-row" id="fn-base_convert" data-name="base_convert"><div class="sig"><span class="n">base_convert</span>(string $num, int $from_base, int $to_base): <span class="r">string</span></div><div class="d">base_convert($num, $from_base, $to_base) — converts a non-negative integer string between arbitrary bases 2 through 36.</div></div>
+<div class="bi-row" id="fn-get_debug_type" data-name="get_debug_type"><div class="sig"><span class="n">get_debug_type</span>(mixed $value): <span class="r">string</span></div><div class="d">get_debug_type($value) — returns the PHP 8 canonical type name (int, float, string, bool, array, null, Closure, object).</div></div>
 
 
 
@@ -1171,16 +1208,22 @@ hphp run tests/positive/bt_cursor.hphp</code></pre>
   <section class="tab-panel" data-tab-panel="command-line">
 
   <h2>Command line</h2>
-  <p class="lead">One binary does everything: check, run, build. The runtime and all 59 bundled
-  standard libraries are embedded inside <code>hphp</code> — nothing else to install.</p>
+  <p class="lead">One binary does everything: check, run, build, format, inspect docs, and serve LSP.
+  The runtime, lean core standard libraries, and all 624 builtin doc entries are embedded inside
+  <code>hphp</code> — additional official libraries install on demand with <code>hphp install &lt;name&gt;</code>.</p>
 
   <h2>Commands</h2>
   <table>
     <tr><th>Command</th><th>What it does</th></tr>
-    <tr><td><code>hphp check file.hphp</code></td><td>Type + borrow check only. Fastest feedback loop; prints <code>OK (types and borrows check)</code> or precise diagnostics with line numbers.</td></tr>
+    <tr><td><code>hphp check file.hphp</code></td><td>Type + borrow check only. Fastest feedback loop; prints <code>OK (types and borrows check)</code> or precise diagnostics with line numbers. Supports both <code>&lt;?hphp</code> and <code>&lt;?php</code> tags.</td></tr>
     <tr><td><code>hphp run file.hphp</code></td><td>Compile to a temp binary and execute it. Perfect for scripts and quick iteration.</td></tr>
     <tr><td><code>hphp build file.hphp -o app</code></td><td>Produce a standalone native executable. Ships with the runtime linked in — no dependencies on the target machine.</td></tr>
-    <tr><td><code>hphp emit file.hphp</code></td><td>Print the compiler's internal representation (IR on the self-hosted Linux compiler, generated C on the Windows C backend).</td></tr>
+    <tr><td><code>hphp emit file.hphp</code></td><td>Print the compiler's internal representation (<code>--emit=ir</code> or <code>--emit=asm</code> on the self-hosted Linux compiler, generated C on the Windows C backend).</td></tr>
+    <tr><td><code>hphp fmt [file|dir] [--check] [--write]</code></td><td>Deterministic 4-space code formatter (preserves strings, interpolation, comments, docblocks, heredocs, and <code>&lt;?hphp</code>/<code>&lt;?php</code> tags).</td></tr>
+    <tr><td><code>hphp doc &lt;name&gt;</code> / <code>--search &lt;q&gt;</code></td><td>Instant offline documentation lookup and search across all 595 builtins (624 embedded entries).</td></tr>
+    <tr><td><code>hphp doctor</code></td><td>Verify toolchain health: embedded runtime archives, core libraries, system linker (<code>ld</code>), CRT objects, and build cache.</td></tr>
+    <tr><td><code>hphp lsp</code></td><td>Start the native compiler-backed Language Server Protocol (LSP 3.17) server over stdio.</td></tr>
+    <tr><td><code>hphp help [cmd|topic]</code></td><td>Built-in manual for commands, flags, and topics (also available via <code>man hphp</code> on Linux).</td></tr>
     <tr><td><code>hphp create [name]</code></td><td>New project folder from a template (console, web, lib, empty). Asks a few questions in a terminal; <code>--yes</code> and the options from <code>hphp create --help</code> for scripts.</td></tr>
     <tr><td><code>hphp run</code> / <code>build</code> / <code>check</code></td><td>Without a file, inside a project: use the <code>entry</code> from <code>hphp.yaml</code>. <code>hphp build</code> then writes <code>build/&lt;name&gt;</code>.</td></tr>
     <tr><td><code>hphp install [pkg[@version]]</code></td><td>In a project: install everything from <code>hphp.yaml</code> into <code>.hphp/packages/</code> (keeping <code>hphp.lock</code>), or add one dependency (<code>--dev</code> for <code>require-dev</code>, a folder such as <code>../mylib</code> for a local package). Outside a project: install a package for your user, as before.</td></tr>
@@ -1189,6 +1232,19 @@ hphp run tests/positive/bt_cursor.hphp</code></pre>
     <tr><td><code>hphp deps</code></td><td>List the locked dependencies and where they came from.</td></tr>
     <tr><td><code>hphp test [filter] [-v]</code></td><td>Run every <code>tests/*.hphp</code> of the project; a test passes when it exits 0.</td></tr>
     <tr><td><code>hphp pkg ...</code></td><td>Package manager: <code>init</code>, <code>check</code>, <code>pack</code>, <code>publish</code>, <code>install</code>, <code>remove</code>, <code>search</code>, <code>registry</code>, <code>list</code>, <code>home</code>. See the <a href="pkg.html">Packages</a> page.</td></tr>
+  </table>
+
+  <h2>Compiler flags</h2>
+  <table>
+    <tr><th>Flag</th><th>Effect</th></tr>
+    <tr><td><code>-O0</code> / <code>-O1</code> / <code>-O2</code>, <code>--debug</code> / <code>--release</code></td><td>Select optimization level (<code>-O2</code> / <code>--release</code> enables full native optimizations).</td></tr>
+    <tr><td><code>--no-cache</code></td><td>Bypass the incremental build cache and force a clean compile.</td></tr>
+    <tr><td><code>--verbose</code></td><td>Print compiler pipeline details and linker invocations.</td></tr>
+    <tr><td><code>--time</code></td><td>Print per-phase compilation timings (<code>load/parse</code>, <code>sema</code>, <code>borrow</code>, <code>lower</code>, <code>opt</code>, <code>backend</code>, <code>link</code>, <code>total</code>).</td></tr>
+    <tr><td><code>--diag=rich|compact|quiet|json</code></td><td>Control diagnostic format (including machine-readable JSON output for editors and CI).</td></tr>
+    <tr><td><code>--strict</code></td><td>Enable strict compile-time checking.</td></tr>
+    <tr><td><code>--emit=ir|asm</code></td><td>Emit intermediate representation or native x86-64 assembly.</td></tr>
+    <tr><td><code>--watch</code></td><td>Re-run <code>check</code>, <code>run</code>, or <code>build</code> automatically when source files change.</td></tr>
   </table>
 
   <h2>Environment variables</h2>
@@ -1207,18 +1263,20 @@ hphp run app.hphp            # quick run
 hphp build app.hphp -o app   # ship it</code></pre>
 
   <h2>Editor support</h2>
-  <p>A VS Code extension lives in <code>packages/extension/hphp</code>: syntax highlighting,
-  completions for all 558 builtins (generated from the compiler's own table), hover
-  signatures, and live diagnostics that run <code>hphp check</code> as you type.</p>
+  <p>VS Code extension <code>0.4.0</code> (<code>packages/extension/hphp/holyphp-0.4.0.vsix</code>)
+  connects directly to native <code>hphp lsp</code> (with a zero-dependency Node.js fallback) for
+  <code>&lt;?hphp</code>/<code>&lt;?php</code> syntax highlighting, completions for all 595 builtins,
+  method/class/builtin doc-comment hover, cross-file go-to-definition, formatting via
+  <code>hphp fmt</code>, and real-time type &amp; borrow diagnostics.</p>
 
   <h2>Under the hood</h2>
-  <p>On Linux x86-64, HolyPHP 2.0 is <b>self-hosted in HolyPHP</b>: <b>lexer &rarr;
+  <p>On Linux x86-64, HolyPHP 2.1.0 is <b>self-hosted in HolyPHP</b>: <b>lexer &rarr;
   recursive-descent parser &rarr; semantic analysis (types, borrows, ownership) &rarr;
-  native x86-64 codegen (ELF64 <code>.o</code>) &rarr; <code>ld</code></b>. Prebuilt
-  runtime archives and all 59 official bundled libraries are embedded inside the standalone
-  <code>hphp</code> binary — no GCC or assembler required, with compact output binaries
-  starting around 26 KB. On Windows, <code>hphp.exe</code> uses the C11 backend
-  (<b>C codegen &rarr; cc + ld</b>).</p>
+  optimizing IR &amp; native x86-64 codegen (ELF64 <code>.o</code>) &rarr; <code>ld</code></b>.
+  Prebuilt runtime archives, lean core standard libraries, and the 624-entry builtin docs index
+  are embedded inside the standalone <code>hphp</code> binary — no GCC or assembler required,
+  with compact output binaries starting around 26 KB. On Windows, <code>hphp.exe</code> uses the
+  C11 backend (<b>C codegen &rarr; cc + ld</b>).</p>
 
   </section>
   <section class="tab-panel" data-tab-panel="projects">

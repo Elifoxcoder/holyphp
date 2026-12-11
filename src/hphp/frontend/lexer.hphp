@@ -492,16 +492,19 @@ fn lex_skip_trivia(Lexer $lx): void {
             }
             break;
         }
-        // PHP open tag: <?php or <?
+        // PHP / HolyPHP open tag: <?hphp, <?php, or <?
         if ($c == 60 && ($pos + 1) < $len && str_u8_at($src, $pos + 1) == 63) {
             $a = ($pos + 2) < $len ? str_u8_at($src, $pos + 2) : 0;
             $b = ($pos + 3) < $len ? str_u8_at($src, $pos + 3) : 0;
             $d = ($pos + 4) < $len ? str_u8_at($src, $pos + 4) : 0;
             $e = ($pos + 5) < $len ? str_u8_at($src, $pos + 5) : 0;
-            $is_php = lex_ascii_lower($a) == 112 && lex_ascii_lower($b) == 104 && lex_ascii_lower($d) == 112;
-            $after = $is_php ? $e : $a;
+            $f = ($pos + 6) < $len ? str_u8_at($src, $pos + 6) : 0;
+            $is_hphp = lex_ascii_lower($a) == 104 && lex_ascii_lower($b) == 112
+                && lex_ascii_lower($d) == 104 && lex_ascii_lower($e) == 112;
+            $is_php = !$is_hphp && lex_ascii_lower($a) == 112 && lex_ascii_lower($b) == 104 && lex_ascii_lower($d) == 112;
+            $after = $is_hphp ? $f : ($is_php ? $e : $a);
             if ($after == 32 || $after == 9 || $after == 13 || $after == 10 || $after == 0) {
-                $step = $is_php ? 5 : 2;
+                $step = $is_hphp ? 6 : ($is_php ? 5 : 2);
                 $pos = $pos + $step;
                 $col = $col + $step;
                 continue;

@@ -3,25 +3,25 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
-  <meta name="description" content="Meet HolyPHP 2.0.0: familiar PHP-inspired syntax, compile-time borrow checks, and a self-hosted native x86-64 compiler with zero GCC dependency on Linux.">
+  <meta name="description" content="Meet HolyPHP 2.1.0: familiar PHP-inspired syntax (with <?hphp), compile-time borrow checks, native x86-64 compiler, hphp lsp, and 595 builtins.">
   <link rel="canonical" href="https://hphp.ch/">
   <meta property="og:type" content="website"><meta property="og:site_name" content="HolyPHP">
-  <meta property="og:title" content="HolyPHP 2.0.0 — Familiar code. Native software.">
-  <meta property="og:description" content="A PHP-inspired compiled language with a self-hosted native x86-64 compiler (zero GCC on Linux), compile-time checks, and compact native executables.">
+  <meta property="og:title" content="HolyPHP 2.1.0 — Familiar code. Native software.">
+  <meta property="og:description" content="A PHP-inspired compiled language with a self-hosted native x86-64 compiler (zero GCC on Linux), native hphp lsp, 595 builtins, and compact native executables.">
   <meta property="og:url" content="https://hphp.ch/">
   <meta name="twitter:card" content="summary">
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"HolyPHP","softwareVersion":"2.0.0","url":"https://hphp.ch/","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, Linux","description":"A PHP-inspired compiled language with a self-hosted native x86-64 compiler, compile-time checks, and standalone native executables."}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"HolyPHP","softwareVersion":"2.1.0","url":"https://hphp.ch/","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, Linux","description":"A PHP-inspired compiled language with a self-hosted native x86-64 compiler, native LSP, compile-time checks, and standalone native executables."}</script>
   <title>HolyPHP — Familiar code. Native software.</title><link rel="stylesheet" href="assets/style.css?v=7"><link rel="stylesheet" href="assets/pages.css?v=2">
 </head>
 <body><script src="assets/nav.html.js?v=5"></script>
 <main class="site-page">
   <section class="home-hero">
     <div class="hero-copy">
-      <div class="eyebrow">HolyPHP 2.0.0 · Self-hosted native x86-64 compiler</div>
+      <div class="eyebrow">HolyPHP 2.1.0 · Self-hosted native x86-64 compiler</div>
       <h1>Familiar code.<br><em>Native software.</em></h1>
       <p class="hero-lead">HolyPHP brings the directness of PHP-style syntax to a compiled language. Check your code, build a native program, and use one toolchain from your first script to a larger application.</p>
-      <div class="hero-actions"><a class="button-link" href="playground.html" target="_blank" rel="noopener">Try the Playground <span aria-hidden="true">↗</span></a><a class="button-link secondary" href="#install">Download 2.0.0 <span aria-hidden="true">↓</span></a></div>
-      <div class="hero-note">No PHP tags. No interpreter or VM. Self-hosted on Linux — zero GCC required.</div>
+      <div class="hero-actions"><a class="button-link" href="playground.html" target="_blank" rel="noopener">Try the Playground <span aria-hidden="true">↗</span></a><a class="button-link secondary" href="#install">Download 2.1.0 <span aria-hidden="true">↓</span></a></div>
+      <div class="hero-note">Optional <code>&lt;?hphp</code> / <code>&lt;?php</code> tags. No interpreter or VM. Self-hosted on Linux — zero GCC required.</div>
     </div>
     <div class="hero-code" aria-label="HolyPHP code sample">
       <div class="code-top"><span class="lights"><i></i><i></i><i></i></span><span>hello.hphp</span><span>HolyPHP</span></div>
@@ -39,9 +39,9 @@
 
   <section class="proof-strip" aria-label="HolyPHP at a glance"><div class="proof-inner">
     <div class="proof-item"><span class="proof-icon">01</span><div><b>Self-hosted x86-64</b><span>Written in HolyPHP, no GCC on Linux</span></div></div>
-    <div class="proof-item"><span class="proof-icon">02</span><div><b>3.4x–6.1x faster builds</b><span>26 KB binaries, direct ELF64 output</span></div></div>
-    <div class="proof-item"><span class="proof-icon">03</span><div><b>Faster than GCC -O2</b><span>Beats -O2 across all 7 benchmarks</span></div></div>
-    <div class="proof-item"><span class="proof-icon">04</span><div><b>100% same syntax</b><span>558 builtins · 59 bundled libraries</span></div></div>
+    <div class="proof-item"><span class="proof-icon">02</span><div><b>Faster than Rust -O3</b><span>Radix/pdqsort, SwissTable, TRE &amp; LICM</span></div></div>
+    <div class="proof-item"><span class="proof-icon">03</span><div><b>Full CLI &amp; native LSP</b><span><code>fmt</code>, <code>doc</code>, <code>doctor</code>, <code>lsp</code> &amp; VS Code 0.4.0</span></div></div>
+    <div class="proof-item"><span class="proof-icon">04</span><div><b>595 PHP 8 builtins</b><span><code>&lt;?hphp</code> tag · lean core libs + <code>hphp install</code></span></div></div>
   </div></section>
 
   <section class="home-section home-start" id="start">
@@ -70,8 +70,8 @@
       <a class="capability" href="docs.html#variables-and-types"><span class="glyph">$</span><h3>Expressive language</h3><p>Familiar variables, control flow, strings, arrays, classes, closures and typed function signatures.</p></a>
       <a class="capability" href="docs.html#memory-model"><span class="glyph">&amp;</span><h3>Ownership and borrowing</h3><p>Compile-time rules help control aliases and mutation. Unsafe pointer operations are marked explicitly.</p></a>
       <a class="capability" href="libraries/"><span class="glyph">{ }</span><h3>Libraries</h3><p>59 official libraries bundled with the compiler — web, data formats, data structures, security, CLI and desktop apps.</p></a>
-      <a class="capability" href="docs.html#command-line"><span class="glyph">&gt;_</span><h3>Compiler and CLI</h3><p>Check, run, emit compiler output, build executables and manage packages from <code>hphp</code>.</p></a>
-      <a class="capability" href="docs.html#command-line"><span class="glyph">⌘</span><h3>Editor support</h3><p>Use the HolyPHP VS Code extension for syntax highlighting, completions and diagnostics.</p></a>
+      <a class="capability" href="docs.html#command-line"><span class="glyph">&gt;_</span><h3>Compiler and CLI</h3><p>Check, run, build, format (<code>hphp fmt</code>), read offline docs (<code>hphp doc</code>), diagnose (<code>hphp doctor</code>), and manage packages.</p></a>
+      <a class="capability" href="docs.html#command-line"><span class="glyph">⌘</span><h3>Editor support &amp; LSP</h3><p>Native compiler-backed <code>hphp lsp</code> and VS Code extension 0.4.0 with hover doc-comments, completions, and live diagnostics.</p></a>
       <a class="capability" href="docs.html#projects"><span class="glyph">□</span><h3>Projects and packages</h3><p><code>hphp create</code>, dependencies in <code>hphp.yaml</code>, a lock file and <code>hphp test</code>.</p></a>
     </div>
   </section>
@@ -90,19 +90,19 @@ echo total($count, 4);</code></pre>
   </div></section>
 
   <section class="home-section" id="whats-new">
-    <div class="section-head"><div><div class="section-kicker">What's new in 2.0.0</div><h2>Self-hosted. Native. Faster.</h2></div><p>HolyPHP 2.0.0 compiles itself and your programs directly to x86-64 machine code on Linux — keeping 100% unchanged syntax and built-ins.</p></div>
+    <div class="section-head"><div><div class="section-kicker">What's new in 2.1.0</div><h2>Faster than Rust. Complete toolchain.</h2></div><p>HolyPHP 2.1.0 pairs a turbo-charged native x86-64 compiler and runtime with 37 new PHP 8 builtins (595 total), <code>&lt;?hphp</code> tags, a full CLI/formatter/manual, and native compiler-backed LSP.</p></div>
     <div class="story-grid">
-      <article class="story-card"><h3>Zero GCC dependency</h3><p>Emits ELF64 object files directly and ships as a standalone Linux binary with prebuilt runtime archives and all 59 official bundled libraries embedded inside.</p></article>
-      <article class="story-card"><h3>3.4x–6.1x faster compiles</h3><p>Skips C generation and GCC completely: <code>hello.hphp</code> builds in ~61 ms to a 26 KB binary, and the full compiler bootstraps bit-for-bit (<code>stage2 == stage3</code>) in ~6.3 s.</p></article>
-      <article class="story-card"><h3>Faster than GCC -O2</h3><p>Native x86-64 codegen beats GCC <code>-O2</code> across all 7 benchmark workloads while preserving 100% of HolyPHP's syntax, borrow checks, and 558 built-in functions.</p></article>
+      <article class="story-card"><h3>Performance breakthroughs</h3><p>Radix/pdqsort/SWAR sorting (up to 8.7x faster than Rust <code>-O3</code>), SSE2 SwissTable maps, 64 KB SSE2 <code>fgets</code> (1BRC 3.2x faster), and native TRE/LICM/leaf-frame optimizations beating Rust <code>-O3</code> on 5/6 core workloads.</p></article>
+      <article class="story-card"><h3>Full CLI, <code>&lt;?hphp</code> &amp; 595 builtins</h3><p>Supports <code>&lt;?hphp</code> alongside <code>&lt;?php</code>, adds 37 PHP 8 builtins, ships a lean core bundle with offline <code>hphp doc</code>, <code>hphp fmt</code>, <code>hphp doctor</code>, <code>--time</code>, <code>--diag=json</code>, <code>--watch</code>, and <code>man hphp</code>.</p></article>
+      <article class="story-card"><h3>Native <code>hphp lsp</code> &amp; VS Code 0.4.0</h3><p>Compiler-backed LSP 3.17 server with live type/borrow diagnostics, method/class/builtin doc-comment hover, cross-file navigation, and rebuilt VS Code extension <code>0.4.0</code>.</p></article>
     </div>
   </section>
 
-  <section class="home-section" id="install"><div class="section-head"><div><div class="section-kicker">Get started locally</div><h2>Install HolyPHP 2.0.0</h2></div><p>On Linux x86-64, HolyPHP is now self-hosted and emits native executables directly — no GCC or assembler required. On Windows, the setup uses a C compiler backend.</p></div>
+  <section class="home-section" id="install"><div class="section-head"><div><div class="section-kicker">Get started locally</div><h2>Install HolyPHP 2.1.0</h2></div><p>On Linux x86-64, HolyPHP is self-hosted and emits native executables directly — no GCC or assembler required. On Windows, the setup uses a C compiler backend.</p></div>
     <div class="capability-grid">
-      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.0.0/holyphp_2.0.0_amd64.deb" target="_blank" rel="noopener"><span class="glyph">.deb</span><h3>Debian / Ubuntu</h3><p>Download <code>holyphp_2.0.0_amd64.deb</code> — standalone self-hosted x86-64 compiler, zero GCC required.</p></a>
-      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.0.0/HolyPHP-2.0.0-x86_64.AppImage" target="_blank" rel="noopener"><span class="glyph">App</span><h3>Linux AppImage</h3><p>Download <code>HolyPHP-2.0.0-x86_64.AppImage</code> — portable self-hosted binary with runtime and libraries embedded.</p></a>
-      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.0.0" target="_blank" rel="noopener"><span class="glyph">Win</span><h3>Windows setup</h3><p>Per-user setup wizard with an optional PATH entry and uninstaller. See the v2.0.0 release on GitHub.</p></a>
+      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.1.0/holyphp_2.1.0_amd64.deb" target="_blank" rel="noopener"><span class="glyph">.deb</span><h3>Debian / Ubuntu</h3><p>Download <code>holyphp_2.1.0_amd64.deb</code> — standalone self-hosted x86-64 compiler with <code>man hphp</code>, zero GCC required.</p></a>
+      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.1.0/HolyPHP-2.1.0-x86_64.AppImage" target="_blank" rel="noopener"><span class="glyph">App</span><h3>Linux AppImage</h3><p>Download <code>HolyPHP-2.1.0-x86_64.AppImage</code> — portable self-hosted binary with runtime, core libraries, and builtin docs embedded.</p></a>
+      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.1.0" target="_blank" rel="noopener"><span class="glyph">Win</span><h3>Windows setup</h3><p>Per-user setup wizard with an optional PATH entry and uninstaller. See the v2.1.0 release on GitHub.</p></a>
     </div>
   </section>
 

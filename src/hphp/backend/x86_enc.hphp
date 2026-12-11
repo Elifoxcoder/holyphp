@@ -335,14 +335,79 @@ fn enc_cmp_and_sse(ByteBuf $b, [EncReloc] $relocs, X86Inst $ins): void {
 
 /* ---------------- Function & Module Encoding ---------------- */
 
+fn enc_put_multi_nop(ByteBuf $b, int $n): void {
+    $rem = $n;
+    while ($rem > 0) {
+        $k = $rem > 9 ? 9 : $rem;
+        if ($k == 1) {
+            $b->put_u8(144);
+        } else if ($k == 2) {
+            $b->put_u8(102); $b->put_u8(144);
+        } else if ($k == 3) {
+            $b->put_u8(15); $b->put_u8(31); $b->put_u8(0);
+        } else if ($k == 4) {
+            $b->put_u8(15); $b->put_u8(31); $b->put_u8(64); $b->put_u8(0);
+        } else if ($k == 5) {
+            $b->put_u8(15); $b->put_u8(31); $b->put_u8(68); $b->put_u8(0); $b->put_u8(0);
+        } else if ($k == 6) {
+            $b->put_u8(102); $b->put_u8(15); $b->put_u8(31); $b->put_u8(68); $b->put_u8(0); $b->put_u8(0);
+        } else if ($k == 7) {
+            $b->put_u8(15); $b->put_u8(31); $b->put_u8(128); $b->put_u32_le(0);
+        } else if ($k == 8) {
+            $b->put_u8(15); $b->put_u8(31); $b->put_u8(132); $b->put_u8(0); $b->put_u32_le(0);
+        } else {
+            $b->put_u8(102); $b->put_u8(15); $b->put_u8(31); $b->put_u8(132); $b->put_u8(0); $b->put_u32_le(0);
+        }
+        $rem = $rem - $k;
+    }
+}
+
 fn enc_align_nop(ByteBuf $b, int $align): void {
     $rem = $b->len() % $align;
     if ($rem == 0) { return; }
-    $pad = $align - $rem;
-    while ($pad > 0) {
-        $b->put_u8(144); /* 0x90 nop */
-        $pad = $pad - 1;
+    enc_put_multi_nop($b, $align - $rem);
+}
+
+fn enc_find_loop_headers(X86Func $f): [int] {
+    $nb = count($f->blocks);
+    $hdrs: [int];
+    $hdrs = [];
+    $bi = 0;
+    while ($bi < $nb) { array_push($hdrs, 0); $bi = $bi + 1; }
+    if ($nb < 2) { return $hdrs; }
+    $nl = $f->next_label;
+    $l2b: [int];
+    $l2b = [];
+    $li = 0;
+    while ($li < $nl) { array_push($l2b, -1); $li = $li + 1; }
+    $bi = 0;
+    while ($bi < $nb) {
+        $lid = $f->blocks[$bi]->label_id;
+        if ($lid >= 0 && $lid < $nl) { $l2b[$lid] = $bi; }
+        $bi = $bi + 1;
     }
+    $bi = 0;
+    while ($bi < $nb) {
+        $insts = $f->blocks[$bi]->insts;
+        $ni = count($insts);
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            if ($op == 81 || $op == 82) {
+                $lid = $ins->label;
+                if ($lid >= 0 && $lid < $nl) {
+                    $tbi = $l2b[$lid];
+                    if ($tbi > 0 && $tbi <= $bi) {
+                        $hdrs[$tbi] = 1;
+                    }
+                }
+            }
+            $ii = $ii + 1;
+        }
+        $bi = $bi + 1;
+    }
+    return $hdrs;
 }
 
 fn enc_encode_func(EncTextOut $out, X86Func $f): void {
@@ -354,6 +419,7 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
     $nl = $f->next_label;
     $li = 0;
     while ($li < $nl) { array_push($lbl_off, -1); $li = $li + 1; }
+    $loop_hdrs = enc_find_loop_headers($f);
     $pl = new EncPatchList();
     $pl->items = [];
     $patches = $pl->items;
@@ -366,6 +432,9 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
     $bi = 0;
     while ($bi < $nb) {
         $blk = $f->blocks[$bi];
+        if ($loop_hdrs[$bi] != 0) {
+            enc_align_nop($b, 16);
+        }
         $lbl_off[$blk->label_id] = $b->len();
         $ni = count($blk->insts);
         $ii = 0;
@@ -380,14 +449,34 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
                 enc_cmp_and_sse($b, $fn_relocs, $ins);
             } else if ($op == 80) { /* local label */
                 $lbl_off[$ins->label] = $b->len();
-            } else if ($op == 81) { /* jmp rel32 */
+            } else if ($op == 81) { /* jmp rel8 (short backward) or rel32 */
+                $t_off = intval($lbl_off[$ins->label]);
+                if ($t_off >= 0) {
+                    $r8 = $t_off - ($b->len() + 2);
+                    if ($r8 >= -128 && $r8 <= 127) {
+                        $b->put_u8(235); /* 0xEB jmp rel8 */
+                        $b->put_u8($r8 & 255);
+                        $ii = $ii + 1;
+                        continue;
+                    }
+                }
                 $b->put_u8(233); /* 0xE9 */
                 $p = new EncBranchPatch();
                 $p->patch_off = $b->len();
                 $p->label_id = $ins->label;
                 array_push($patches, $p);
                 $b->put_u32_le(0);
-            } else if ($op == 82) { /* jcc rel32 */
+            } else if ($op == 82) { /* jcc rel8 (short backward) or rel32 */
+                $t_off = intval($lbl_off[$ins->label]);
+                if ($t_off >= 0) {
+                    $r8 = $t_off - ($b->len() + 2);
+                    if ($r8 >= -128 && $r8 <= 127) {
+                        $b->put_u8(112 + ($ins->cc & 15)); /* 0x7x jcc rel8 */
+                        $b->put_u8($r8 & 255);
+                        $ii = $ii + 1;
+                        continue;
+                    }
+                }
                 $b->put_u8(15); $b->put_u8(128 + ($ins->cc & 15)); /* 0F 8x */
                 $p = new EncBranchPatch();
                 $p->patch_off = $b->len();

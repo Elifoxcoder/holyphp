@@ -30,6 +30,8 @@ class RaState {
     public int $forbid;      /* iarr [nv] */
     public int $hint;        /* iarr [nv] */
     public int $assign;      /* iarr [nv] */
+    public int $use_wt;      /* iarr [nv] loop-depth-weighted use count */
+    public int $blk_depth;   /* iarr [nb] loop nesting depth */
     public int $pdef_pos;    /* iarr [pdef_len] */
     public int $pdef_mask;   /* iarr [pdef_len] */
     public int $pdef_len;
@@ -165,27 +167,28 @@ fn ra_pool_ensure_vcap(RaState $st, int $need): void {
         $nc = $g_ra_vcap > 0 ? ($g_ra_vcap * 2) : 256;
         while ($nc < $n) { $nc = $nc * 2; }
         global $g_ra_vcls; global $g_ra_ivs; global $g_ra_ive;
-        global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_ord;
+        global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_ord; global $g_ra_uwt;
         if ($g_ra_vcap > 0) {
             unsafe {
                 iarr_release($g_ra_vcls); iarr_release($g_ra_ivs); iarr_release($g_ra_ive);
                 iarr_release($g_ra_forb); iarr_release($g_ra_hint); iarr_release($g_ra_asgn);
-                iarr_release($g_ra_ord);
+                iarr_release($g_ra_ord); iarr_release($g_ra_uwt);
             }
         }
         $g_ra_vcls = iarr_new($nc); $g_ra_ivs = iarr_new($nc); $g_ra_ive = iarr_new($nc);
         $g_ra_forb = iarr_new($nc); $g_ra_hint = iarr_new($nc); $g_ra_asgn = iarr_new($nc);
-        $g_ra_ord = iarr_new($nc);
+        $g_ra_ord = iarr_new($nc); $g_ra_uwt = iarr_new($nc);
         $g_ra_vcap = $nc;
     }
     global $g_ra_vcls; global $g_ra_ivs; global $g_ra_ive;
-    global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn;
+    global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_uwt;
     $st->vreg_class = $g_ra_vcls;
     $st->iv_start = $g_ra_ivs;
     $st->iv_end = $g_ra_ive;
     $st->forbid = $g_ra_forb;
     $st->hint = $g_ra_hint;
     $st->assign = $g_ra_asgn;
+    $st->use_wt = $g_ra_uwt;
 }
 
 fn ra_pool_ensure_bcap(RaState $st, int $need): void {
@@ -194,15 +197,17 @@ fn ra_pool_ensure_bcap(RaState $st, int $need): void {
     if ($g_ra_bcap < $n) {
         $nc = $g_ra_bcap > 0 ? ($g_ra_bcap * 2) : 128;
         while ($nc < $n) { $nc = $nc * 2; }
-        global $g_ra_bs; global $g_ra_be;
-        if ($g_ra_bcap > 0) { unsafe { iarr_release($g_ra_bs); iarr_release($g_ra_be); } }
+        global $g_ra_bs; global $g_ra_be; global $g_ra_bd;
+        if ($g_ra_bcap > 0) { unsafe { iarr_release($g_ra_bs); iarr_release($g_ra_be); iarr_release($g_ra_bd); } }
         $g_ra_bs = iarr_new($nc);
         $g_ra_be = iarr_new($nc);
+        $g_ra_bd = iarr_new($nc);
         $g_ra_bcap = $nc;
     }
-    global $g_ra_bs; global $g_ra_be;
+    global $g_ra_bs; global $g_ra_be; global $g_ra_bd;
     $st->blk_start = $g_ra_bs;
     $st->blk_end = $g_ra_be;
+    $st->blk_depth = $g_ra_bd;
 }
 
 fn ra_pool_ensure_bscap(int $need): void {
@@ -283,17 +288,17 @@ fn ra_pool_release(): void {
     global $g_ra_pdef_cap; global $g_ra_pl_cap; global $g_ra_fixed_init;
     if ($g_ra_vcap > 0) {
         global $g_ra_vcls; global $g_ra_ivs; global $g_ra_ive;
-        global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_ord;
+        global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_ord; global $g_ra_uwt;
         unsafe {
             iarr_release($g_ra_vcls); iarr_release($g_ra_ivs); iarr_release($g_ra_ive);
             iarr_release($g_ra_forb); iarr_release($g_ra_hint); iarr_release($g_ra_asgn);
-            iarr_release($g_ra_ord);
+            iarr_release($g_ra_ord); iarr_release($g_ra_uwt);
         }
         $g_ra_vcap = 0;
     }
     if ($g_ra_bcap > 0) {
-        global $g_ra_bs; global $g_ra_be;
-        unsafe { iarr_release($g_ra_bs); iarr_release($g_ra_be); }
+        global $g_ra_bs; global $g_ra_be; global $g_ra_bd;
+        unsafe { iarr_release($g_ra_bs); iarr_release($g_ra_be); iarr_release($g_ra_bd); }
         $g_ra_bcap = 0;
     }
     if ($g_ra_bscap > 0) {
@@ -324,7 +329,175 @@ fn ra_pool_release(): void {
     }
 }
 
+/* ---------------- Pre-Liveness Intra-Block MIR Copy Coalescer ---------------- */
+
+fn ra_coal_note_use(int $use_blk, int $last_use, int $r, int $bi, int $ii): void {
+    if ($r < 32) { return; }
+    $v = $r - 32;
+    $ub = iarr_get($use_blk, $v);
+    if ($ub == -1) {
+        iarr_set($use_blk, $v, $bi);
+        iarr_set($last_use, $v, $ii);
+    } else if ($ub == $bi) {
+        if ($ii > iarr_get($last_use, $v)) { iarr_set($last_use, $v, $ii); }
+    } else {
+        iarr_set($use_blk, $v, -2);
+    }
+}
+
+fn ra_coal_note_def(int $def_blk, int $first_def, int $clean, int $r, int $bi, int $ii, bool $is_clean): void {
+    if ($r < 32) { return; }
+    $v = $r - 32;
+    $db = iarr_get($def_blk, $v);
+    if ($db == -1) {
+        iarr_set($def_blk, $v, $bi);
+        iarr_set($first_def, $v, $ii);
+        iarr_set($clean, $v, $is_clean ? 1 : 0);
+    } else if ($db == $bi) {
+        if ($ii < iarr_get($first_def, $v)) {
+            iarr_set($first_def, $v, $ii);
+            iarr_set($clean, $v, $is_clean ? 1 : 0);
+        }
+    } else {
+        iarr_set($def_blk, $v, -2);
+    }
+}
+
+fn ra_coal_try_block(X86Block $blk, int $bi, RaState $st,
+                     int $def_blk, int $use_blk, int $last_use, int $first_def, int $clean): void {
+    $insts = $blk->insts;
+    $ni = count($insts);
+    if ($ni < 2) { return; }
+    $vcls = $st->vreg_class;
+    $ii = $ni - 1;
+    while ($ii >= 1) {
+        $ins = $insts[$ii];
+        $op = $ins->op;
+        if (($op == 1 || $op == 60) && $ins->r1 >= 32 && $ins->r2 >= 32 && $ins->r1 != $ins->r2) {
+            $dst = $ins->r1;
+            $src = $ins->r2;
+            $d = $dst - 32;
+            $s = $src - 32;
+            if (iarr_get($vcls, $s) == iarr_get($vcls, $d) &&
+                iarr_get($def_blk, $s) == $bi &&
+                iarr_get($use_blk, $s) == $bi &&
+                iarr_get($last_use, $s) == $ii &&
+                iarr_get($clean, $s) == 1) {
+                $di = iarr_get($first_def, $s);
+                if ($di >= 0 && $di < $ii && $insts[$di]->op < 80 && $insts[$di]->r1 == $src) {
+                    /* Verify $dst is untouched and no control flow strictly between $di and $ii */
+                    $ok = true;
+                    $k = $di + 1;
+                    while ($k < $ii) {
+                        $mid = $insts[$k];
+                        if ($mid->op >= 80 && $mid->op <= 86) { $ok = false; break; }
+                        if ($mid->r1 == $dst || $mid->r2 == $dst || $mid->base == $dst || $mid->index == $dst) {
+                            $ok = false; break;
+                        }
+                        $k = $k + 1;
+                    }
+                    if ($ok) {
+                        $k = $di;
+                        while ($k < $ii) {
+                            $m = $insts[$k];
+                            if ($m->r1 == $src) { $m->r1 = $dst; }
+                            if ($m->r2 == $src) { $m->r2 = $dst; }
+                            if ($m->base == $src) { $m->base = $dst; }
+                            if ($m->index == $src) { $m->index = $dst; }
+                            $k = $k + 1;
+                        }
+                        $ins->r2 = $dst; /* self-move, dropped by regalloc */
+                        iarr_set($def_blk, $d, -2);
+                        iarr_set($use_blk, $d, -2);
+                        iarr_set($def_blk, $s, -2);
+                        iarr_set($use_blk, $s, -2);
+                    }
+                }
+            }
+        }
+        $ii = $ii - 1;
+    }
+}
+
+fn ra_coalesce_copies(X86Func $f, RaState $st): void {
+    $nv = $st->num_vregs;
+    $nb = $st->num_blocks;
+    if ($nv <= 0 || $nb <= 0) { return; }
+    /* Reuse pool iarrs before ra_build_liveness initializes them */
+    $def_blk = $st->iv_start;
+    $use_blk = $st->iv_end;
+    $last_use = $st->forbid;
+    $first_def = $st->hint;
+    $clean = $st->assign;
+    $v = 0;
+    while ($v < $nv) {
+        iarr_set($def_blk, $v, -1);
+        iarr_set($use_blk, $v, -1);
+        iarr_set($last_use, $v, -1);
+        iarr_set($first_def, $v, 1000000000);
+        iarr_set($clean, $v, 0);
+        $v = $v + 1;
+    }
+
+    $bi = 0;
+    while ($bi < $nb) {
+        $insts = $f->blocks[$bi]->insts;
+        $ni = count($insts);
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            $r1 = $ins->r1;
+            $r2 = $ins->r2;
+            $is_sx = ($op == 70 || $op == 38) && $r1 == $r2 && $r1 >= 0;
+            if (!$is_sx) {
+                if ($r1 >= 32 && ra_op_reads_r1($op)) { ra_coal_note_use($use_blk, $last_use, $r1, $bi, $ii); }
+                if ($r2 >= 32 && ra_op_reads_r2($op)) { ra_coal_note_use($use_blk, $last_use, $r2, $bi, $ii); }
+            }
+            if ($ins->base >= 32) { ra_coal_note_use($use_blk, $last_use, $ins->base, $bi, $ii); }
+            if ($ins->index >= 32) { ra_coal_note_use($use_blk, $last_use, $ins->index, $bi, $ii); }
+            if ($r1 >= 32 && ra_op_writes_r1($op)) {
+                ra_coal_note_def($def_blk, $first_def, $clean, $r1, $bi, $ii, $is_sx || !ra_op_reads_r1($op));
+            }
+            $ii = $ii + 1;
+        }
+        $bi = $bi + 1;
+    }
+
+    $bi = 0;
+    while ($bi < $nb) {
+        ra_coal_try_block($f->blocks[$bi], $bi, $st, $def_blk, $use_blk, $last_use, $first_def, $clean);
+        $bi = $bi + 1;
+    }
+}
+
 /* ---------------- Liveness & Live Interval Construction ---------------- */
+
+fn ra_compute_loop_depths(X86Func $f, RaState $st): void {
+    $nb = $st->num_blocks;
+    $bd = $st->blk_depth;
+    $bi = 0;
+    while ($bi < $nb) { iarr_set($bd, $bi, 0); $bi = $bi + 1; }
+    $bi = 0;
+    while ($bi < $nb) {
+        $succs = $f->blocks[$bi]->succs;
+        $ns = count($succs);
+        $si = 0;
+        while ($si < $ns) {
+            $s = $succs[$si];
+            if ($s >= 0 && $s <= $bi) {
+                $k = $s;
+                while ($k <= $bi) {
+                    $d = iarr_get($bd, $k);
+                    if ($d < 4) { iarr_set($bd, $k, $d + 1); }
+                    $k = $k + 1;
+                }
+            }
+            $si = $si + 1;
+        }
+        $bi = $bi + 1;
+    }
+}
 
 fn ra_mark_use(int $use_bs, int $def_bs, int $bbase, int $ivs, int $ive, int $r, int $pos, bool $track_bs): void {
     if ($r < 32) { return; }
@@ -588,6 +761,9 @@ fn ra_build_liveness(X86Func $f, RaState $st): void {
     $ivs = $st->iv_start;
     $ive = $st->iv_end;
     $hint = $st->hint;
+    $uwt = $st->use_wt;
+    $bdep = $st->blk_depth;
+    ra_compute_loop_depths($f, $st);
 
     /* Pass 1: per-block use/def, inst numbering, coalescing hints, & phys-reg events */
     $pos = 0;
@@ -598,6 +774,7 @@ fn ra_build_liveness(X86Func $f, RaState $st): void {
         while ($p < 32) { iarr_set($last_pdef, $p, $init_pd); $p = $p + 1; }
         $blk = $f->blocks[$bi];
         $bbase = $bi * $nw;
+        $bwt = 1 << (iarr_get($bdep, $bi) * 3);
         iarr_set($st->blk_start, $bi, $pos);
         $ni = count($blk->insts);
         $ii = 0;
@@ -610,19 +787,24 @@ fn ra_build_liveness(X86Func $f, RaState $st): void {
             if (!$is_self_xor) {
                 if ($r1 >= 32 && ra_op_reads_r1($op)) {
                     ra_mark_use($use_bs, $def_bs, $bbase, $ivs, $ive, $r1, $pos, $track_bs);
+                    iarr_set($uwt, $r1 - 32, iarr_get($uwt, $r1 - 32) + $bwt);
                 }
                 if ($r2 >= 32 && ra_op_reads_r2($op)) {
                     ra_mark_use($use_bs, $def_bs, $bbase, $ivs, $ive, $r2, $pos, $track_bs);
+                    iarr_set($uwt, $r2 - 32, iarr_get($uwt, $r2 - 32) + $bwt);
                 }
             }
             if ($ins->base >= 32) {
                 ra_mark_use($use_bs, $def_bs, $bbase, $ivs, $ive, $ins->base, $pos, $track_bs);
+                iarr_set($uwt, $ins->base - 32, iarr_get($uwt, $ins->base - 32) + $bwt);
             }
             if ($ins->index >= 32) {
                 ra_mark_use($use_bs, $def_bs, $bbase, $ivs, $ive, $ins->index, $pos, $track_bs);
+                iarr_set($uwt, $ins->index - 32, iarr_get($uwt, $ins->index - 32) + $bwt);
             }
             if ($r1 >= 32 && ra_op_writes_r1($op)) {
                 ra_mark_def($def_bs, $bbase, $ivs, $ive, $r1, $pos, $track_bs);
+                iarr_set($uwt, $r1 - 32, iarr_get($uwt, $r1 - 32) + $bwt);
             }
             if ($op == 1 || $op == 60) {
                 if ($r1 >= 32 && $r2 >= 0 && $r2 < 32 && iarr_get($hint, $r1 - 32) < 0) {
@@ -740,16 +922,23 @@ fn ra_linear_scan_class(RaState $st, int $rclass, int $pool, int $np, int $pool_
             iarr_set($active, $na, $cur);
             $na = $na + 1;
         } else {
+            $uwt = $st->use_wt;
+            $cur_wt = iarr_get($uwt, $cur);
             $best_idx = -1;
+            $best_wt = $cur_wt;
             $best_end = $ce;
             $a = 0;
             while ($a < $na) {
                 $av = iarr_get($active, $a);
                 $ar = iarr_get($asgn, $av);
-                $ae = iarr_get($ive, $av);
-                if ($ae > $best_end && (($cf >> $ar) & 1) == 0) {
-                    $best_end = $ae;
-                    $best_idx = $a;
+                if ((($cf >> $ar) & 1) == 0) {
+                    $awt = iarr_get($uwt, $av);
+                    $ae = iarr_get($ive, $av);
+                    if ($awt < $best_wt || ($awt == $best_wt && $ae > $best_end)) {
+                        $best_wt = $awt;
+                        $best_end = $ae;
+                        $best_idx = $a;
+                    }
                 }
                 $a = $a + 1;
             }
@@ -1106,7 +1295,7 @@ fn ra_peephole(X86Func $f): void {
 
 /* ---------------- Top-Level Function & Module Entry Points ---------------- */
 
-fn ra_emit_epilogue([X86Inst] $out, [int] $used_callee, int $alloca_bytes): void {
+fn ra_emit_epilogue_rbp([X86Inst] $out, [int] $used_callee, int $alloca_bytes): void {
     $nc = count($used_callee);
     $ci = 0;
     while ($ci < $nc) {
@@ -1119,6 +1308,172 @@ fn ra_emit_epilogue([X86Inst] $out, [int] $used_callee, int $alloca_bytes): void
     }
     array_push($out, x86_inst_new(17)); /* leave */
     array_push($out, x86_inst_new(85)); /* ret */
+}
+
+fn ra_emit_prologue_min([X86Inst] $out, [int] $used_callee, bool $need_align8): void {
+    $nc = count($used_callee);
+    $ci = 0;
+    while ($ci < $nc) {
+        $p = x86_inst_new(15);
+        $p->r1 = $used_callee[$ci];
+        array_push($out, $p);
+        $ci = $ci + 1;
+    }
+    if ($need_align8) {
+        $sub = x86_inst_new(23);
+        $sub->r1 = 4;
+        $sub->imm = 8;
+        array_push($out, $sub);
+    }
+}
+
+fn ra_emit_epilogue_min([X86Inst] $out, [int] $used_callee, bool $need_align8): void {
+    if ($need_align8) {
+        $add = x86_inst_new(21);
+        $add->r1 = 4;
+        $add->imm = 8;
+        array_push($out, $add);
+    }
+    $ci = count($used_callee) - 1;
+    while ($ci >= 0) {
+        $p = x86_inst_new(16);
+        $p->r1 = $used_callee[$ci];
+        array_push($out, $p);
+        $ci = $ci - 1;
+    }
+    array_push($out, x86_inst_new(85)); /* ret */
+}
+
+fn ra_block_touches_mask_or_call(X86Block $blk, int $rmask): bool {
+    $insts = $blk->insts;
+    $ni = count($insts);
+    $ii = 0;
+    while ($ii < $ni) {
+        $ins = $insts[$ii];
+        $op = $ins->op;
+        if ($op == 83 || $op == 84) { return true; }
+        if ($ins->r1 >= 0 && $ins->r1 < 32 && (($rmask >> $ins->r1) & 1) != 0) { return true; }
+        if ($ins->r2 >= 0 && $ins->r2 < 32 && (($rmask >> $ins->r2) & 1) != 0) { return true; }
+        if ($ins->base >= 0 && $ins->base < 32 && (($rmask >> $ins->base) & 1) != 0) { return true; }
+        if ($ins->index >= 0 && $ins->index < 32 && (($rmask >> $ins->index) & 1) != 0) { return true; }
+        $ii = $ii + 1;
+    }
+    return false;
+}
+
+/* Returns ($fast_bi * 1000000 + $slow_bi) when bb0 cleanly guards an early-ret block
+ * that touches zero callee-saved registers and makes zero calls, else -1. */
+fn ra_find_shrink_wrap(X86Func $f, int $callee_mask): int {
+    $nb = count($f->blocks);
+    if ($nb < 3) { return -1; }
+    $b0 = $f->blocks[0];
+    if (count($b0->preds) != 0 || count($b0->succs) != 2) { return -1; }
+    $s0 = $b0->succs[0];
+    $s1 = $b0->succs[1];
+    if ($s0 <= 0 || $s1 <= 0 || $s0 == $s1 || $s0 >= $nb || $s1 >= $nb) { return -1; }
+    if (ra_block_touches_mask_or_call($b0, $callee_mask)) { return -1; }
+
+    $bs0 = $f->blocks[$s0];
+    $bs1 = $f->blocks[$s1];
+    $n0 = count($bs0->insts);
+    $n1 = count($bs1->insts);
+
+    if (count($bs0->preds) == 1 && $bs0->preds[0] == 0 && count($bs0->succs) == 0 &&
+        $n0 > 0 && $bs0->insts[$n0 - 1]->op == 85 &&
+        !ra_block_touches_mask_or_call($bs0, $callee_mask) &&
+        count($bs1->preds) == 1 && $bs1->preds[0] == 0) {
+        return $s0 * 1000000 + $s1;
+    }
+    if (count($bs1->preds) == 1 && $bs1->preds[0] == 0 && count($bs1->succs) == 0 &&
+        $n1 > 0 && $bs1->insts[$n1 - 1]->op == 85 &&
+        !ra_block_touches_mask_or_call($bs1, $callee_mask) &&
+        count($bs0->preds) == 1 && $bs0->preds[0] == 0) {
+        return $s1 * 1000000 + $s0;
+    }
+    return -1;
+}
+
+/* Scans rewritten physical-reg MIR: bit 0 = has_calls, bit 1 = uses_rbp */
+fn ra_scan_phys_flags(X86Func $f): int {
+    $flags = 0;
+    $nb = count($f->blocks);
+    $bi = 0;
+    while ($bi < $nb) {
+        $insts = $f->blocks[$bi]->insts;
+        $ni = count($insts);
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $insts[$ii];
+            $op = $ins->op;
+            if ($op == 83 || $op == 84) { $flags = $flags | 1; }
+            if ($ins->r1 == 5 || $ins->r2 == 5 || $ins->base == 5 || $ins->index == 5) {
+                $flags = $flags | 2;
+            }
+            $ii = $ii + 1;
+        }
+        $bi = $bi + 1;
+    }
+    return $flags;
+}
+
+fn ra_apply_frame(X86Func $f, int $frame_mode, bool $need_align8, int $pro_bi, int $fast_bi): void {
+    $nb = count($f->blocks);
+    $bi = 0;
+    while ($bi < $nb) {
+        $blk = $f->blocks[$bi];
+        $insts = $blk->insts;
+        $ni = count($insts);
+        $has_ret = false;
+        $ii = 0;
+        while ($ii < $ni) {
+            if ($insts[$ii]->op == 85) { $has_ret = true; break; }
+            $ii = $ii + 1;
+        }
+        if ($bi != $pro_bi && !$has_ret) {
+            $bi = $bi + 1;
+            continue;
+        }
+        $out = x86_inst_list_new();
+        if ($bi == $pro_bi) {
+            if ($frame_mode == 0) {
+                $p1 = x86_inst_new(15); $p1->r1 = 5; array_push($out, $p1);
+                $p2 = x86_inst_new(1);  $p2->r1 = 5; $p2->r2 = 4; array_push($out, $p2);
+                if ($f->frame_size > 0) {
+                    $p3 = x86_inst_new(23); $p3->r1 = 4; $p3->imm = $f->frame_size; array_push($out, $p3);
+                }
+                $nc = count($f->used_callee);
+                $ci = 0;
+                while ($ci < $nc) {
+                    $sv = x86_inst_new(4);
+                    $sv->r1 = $f->used_callee[$ci];
+                    $sv->base = 5;
+                    $sv->disp = ra_callee_offset($f->alloca_bytes, $ci);
+                    array_push($out, $sv);
+                    $ci = $ci + 1;
+                }
+            } else if ($frame_mode == 2) {
+                ra_emit_prologue_min($out, $f->used_callee, $need_align8);
+            }
+        }
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $insts[$ii];
+            if ($ins->op == 85) {
+                if ($frame_mode == 1 || $bi == $fast_bi) {
+                    array_push($out, $ins);
+                } else if ($frame_mode == 2) {
+                    ra_emit_epilogue_min($out, $f->used_callee, $need_align8);
+                } else {
+                    ra_emit_epilogue_rbp($out, $f->used_callee, $f->alloca_bytes);
+                }
+            } else {
+                array_push($out, $ins);
+            }
+            $ii = $ii + 1;
+        }
+        $blk->insts = $out;
+        $bi = $bi + 1;
+    }
 }
 
 fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
@@ -1145,19 +1500,30 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
     ra_pool_ensure_pl($st, 64);
 
     $vcls = $st->vreg_class;
+    $v = 0;
+    while ($v < $nv) {
+        iarr_set($vcls, $v, $f->vreg_class[$v]);
+        $v = $v + 1;
+    }
+
+    if ($opt_level >= 1 && $nv > 0 && $nb > 0) {
+        ra_coalesce_copies($f, $st);
+    }
+
     $ivs = $st->iv_start;
     $ive = $st->iv_end;
     $forb = $st->forbid;
     $hint = $st->hint;
     $asgn = $st->assign;
+    $uwt = $st->use_wt;
     $v = 0;
     while ($v < $nv) {
-        iarr_set($vcls, $v, $f->vreg_class[$v]);
         iarr_set($ivs, $v, 1000000000);
         iarr_set($ive, $v, -1);
         iarr_set($forb, $v, 0);
         iarr_set($hint, $v, -1);
         iarr_set($asgn, $v, -1);
+        iarr_set($uwt, $v, 0);
         $v = $v + 1;
     }
 
@@ -1167,8 +1533,6 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
 
     global $g_ra_gp_pool;
     global $g_ra_xmm_pool;
-    /* GP pool mask: bits 0,1,2,3,6,7,8,9,12,13,14,15 = 62415 */
-    /* XMM pool mask: bits 16..29 = 16383 << 16 */
     ra_linear_scan_class($st, 0, $g_ra_gp_pool, 12, 62415);
     ra_linear_scan_class($st, 1, $g_ra_xmm_pool, 14, 16383 << 16);
 
@@ -1181,47 +1545,30 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
         $v = $v + 1;
     }
     $f->used_callee = [];
-    if ((($used_mask >> 3) & 1) != 0)  { array_push($f->used_callee, 3); }
-    if ((($used_mask >> 12) & 1) != 0) { array_push($f->used_callee, 12); }
-    if ((($used_mask >> 13) & 1) != 0) { array_push($f->used_callee, 13); }
-    if ((($used_mask >> 14) & 1) != 0) { array_push($f->used_callee, 14); }
-    if ((($used_mask >> 15) & 1) != 0) { array_push($f->used_callee, 15); }
+    $callee_mask = 0;
+    if ((($used_mask >> 3) & 1) != 0)  { array_push($f->used_callee, 3);  $callee_mask = $callee_mask | (1 << 3); }
+    if ((($used_mask >> 12) & 1) != 0) { array_push($f->used_callee, 12); $callee_mask = $callee_mask | (1 << 12); }
+    if ((($used_mask >> 13) & 1) != 0) { array_push($f->used_callee, 13); $callee_mask = $callee_mask | (1 << 13); }
+    if ((($used_mask >> 14) & 1) != 0) { array_push($f->used_callee, 14); $callee_mask = $callee_mask | (1 << 14); }
+    if ((($used_mask >> 15) & 1) != 0) { array_push($f->used_callee, 15); $callee_mask = $callee_mask | (1 << 15); }
     $st->callee_bytes = count($f->used_callee) * 8;
 
-    /* Final 16-byte aligned stack frame size */
     $raw_frame = $f->alloca_bytes + $st->callee_bytes + $st->num_spills * 8 + $f->max_out_bytes;
     $rem = $raw_frame % 16;
     if ($rem != 0) { $raw_frame = $raw_frame + (16 - $rem); }
     $f->frame_size = $raw_frame;
 
-    /* Rewrite all blocks */
+    /* Pass 1: rewrite vregs to physical regs (leaving ret as op 85) */
     $bi = 0;
     while ($bi < $nb) {
         $blk = $f->blocks[$bi];
         $out = x86_inst_list_new();
-        if ($bi == 0) {
-            $p1 = x86_inst_new(15); $p1->r1 = 5; array_push($out, $p1);
-            $p2 = x86_inst_new(1);  $p2->r1 = 5; $p2->r2 = 4; array_push($out, $p2);
-            if ($f->frame_size > 0) {
-                $p3 = x86_inst_new(23); $p3->r1 = 4; $p3->imm = $f->frame_size; array_push($out, $p3);
-            }
-            $nc = count($f->used_callee);
-            $ci = 0;
-            while ($ci < $nc) {
-                $sv = x86_inst_new(4);
-                $sv->r1 = $f->used_callee[$ci];
-                $sv->base = 5;
-                $sv->disp = ra_callee_offset($f->alloca_bytes, $ci);
-                array_push($out, $sv);
-                $ci = $ci + 1;
-            }
-        }
         $ni = count($blk->insts);
         $ii = 0;
         while ($ii < $ni) {
             $ins = $blk->insts[$ii];
             if ($ins->op == 85) {
-                ra_emit_epilogue($out, $f->used_callee, $f->alloca_bytes);
+                array_push($out, $ins);
             } else {
                 ra_rewrite_inst($st, $out, $ins);
             }
@@ -1229,6 +1576,37 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
         }
         $blk->insts = $out;
         $bi = $bi + 1;
+    }
+
+    /* Pass 2: select minimal frame mode (0=rbp, 1=pure leaf, 2=minimal push/pop) + shrink-wrap */
+    $frame_mode = 0;
+    $need_align8 = false;
+    $pro_bi = 0;
+    $fast_bi = -1;
+    if ($opt_level >= 1 && $f->alloca_bytes == 0 && $st->num_spills == 0 && $f->max_out_bytes == 0) {
+        $pflags = ra_scan_phys_flags($f);
+        $has_calls = ($pflags & 1) != 0;
+        $uses_rbp = ($pflags & 2) != 0;
+        if (!$uses_rbp) {
+            $nc = count($f->used_callee);
+            if (!$has_calls && $nc == 0) {
+                $frame_mode = 1;
+                $f->frame_size = 0;
+            } else {
+                $frame_mode = 2;
+                $need_align8 = $has_calls && (($nc % 2) == 0);
+                $f->frame_size = 0;
+                $sw = ra_find_shrink_wrap($f, $callee_mask);
+                if ($sw >= 0) {
+                    $fast_bi = intdiv($sw, 1000000);
+                    $pro_bi = $sw % 1000000;
+                }
+            }
+        }
+    }
+
+    if ($nb > 0) {
+        ra_apply_frame($f, $frame_mode, $need_align8, $pro_bi, $fast_bi);
     }
 
     if ($opt_level >= 1) {
