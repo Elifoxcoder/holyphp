@@ -1049,8 +1049,20 @@ fn sema_expr_is_fresh_heap_value(AstExpr $e): bool {
         return false;
     }
     $k = $e->kind;
-    return $k == EX_NEW() || $k == EX_CLOSURE() ||
-           $k == EX_ARRAY_LIT() || $k == EX_MAP_LIT() || $k == EX_TUPLE_LIT();
+    if ($k == EX_NEW() || $k == EX_CLOSURE() ||
+        $k == EX_ARRAY_LIT() || $k == EX_MAP_LIT() || $k == EX_TUPLE_LIT()) {
+        return true;
+    }
+    if ($k == EX_CALL() && $e->callee == null) {
+        $b = $e->builtin;
+        if ($b === "array_fill" || $b === "range" || $b === "array_values" ||
+            $b === "array_keys" || $b === "array_slice" || $b === "array_merge" ||
+            $b === "array_reverse" || $b === "array_map" || $b === "array_filter" ||
+            $b === "explode" || $b === "str_split") {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn sema_expr_through_shared_ref(AstExpr $e): bool {

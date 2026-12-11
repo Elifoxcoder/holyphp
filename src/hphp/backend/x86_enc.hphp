@@ -282,10 +282,10 @@ fn enc_cmp_and_sse(ByteBuf $b, [EncReloc] $relocs, X86Inst $ins): void {
         enc_rex($b, true, $r1, -1, $r2, false);
         $b->put_u8(15); $b->put_u8(64 + ($ins->cc & 15)); /* 0F 4x */
         enc_modrm($b, 3, $r1, $r2);
-    } else if ($op == 60) { /* movsd_xx */
+    } else if ($op == 60) { /* movsd_xx -> movapd x2, x1 (zero-latency full-reg rename, breaks partial-reg false deps!) */
         $x1 = $r1 - 16; $x2 = $r2 - 16;
-        $b->put_u8(242); enc_rex($b, false, $x1, -1, $x2, false);
-        $b->put_u8(15); $b->put_u8(16); enc_modrm($b, 3, $x1, $x2);
+        $b->put_u8(102); enc_rex($b, false, $x1, -1, $x2, false);
+        $b->put_u8(15); $b->put_u8(40); enc_modrm($b, 3, $x1, $x2);
     } else if ($op == 61) { /* movsd_xm */
         $x1 = $r1 - 16;
         $b->put_u8(242); enc_rex($b, false, $x1, $ins->index, $ins->base, false);
@@ -330,6 +330,14 @@ fn enc_cmp_and_sse(ByteBuf $b, [EncReloc] $relocs, X86Inst $ins): void {
         $x2 = $r2 - 16;
         $b->put_u8(242); enc_rex($b, true, $r1, -1, $x2, false);
         $b->put_u8(15); $b->put_u8(44); enc_modrm($b, 3, $r1, $x2);
+    } else if ($op == 74) { /* sqrtsd_xx: F2 [REX] 0F 51 ModRM(3, x1, x2) */
+        $x1 = $r1 - 16; $x2 = $r2 - 16;
+        $b->put_u8(242); enc_rex($b, false, $x1, -1, $x2, false);
+        $b->put_u8(15); $b->put_u8(81); enc_modrm($b, 3, $x1, $x2);
+    } else if ($op == 75) { /* andpd_xx: 66 [REX] 0F 54 ModRM(3, x1, x2) */
+        $x1 = $r1 - 16; $x2 = $r2 - 16;
+        $b->put_u8(102); enc_rex($b, false, $x1, -1, $x2, false);
+        $b->put_u8(15); $b->put_u8(84); enc_modrm($b, 3, $x1, $x2);
     }
 }
 
@@ -368,22 +376,84 @@ fn enc_align_nop(ByteBuf $b, int $align): void {
     enc_put_multi_nop($b, $align - $rem);
 }
 
-fn enc_find_loop_headers(X86Func $f): [int] {
+fn enc_pool_ensure_lbl(int $need): void {
+    global $g_enc_lcap;
+    $n = $need < 64 ? 64 : $need;
+    if ($g_enc_lcap < $n) {
+        $nc = $g_enc_lcap > 0 ? ($g_enc_lcap * 2) : 256;
+        while ($nc < $n) { $nc = $nc * 2; }
+        global $g_enc_lbl_off; global $g_enc_l2b;
+        if ($g_enc_lcap > 0) { unsafe { iarr_release($g_enc_lbl_off); iarr_release($g_enc_l2b); } }
+        $g_enc_lbl_off = iarr_new($nc);
+        $g_enc_l2b = iarr_new($nc);
+        $g_enc_lcap = $nc;
+    }
+}
+
+fn enc_pool_ensure_blk(int $need): void {
+    global $g_enc_bcap;
+    $n = $need < 32 ? 32 : $need;
+    if ($g_enc_bcap < $n) {
+        $nc = $g_enc_bcap > 0 ? ($g_enc_bcap * 2) : 128;
+        while ($nc < $n) { $nc = $nc * 2; }
+        global $g_enc_hdrs;
+        if ($g_enc_bcap > 0) { unsafe { iarr_release($g_enc_hdrs); } }
+        $g_enc_hdrs = iarr_new($nc);
+        $g_enc_bcap = $nc;
+    }
+}
+
+fn enc_pool_ensure_patch(int $need, int $cur_len): void {
+    global $g_enc_pcap; global $g_enc_poff; global $g_enc_plbl;
+    if ($g_enc_pcap < $need) {
+        $nc = $g_enc_pcap > 0 ? ($g_enc_pcap * 2) : 256;
+        while ($nc < $need) { $nc = $nc * 2; }
+        $noff = iarr_new($nc);
+        $nlbl = iarr_new($nc);
+        $i = 0;
+        while ($i < $cur_len) {
+            iarr_set($noff, $i, iarr_get($g_enc_poff, $i));
+            iarr_set($nlbl, $i, iarr_get($g_enc_plbl, $i));
+            $i = $i + 1;
+        }
+        if ($g_enc_pcap > 0) { unsafe { iarr_release($g_enc_poff); iarr_release($g_enc_plbl); } }
+        $g_enc_poff = $noff;
+        $g_enc_plbl = $nlbl;
+        $g_enc_pcap = $nc;
+    }
+}
+
+fn enc_pool_release(): void {
+    global $g_enc_lcap; global $g_enc_bcap; global $g_enc_pcap;
+    if ($g_enc_lcap > 0) {
+        global $g_enc_lbl_off; global $g_enc_l2b;
+        unsafe { iarr_release($g_enc_lbl_off); iarr_release($g_enc_l2b); }
+        $g_enc_lcap = 0;
+    }
+    if ($g_enc_bcap > 0) {
+        global $g_enc_hdrs;
+        unsafe { iarr_release($g_enc_hdrs); }
+        $g_enc_bcap = 0;
+    }
+    if ($g_enc_pcap > 0) {
+        global $g_enc_poff; global $g_enc_plbl;
+        unsafe { iarr_release($g_enc_poff); iarr_release($g_enc_plbl); }
+        $g_enc_pcap = 0;
+    }
+}
+
+fn enc_find_loop_headers_iarr(X86Func $f, int $hdrs, int $l2b): void {
     $nb = count($f->blocks);
-    $hdrs: [int];
-    $hdrs = [];
     $bi = 0;
-    while ($bi < $nb) { array_push($hdrs, 0); $bi = $bi + 1; }
-    if ($nb < 2) { return $hdrs; }
+    while ($bi < $nb) { iarr_set($hdrs, $bi, 0); $bi = $bi + 1; }
+    if ($nb < 2) { return; }
     $nl = $f->next_label;
-    $l2b: [int];
-    $l2b = [];
     $li = 0;
-    while ($li < $nl) { array_push($l2b, -1); $li = $li + 1; }
+    while ($li < $nl) { iarr_set($l2b, $li, -1); $li = $li + 1; }
     $bi = 0;
     while ($bi < $nb) {
         $lid = $f->blocks[$bi]->label_id;
-        if ($lid >= 0 && $lid < $nl) { $l2b[$lid] = $bi; }
+        if ($lid >= 0 && $lid < $nl) { iarr_set($l2b, $lid, $bi); }
         $bi = $bi + 1;
     }
     $bi = 0;
@@ -397,9 +467,9 @@ fn enc_find_loop_headers(X86Func $f): [int] {
             if ($op == 81 || $op == 82) {
                 $lid = $ins->label;
                 if ($lid >= 0 && $lid < $nl) {
-                    $tbi = $l2b[$lid];
+                    $tbi = iarr_get($l2b, $lid);
                     if ($tbi > 0 && $tbi <= $bi) {
-                        $hdrs[$tbi] = 1;
+                        iarr_set($hdrs, $tbi, 1);
                     }
                 }
             }
@@ -407,7 +477,6 @@ fn enc_find_loop_headers(X86Func $f): [int] {
         }
         $bi = $bi + 1;
     }
-    return $hdrs;
 }
 
 fn enc_encode_func(EncTextOut $out, X86Func $f): void {
@@ -415,27 +484,31 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
     enc_align_nop($b, 16);
     $fn_start = $b->len();
 
-    $lbl_off = [];
+    $nb = count($f->blocks);
     $nl = $f->next_label;
+    enc_pool_ensure_lbl($nl);
+    enc_pool_ensure_blk($nb);
+    enc_pool_ensure_patch(64, 0);
+    global $g_enc_lbl_off; global $g_enc_l2b; global $g_enc_hdrs;
+    global $g_enc_poff; global $g_enc_plbl; global $g_enc_pcap;
+    $lbl_off = $g_enc_lbl_off;
+    $loop_hdrs = $g_enc_hdrs;
     $li = 0;
-    while ($li < $nl) { array_push($lbl_off, -1); $li = $li + 1; }
-    $loop_hdrs = enc_find_loop_headers($f);
-    $pl = new EncPatchList();
-    $pl->items = [];
-    $patches = $pl->items;
+    while ($li < $nl) { iarr_set($lbl_off, $li, -1); $li = $li + 1; }
+    enc_find_loop_headers_iarr($f, $loop_hdrs, $g_enc_l2b);
+    $np = 0;
     /* Per-function reloc list avoids O(total_relocs) Stage-0 GC tracing per instruction */
     $rl = new EncRelocList();
     $rl->items = [];
     $fn_relocs = $rl->items;
 
-    $nb = count($f->blocks);
     $bi = 0;
     while ($bi < $nb) {
         $blk = $f->blocks[$bi];
-        if ($loop_hdrs[$bi] != 0) {
+        if (iarr_get($loop_hdrs, $bi) != 0) {
             enc_align_nop($b, 16);
         }
-        $lbl_off[$blk->label_id] = $b->len();
+        iarr_set($lbl_off, $blk->label_id, $b->len());
         $ni = count($blk->insts);
         $ii = 0;
         while ($ii < $ni) {
@@ -445,12 +518,12 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
                 enc_mov_data($b, $fn_relocs, $ins);
             } else if ($op >= 20 && $op <= 47) {
                 enc_alu($b, $ins);
-            } else if ($op >= 50 && $op <= 73) {
+            } else if ($op >= 50 && $op <= 75) {
                 enc_cmp_and_sse($b, $fn_relocs, $ins);
             } else if ($op == 80) { /* local label */
-                $lbl_off[$ins->label] = $b->len();
+                iarr_set($lbl_off, $ins->label, $b->len());
             } else if ($op == 81) { /* jmp rel8 (short backward) or rel32 */
-                $t_off = intval($lbl_off[$ins->label]);
+                $t_off = iarr_get($lbl_off, $ins->label);
                 if ($t_off >= 0) {
                     $r8 = $t_off - ($b->len() + 2);
                     if ($r8 >= -128 && $r8 <= 127) {
@@ -461,13 +534,13 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
                     }
                 }
                 $b->put_u8(233); /* 0xE9 */
-                $p = new EncBranchPatch();
-                $p->patch_off = $b->len();
-                $p->label_id = $ins->label;
-                array_push($patches, $p);
+                if ($np >= $g_enc_pcap) { enc_pool_ensure_patch($np + 1, $np); }
+                iarr_set($g_enc_poff, $np, $b->len());
+                iarr_set($g_enc_plbl, $np, $ins->label);
+                $np = $np + 1;
                 $b->put_u32_le(0);
             } else if ($op == 82) { /* jcc rel8 (short backward) or rel32 */
-                $t_off = intval($lbl_off[$ins->label]);
+                $t_off = iarr_get($lbl_off, $ins->label);
                 if ($t_off >= 0) {
                     $r8 = $t_off - ($b->len() + 2);
                     if ($r8 >= -128 && $r8 <= 127) {
@@ -478,10 +551,10 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
                     }
                 }
                 $b->put_u8(15); $b->put_u8(128 + ($ins->cc & 15)); /* 0F 8x */
-                $p = new EncBranchPatch();
-                $p->patch_off = $b->len();
-                $p->label_id = $ins->label;
-                array_push($patches, $p);
+                if ($np >= $g_enc_pcap) { enc_pool_ensure_patch($np + 1, $np); }
+                iarr_set($g_enc_poff, $np, $b->len());
+                iarr_set($g_enc_plbl, $np, $ins->label);
+                $np = $np + 1;
                 $b->put_u32_le(0);
             } else if ($op == 83) { /* call_sym */
                 $b->put_u8(232); /* 0xE8 */
@@ -518,13 +591,12 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
     }
 
     /* Patch intra-function branch offsets */
-    $np = count($patches);
     $pi = 0;
     while ($pi < $np) {
-        $p = $patches[$pi];
-        $target = intval($lbl_off[$p->label_id]);
-        $rel = $target - ($p->patch_off + 4);
-        $b->patch_u32_le($p->patch_off, $rel);
+        $poff = iarr_get($g_enc_poff, $pi);
+        $target = iarr_get($lbl_off, iarr_get($g_enc_plbl, $pi));
+        $rel = $target - ($poff + 4);
+        $b->patch_u32_le($poff, $rel);
         $pi = $pi + 1;
     }
 
@@ -537,6 +609,10 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
 }
 
 fn enc_module(X86Module $m): EncTextOut {
+    global $g_enc_lcap; global $g_enc_bcap; global $g_enc_pcap;
+    $g_enc_lcap = 0;
+    $g_enc_bcap = 0;
+    $g_enc_pcap = 0;
     $out = new EncTextOut();
     $out->code = util_bytebuf_new(4096);
     $out->relocs = [];
@@ -547,5 +623,6 @@ fn enc_module(X86Module $m): EncTextOut {
         enc_encode_func($out, $m->funcs[$fi]);
         $fi = $fi + 1;
     }
+    enc_pool_release();
     return $out;
 }
