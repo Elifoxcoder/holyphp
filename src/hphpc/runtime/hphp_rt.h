@@ -266,6 +266,9 @@ hval hp_arr_set_v(hval container, hval idx, hval v); /* set on hval container */
 hval hp_arr_set_take(harr *a, hval idx, hval v);
 hval hp_arr_set_v_take(hval container, hval idx, hval v);
 void hp_arr_set(harr *a, hval idx, hval v);
+double hp_arr_get_f_t(harr *a, int64_t idx);
+void hp_arr_set_f_t(harr *a, int64_t idx, double v);
+void hp_arr_set_owner_f_t(harr **owner, int64_t idx, double v);
 hval hp_arr_set_owner(harr **owner, hval idx, hval v);
 hval hp_arr_set_hval_owner(hval *owner, hval idx, hval v);
 hval hp_arr_set_owner_take(harr **owner, hval idx, hval v);
@@ -496,13 +499,25 @@ void hp_runtime_thread_starting(void);
 
 /* ---------- objects ---------- */
 typedef void (*hp_drop_fn)(void *);
+typedef void (*hp_trace_fn)(void *);
 struct hobj {
     uint32_t rc;
+    uint16_t slab_cls; /* 0 = malloc/external, 1..5 = size-class freelist */
+    uint16_t gc_slot;  /* 0 = not in obj suspect buffer, else index+1 */
     hp_drop_fn drop; /* invoked exactly once when the strong count reaches 0 */
-    void (*trace)(void *);
+    hp_trace_fn trace;
     hp_gc_node *gc;
     hp_weak_ref *weak_refs;
 };
+void *hp_obj_new_fast(size_t sz, int64_t cls_id, hp_drop_fn drop, hp_trace_fn trace);
+void hp_free_rt(void *p);
+
+/* ---------- iarr inline fast-path runtime bridge ---------- */
+int64_t *hp_iarr_data_t(int64_t h);
+int64_t hp_iarr_cap_t(int64_t h);
+int64_t hp_iarr_get_slow_rt(int64_t h, int64_t idx);
+bool hp_iarr_set_slow_rt(int64_t h, int64_t idx, int64_t v);
+void hp_iarr_oob_rt(int64_t h, int64_t idx);
 struct hp_weak_ref {
     hobj *target;
     hp_weak_ref *next;

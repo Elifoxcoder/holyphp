@@ -118,16 +118,15 @@ void hp_object_init_rt(hobj *obj,
                        void (*trace)(void *),
                        void (*clear)(void *),
                        void (*destroy)(void *)) {
+    (void)clear;
+    (void)destroy;
     obj->rc = 1;
+    obj->slab_cls = 0;
+    obj->gc_slot = 0;
     obj->drop = drop;
     obj->trace = trace;
     obj->gc = NULL;
     obj->weak_refs = NULL;
-    hp_gc_register(obj, &obj->rc, &obj->gc, trace, clear, destroy);
-}
-
-void hp_free_rt(void *p) {
-    free(p);
 }
 
 hstr *hp_str_lit_site_rt(_Atomic(hstr *) *slot, const char *cstr) {

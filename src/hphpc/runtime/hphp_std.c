@@ -6732,6 +6732,24 @@ int64_t hp_iarr_data_ptr_t(int64_t h) {
     hp_iarr_t *a = (hp_iarr_t *)(intptr_t)h;
     return (a && a->leased) ? (int64_t)(intptr_t)a->v : 0;
 }
+int64_t *hp_iarr_data_t(int64_t h) {
+    hp_iarr_t *a = (hp_iarr_t *)(intptr_t)h;
+    return (a && a->leased) ? a->v : NULL;
+}
+int64_t hp_iarr_cap_t(int64_t h) {
+    hp_iarr_t *a = (hp_iarr_t *)(intptr_t)h;
+    return (a && a->leased) ? a->cap : 0;
+}
+int64_t hp_iarr_get_slow_rt(int64_t h, int64_t idx) {
+    return hp_iarr_get_t(h, idx);
+}
+bool hp_iarr_set_slow_rt(int64_t h, int64_t idx, int64_t v) {
+    return hp_iarr_set_t(h, idx, v);
+}
+void hp_iarr_oob_rt(int64_t h, int64_t idx) {
+    (void)h;
+    (void)idx;
+}
 hval hpbi_iarr_len(hval h) {
     hp_iarr_t *a = iarr_of(h);
     return hp_of_int(a && a->leased ? a->len : 0);
