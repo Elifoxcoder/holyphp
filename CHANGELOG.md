@@ -9,6 +9,44 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- **Size-class object freelists & lazy/ephemeral cycle GC:** Added bounded
+  size-class LIFO freelists (`<=64B` to `<=256B`, ST globals and thread-local
+  MT slabs with automatic thread-exit drain) behind `hp_obj_new_fast()`, and
+  replaced eager per-object GC node allocation with a zero-alloc lazy/ephemeral
+  cycle collector that tracks only shared-decrement suspects. Also exported
+  unboxed `[float]` runtime helpers (`hp_arr_get_f_t`, `hp_arr_set_owner_f_t`)
+  and safe `iarr` fast-path bridge helpers.
+- **Inline math intrinsics, `iarr` fast paths & direct constructor lowering:**
+  Inlined `floatval()`, `intval()`, `sqrt()`, and `abs()` directly to x86-64
+  `cvtsi2sd`/`cvttsd2si`/`sqrtsd`/`andpd`/branchless-int instructions; lowered
+  safe `iarr_get()`/`iarr_set()` to LICM-hoistable base/capacity pointers with
+  a single unsigned bounds check (`ult.i`) and indexed load/store; lowered
+  typed `[float]` reads/writes to unboxed helpers; inlined `hval === null` tag
+  checks; and emitted direct field-init moves in `hp_obj_new_fast()`
+  constructors without redundant cleanup registrations or RC bounces.
+- **XMM float register allocation, LICM, constructor inlining & 2.3x faster
+  self-compilation:** Raised Mem2Reg promotion caps and added diamond-alloca
+  and entry-store forwarding, switched XMM moves to full-register `movapd`,
+  replaced interval-smeared call clobbers with exact per-block live masks,
+  moved div-by-zero throw stubs out of hot loops, added inner-to-outer pure
+  call LICM and SIB/GEP address folding, enabled constructor and small-method
+  inlining with cross-block dead cleanup elision, and replaced per-function
+  encoder/optimizer allocations with reusable `iarr` pools — cutting full
+  self-host compilation from `34.9s` to `15.1s` (2.3x faster).
+- **Borrow-checker fix for multiple `&` reference parameters:** Fixed a false
+  positive (`conflicting borrows ... in one expression`) when passing distinct
+  local variables to functions taking two or more `&` by-ref parameters (for
+  example `mult_atav($n, $u, $v, $tmp)`), while continuing to reject genuine
+  aliasing conflicts (`f($x, $x)`).
+- **8-benchmark Benchmarks Game / Rust comparison wins:** On the 8-benchmark
+  suite (`nbody`, `spectral-norm`, `mandelbrot`, `fannkuch-redux`,
+  `binary-trees`, `prime-sieve`, `dijkstra`, `json-parse-agg`), HolyPHP is now
+  **1.55x faster overall** than 2.1.0 (`binary-trees` **3.94x** faster with
+  **26% lower peak RSS**, `nbody` **2.24x**, `mandelbrot` **2.02x** within
+  1.11x of Rust `-O3`, `fannkuch-redux` **1.73x**), beating legacy C+GCC by
+  **1.21x** and Rust `-O0` by **2.58x** geomean while compiling **4.45x faster**
+  than Rust `-O3`.
+
 ## 2.1.0 — 2026-12-11
 
 - **Adaptive Radix / pdqsort / SWAR sorting engine:** Replaced `qsort()` in

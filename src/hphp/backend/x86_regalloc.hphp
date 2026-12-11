@@ -57,7 +57,7 @@ fn ra_op_writes_r1(int $op): bool {
     if ($op == 53 || $op == 54) { return true; }
     if ($op == 60 || $op == 61) { return true; }
     if ($op >= 63 && $op <= 70) { return true; }
-    if ($op == 72 || $op == 73) { return true; }
+    if ($op >= 72 && $op <= 75) { return true; }
     if ($op == 90) { return true; }
     return false;
 }
@@ -72,7 +72,7 @@ fn ra_op_reads_r1(int $op): bool {
     if ($op == 54) { return true; }
     if ($op == 62) { return true; }
     if ($op >= 66 && $op <= 71) { return true; }
-    if ($op == 84) { return true; }
+    if ($op == 75 || $op == 84) { return true; }
     return false;
 }
 
@@ -84,7 +84,7 @@ fn ra_op_reads_r2(int $op): bool {
     if ($op == 46 || $op == 47) { return true; }
     if ($op == 50 || $op == 52 || $op == 54) { return true; }
     if ($op == 60 || $op == 64 || $op == 65) { return true; }
-    if ($op >= 66 && $op <= 73) { return true; }
+    if ($op >= 66 && $op <= 75) { return true; }
     return false;
 }
 
@@ -95,7 +95,11 @@ fn ra_caller_saved_mask(): int {
 
 fn ra_inst_phys_def_mask(X86Inst $ins): int {
     $op = $ins->op;
-    if ($op == 83 || $op == 84) { return 4039 | (65535 << 16); }
+    if ($op == 83) {
+        if ($ins->sym === "hp_throw_str") { return 0; }
+        return 4039 | (65535 << 16);
+    }
+    if ($op == 84) { return 4039 | (65535 << 16); }
     if ($op == 30) { return 4; } /* rdx */
     if ($op == 31 || $op == 26) { return 5; } /* rax | rdx */
     if ($ins->r1 >= 0 && $ins->r1 < 32 && ra_op_writes_r1($op)) {
@@ -198,10 +202,18 @@ fn ra_pool_ensure_bcap(RaState $st, int $need): void {
         $nc = $g_ra_bcap > 0 ? ($g_ra_bcap * 2) : 128;
         while ($nc < $n) { $nc = $nc * 2; }
         global $g_ra_bs; global $g_ra_be; global $g_ra_bd;
-        if ($g_ra_bcap > 0) { unsafe { iarr_release($g_ra_bs); iarr_release($g_ra_be); iarr_release($g_ra_bd); } }
+        global $g_ra_bvis; global $g_ra_bq;
+        if ($g_ra_bcap > 0) {
+            unsafe {
+                iarr_release($g_ra_bs); iarr_release($g_ra_be); iarr_release($g_ra_bd);
+                iarr_release($g_ra_bvis); iarr_release($g_ra_bq);
+            }
+        }
         $g_ra_bs = iarr_new($nc);
         $g_ra_be = iarr_new($nc);
         $g_ra_bd = iarr_new($nc);
+        $g_ra_bvis = iarr_new($nc);
+        $g_ra_bq = iarr_new($nc);
         $g_ra_bcap = $nc;
     }
     global $g_ra_bs; global $g_ra_be; global $g_ra_bd;
@@ -298,7 +310,11 @@ fn ra_pool_release(): void {
     }
     if ($g_ra_bcap > 0) {
         global $g_ra_bs; global $g_ra_be; global $g_ra_bd;
-        unsafe { iarr_release($g_ra_bs); iarr_release($g_ra_be); iarr_release($g_ra_bd); }
+        global $g_ra_bvis; global $g_ra_bq;
+        unsafe {
+            iarr_release($g_ra_bs); iarr_release($g_ra_be); iarr_release($g_ra_bd);
+            iarr_release($g_ra_bvis); iarr_release($g_ra_bq);
+        }
         $g_ra_bcap = 0;
     }
     if ($g_ra_bscap > 0) {
@@ -473,11 +489,51 @@ fn ra_coalesce_copies(X86Func $f, RaState $st): void {
 
 /* ---------------- Liveness & Live Interval Construction ---------------- */
 
+fn ra_mark_natural_loop(X86Func $f, int $hdr, int $tail, int $nb, int $bd, int $vis, int $q, int $gen): void {
+    iarr_set($vis, $hdr, $gen);
+    $d = iarr_get($bd, $hdr);
+    if ($d < 4) { iarr_set($bd, $hdr, $d + 1); }
+    if ($tail == $hdr) { return; }
+    iarr_set($vis, $tail, $gen);
+    $dt = iarr_get($bd, $tail);
+    if ($dt < 4) { iarr_set($bd, $tail, $dt + 1); }
+    iarr_set($q, 0, $tail);
+    $qh = 0;
+    $qt = 1;
+    while ($qh < $qt) {
+        $cur = iarr_get($q, $qh);
+        $qh = $qh + 1;
+        $preds = $f->blocks[$cur]->preds;
+        $np = count($preds);
+        $pi = 0;
+        while ($pi < $np) {
+            $p = $preds[$pi];
+            if ($p >= 0 && $p < $nb && ($p > 0 || $hdr == 0) && iarr_get($vis, $p) != $gen) {
+                iarr_set($vis, $p, $gen);
+                $dp = iarr_get($bd, $p);
+                if ($dp < 4) { iarr_set($bd, $p, $dp + 1); }
+                iarr_set($q, $qt, $p);
+                $qt = $qt + 1;
+            }
+            $pi = $pi + 1;
+        }
+    }
+}
+
 fn ra_compute_loop_depths(X86Func $f, RaState $st): void {
     $nb = $st->num_blocks;
     $bd = $st->blk_depth;
+    global $g_ra_bvis; global $g_ra_bq;
+    $vis = $g_ra_bvis;
+    $q = $g_ra_bq;
     $bi = 0;
-    while ($bi < $nb) { iarr_set($bd, $bi, 0); $bi = $bi + 1; }
+    while ($bi < $nb) {
+        iarr_set($bd, $bi, 0);
+        iarr_set($vis, $bi, 0);
+        $bi = $bi + 1;
+    }
+    $use_bfs = ($nb <= 256);
+    $gen = 0;
     $bi = 0;
     while ($bi < $nb) {
         $succs = $f->blocks[$bi]->succs;
@@ -486,11 +542,16 @@ fn ra_compute_loop_depths(X86Func $f, RaState $st): void {
         while ($si < $ns) {
             $s = $succs[$si];
             if ($s >= 0 && $s <= $bi) {
-                $k = $s;
-                while ($k <= $bi) {
-                    $d = iarr_get($bd, $k);
-                    if ($d < 4) { iarr_set($bd, $k, $d + 1); }
-                    $k = $k + 1;
+                if ($use_bfs) {
+                    $gen = $gen + 1;
+                    ra_mark_natural_loop($f, $s, $bi, $nb, $bd, $vis, $q, $gen);
+                } else {
+                    $k = $s;
+                    while ($k <= $bi) {
+                        $d = iarr_get($bd, $k);
+                        if ($d < 4) { iarr_set($bd, $k, $d + 1); }
+                        $k = $k + 1;
+                    }
                 }
             }
             $si = $si + 1;
@@ -732,6 +793,129 @@ fn ra_compute_forbid_masks(RaState $st): void {
     }
 }
 
+fn ra_forbid_apply_thru_word(int $word, int $vbase, int $mask, int $forb): void {
+    $m = $word;
+    $b = 0;
+    while ($m != 0) {
+        if (($m & 255) == 0) { $m = $m >> 8; $b = $b + 8; continue; }
+        if (($m & 1) != 0) {
+            $v = $vbase + $b;
+            iarr_set($forb, $v, iarr_get($forb, $v) | $mask);
+        }
+        $m = $m >> 1;
+        $b = $b + 1;
+    }
+}
+
+fn ra_forbid_apply_part_word(RaState $st, int $word, int $in_w, int $out_w, int $vbase,
+                             int $bs, int $be, int $pdi, int $pdi_end, int $pli, int $pli_end): void {
+    $ivs = $st->iv_start;
+    $ive = $st->iv_end;
+    $forb = $st->forbid;
+    $ppos = $st->pdef_pos;
+    $pmsk = $st->pdef_mask;
+    $pls = $st->pl_start;
+    $ple = $st->pl_end;
+    $plm = $st->pl_mask;
+    $m = $word;
+    $b = 0;
+    while ($m != 0) {
+        if (($m & 255) == 0) { $m = $m >> 8; $b = $b + 8; continue; }
+        if (($m & 1) != 0) {
+            $v = $vbase + $b;
+            $s = iarr_get($ivs, $v);
+            $e = iarr_get($ive, $v);
+            $is_in = (($in_w >> $b) & 1) != 0;
+            $is_out = (($out_w >> $b) & 1) != 0;
+            $lo_p = $is_in ? $bs : (($s > $bs) ? $s : $bs);
+            $hi_p = $is_out ? ($be + 1) : (($e < $be + 1) ? $e : ($be + 1));
+            $fm = iarr_get($forb, $v);
+            if ($hi_p > $lo_p) {
+                $k = $pdi;
+                while ($k < $pdi_end) {
+                    $pp = iarr_get($ppos, $k);
+                    if ($pp >= $hi_p) { break; }
+                    if ($pp >= $lo_p) { $fm = $fm | iarr_get($pmsk, $k); }
+                    $k = $k + 1;
+                }
+            }
+            if ($hi_p >= $lo_p) {
+                $k = $pli;
+                while ($k < $pli_end) {
+                    if (iarr_get($ple, $k) > $lo_p && iarr_get($pls, $k) < $hi_p) {
+                        $fm = $fm | iarr_get($plm, $k);
+                    }
+                    $k = $k + 1;
+                }
+            }
+            iarr_set($forb, $v, $fm);
+        }
+        $m = $m >> 1;
+        $b = $b + 1;
+    }
+}
+
+fn ra_compute_forbid_masks_exact(X86Func $f, RaState $st, int $use_bs, int $def_bs, int $in_bs, int $out_bs): void {
+    $npd = $st->pdef_len;
+    $npl = $st->pl_len;
+    if ($npd == 0 && $npl == 0) { return; }
+    $nb = $st->num_blocks;
+    $nw = $st->num_words;
+    $ppos = $st->pdef_pos;
+    $pmsk = $st->pdef_mask;
+    $ple = $st->pl_end;
+    $plm = $st->pl_mask;
+    $forb = $st->forbid;
+    $pdi = 0;
+    $pli = 0;
+    $bi = 0;
+    while ($bi < $nb) {
+        if (count($f->blocks[$bi]->insts) == 0) { $bi = $bi + 1; continue; }
+        $bs = iarr_get($st->blk_start, $bi);
+        $be = iarr_get($st->blk_end, $bi);
+        while ($pdi < $npd && iarr_get($ppos, $pdi) < $bs) { $pdi = $pdi + 1; }
+        $pdi_end = $pdi;
+        $blk_pm = 0;
+        while ($pdi_end < $npd && iarr_get($ppos, $pdi_end) <= $be) {
+            $blk_pm = $blk_pm | iarr_get($pmsk, $pdi_end);
+            $pdi_end = $pdi_end + 1;
+        }
+        while ($pli < $npl && iarr_get($ple, $pli) < $bs) { $pli = $pli + 1; }
+        $pli_end = $pli;
+        $blk_lm = 0;
+        while ($pli_end < $npl && iarr_get($ple, $pli_end) <= $be) {
+            $blk_lm = $blk_lm | iarr_get($plm, $pli_end);
+            $pli_end = $pli_end + 1;
+        }
+        $blk_all = $blk_pm | $blk_lm;
+        if ($blk_all != 0) {
+            $bbase = $bi * $nw;
+            $w = 0;
+            while ($w < $nw) {
+                $idx = $bbase + $w;
+                $in_w = iarr_get($in_bs, $idx);
+                $out_w = iarr_get($out_bs, $idx);
+                $any_w = $in_w | $out_w | iarr_get($use_bs, $idx) | iarr_get($def_bs, $idx);
+                if ($any_w != 0) {
+                    $thru_w = $in_w & $out_w & (~iarr_get($def_bs, $idx));
+                    if ($thru_w != 0) {
+                        ra_forbid_apply_thru_word($thru_w, $w * 63, $blk_all, $forb);
+                    }
+                    $part_w = $any_w & (~$thru_w);
+                    if ($part_w != 0) {
+                        ra_forbid_apply_part_word($st, $part_w, $in_w, $out_w, $w * 63,
+                                                  $bs, $be, $pdi, $pdi_end, $pli, $pli_end);
+                    }
+                }
+                $w = $w + 1;
+            }
+        }
+        $pdi = $pdi_end;
+        $pli = $pli_end;
+        $bi = $bi + 1;
+    }
+}
+
 fn ra_build_liveness(X86Func $f, RaState $st): void {
     $nb = $st->num_blocks;
     $nw = $st->num_words;
@@ -825,8 +1009,10 @@ fn ra_build_liveness(X86Func $f, RaState $st): void {
 
     if ($track_bs) {
         ra_solve_dataflow($f, $st, $use_bs, $def_bs, $in_bs, $out_bs);
+        ra_compute_forbid_masks_exact($f, $st, $use_bs, $def_bs, $in_bs, $out_bs);
+    } else {
+        ra_compute_forbid_masks($st);
     }
-    ra_compute_forbid_masks($st);
 }
 
 /* ---------------- Linear Scan Allocation (Zero-Allocation) ---------------- */
@@ -1174,23 +1360,54 @@ fn ra_can_drop_test_after(X86Inst $prev, X86Inst $cur, X86Inst $next, bool $has_
 fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
     $ni = count($blk->insts);
     if ($ni == 0) { return; }
-    $out = x86_inst_list_new();
-    $nout = 0;
+    $insts = $blk->insts;
+    /* Fast check: scan whether any instruction will be dropped/folded before allocating $out */
+    $needs_rebuild = false;
     $ii = 0;
     while ($ii < $ni) {
-        $ins = $blk->insts[$ii];
+        $ins = $insts[$ii];
+        $op = $ins->op;
+        if (($op == 1 || $op == 60) && $ins->r1 == $ins->r2) { $needs_rebuild = true; break; }
+        if (($op == 21 || $op == 23 || $op == 37 || $op == 39 || $op == 41 || $op == 43 || $op == 45) && $ins->imm == 0) {
+            $needs_rebuild = true; break;
+        }
+        if ($ii > 0) {
+            $prev = $insts[$ii - 1];
+            $pop = $prev->op;
+            if (($pop == 4 && $op == 3) || ($pop == 62 && $op == 61) ||
+                ($pop == 1 && $op == 1) || ($pop == 60 && $op == 60) ||
+                ($op == 52 && $ins->r1 == $ins->r2)) {
+                $needs_rebuild = true; break;
+            }
+        }
+        if ($op == 82 && $ii == $ni - 2 && $insts[$ii + 1]->op == 81) {
+            $nxt = $insts[$ii + 1];
+            if ($ins->label == $nxt->label || $ins->label == $next_lbl) { $needs_rebuild = true; break; }
+        }
+        if ($op == 81 && $ii == $ni - 1 && $ins->label == $next_lbl) { $needs_rebuild = true; break; }
+        $ii = $ii + 1;
+    }
+    if (!$needs_rebuild) { return; }
+    $out = x86_inst_list_new();
+    $nout = 0;
+    $dropped = false;
+    $ii = 0;
+    while ($ii < $ni) {
+        $ins = $insts[$ii];
         $op = $ins->op;
 
         /* 1. Drop redundant self-moves */
         if (($op == 1 || $op == 60) && $ins->r1 == $ins->r2) {
+            $dropped = true;
             $ii = $ii + 1;
             continue;
         }
 
         /* 2. Drop no-op immediate ALU when next instruction does not read flags */
         if (($op == 21 || $op == 23 || $op == 37 || $op == 39 || $op == 41 || $op == 43 || $op == 45) && $ins->imm == 0) {
-            $next_reads_fl = ($ii + 1 < $ni) && ra_op_reads_flags($blk->insts[$ii + 1]->op);
+            $next_reads_fl = ($ii + 1 < $ni) && ra_op_reads_flags($insts[$ii + 1]->op);
             if (!$next_reads_fl) {
+                $dropped = true;
                 $ii = $ii + 1;
                 continue;
             }
@@ -1203,6 +1420,7 @@ fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
             if ($pop == 4 && $op == 3 && $prev->base == 5 && $prev->index == -1 &&
                 $ins->base == 5 && $ins->index == -1 && $ins->disp == $prev->disp) {
                 if ($ins->r1 == $prev->r1) {
+                    $dropped = true;
                     $ii = $ii + 1;
                     continue;
                 }
@@ -1219,6 +1437,7 @@ fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
             } else if ($pop == 62 && $op == 61 && $prev->base == 5 && $prev->index == -1 &&
                        $ins->base == 5 && $ins->index == -1 && $ins->disp == $prev->disp) {
                 if ($ins->r1 == $prev->r1) {
+                    $dropped = true;
                     $ii = $ii + 1;
                     continue;
                 }
@@ -1232,13 +1451,15 @@ fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
                 continue;
             } else if ((($pop == 1 && $op == 1) || ($pop == 60 && $op == 60)) &&
                        $ins->r1 == $prev->r2 && $ins->r2 == $prev->r1) {
+                $dropped = true;
                 $ii = $ii + 1;
                 continue;
             }
             /* 4. Drop redundant testq r, r after flag-setting ALU */
             if ($op == 52 && $ins->r1 == $ins->r2 && $ii + 1 < $ni) {
-                $has_2nd = ($ii + 2 < $ni) && ra_op_reads_flags($blk->insts[$ii + 2]->op);
-                if (ra_can_drop_test_after($prev, $ins, $blk->insts[$ii + 1], $has_2nd)) {
+                $has_2nd = ($ii + 2 < $ni) && ra_op_reads_flags($insts[$ii + 2]->op);
+                if (ra_can_drop_test_after($prev, $ins, $insts[$ii + 1], $has_2nd)) {
+                    $dropped = true;
                     $ii = $ii + 1;
                     continue;
                 }
@@ -1247,23 +1468,23 @@ fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
 
         /* 5. Branch inversion & redundant same-target branch at block end */
         if ($op == 82 && $ii == $ni - 2) {
-            $nxt = $blk->insts[$ii + 1];
+            $nxt = $insts[$ii + 1];
             if ($nxt->op == 81) {
                 if ($ins->label == $nxt->label) {
-                    /* Both paths go to same target -> just emit jmp (if not fallthrough) */
                     if ($nxt->label != $next_lbl) {
                         array_push($out, $nxt);
                         $nout = $nout + 1;
                     }
+                    $dropped = true;
                     $ii = $ii + 2;
                     continue;
                 }
                 if ($ins->label == $next_lbl) {
-                    /* jcc next_lbl; jmp other_lbl -> j(cc^1) other_lbl */
                     $ins->cc = $ins->cc ^ 1;
                     $ins->label = $nxt->label;
                     array_push($out, $ins);
                     $nout = $nout + 1;
+                    $dropped = true;
                     $ii = $ii + 2;
                     continue;
                 }
@@ -1272,6 +1493,7 @@ fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
 
         /* 6. Drop fallthrough jmp to immediately following block */
         if ($op == 81 && $ii == $ni - 1 && $ins->label == $next_lbl) {
+            $dropped = true;
             $ii = $ii + 1;
             continue;
         }
@@ -1280,7 +1502,9 @@ fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
         $nout = $nout + 1;
         $ii = $ii + 1;
     }
-    $blk->insts = $out;
+    if ($dropped) {
+        $blk->insts = $out;
+    }
 }
 
 fn ra_peephole(X86Func $f): void {
@@ -1476,6 +1700,61 @@ fn ra_apply_frame(X86Func $f, int $frame_mode, bool $need_align8, int $pro_bi, i
     }
 }
 
+fn ra_rewrite_blocks(X86Func $f, RaState $st): void {
+    $nb = $st->num_blocks;
+    $asgn = $st->assign;
+    $bi = 0;
+    while ($bi < $nb) {
+        $blk = $f->blocks[$bi];
+        $insts = $blk->insts;
+        $ni = count($insts);
+        $can_inplace = true;
+        $ii = 0;
+        while ($ii < $ni) {
+            $ins = $insts[$ii];
+            $r1 = $ins->r1;
+            $r2 = $ins->r2;
+            $bs = $ins->base;
+            $ix = $ins->index;
+            $r1p = ($r1 >= 32) ? iarr_get($asgn, $r1 - 32) : $r1;
+            $r2p = ($r2 >= 32) ? iarr_get($asgn, $r2 - 32) : $r2;
+            if (($r1 >= 32 && $r1p < 0) || ($r2 >= 32 && $r2p < 0) ||
+                ($bs >= 32 && iarr_get($asgn, $bs - 32) < 0) ||
+                ($ix >= 32 && iarr_get($asgn, $ix - 32) < 0) ||
+                (($ins->op == 1 || $ins->op == 60) && $r1p == $r2p)) {
+                $can_inplace = false;
+                break;
+            }
+            $ii = $ii + 1;
+        }
+        if ($can_inplace) {
+            $ii = 0;
+            while ($ii < $ni) {
+                $ins = $insts[$ii];
+                if ($ins->r1 >= 32)    { $ins->r1 = iarr_get($asgn, $ins->r1 - 32); }
+                if ($ins->r2 >= 32)    { $ins->r2 = iarr_get($asgn, $ins->r2 - 32); }
+                if ($ins->base >= 32)  { $ins->base = iarr_get($asgn, $ins->base - 32); }
+                if ($ins->index >= 32) { $ins->index = iarr_get($asgn, $ins->index - 32); }
+                $ii = $ii + 1;
+            }
+        } else {
+            $out = x86_inst_list_new();
+            $ii = 0;
+            while ($ii < $ni) {
+                $ins = $insts[$ii];
+                if ($ins->op == 85) {
+                    array_push($out, $ins);
+                } else {
+                    ra_rewrite_inst($st, $out, $ins);
+                }
+                $ii = $ii + 1;
+            }
+            $blk->insts = $out;
+        }
+        $bi = $bi + 1;
+    }
+}
+
 fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
     $nv = $f->next_vreg - 32;
     if ($nv < 0) { $nv = 0; }
@@ -1558,25 +1837,8 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
     if ($rem != 0) { $raw_frame = $raw_frame + (16 - $rem); }
     $f->frame_size = $raw_frame;
 
-    /* Pass 1: rewrite vregs to physical regs (leaving ret as op 85) */
-    $bi = 0;
-    while ($bi < $nb) {
-        $blk = $f->blocks[$bi];
-        $out = x86_inst_list_new();
-        $ni = count($blk->insts);
-        $ii = 0;
-        while ($ii < $ni) {
-            $ins = $blk->insts[$ii];
-            if ($ins->op == 85) {
-                array_push($out, $ins);
-            } else {
-                ra_rewrite_inst($st, $out, $ins);
-            }
-            $ii = $ii + 1;
-        }
-        $blk->insts = $out;
-        $bi = $bi + 1;
-    }
+    /* Pass 1: rewrite vregs to physical regs (in-place fast path when block has zero spills & zero dropped moves) */
+    ra_rewrite_blocks($f, $st);
 
     /* Pass 2: select minimal frame mode (0=rbp, 1=pure leaf, 2=minimal push/pop) + shrink-wrap */
     $frame_mode = 0;

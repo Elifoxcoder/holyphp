@@ -1445,6 +1445,28 @@ fn borrow_collect_call_arg(BorrowCfg $cfg, BorrowNode $n, AstExpr $arg, int $idx
     borrow_collect_call_arg_post($cfg, $n, $arg, $idx, $target, $pm, $param_type, $name, $ret_param, $ret_holder);
 }
 
+fn borrow_type_is_slot_only_byref(AstType $t): bool {
+    if ($t == null) {
+        return false;
+    }
+    $k = $t->kind;
+    return $k == TY_BOOL() || $k == TY_INT() || $k == TY_I8() ||
+           $k == TY_I16() || $k == TY_I32() || $k == TY_I64() || $k == TY_I128() ||
+           $k == TY_FLOAT() || $k == TY_F32() || $k == TY_F64() || $k == TY_STRING() ||
+           $k == TY_ARRAY() || $k == TY_VEC() || $k == TY_MAP() ||
+           $k == TY_SET() || $k == TY_TUPLE();
+}
+
+fn borrow_distinct_byref_slots(AstVarSym $a, AstVarSym $b): bool {
+    if ($a == null || $b == null) {
+        return false;
+    }
+    if ($a === $b || borrow_same_global($a, $b)) {
+        return false;
+    }
+    return !borrow_scalar_ref_origins_may_alias($a, $b);
+}
+
 fn borrow_collect_call_arg_post(BorrowCfg $cfg, BorrowNode $n, AstExpr $arg, int $idx, AstFn $target, AstParam $pm, AstType $param_type, string $name, int $ret_param, AstVarSym $ret_holder): void {
     $is_ref_param = ($param_type != null &&
         ($param_type->kind == TY_REF() || $param_type->kind == TY_MUTREF()));
@@ -1455,9 +1477,11 @@ fn borrow_collect_call_arg_post(BorrowCfg $cfg, BorrowNode $n, AstExpr $arg, int
             $v = $arg->sym;
             borrow_event_add($cfg, $n, $v, null, $arg, true, $arg->tok);
             $nb = count($n->borrows);
-            if ($nb > 0 && $param_type != null &&
-                ($param_type->kind == TY_BOOL() || $param_type->kind == TY_INT() ||
-                 $param_type->kind == TY_FLOAT() || $param_type->kind == TY_STRING())) {
+            $slot_ty = $param_type;
+            if ($slot_ty == null || $slot_ty->kind == TY_MIXED()) {
+                $slot_ty = $arg->type;
+            }
+            if ($nb > 0 && borrow_type_is_slot_only_byref($slot_ty)) {
                 $n->borrows[$nb - 1]->slot_only = true;
             }
         }
@@ -2913,6 +2937,10 @@ fn borrow_check_event_in_expr_writes(BorrowNode $n, BorrowEvent $ev): void {
             borrow_alts_exclusive($ev->alternatives, $write->alternatives)) {
             continue;
         }
+        if ($ev->slot_only && !$write->unknown_global && !$write->unknown_object &&
+            $write->origin != null && borrow_distinct_byref_slots($ev->origin, $write->origin)) {
+            continue;
+        }
         $overlaps = borrow_borrowed_places_overlap(
             $ev->origin, $ev->place, $write->origin, $write->place);
         if ($write->unknown_global &&
@@ -2970,11 +2998,7 @@ fn borrow_check_node_borrows(BorrowNode $n, int $node_idx, BorrowLiveState $st):
                 continue;
             }
             $distinct_slots = $other->slot_only && $ev->slot_only &&
-                $other->origin !== $ev->origin &&
-                !$other->origin->is_param && !$ev->origin->is_param &&
-                !$other->origin->alias_unknown && !$ev->origin->alias_unknown &&
-                $other->origin->alias_origin == null && $ev->origin->alias_origin == null &&
-                !borrow_same_global($other->origin, $ev->origin);
+                borrow_distinct_byref_slots($other->origin, $ev->origin);
             if (!$distinct_slots &&
                 borrow_borrowed_places_overlap($other->origin, $other->place,
                                                $ev->origin, $ev->place) &&
@@ -2989,6 +3013,7 @@ fn borrow_check_node_borrows(BorrowNode $n, int $node_idx, BorrowLiveState $st):
                 $use = $n->flow[$u];
                 if ($use->kind != borrow_flow_use() || $use->borrow_source ||
                     $use->reborrow_source || borrow_alts_exclusive($ev->alternatives, $use->alternatives) ||
+                    ($ev->slot_only && borrow_distinct_byref_slots($ev->origin, $use->var)) ||
                     !borrow_borrowed_places_overlap($ev->origin, $ev->place, $use->var, $use->place)) {
                     continue;
                 }

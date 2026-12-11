@@ -216,6 +216,8 @@ fn x86_op_xorpd_xx(): int    { return 70; } /* xorpd x2, x1 */
 fn x86_op_ucomisd_xx(): int  { return 71; } /* ucomisd x2, x1 (flags = x1 - x2) */
 fn x86_op_cvtsi2sd(): int    { return 72; } /* cvtsi2sdq gp(r2), xmm(r1) */
 fn x86_op_cvttsd2si(): int   { return 73; } /* cvttsd2siq xmm(r2), gp(r1) */
+fn x86_op_sqrtsd_xx(): int   { return 74; } /* sqrtsd x2, x1 */
+fn x86_op_andpd_xx(): int    { return 75; } /* andpd x2, x1 */
 
 /* Control flow & labels */
 fn x86_op_label(): int       { return 80; } /* local label definition (label_id) */
@@ -299,6 +301,7 @@ class X86Module {
     public bool $has_div0_err;
     public bool $has_mod0_err;
     public bool $has_neg_mask;
+    public bool $has_abs_mask;
 }
 
 /* ---------------- Constructors & Helpers ---------------- */
@@ -313,6 +316,7 @@ fn x86_module_new(): X86Module {
     $m->has_div0_err = false;
     $m->has_mod0_err = false;
     $m->has_neg_mask = false;
+    $m->has_abs_mask = false;
     return $m;
 }
 
@@ -522,6 +526,19 @@ fn x86_ensure_neg_mask(X86Module $m): string {
         x86_add_data($m, ".Lhp_f64_negmask", true, 0, 16, $raw, 0);
     }
     return ".Lhp_f64_negmask";
+}
+
+fn x86_ensure_abs_mask(X86Module $m): string {
+    if (!$m->has_abs_mask) {
+        $m->has_abs_mask = true;
+        $bb = util_bytebuf_new(16);
+        $bb->put_u64_le(9223372036854775807);
+        $bb->put_u64_le(0);
+        $raw = $bb->to_string();
+        $bb->dispose();
+        x86_add_data($m, ".Lhp_f64_absmask", true, 0, 16, $raw, 0);
+    }
+    return ".Lhp_f64_absmask";
 }
 
 fn x86_ensure_div0_err(X86Module $m): string {

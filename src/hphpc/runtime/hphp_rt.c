@@ -55,10 +55,25 @@ static inline void *hp_malloc_oom(size_t n) {
     return p;
 }
 
+#if defined(__x86_64__) && !defined(__cplusplus)
+_Static_assert(sizeof(hobj) == 40, "hobj size ABI mismatch");
+_Static_assert(offsetof(hobj, rc) == 0, "hobj.rc offset ABI mismatch");
+_Static_assert(offsetof(hobj, slab_cls) == 4, "hobj.slab_cls offset ABI mismatch");
+_Static_assert(offsetof(hobj, gc_slot) == 6, "hobj.gc_slot offset ABI mismatch");
+_Static_assert(offsetof(hobj, drop) == 8, "hobj.drop offset ABI mismatch");
+_Static_assert(offsetof(hobj, trace) == 16, "hobj.trace offset ABI mismatch");
+_Static_assert(offsetof(hobj, gc) == 24, "hobj.gc offset ABI mismatch");
+_Static_assert(offsetof(hobj, weak_refs) == 32, "hobj.weak_refs offset ABI mismatch");
+_Static_assert(sizeof(hval) == 16, "hval size ABI mismatch");
+_Static_assert(sizeof(harr) == 72, "harr size ABI mismatch");
+_Static_assert(sizeof(hclosure) == 48, "hclosure size ABI mismatch");
+#endif
+
 /* Bounded LIFO size-class freelists for the hottest runtime objects:
  *   - harr (72B)
  *   - hval[4] (64B) & hval[8] (128B)
  *   - small hstr (cap=40 -> 64B, len<=39) & medium hstr (cap=104 -> 128B, len<=103)
+ *   - user objects (<=64B, <=96B, <=128B, <=192B, <=256B) via hp_obj_new_fast/hp_free_rt
  * Every block is an individual malloc() allocation so external realloc/free
  * stays 100% valid, and strict per-class caps keep RSS completely flat.
  * Under HP_RUNTIME_NO_THREADS these are plain static globals (zero TLS cost).
@@ -66,6 +81,7 @@ static inline void *hp_malloc_oom(size_t n) {
  * worker caches on thread exit so spawned threads never leak. */
 #define HP_STR_CAP_S 40u
 #define HP_STR_CAP_M 104u
+#define HP_OBJ_FL_CLASSES 5u
 
 #ifdef HP_RUNTIME_NO_THREADS
 #define HP_FL_CAP_HARR   1024u
@@ -73,13 +89,22 @@ static inline void *hp_malloc_oom(size_t n) {
 #define HP_FL_CAP_HV8    1024u
 #define HP_FL_CAP_STR_S  1024u
 #define HP_FL_CAP_STR_M   512u
+static const uint32_t hp_obj_fl_cap[HP_OBJ_FL_CLASSES] = {
+    4096u, 4096u, 4096u, 1024u, 1024u
+};
 #else
 #define HP_FL_CAP_HARR    256u
 #define HP_FL_CAP_HV4     256u
 #define HP_FL_CAP_HV8     256u
 #define HP_FL_CAP_STR_S   256u
 #define HP_FL_CAP_STR_M   128u
+static const uint32_t hp_obj_fl_cap[HP_OBJ_FL_CLASSES] = {
+    512u, 512u, 512u, 256u, 256u
+};
 #endif
+static const size_t hp_obj_fl_size[HP_OBJ_FL_CLASSES] = {
+    64u, 96u, 128u, 192u, 256u
+};
 
 typedef struct {
     void *head;
@@ -92,6 +117,7 @@ typedef struct {
     hp_freelist hv8_fl;
     hp_freelist str_s_fl;
     hp_freelist str_m_fl;
+    hp_freelist obj_fl[HP_OBJ_FL_CLASSES];
 } hp_fl_cache;
 
 #ifdef HP_RUNTIME_NO_THREADS
@@ -122,6 +148,9 @@ static void hp_fl_thread_dtor(void *arg) {
     hp_fl_drain_one(&c->hv8_fl);
     hp_fl_drain_one(&c->str_s_fl);
     hp_fl_drain_one(&c->str_m_fl);
+    for (unsigned i = 0; i < HP_OBJ_FL_CLASSES; i++) {
+        hp_fl_drain_one(&c->obj_fl[i]);
+    }
 }
 
 static void hp_fl_key_init(void) {
@@ -206,6 +235,7 @@ struct hp_gc_node {
     void (*destroy)(void *);
     int64_t trial;
     bool marked;
+    bool ephemeral;
     int32_t suspect_idx;
     uint64_t epoch;
     struct hp_gc_node *prev;
@@ -288,11 +318,6 @@ hstr *hp_region_str_copy(hp_region *region, const hstr *source) {
 }
 static hp_gc_node *hp_gc_nodes;
 static size_t hp_gc_node_count;
-#ifdef HP_RUNTIME_NO_THREADS
-static uint16_t hp_gc_release_count;
-#else
-static HP_THREAD_QUAL uint16_t hp_gc_release_count;
-#endif
 static bool hp_gc_collecting;
 #ifdef HP_RUNTIME_NO_THREADS
 static unsigned hp_gc_drop_depth;
@@ -393,8 +418,27 @@ static hp_gc_node *hp_gc_free_head;
 static uint32_t hp_gc_free_count;
 #define HP_GC_NODE_FL_CAP 512u
 #define HP_GC_SUSPECT_TRIGGER 256u
+#define HP_GC_OBJ_SUSPECT_MIN 256u
+#define HP_GC_OBJ_SUSPECT_MAX 65534u
 static hp_gc_node *hp_gc_suspects[HP_GC_SUSPECT_TRIGGER];
 static size_t hp_gc_suspect_len;
+static hobj **hp_gc_obj_suspects;
+static size_t hp_gc_obj_suspect_len;
+static size_t hp_gc_obj_suspect_cap;
+static size_t hp_gc_obj_threshold = HP_GC_OBJ_SUSPECT_MIN;
+
+static inline void hp_gc_obj_suspect_remove_locked(hobj *h) {
+    uint16_t slot = h->gc_slot;
+    if (__builtin_expect(slot == 0u, 1)) return;
+    size_t si = (size_t)(slot - 1u);
+    size_t last = --hp_gc_obj_suspect_len;
+    if (si != last) {
+        hobj *moved = hp_gc_obj_suspects[last];
+        hp_gc_obj_suspects[si] = moved;
+        moved->gc_slot = (uint16_t)(si + 1u);
+    }
+    h->gc_slot = 0u;
+}
 
 static void hp_gc_suspect_remove_locked(hp_gc_node *node) {
     if (node->suspect_idx >= 0) {
@@ -430,14 +474,91 @@ static void hp_gc_unregister(hp_gc_node **slot) {
     hp_gc_unlock();
 }
 
-void hp_gc_register(void *ptr, uint32_t *rc, hp_gc_node **slot,
-                    void (*trace)(void *), void (*clear)(void *),
-                    void (*destroy)(void *)) {
-    hp_gc_lock();
-    if (!ptr || !rc || !slot || *slot || hp_gc_collecting) {
-        hp_gc_unlock();
+#ifdef HP_RUNTIME_NO_THREADS
+static bool hp_gc_deferring_free;
+#else
+static HP_THREAD_QUAL bool hp_gc_deferring_free;
+#endif
+static void **hp_gc_deferred;
+static size_t hp_gc_deferred_len, hp_gc_deferred_cap;
+
+static void hp_gc_defer_free_push(void *p) {
+    if (hp_gc_deferred_len == hp_gc_deferred_cap) {
+        size_t cap = hp_gc_deferred_cap ? hp_gc_deferred_cap * 2 : 64;
+        void **items = (void **)realloc(hp_gc_deferred, cap * sizeof(*items));
+        if (!items) return; /* OOM during cycle teardown: avoid UAF */
+        hp_gc_deferred = items;
+        hp_gc_deferred_cap = cap;
+    }
+    hp_gc_deferred[hp_gc_deferred_len++] = p;
+}
+
+static inline uint16_t hp_obj_size_class(size_t sz) {
+    if (__builtin_expect(sz <= 64u, 0))  return 1u;
+    if (__builtin_expect(sz <= 96u, 1))  return 2u;
+    if (__builtin_expect(sz <= 128u, 1)) return 3u;
+    if (sz <= 192u) return 4u;
+    if (sz <= 256u) return 5u;
+    return 0u;
+}
+
+static inline void hp_obj_free_raw(void *p) {
+    hobj *obj = (hobj *)p;
+    uint16_t cls = obj->slab_cls;
+    if (__builtin_expect(cls >= 1u && cls <= HP_OBJ_FL_CLASSES, 1)) {
+        hp_fl_push(&hp_fl.obj_fl[cls - 1u], p, hp_obj_fl_cap[cls - 1u]);
         return;
     }
+    free(p);
+}
+
+void hp_free_rt(void *p) {
+    if (__builtin_expect(!p, 0)) return;
+    if (__builtin_expect(hp_gc_deferring_free, 0)) {
+        hp_gc_defer_free_push(p);
+        return;
+    }
+    hp_obj_free_raw(p);
+}
+
+void *hp_obj_new_fast(size_t sz, int64_t cls_id, hp_drop_fn drop, hp_trace_fn trace) {
+    size_t need = sz < sizeof(hobj) ? sizeof(hobj) : sz;
+    uint16_t cls = hp_obj_size_class(need);
+    void *p;
+    if (__builtin_expect(cls != 0u, 1)) {
+        p = hp_fl_pop(&hp_fl.obj_fl[cls - 1u], hp_obj_fl_size[cls - 1u]);
+        if (need > 44u) {
+            memset((char *)p + 44u, 0, need - 44u);
+        } else if (need > 40u) {
+            memset((char *)p + 40u, 0, need - 40u);
+        }
+    } else {
+        p = hp_alloc(need);
+    }
+    hobj *obj = (hobj *)p;
+    obj->rc = 1u;
+    obj->slab_cls = cls;
+    obj->gc_slot = 0u;
+    obj->drop = drop;
+    obj->trace = trace;
+    obj->gc = NULL;
+    obj->weak_refs = NULL;
+    if (__builtin_expect(need >= 44u, 1)) {
+        int32_t cid = (int32_t)cls_id;
+        memcpy((char *)p + 40u, &cid, sizeof(cid));
+    }
+    return p;
+}
+
+/* Caller MUST hold hp_gc_lock(). Allows on-the-fly registration during
+ * HP_GC_GATHER so lazily-registered objects reachable from a suspect root
+ * are included in trial-deletion cycle detection. Ephemeral nodes are
+ * detached & recycled immediately after the sweep if their object survives. */
+static hp_gc_node *hp_gc_register_node_locked(void *ptr, uint32_t *rc, hp_gc_node **slot,
+                                              void (*trace)(void *), void (*clear)(void *),
+                                              void (*destroy)(void *), bool ephemeral) {
+    if (!ptr || !rc || !slot) return NULL;
+    if (*slot) return *slot;
     hp_gc_node *node;
     if (hp_gc_free_head) {
         node = hp_gc_free_head;
@@ -449,8 +570,9 @@ void hp_gc_register(void *ptr, uint32_t *rc, hp_gc_node **slot,
         node->prev = NULL;
     } else {
         node = (hp_gc_node *)calloc(1, sizeof(*node));
-        if (!node) { hp_gc_unlock(); return; } /* RC still works; cycles may leak under OOM. */
+        if (!node) return NULL; /* RC still works; cycles may leak under OOM. */
     }
+    node->ephemeral = ephemeral;
     node->suspect_idx = -1;
     node->ptr = ptr;
     node->rc = rc;
@@ -463,14 +585,66 @@ void hp_gc_register(void *ptr, uint32_t *rc, hp_gc_node **slot,
     hp_gc_nodes = node;
     *slot = node;
     hp_gc_node_count++;
+    return node;
+}
+
+static void hp_gc_detach_node_locked(hp_gc_node *node) {
+    hp_gc_suspect_remove_locked(node);
+    if (node->prev) node->prev->next = node->next;
+    else if (hp_gc_nodes == node) hp_gc_nodes = node->next;
+    if (node->next) node->next->prev = node->prev;
+    if (hp_gc_node_count) hp_gc_node_count--;
+    if (node->slot && *node->slot == node) *node->slot = NULL;
+    if (hp_gc_free_count < HP_GC_NODE_FL_CAP) {
+        node->next = hp_gc_free_head;
+        hp_gc_free_head = node;
+        hp_gc_free_count++;
+    } else {
+        free(node);
+    }
+}
+
+void hp_gc_register(void *ptr, uint32_t *rc, hp_gc_node **slot,
+                    void (*trace)(void *), void (*clear)(void *),
+                    void (*destroy)(void *)) {
+    hp_gc_lock();
+    if (!hp_gc_collecting) {
+        (void)hp_gc_register_node_locked(ptr, rc, slot, trace, clear, destroy, false);
+    }
     hp_gc_unlock();
 }
 
+static void hp_gc_trace_array(void *raw);
+static void hp_gc_trace_closure(void *raw);
+static void hp_gc_clear_array(void *raw);
+static void hp_gc_clear_closure(void *raw);
+static void hp_gc_destroy_array(void *raw);
+static void hp_gc_destroy_closure(void *raw);
+
 void hp_gc_visit(hval value) {
     hp_gc_node *node = NULL;
-    if (value.tag == HV_ARR && value.u.a) node = value.u.a->gc;
-    else if (value.tag == HV_CLO && value.u.c) node = value.u.c->gc;
-    else if (value.tag == HV_OBJ && value.u.p) node = ((hobj *)value.u.p)->gc;
+    if (value.tag == HV_ARR && value.u.a) {
+        harr *a = value.u.a;
+        node = a->gc;
+        if (!node && hp_gc_mode == HP_GC_GATHER && a->rc != 0) {
+            node = hp_gc_register_node_locked(a, &a->rc, &a->gc,
+                hp_gc_trace_array, hp_gc_clear_array, hp_gc_destroy_array, true);
+        }
+    } else if (value.tag == HV_CLO && value.u.c) {
+        hclosure *c = value.u.c;
+        node = c->gc;
+        if (!node && hp_gc_mode == HP_GC_GATHER && c->rc != 0) {
+            node = hp_gc_register_node_locked(c, &c->rc, &c->gc,
+                hp_gc_trace_closure, hp_gc_clear_closure, hp_gc_destroy_closure, true);
+        }
+    } else if (value.tag == HV_OBJ && value.u.p) {
+        hobj *o = (hobj *)value.u.p;
+        node = o->gc;
+        if (!node && hp_gc_mode == HP_GC_GATHER && o->rc != 0) {
+            node = hp_gc_register_node_locked(o, &o->rc, &o->gc,
+                o->trace, NULL, o->drop ? o->drop : hp_free_rt, true);
+        }
+    }
     if (!node) return;
     if (hp_gc_mode == HP_GC_GATHER) {
         if (node->epoch == hp_gc_epoch) return;
@@ -519,9 +693,9 @@ static void hp_gc_clear_closure(void *raw) {
     c->drop_env = NULL;
 }
 
-static void hp_gc_collect_batch_locked(hp_gc_node **roots, size_t nroots) {
+static size_t hp_gc_collect_batch_locked(hp_gc_node **roots, size_t nroots) {
     if (!nroots || hp_gc_collecting || hp_gc_drop_depth || hp_gc_node_count == 0)
-        return;
+        return 0;
     hp_gc_collecting = true;
     if (++hp_gc_epoch == 0) {
         for (hp_gc_node *it = hp_gc_nodes; it; it = it->next) it->epoch = 0;
@@ -540,8 +714,17 @@ static void hp_gc_collect_batch_locked(hp_gc_node **roots, size_t nroots) {
     }
     if (hp_gc_oom || hp_gc_work_len == 0) {
         hp_gc_mode = HP_GC_IDLE;
+        for (size_t i = 0; i < hp_gc_work_len; i++) {
+            if (hp_gc_work[i]->ephemeral) hp_gc_detach_node_locked(hp_gc_work[i]);
+        }
+        for (size_t r = 0; r < nroots; r++) {
+            hp_gc_node *root = roots[r];
+            if (root && root->ephemeral && root->slot && *root->slot == root) {
+                hp_gc_detach_node_locked(root);
+            }
+        }
         hp_gc_collecting = false;
-        return;
+        return 0;
     }
     for (size_t i = 0; i < hp_gc_work_len; i++) {
         hp_gc_node *node = hp_gc_work[i];
@@ -560,13 +743,29 @@ static void hp_gc_collect_batch_locked(hp_gc_node **roots, size_t nroots) {
         }
     }
     hp_gc_mode = HP_GC_IDLE;
-    hp_gc_node **dead = (hp_gc_node **)malloc(hp_gc_work_len * sizeof(*dead));
     size_t ndead = 0;
+    for (size_t i = 0; i < hp_gc_work_len; i++) {
+        if (!hp_gc_work[i]->marked) ndead++;
+    }
+    if (ndead == 0) {
+        /* All gathered nodes survived: immediately detach ephemeral nodes so
+         * live object graphs (e.g. binary-trees) hold ZERO hp_gc_node memory! */
+        for (size_t i = 0; i < hp_gc_work_len; i++) {
+            if (hp_gc_work[i]->ephemeral) hp_gc_detach_node_locked(hp_gc_work[i]);
+        }
+        hp_gc_collecting = false;
+        return 0;
+    }
+    hp_gc_node **dead = (hp_gc_node **)malloc(ndead * sizeof(*dead));
     if (dead) {
-        for (size_t i = 0; i < hp_gc_work_len; i++)
-            if (!hp_gc_work[i]->marked) dead[ndead++] = hp_gc_work[i];
-        /* Detach every unreachable node and zero its count before any drop
-         * callback runs, so internal edges are released exactly once. */
+        size_t di = 0;
+        for (size_t i = 0; i < hp_gc_work_len; i++) {
+            hp_gc_node *node = hp_gc_work[i];
+            if (!node->marked) dead[di++] = node;
+            else if (node->ephemeral) hp_gc_detach_node_locked(node);
+        }
+        /* Detach every unreachable node, remove from obj suspects, invalidate
+         * weak refs on dead objects, and zero rc before any clear/drop runs. */
         for (size_t i = 0; i < ndead; i++) {
             hp_gc_node *node = dead[i];
             hp_gc_suspect_remove_locked(node);
@@ -576,12 +775,28 @@ static void hp_gc_collect_batch_locked(hp_gc_node **roots, size_t nroots) {
             if (hp_gc_node_count) hp_gc_node_count--;
             if (node->slot) *node->slot = NULL;
             *node->rc = 0;
+            if (node->destroy != hp_gc_destroy_array &&
+                node->destroy != hp_gc_destroy_closure) {
+                hobj *o = (hobj *)node->ptr;
+                if (o->gc_slot) hp_gc_obj_suspect_remove_locked(o);
+                if (o->weak_refs) hp_weak_invalidate(o);
+            }
         }
         hp_gc_drop_depth++;
-        for (size_t i = 0; i < ndead; i++)
-            if (dead[i]->clear) dead[i]->clear(dead[i]->ptr);
+        hp_gc_deferred_len = 0;
+        hp_gc_deferring_free = true;
         for (size_t i = 0; i < ndead; i++) {
-            if (dead[i]->destroy) dead[i]->destroy(dead[i]->ptr);
+            if (dead[i]->clear) {
+                dead[i]->clear(dead[i]->ptr);
+            } else if (dead[i]->destroy) {
+                dead[i]->destroy(dead[i]->ptr);
+            }
+        }
+        hp_gc_deferring_free = false;
+        for (size_t i = 0; i < ndead; i++) {
+            if (dead[i]->clear && dead[i]->destroy) {
+                dead[i]->destroy(dead[i]->ptr);
+            }
             if (hp_gc_free_count < HP_GC_NODE_FL_CAP) {
                 dead[i]->next = hp_gc_free_head;
                 hp_gc_free_head = dead[i];
@@ -590,17 +805,20 @@ static void hp_gc_collect_batch_locked(hp_gc_node **roots, size_t nroots) {
                 free(dead[i]);
             }
         }
+        for (size_t i = 0; i < hp_gc_deferred_len; i++) {
+            hp_obj_free_raw(hp_gc_deferred[i]);
+        }
+        hp_gc_deferred_len = 0;
         hp_gc_drop_depth--;
         free(dead);
+    } else {
+        for (size_t i = 0; i < hp_gc_work_len; i++) {
+            if (hp_gc_work[i]->ephemeral) hp_gc_detach_node_locked(hp_gc_work[i]);
+        }
+        ndead = 0;
     }
     hp_gc_collecting = false;
-}
-
-static void hp_gc_collect_candidate(hp_gc_node *root) {
-    if (!root) return;
-    hp_gc_lock();
-    hp_gc_collect_batch_locked(&root, 1);
-    hp_gc_unlock();
+    return ndead;
 }
 
 static void hp_gc_collect_suspects_locked(void) {
@@ -612,7 +830,39 @@ static void hp_gc_collect_suspects_locked(void) {
         batch[i]->suspect_idx = -1;
     }
     hp_gc_suspect_len = 0;
-    hp_gc_collect_batch_locked(batch, n);
+    (void)hp_gc_collect_batch_locked(batch, n);
+}
+
+static void hp_gc_collect_obj_suspects_locked(void) {
+    if (hp_gc_obj_suspect_len == 0 || hp_gc_collecting || hp_gc_drop_depth) return;
+    size_t n = hp_gc_obj_suspect_len;
+    hp_gc_node *stack_roots[HP_GC_OBJ_SUSPECT_MIN];
+    hp_gc_node **roots = n <= HP_GC_OBJ_SUSPECT_MIN
+        ? stack_roots
+        : (hp_gc_node **)malloc(n * sizeof(*roots));
+    if (!roots) return;
+    size_t nroots = 0;
+    for (size_t i = 0; i < n; i++) {
+        hobj *o = hp_gc_obj_suspects[i];
+        o->gc_slot = 0u;
+        if (o->rc == 0 || o->rc == UINT32_MAX) continue;
+        hp_gc_node *node = o->gc;
+        if (!node && o->trace) {
+            node = hp_gc_register_node_locked(o, &o->rc, &o->gc,
+                o->trace, NULL, o->drop ? o->drop : hp_free_rt, true);
+        }
+        if (node) roots[nroots++] = node;
+    }
+    hp_gc_obj_suspect_len = 0;
+    size_t ndead = hp_gc_collect_batch_locked(roots, nroots);
+    if (roots != stack_roots) free(roots);
+    if (ndead > 0) {
+        hp_gc_obj_threshold = HP_GC_OBJ_SUSPECT_MIN;
+    } else if (hp_gc_obj_threshold < HP_GC_OBJ_SUSPECT_MAX) {
+        hp_gc_obj_threshold *= 2;
+        if (hp_gc_obj_threshold > HP_GC_OBJ_SUSPECT_MAX)
+            hp_gc_obj_threshold = HP_GC_OBJ_SUSPECT_MAX;
+    }
 }
 
 /* Caller MUST hold hp_gc_lock(). Buffers every suspect root (Bacon-Rajan
@@ -632,37 +882,104 @@ static inline void hp_gc_candidate(hp_gc_node *root) {
 }
 
 void hp_gc_collect_now(void *ptr) {
-    if (!ptr) return;
-    hp_gc_node *node = ((hobj *)ptr)->gc;
-    hp_gc_collect_candidate(node);
+    hp_gc_lock();
+    if (hp_gc_collecting || hp_gc_drop_depth) { hp_gc_unlock(); return; }
+    size_t max_n = hp_gc_suspect_len + hp_gc_obj_suspect_len + 1u;
+    hp_gc_node *stack_roots[HP_GC_SUSPECT_TRIGGER + HP_GC_OBJ_SUSPECT_MIN + 1u];
+    hp_gc_node **roots = max_n <= (sizeof(stack_roots) / sizeof(stack_roots[0]))
+        ? stack_roots
+        : (hp_gc_node **)malloc(max_n * sizeof(*roots));
+    if (!roots) { hp_gc_unlock(); return; }
+    size_t n = 0;
+    for (size_t i = 0; i < hp_gc_suspect_len; i++) {
+        hp_gc_node *nd = hp_gc_suspects[i];
+        nd->suspect_idx = -1;
+        roots[n++] = nd;
+    }
+    hp_gc_suspect_len = 0;
+    for (size_t i = 0; i < hp_gc_obj_suspect_len; i++) {
+        hobj *o = hp_gc_obj_suspects[i];
+        o->gc_slot = 0u;
+        if (o->rc == 0 || o->rc == UINT32_MAX) continue;
+        hp_gc_node *nd = o->gc;
+        if (!nd && o->trace) {
+            nd = hp_gc_register_node_locked(o, &o->rc, &o->gc,
+                o->trace, NULL, o->drop ? o->drop : hp_free_rt, true);
+        }
+        if (nd) roots[n++] = nd;
+    }
+    hp_gc_obj_suspect_len = 0;
+    if (ptr) {
+        hobj *o = (hobj *)ptr;
+        hp_gc_node *node = o->gc;
+        if (!node && o->trace && o->rc > 0 && o->rc != UINT32_MAX) {
+            node = hp_gc_register_node_locked(o, &o->rc, &o->gc,
+                o->trace, NULL, o->drop ? o->drop : hp_free_rt, true);
+        }
+        if (node) roots[n++] = node;
+    }
+    if (n > 0) (void)hp_gc_collect_batch_locked(roots, n);
+    if (roots != stack_roots) free(roots);
+    hp_gc_unlock();
 }
 
 /* Generic strong object handles use the common generated-object header. */
 typedef struct { uint32_t rc; } hp_rc_header;
 
 void hp_rc_inc(void *p) {
-    if (!p) return;
+    if (__builtin_expect(!p, 0)) return;
     hp_gc_lock();
     hp_rc_header *h = (hp_rc_header *)p;
     hp_rc_retain(&h->rc);
     hp_gc_unlock();
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline, cold))
+#endif
+static void hp_rc_dec_shared_gc_locked(hobj *h) {
+    if (hp_gc_collecting || hp_gc_drop_depth) return;
+    if (__builtin_expect(h->gc != NULL, 0)) {
+        hp_gc_candidate(h->gc);
+        return;
+    }
+    if (!h->trace || h->gc_slot != 0u) return;
+    if (hp_gc_obj_suspect_len >= HP_GC_OBJ_SUSPECT_MAX) return;
+    if (__builtin_expect(hp_gc_obj_suspect_len == hp_gc_obj_suspect_cap, 0)) {
+        size_t cap = hp_gc_obj_suspect_cap ? hp_gc_obj_suspect_cap * 2 : HP_GC_OBJ_SUSPECT_MIN;
+        if (cap > HP_GC_OBJ_SUSPECT_MAX) cap = HP_GC_OBJ_SUSPECT_MAX;
+        hobj **items = (hobj **)realloc(hp_gc_obj_suspects, cap * sizeof(*items));
+        if (!items) return;
+        hp_gc_obj_suspects = items;
+        hp_gc_obj_suspect_cap = cap;
+    }
+    hp_gc_obj_suspects[hp_gc_obj_suspect_len] = h;
+    h->gc_slot = (uint16_t)(++hp_gc_obj_suspect_len);
+    if (__builtin_expect(hp_gc_obj_suspect_len >= hp_gc_obj_threshold, 0)) {
+        hp_gc_collect_obj_suspects_locked();
+    }
+}
+
+static inline void hp_obj_destroy_zero_rc(hobj *h) {
+    if (__builtin_expect(h->gc_slot != 0u, 0)) hp_gc_obj_suspect_remove_locked(h);
+    if (__builtin_expect(h->gc != NULL, 0)) hp_gc_unregister(&h->gc);
+    hp_gc_drop_depth++;
+    if (__builtin_expect(h->weak_refs != NULL, 0)) hp_weak_invalidate(h);
+    if (__builtin_expect(h->drop != NULL, 1)) h->drop(h);
+    else hp_free_rt(h);
+    hp_gc_drop_depth--;
+}
+
 void hp_rc_dec(void *p) {
-    if (!p) return;
+    if (__builtin_expect(!p, 0)) return;
     hp_gc_lock();
     hobj *h = (hobj *)p;
     uint32_t old = hp_rc_release(&h->rc);
-    if (old == 0 || old == UINT32_MAX) { hp_gc_unlock(); return; }
-    if (old == 1) {
-        hp_gc_unregister(&h->gc);
-        hp_gc_drop_depth++;
-        hp_weak_invalidate(h);
-        if (h->drop) h->drop(p);
-        else free(p);
-        hp_gc_drop_depth--;
+    if (__builtin_expect(old == 0 || old == UINT32_MAX, 0)) { hp_gc_unlock(); return; }
+    if (__builtin_expect(old == 1, 1)) {
+        hp_obj_destroy_zero_rc(h);
     } else {
-        hp_gc_candidate(h->gc);
+        hp_rc_dec_shared_gc_locked(h);
     }
     hp_gc_unlock();
 }
@@ -3073,6 +3390,58 @@ void hp_arr_set(harr *a, hval idx, hval v) {
     hp_arr_set_impl(a, idx, v, false);
 }
 
+double hp_arr_get_f_t(harr *a, int64_t idx) {
+    if (__builtin_expect(a != NULL && !a->is_map && (uint64_t)idx < (uint64_t)a->len, 1)) {
+        hval v = a->vals[idx];
+        if (__builtin_expect(v.tag == HV_FLOAT, 1)) return v.u.f;
+        if (v.tag == HV_INT) return (double)v.u.i;
+        return hp_val_to_float(v);
+    }
+    if (!a) return 0.0;
+    if (!a->is_map) {
+        hp_throw_str("Array index out of bounds");
+    }
+    int64_t i = hp_key_index_inline(a, hp_of_int(idx));
+    if (i < 0) return 0.0;
+    hval v = a->vals[i];
+    if (v.tag == HV_FLOAT) return v.u.f;
+    if (v.tag == HV_INT) return (double)v.u.i;
+    return hp_val_to_float(v);
+}
+
+void hp_arr_set_f_t(harr *a, int64_t idx, double v) {
+    if (__builtin_expect(a != NULL && !a->is_map && (uint64_t)idx < (uint64_t)a->len, 1)) {
+        hval *slot = &a->vals[idx];
+        if (__builtin_expect(slot->tag >= HV_STR, 0)) {
+            hp_val_rc_dec_inline(*slot);
+        }
+        slot->tag = HV_FLOAT;
+        slot->u.f = v;
+        return;
+    }
+    if (!a) return;
+    hp_arr_set_impl(a, hp_of_int(idx), hp_of_float(v), false);
+}
+
+void hp_arr_set_owner_f_t(harr **owner, int64_t idx, double v) {
+    if (__builtin_expect(!owner, 0)) return;
+    harr *a = *owner;
+    if (__builtin_expect(!a || hp_rc_count(&a->rc) > 1, 0)) {
+        a = hp_arr_cow(a);
+        *owner = a;
+    }
+    if (__builtin_expect(!a->is_map && (uint64_t)idx < (uint64_t)a->len, 1)) {
+        hval *slot = &a->vals[idx];
+        if (__builtin_expect(slot->tag >= HV_STR, 0)) {
+            hp_val_rc_dec_inline(*slot);
+        }
+        slot->tag = HV_FLOAT;
+        slot->u.f = v;
+        return;
+    }
+    hp_arr_set_impl(a, hp_of_int(idx), hp_of_float(v), false);
+}
+
 bool hp_arr_has(harr *a, hval key) {
     if (!a) return false;
     return hp_key_index(a, key) >= 0;
@@ -3530,31 +3899,34 @@ void hp_cleanup_pop_to_slow(void *mark) {
     if (target > hp_cleanup_len) target = 0;
     while (hp_cleanup_len > target) {
         hp_cleanup_node *n = &hp_cleanups[--hp_cleanup_len];
-        if (n->mode == 3) {
+        unsigned mode = n->mode;
+        if (__builtin_expect(mode == 3, 0)) {
             hp_region_end((hp_region *)n->slot);
             continue;
         }
-        if (n->mode == 0) {
+        if (mode == 0) {
             hval *slot = (hval *)n->slot;
             hval value = *slot;
             *slot = hp_null;
-            hp_val_rc_dec(value);
+            if (value.tag >= HV_STR) hp_val_rc_dec_inline(value);
         } else {
+            HKind kind = n->kind;
             void *value = NULL;
             memcpy(&value, n->slot, sizeof(value));
             memset(n->slot, 0, sizeof(value));
-            if (n->mode == 2) {
+            if (__builtin_expect(!value, 0)) continue;
+            if (__builtin_expect(mode == 2, 0)) {
                 hp_box_free((hval *)value);
             } else {
                 hval hvv = hp_null;
-                switch (n->kind) {
+                switch (kind) {
                 case HV_STR: hvv = hp_of_str((hstr *)value); break;
                 case HV_ARR: hvv = hp_of_arr((harr *)value); break;
                 case HV_CLO: hvv = hp_of_clo((hclosure *)value); break;
                 case HV_OBJ: hvv = hp_of_ptr(value); break;
                 default: break;
                 }
-                hp_val_rc_dec(hvv);
+                hp_val_rc_dec_inline(hvv);
             }
         }
     }
@@ -3783,7 +4155,7 @@ HP_ALWAYS_INLINE void hp_val_rc_inc_inline(hval v) {
     switch (v.tag) {
     case HV_ARR: if (v.u.a) hp_rc_retain(&v.u.a->rc); break;
     case HV_CLO: if (v.u.c) hp_rc_retain(&v.u.c->rc); break;
-    case HV_OBJ: hp_rc_inc(v.u.p); break;
+    case HV_OBJ: if (v.u.p) hp_rc_retain(&((hobj *)v.u.p)->rc); break;
     default: break;
     }
     hp_gc_unlock();
@@ -3824,6 +4196,18 @@ static void hp_val_rc_dec_slow(hval v) {
 HP_ALWAYS_INLINE void hp_val_rc_dec_inline(hval v) {
     if (__builtin_expect(v.tag < HV_STR, 1)) return;
 #ifdef HP_RUNTIME_NO_THREADS
+    if (v.tag == HV_OBJ) {
+        hobj *h = (hobj *)v.u.p;
+        if (h) {
+            uint32_t old = h->rc;
+            if (__builtin_expect(old != 0 && old != UINT32_MAX, 1)) {
+                h->rc = old - 1;
+                if (__builtin_expect(old == 1, 1)) hp_obj_destroy_zero_rc(h);
+                else hp_rc_dec_shared_gc_locked(h);
+            }
+        }
+        return;
+    }
     if (v.tag == HV_STR) {
         hstr *s = v.u.s;
         if (s) {
@@ -3955,16 +4339,22 @@ hval hp_arg_keep_hval(hval value, bool retain_value) {
 }
 
 void *hp_arg_keep_ptr(void *value, HKind kind, bool retain_value) {
-    if (retain_value) {
-        hval v = hp_null;
-        switch (kind) {
-        case HV_STR: v = hp_of_str((hstr *)value); break;
-        case HV_ARR: v = hp_of_arr((harr *)value); break;
-        case HV_CLO: v = hp_of_clo((hclosure *)value); break;
-        case HV_OBJ: v = hp_of_ptr(value); break;
-        default: break;
+    if (retain_value && value) {
+        if (__builtin_expect(kind == HV_OBJ, 1)) {
+            hp_gc_lock();
+            hp_rc_retain(&((hobj *)value)->rc);
+            hp_gc_unlock();
+        } else if (kind == HV_STR) {
+            hp_rc_retain(&((hstr *)value)->rc);
+        } else if (kind == HV_ARR) {
+            hp_gc_lock();
+            hp_rc_retain(&((harr *)value)->rc);
+            hp_gc_unlock();
+        } else if (kind == HV_CLO) {
+            hp_gc_lock();
+            hp_rc_retain(&((hclosure *)value)->rc);
+            hp_gc_unlock();
         }
-        hp_val_rc_inc(v);
     }
     return value;
 }
