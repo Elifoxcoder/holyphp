@@ -1,0 +1,3493 @@
+// src/hphp/driver/lsp.hphp — Native compiler-backed Language Server Protocol (LSP 3.17) server for HolyPHP.
+// Prefix: lsp_ / Lsp*.
+// Exports: lsp_main(): int
+// Requires: core/util.hphp, core/diag.hphp, frontend/token.hphp, frontend/ast.hphp,
+//           frontend/lexer.hphp, frontend/parser.hphp, frontend/builtins.hphp,
+//           frontend/sema.hphp, frontend/borrow.hphp, driver/cache.hphp,
+//           driver/pkg.hphp, driver/project.hphp, driver/loader.hphp, driver/fmt.hphp.
+// Stage 0 rules: no top-level statements, no enum/Class::CONST, no ?Class fields,
+// use == null / != null for class-typed values, <40 locals/fn, use intdiv(), no param reassignment.
+
+// =====================================================================
+// Data Models
+// =====================================================================
+
+class LspDiag {
+    public string $file;
+    public int $line;       // 0-based
+    public int $col;        // 0-based
+    public int $end_col;    // 0-based
+    public int $severity;   // 1=Error, 2=Warning, 3=Information, 4=Hint
+    public string $message;
+
+    public function __construct(string $file, int $line, int $col, int $end_col, int $severity, string $message) {
+        $this->file = $file;
+        $this->line = $line;
+        $this->col = $col;
+        $this->end_col = $end_col;
+        $this->severity = $severity;
+        $this->message = $message;
+    }
+}
+
+class LspWord {
+    public string $word;
+    public int $start;      // 0-based character offset in line
+    public int $end;        // 0-based exclusive character offset in line
+
+    public function __construct(string $word, int $start, int $end) {
+        $this->word = $word;
+        $this->start = $start;
+        $this->end = $end;
+    }
+}
+
+class LspHit {
+    public int $kind;       // 0=none, 1=var, 2=fn, 3=method, 4=field, 5=class, 6=enum, 7=enum_case, 8=builtin, 9=import
+    public string $name;
+    public AstType $type;
+    public AstFn $fn_ref;
+    public AstClass $cls_ref;
+    public AstField $field_ref;
+    public AstEnum $enum_ref;
+    public AstEnumCase $case_ref;
+    public AstVarSym $var_ref;
+    public AstImport $imp_ref;
+
+    public function __construct() {
+        $this->kind = 0;
+        $this->name = "";
+        $this->type = null;
+        $this->fn_ref = null;
+        $this->cls_ref = null;
+        $this->field_ref = null;
+        $this->enum_ref = null;
+        $this->case_ref = null;
+        $this->var_ref = null;
+        $this->imp_ref = null;
+    }
+}
+
+class LspCallCtx {
+    public string $callee;
+    public string $receiver;
+    public int $kind;       // 0=none, 1=call, 2=method, 3=static, 4=new
+    public int $active;     // 0-based active argument index
+
+    public function __construct() {
+        $this->callee = "";
+        $this->receiver = "";
+        $this->kind = 0;
+        $this->active = 0;
+    }
+}
+
+class LspDoc {
+    public string $uri;
+    public string $path;
+    public string $text;
+    public int $version;
+    public array $lines;          // [string]
+    public AstProgram $prog;      // merged AST (imports + own)
+    public AstProgram $own_prog;  // own file AST
+    public AstProgram $last_good; // last non-empty merged AST for mid-edit completions
+    public array $file_texts;     // "f:" . path => string
+    public array $file_lines;     // "f:" . path => [string]
+    public array $loaded_paths;   // [string]
+    public array $diags;          // [LspDiag]
+    public bool $analyzed;
+
+    public function __construct(string $uri, string $path, string $text, int $version) {
+        $this->uri = $uri;
+        $this->path = $path;
+        $this->text = $text;
+        $this->version = $version;
+        $this->lines = lsp_split_lines($text);
+        $this->prog = null;
+        $this->own_prog = null;
+        $this->last_good = null;
+        $this->file_texts = [];
+        $this->file_lines = [];
+        $this->loaded_paths = [];
+        $this->diags = [];
+        $this->analyzed = false;
+    }
+}
+
+class LspLoadState {
+    public array $programs;       // [AstProgram]
+    public array $visited;        // "p:" . canon => true
+    public array $loaded_paths;   // [string]
+    public array $file_texts;     // "f:" . path => string
+    public array $file_lines;     // "f:" . path => [string]
+    public array $extra_diags;    // [LspDiag]
+
+    public function __construct() {
+        $this->programs = [];
+        $this->visited = [];
+        $this->loaded_paths = [];
+        $this->file_texts = [];
+        $this->file_lines = [];
+        $this->extra_diags = [];
+    }
+}
+
+class LspServer {
+    public array $docs;           // "u:" . uri => LspDoc
+    public array $by_path;        // "p:" . canon_path => string uri
+    public array $published_uris; // "u:" . uri => true
+    public string $root_path;
+    public string $diag_tmp;
+    public bool $initialized;
+    public bool $shutdown;
+
+    public function __construct() {
+        $this->docs = [];
+        $this->by_path = [];
+        $this->published_uris = [];
+        $this->root_path = getcwd();
+        $wd = cli_work_dir();
+        $this->diag_tmp = util_path_join($wd, "lsp_diag_" . cli_build_tag() . ".txt");
+        $this->initialized = false;
+        $this->shutdown = false;
+    }
+}
+
+// =====================================================================
+// JSON-RPC 2.0 Framing & Serialization
+// =====================================================================
+
+fn lsp_jstr(string $s): string {
+    $sb = sb_new();
+    sb_json_str($sb, $s);
+    return sb_take_safe($sb);
+}
+
+fn lsp_jbool(bool $v): string {
+    return $v ? "true" : "false";
+}
+
+fn lsp_jraw_id(mixed $id): string {
+    if ($id === null) {
+        return "null";
+    }
+    if (is_int($id)) {
+        return strval(intval($id));
+    }
+    if (is_string($id)) {
+        return lsp_jstr(strval($id));
+    }
+    return strval($id);
+}
+
+fn lsp_jpos(int $line, int $col): string {
+    $l = $line < 0 ? 0 : $line;
+    $c = $col < 0 ? 0 : $col;
+    return "{\"line\":" . strval($l) . ",\"character\":" . strval($c) . "}";
+}
+
+fn lsp_jrange(int $sl, int $sc, int $el, int $ec): string {
+    return "{\"start\":" . lsp_jpos($sl, $sc) . ",\"end\":" . lsp_jpos($el, $ec) . "}";
+}
+
+fn lsp_jloc(string $uri, int $sl, int $sc, int $el, int $ec): string {
+    return "{\"uri\":" . lsp_jstr($uri) . ",\"range\":" . lsp_jrange($sl, $sc, $el, $ec) . "}";
+}
+
+fn lsp_send_raw(string $body): void {
+    $hdr = "Content-Length: " . strval(strlen($body)) . "\r\n\r\n";
+    print($hdr . $body);
+}
+
+fn lsp_send_result(mixed $id, string $result_json): void {
+    $body = "{\"jsonrpc\":\"2.0\",\"id\":" . lsp_jraw_id($id) . ",\"result\":" . $result_json . "}";
+    lsp_send_raw($body);
+}
+
+fn lsp_send_error(mixed $id, int $code, string $msg): void {
+    $body = "{\"jsonrpc\":\"2.0\",\"id\":" . lsp_jraw_id($id)
+        . ",\"error\":{\"code\":" . strval($code) . ",\"message\":" . lsp_jstr($msg) . "}}";
+    lsp_send_raw($body);
+}
+
+fn lsp_send_notif(string $method, string $params_json): void {
+    $body = "{\"jsonrpc\":\"2.0\",\"method\":" . lsp_jstr($method) . ",\"params\":" . $params_json . "}";
+    lsp_send_raw($body);
+}
+
+// Read one Content-Length framed JSON-RPC message from stdin. Returns "" on EOF.
+fn lsp_read_msg(): string {
+    $content_len = -1;
+    $got_any_header = false;
+    while (true) {
+        $sb = sb_new();
+        $eof = false;
+        while (true) {
+            $ch = fgetc(0);
+            if ($ch === false) {
+                $eof = true;
+                break;
+            }
+            $s = strval($ch);
+            if ($s === "\n") {
+                break;
+            }
+            if ($s !== "\r") {
+                sb_put($sb, $s);
+            }
+        }
+        $line = sb_take_safe($sb);
+        if ($eof && strlen($line) == 0 && !$got_any_header) {
+            return "";
+        }
+        if (strlen($line) == 0) {
+            if ($got_any_header) {
+                break;
+            }
+            if ($eof) {
+                return "";
+            }
+            continue;
+        }
+        $got_any_header = true;
+        $low = strtolower($line);
+        if (str_starts_with($low, "content-length:")) {
+            $rest = trim(substr($line, 15));
+            $content_len = intval($rest);
+        }
+        if ($eof) {
+            return "";
+        }
+    }
+    if ($content_len <= 0 || $content_len > 67108864) {
+        return "{}";
+    }
+    $body_sb = sb_new();
+    sb_reserve($body_sb, $content_len + 1);
+    $read_n = 0;
+    while ($read_n < $content_len) {
+        $ch = fgetc(0);
+        if ($ch === false) {
+            return "";
+        }
+        sb_put($body_sb, strval($ch));
+        $read_n = $read_n + 1;
+    }
+    return sb_take_safe($body_sb);
+}
+
+// =====================================================================
+// URI, Path & Text Helpers
+// =====================================================================
+
+fn lsp_hex_val(int $c): int {
+    if ($c >= 48 && $c <= 57) { return $c - 48; }
+    if ($c >= 65 && $c <= 70) { return $c - 55; }
+    if ($c >= 97 && $c <= 102) { return $c - 87; }
+    return -1;
+}
+
+fn lsp_uri_decode(string $s): string {
+    $n = strlen($s);
+    $sb = sb_new();
+    $i = 0;
+    while ($i < $n) {
+        $c = str_u8_at($s, $i);
+        if ($c == 37 && $i + 2 < $n) {
+            $h1 = lsp_hex_val(str_u8_at($s, $i + 1));
+            $h2 = lsp_hex_val(str_u8_at($s, $i + 2));
+            if ($h1 >= 0 && $h2 >= 0) {
+                sb_put($sb, chr(($h1 << 4) | $h2));
+                $i = $i + 3;
+                continue;
+            }
+        }
+        sb_put($sb, substr($s, $i, 1));
+        $i = $i + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+fn lsp_uri_to_path(string $uri): string {
+    if (str_starts_with($uri, "file://")) {
+        $rest = substr($uri, 7);
+        $dec = lsp_uri_decode($rest);
+        // Handle Windows drive URI like /C:/foo -> C:/foo
+        if (strlen($dec) >= 3 && str_u8_at($dec, 0) == 47 && str_u8_at($dec, 2) == 58) {
+            return substr($dec, 1);
+        }
+        return $dec;
+    }
+    if (str_starts_with($uri, "untitled:")) {
+        $name = substr($uri, 9);
+        if (strlen($name) == 0) {
+            $name = "untitled.hphp";
+        }
+        if (!str_ends_with($name, ".hphp")) {
+            $name = $name . ".hphp";
+        }
+        return util_path_join(cli_work_dir(), $name);
+    }
+    return $uri;
+}
+
+fn lsp_path_to_uri(string $path): string {
+    if (str_starts_with($path, "file://") || str_starts_with($path, "untitled:")) {
+        return $path;
+    }
+    $norm = str_replace("\\", "/", $path);
+    $hex = "0123456789ABCDEF";
+    $sb = sb_new();
+    sb_put($sb, "file://");
+    if (strlen($norm) == 0 || str_u8_at($norm, 0) != 47) {
+        sb_put($sb, "/");
+    }
+    $n = strlen($norm);
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($norm, $i);
+        if ($c == 32 || $c == 35 || $c == 37 || $c == 63) {
+            sb_put($sb, "%");
+            sb_put($sb, substr($hex, ($c >> 4) & 0xF, 1));
+            sb_put($sb, substr($hex, $c & 0xF, 1));
+        } else {
+            sb_put($sb, substr($norm, $i, 1));
+        }
+    }
+    return sb_take_safe($sb);
+}
+
+fn lsp_split_lines(string $text): array {
+    $raw = explode("\n", $text);
+    $n = count($raw);
+    $out = [];
+    for ($i = 0; $i < $n; $i++) {
+        $ln = strval($raw[$i]);
+        $llen = strlen($ln);
+        if ($llen > 0 && str_u8_at($ln, $llen - 1) == 13) {
+            $ln = substr($ln, 0, $llen - 1);
+        }
+        array_push($out, $ln);
+    }
+    return $out;
+}
+
+fn lsp_pos_to_offset(string $text, int $target_line, int $target_col): int {
+    $n = strlen($text);
+    $line = 0;
+    $pos = 0;
+    while ($line < $target_line && $pos < $n) {
+        if (str_u8_at($text, $pos) == 10) {
+            $line = $line + 1;
+        }
+        $pos = $pos + 1;
+    }
+    $col = 0;
+    while ($col < $target_col && $pos < $n) {
+        $c = str_u8_at($text, $pos);
+        if ($c == 10 || $c == 13) {
+            break;
+        }
+        $pos = $pos + 1;
+        $col = $col + 1;
+    }
+    return $pos;
+}
+
+fn lsp_apply_changes(string $text, array $changes): string {
+    $cur = $text;
+    $nc = count($changes);
+    for ($i = 0; $i < $nc; $i++) {
+        $ch = $changes[$i];
+        if (!is_array($ch)) {
+            continue;
+        }
+        $new_text = array_key_exists("text", $ch) ? strval($ch["text"]) : "";
+        if (!array_key_exists("range", $ch) || $ch["range"] === null || !is_array($ch["range"])) {
+            $cur = $new_text;
+            continue;
+        }
+        $rng = $ch["range"];
+        $st = array_key_exists("start", $rng) ? $rng["start"] : null;
+        $en = array_key_exists("end", $rng) ? $rng["end"] : null;
+        if (!is_array($st) || !is_array($en)) {
+            $cur = $new_text;
+            continue;
+        }
+        $sl = array_key_exists("line", $st) ? intval($st["line"]) : 0;
+        $sc = array_key_exists("character", $st) ? intval($st["character"]) : 0;
+        $el = array_key_exists("line", $en) ? intval($en["line"]) : 0;
+        $ec = array_key_exists("character", $en) ? intval($en["character"]) : 0;
+        $off0 = lsp_pos_to_offset($cur, $sl, $sc);
+        $off1 = lsp_pos_to_offset($cur, $el, $ec);
+        $cur = substr($cur, 0, $off0) . $new_text . substr($cur, $off1);
+    }
+    return $cur;
+}
+
+fn lsp_is_word_byte(int $c): bool {
+    return util_is_alnum($c) || $c == 36; // A-Za-z0-9_$
+}
+
+fn lsp_word_at_line(string $line_text, int $col): LspWord {
+    $n = strlen($line_text);
+    $c = $col;
+    if ($c > $n) {
+        $c = $n;
+    }
+    if ($c < 0) {
+        $c = 0;
+    }
+    $st = $c;
+    while ($st > 0 && lsp_is_word_byte(str_u8_at($line_text, $st - 1))) {
+        $st = $st - 1;
+    }
+    $en = $c;
+    while ($en < $n && lsp_is_word_byte(str_u8_at($line_text, $en))) {
+        $en = $en + 1;
+    }
+    return new LspWord(substr($line_text, $st, $en - $st), $st, $en);
+}
+
+fn lsp_line_of(LspDoc $doc, int $line): string {
+    $n = count($doc->lines);
+    if ($line < 0 || $line >= $n) {
+        return "";
+    }
+    return strval($doc->lines[$line]);
+}
+
+// Replace comments and string literal contents with spaces while keeping exact offsets and newlines.
+fn lsp_strip_non_code(string $text): string {
+    $n = strlen($text);
+    $sb = sb_new();
+    sb_reserve($sb, $n + 1);
+    $i = 0;
+    while ($i < $n) {
+        $c = str_u8_at($text, $i);
+        $d = ($i + 1 < $n) ? str_u8_at($text, $i + 1) : 0;
+        if ($c == 47 && $d == 47) { // //
+            while ($i < $n && str_u8_at($text, $i) != 10) {
+                $b = str_u8_at($text, $i);
+                sb_put($sb, $b == 13 ? "\r" : " ");
+                $i = $i + 1;
+            }
+            continue;
+        }
+        if ($c == 35 && $d != 91) { // # not #[
+            while ($i < $n && str_u8_at($text, $i) != 10) {
+                $b = str_u8_at($text, $i);
+                sb_put($sb, $b == 13 ? "\r" : " ");
+                $i = $i + 1;
+            }
+            continue;
+        }
+        if ($c == 47 && $d == 42) { // /* ... */
+            sb_put($sb, "  ");
+            $i = $i + 2;
+            while ($i < $n) {
+                $b = str_u8_at($text, $i);
+                $nx = ($i + 1 < $n) ? str_u8_at($text, $i + 1) : 0;
+                if ($b == 42 && $nx == 47) {
+                    sb_put($sb, "  ");
+                    $i = $i + 2;
+                    break;
+                }
+                if ($b == 10) {
+                    sb_put($sb, "\n");
+                } elseif ($b == 13) {
+                    sb_put($sb, "\r");
+                } else {
+                    sb_put($sb, " ");
+                }
+                $i = $i + 1;
+            }
+            continue;
+        }
+        if ($c == 34 || $c == 39) { // "..." or '...'
+            sb_put($sb, substr($text, $i, 1));
+            $i = $i + 1;
+            while ($i < $n) {
+                $b = str_u8_at($text, $i);
+                if ($b == 92 && $i + 1 < $n) {
+                    sb_put($sb, "  ");
+                    $i = $i + 2;
+                    continue;
+                }
+                if ($b == $c) {
+                    sb_put($sb, substr($text, $i, 1));
+                    $i = $i + 1;
+                    break;
+                }
+                if ($b == 10) {
+                    sb_put($sb, "\n");
+                    $i = $i + 1;
+                    break;
+                }
+                sb_put($sb, $b == 13 ? "\r" : " ");
+                $i = $i + 1;
+            }
+            continue;
+        }
+        sb_put($sb, substr($text, $i, 1));
+        $i = $i + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+// =====================================================================
+// Doc-Comment Extractor (/** ... */, /* ... */, ///, //)
+// =====================================================================
+
+fn lsp_doc_lines_for_file(LspDoc $doc, string $file): array {
+    $key = "f:" . $file;
+    if (array_key_exists($key, $doc->file_lines)) {
+        return $doc->file_lines[$key];
+    }
+    if ($file === $doc->path || strlen($file) == 0) {
+        return $doc->lines;
+    }
+    $raw = util_read_file_soft($file);
+    if ($raw === null) {
+        return [];
+    }
+    $lines = lsp_split_lines(strval($raw));
+    $doc->file_texts[$key] = strval($raw);
+    $doc->file_lines[$key] = $lines;
+    return $lines;
+}
+
+fn lsp_format_doc_line(string $raw): string {
+    $t = trim($raw);
+    if (str_starts_with($t, "@param ")) {
+        $rest = trim(substr($t, 7));
+        return "- **@param** `" . $rest . "`";
+    }
+    if (str_starts_with($t, "@return ")) {
+        $rest = trim(substr($t, 8));
+        return "- **@return** " . $rest;
+    }
+    if (str_starts_with($t, "@returns ")) {
+        $rest = trim(substr($t, 9));
+        return "- **@return** " . $rest;
+    }
+    if (str_starts_with($t, "@throws ")) {
+        $rest = trim(substr($t, 8));
+        return "- **@throws** " . $rest;
+    }
+    return $raw;
+}
+
+fn lsp_strip_block_star(string $line): string {
+    $t = ltrim($line);
+    if (str_starts_with($t, "/**")) {
+        $t = substr($t, 3);
+    } elseif (str_starts_with($t, "/*")) {
+        $t = substr($t, 2);
+    }
+    if (str_ends_with(rtrim($t), "*/")) {
+        $rt = rtrim($t);
+        $t = substr($rt, 0, strlen($rt) - 2);
+    }
+    $t = ltrim($t);
+    if (str_starts_with($t, "*")) {
+        $t = substr($t, 1);
+        if (strlen($t) > 0 && str_u8_at($t, 0) == 32) {
+            $t = substr($t, 1);
+        }
+    }
+    return rtrim($t);
+}
+
+fn lsp_strip_line_comment(string $line): string {
+    $t = ltrim($line);
+    if (str_starts_with($t, "///")) {
+        $t = substr($t, 3);
+    } elseif (str_starts_with($t, "//")) {
+        $t = substr($t, 2);
+    }
+    if (strlen($t) > 0 && str_u8_at($t, 0) == 32) {
+        $t = substr($t, 1);
+    }
+    return rtrim($t);
+}
+
+// Extract /** ... */ or contiguous // doc-comment immediately preceding 1-based $decl_line.
+fn lsp_extract_doc(LspDoc $doc, string $file, int $decl_line): string {
+    if ($decl_line <= 1) {
+        return "";
+    }
+    $lines = lsp_doc_lines_for_file($doc, $file);
+    $n = count($lines);
+    $idx = $decl_line - 2; // 0-based line above decl
+    if ($idx >= $n) {
+        $idx = $n - 1;
+    }
+    // Skip attribute lines like #[inline] or #[derive(...)] right above the declaration.
+    while ($idx >= 0) {
+        $tr = trim(strval($lines[$idx]));
+        if (str_starts_with($tr, "#[")) {
+            $idx = $idx - 1;
+            continue;
+        }
+        break;
+    }
+    if ($idx < 0) {
+        return "";
+    }
+    $first = trim(strval($lines[$idx]));
+    if (strlen($first) == 0) {
+        return "";
+    }
+
+    // Case 1: Block comment ending with */
+    if (str_ends_with($first, "*/")) {
+        $start_idx = $idx;
+        while ($start_idx >= 0) {
+            $cur = strval($lines[$start_idx]);
+            if (str_contains($cur, "/*")) {
+                break;
+            }
+            $start_idx = $start_idx - 1;
+        }
+        if ($start_idx < 0) {
+            return "";
+        }
+        $out = [];
+        for ($i = $start_idx; $i <= $idx; $i++) {
+            $cleaned = lsp_strip_block_star(strval($lines[$i]));
+            if ($i == $start_idx && strlen($cleaned) == 0) {
+                continue;
+            }
+            if ($i == $idx && strlen($cleaned) == 0) {
+                continue;
+            }
+            array_push($out, lsp_format_doc_line($cleaned));
+        }
+        return trim(implode("\n", $out));
+    }
+
+    // Case 2: Contiguous // or /// comment lines
+    if (str_starts_with($first, "//")) {
+        $start_idx = $idx;
+        while ($start_idx > 0) {
+            $prev = trim(strval($lines[$start_idx - 1]));
+            if (!str_starts_with($prev, "//")) {
+                break;
+            }
+            $start_idx = $start_idx - 1;
+        }
+        $out = [];
+        for ($i = $start_idx; $i <= $idx; $i++) {
+            $cleaned = lsp_strip_line_comment(strval($lines[$i]));
+            array_push($out, lsp_format_doc_line($cleaned));
+        }
+        return trim(implode("\n", $out));
+    }
+
+    return "";
+}
+
+// =====================================================================
+// Non-Fatal Compiler Driver & Diagnostics Capture
+// =====================================================================
+
+fn lsp_diag_severity_num(string $sev): int {
+    if ($sev === "warning") { return 2; }
+    if ($sev === "note" || $sev === "info") { return 3; }
+    if ($sev === "hint") { return 4; }
+    return 1;
+}
+
+fn lsp_compute_diag_end_col(string $line_text, int $col0, string $msg): int {
+    $llen = strlen($line_text);
+    if ($llen == 0) {
+        return $col0 + 1;
+    }
+    $c = $col0;
+    if ($c >= $llen) {
+        $c = $llen > 0 ? $llen - 1 : 0;
+    }
+    $end = $c;
+    if ($c < $llen && lsp_is_word_byte(str_u8_at($line_text, $c))) {
+        while ($end < $llen && lsp_is_word_byte(str_u8_at($line_text, $end))) {
+            $end = $end + 1;
+        }
+    } else {
+        $end = $c + 1;
+    }
+    if ($end <= $c) {
+        $end = $c + 1;
+    }
+    return $end;
+}
+
+fn lsp_parse_diag_line(string $raw, LspDoc $doc): LspDiag {
+    $line = trim($raw);
+    if (strlen($line) == 0) {
+        return null;
+    }
+    if (str_starts_with($line, "hphp: compilation failed") || str_contains($line, ": OK (types and borrows check)")) {
+        return null;
+    }
+    if (str_starts_with($line, "hphpc: ") || str_starts_with($line, "hphp: ")) {
+        $p1 = strpos($line, ": ");
+        $rest = substr($line, intval($p1) + 2);
+        $sev = 1;
+        $msg = $rest;
+        if (str_starts_with($rest, "error: ")) {
+            $msg = substr($rest, 7);
+        } elseif (str_starts_with($rest, "warning: ")) {
+            $sev = 2;
+            $msg = substr($rest, 9);
+        }
+        return new LspDiag($doc->path, 0, 0, 1, $sev, trim($msg));
+    }
+
+    // Format: <file>:<line>:<col>: <severity>: <message>
+    // Find ": error: ", ": warning: ", or ": note: "
+    $sev_str = "";
+    $sev_pos = -1;
+    $p_err = strpos($line, ": error: ");
+    $p_warn = strpos($line, ": warning: ");
+    $p_note = strpos($line, ": note: ");
+    if ($p_err !== false) {
+        $sev_pos = intval($p_err);
+        $sev_str = "error";
+    }
+    if ($p_warn !== false && ($sev_pos < 0 || intval($p_warn) < $sev_pos)) {
+        $sev_pos = intval($p_warn);
+        $sev_str = "warning";
+    }
+    if ($p_note !== false && ($sev_pos < 0 || intval($p_note) < $sev_pos)) {
+        $sev_pos = intval($p_note);
+        $sev_str = "note";
+    }
+    if ($sev_pos < 0) {
+        return null;
+    }
+    $loc_part = substr($line, 0, $sev_pos);
+    $msg = trim(substr($line, $sev_pos + strlen($sev_str) + 4));
+
+    // Split last two colons from $loc_part (handles Windows C:\... paths!)
+    $n = strlen($loc_part);
+    $c2 = -1;
+    $c1 = -1;
+    for ($i = $n - 1; $i >= 0; $i--) {
+        if (str_u8_at($loc_part, $i) == 58) {
+            if ($c2 < 0) {
+                $c2 = $i;
+            } elseif ($c1 < 0) {
+                $c1 = $i;
+                break;
+            }
+        }
+    }
+    $dfile = $doc->path;
+    $line0 = 0;
+    $col0 = 0;
+    if ($c1 >= 0 && $c2 > $c1) {
+        $dfile = substr($loc_part, 0, $c1);
+        $l1 = intval(substr($loc_part, $c1 + 1, $c2 - $c1 - 1));
+        $k1 = intval(substr($loc_part, $c2 + 1));
+        $line0 = $l1 > 0 ? $l1 - 1 : 0;
+        $col0 = $k1 > 0 ? $k1 - 1 : 0;
+    } elseif ($c2 >= 0) {
+        $dfile = substr($loc_part, 0, $c2);
+        $l1 = intval(substr($loc_part, $c2 + 1));
+        $line0 = $l1 > 0 ? $l1 - 1 : 0;
+    }
+    $flines = lsp_doc_lines_for_file($doc, $dfile);
+    $ltxt = ($line0 >= 0 && $line0 < count($flines)) ? strval($flines[$line0]) : "";
+    $end_col = lsp_compute_diag_end_col($ltxt, $col0, $msg);
+    return new LspDiag($dfile, $line0, $col0, $end_col, lsp_diag_severity_num($sev_str), $msg);
+}
+
+fn lsp_get_open_text(LspServer $srv, string $path): ?string {
+    $canon = load_canonical_path($path);
+    $pkey = "p:" . $canon;
+    if (array_key_exists($pkey, $srv->by_path)) {
+        $uri = strval($srv->by_path[$pkey]);
+        $ukey = "u:" . $uri;
+        if (array_key_exists($ukey, $srv->docs)) {
+            $d: LspDoc = $srv->docs[$ukey];
+            return $d->text;
+        }
+    }
+    return null;
+}
+
+fn lsp_load_recursive(LspServer $srv, LspLoadState $st, string $display_path, string $src): void {
+    $canon = load_canonical_path($display_path);
+    $vkey = "p:" . $canon;
+    if (array_key_exists($vkey, $st->visited)) {
+        return;
+    }
+    $st->visited[$vkey] = true;
+    array_push($st->loaded_paths, $display_path);
+    $fkey = "f:" . $display_path;
+    $st->file_texts[$fkey] = $src;
+    $st->file_lines[$fkey] = lsp_split_lines($src);
+    if ($canon !== $display_path) {
+        $st->file_texts["f:" . $canon] = $src;
+        $st->file_lines["f:" . $canon] = $st->file_lines[$fkey];
+    }
+
+    $prog = ast_program_new($display_path);
+    try {
+        $prog = parse_source($src, $display_path);
+    } catch ($e) {
+        $prog = ast_program_new($display_path);
+    }
+
+    $ni = count($prog->imports);
+    for ($i = 0; $i < $ni; $i++) {
+        $im: AstImport = $prog->imports[$i];
+        $resolved = load_resolve_spec($display_path, $im->path);
+        if (strlen($resolved) == 0) {
+            $l0 = ($im->tok != null && $im->tok->line > 0) ? $im->tok->line - 1 : 0;
+            $c0 = ($im->tok != null && $im->tok->col > 0) ? $im->tok->col - 1 : 0;
+            $ec = $c0 + strlen($im->path) + 9;
+            array_push($st->extra_diags, new LspDiag($display_path, $l0, $c0, $ec, 1, "cannot import \"" . $im->path . "\""));
+            continue;
+        }
+        $rcanon = load_canonical_path($resolved);
+        if (array_key_exists("p:" . $rcanon, $st->visited)) {
+            continue;
+        }
+        $open_src = lsp_get_open_text($srv, $resolved);
+        $rsrc = "";
+        if ($open_src !== null) {
+            $rsrc = strval($open_src);
+        } else {
+            $disk = util_read_file_soft($resolved);
+            if ($disk === null) {
+                $l0 = ($im->tok != null && $im->tok->line > 0) ? $im->tok->line - 1 : 0;
+                array_push($st->extra_diags, new LspDiag($display_path, $l0, 0, 10, 1, "cannot open imported file \"" . $resolved . "\""));
+                continue;
+            }
+            $rsrc = strval($disk);
+        }
+        lsp_load_recursive($srv, $st, $resolved, $rsrc);
+    }
+
+    array_push($st->programs, $prog);
+}
+
+fn lsp_merge_programs(LspLoadState $st, string $entry_path): AstProgram {
+    $whole = ast_program_new($entry_path);
+    $np = count($st->programs);
+    for ($i = 0; $i < $np; $i++) {
+        $p: AstProgram = $st->programs[$i];
+        $nd = count($p->decls);
+        for ($k = 0; $k < $nd; $k++) {
+            array_push($whole->decls, $p->decls[$k]);
+        }
+    }
+    if ($np > 0) {
+        $root: AstProgram = $st->programs[$np - 1];
+        $whole->imports = $root->imports;
+        $whole->stmts = $root->stmts;
+        $whole->enforce_memory_safety = $root->enforce_memory_safety;
+    }
+    return $whole;
+}
+
+fn lsp_analyze_doc(LspServer $srv, LspDoc $doc): void {
+    global $g_util_stderr_fh;
+    $dst = diag_state();
+    $old_tty = $dst->tty;
+    $old_color = $dst->color;
+    $old_quiet = $dst->quiet;
+    $dst->tty = false;
+    $dst->color = false;
+    $dst->quiet = false;
+    diag_reset();
+
+    $saved_fh = $g_util_stderr_fh;
+    $cap_fh = fopen($srv->diag_tmp, "wb");
+    if ($cap_fh !== false) {
+        $g_util_stderr_fh = intval($cap_fh);
+    }
+
+    $lst = new LspLoadState();
+    lsp_load_recursive($srv, $lst, $doc->path, $doc->text);
+
+    $doc->file_texts = $lst->file_texts;
+    $doc->file_lines = $lst->file_lines;
+    $doc->loaded_paths = $lst->loaded_paths;
+
+    $np = count($lst->programs);
+    if ($np > 0) {
+        $doc->own_prog = $lst->programs[$np - 1];
+    } else {
+        $doc->own_prog = ast_program_new($doc->path);
+    }
+    $whole = lsp_merge_programs($lst, $doc->path);
+    $doc->prog = $whole;
+
+    $parse_errs = diag_errors();
+    bi_init();
+    if ($parse_errs == 0) {
+        try {
+            $sema_ok = sema_check($whole);
+            if ($sema_ok && diag_errors() == 0) {
+                borrow_check($whole);
+            }
+        } catch ($e) {
+            // Never crash LSP on compiler internal exception
+        }
+    }
+    if (count($whole->decls) > 0 || count($whole->stmts) > 0) {
+        $doc->last_good = $whole;
+    }
+
+    if ($cap_fh !== false) {
+        fclose($cap_fh);
+    }
+    $g_util_stderr_fh = $saved_fh;
+    $dst->tty = $old_tty;
+    $dst->color = $old_color;
+    $dst->quiet = $old_quiet;
+
+    $diags = [];
+    $ne = count($lst->extra_diags);
+    for ($i = 0; $i < $ne; $i++) {
+        array_push($diags, $lst->extra_diags[$i]);
+    }
+    $raw_err = util_read_file_soft($srv->diag_tmp);
+    if (file_exists($srv->diag_tmp)) {
+        unlink($srv->diag_tmp);
+    }
+    if ($raw_err !== null && strlen(strval($raw_err)) > 0) {
+        $dlines = lsp_split_lines(strval($raw_err));
+        $nd = count($dlines);
+        for ($i = 0; $i < $nd; $i++) {
+            $d = lsp_parse_diag_line(strval($dlines[$i]), $doc);
+            if ($d != null) {
+                array_push($diags, $d);
+            }
+        }
+    }
+    $doc->diags = $diags;
+    $doc->analyzed = true;
+}
+
+fn lsp_diag_to_json(LspDiag $d): string {
+    return "{\"range\":" . lsp_jrange($d->line, $d->col, $d->line, $d->end_col)
+        . ",\"severity\":" . strval($d->severity)
+        . ",\"source\":\"holyphp\",\"message\":" . lsp_jstr($d->message) . "}";
+}
+
+fn lsp_publish_diagnostics(LspServer $srv, LspDoc $doc): void {
+    // Group diagnostics by file URI so errors in imported files land on the right file,
+    // and clear stale diagnostics on $doc->uri when fixed.
+    $by_uri = [];
+    $by_uri["u:" . $doc->uri] = [];
+    $doc_canon = load_canonical_path($doc->path);
+    $nd = count($doc->diags);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: LspDiag = $doc->diags[$i];
+        $target_uri = $doc->uri;
+        if (strlen($d->file) > 0 && $d->file !== $doc->path) {
+            $dc = load_canonical_path($d->file);
+            if ($dc !== $doc_canon) {
+                $target_uri = lsp_path_to_uri($dc);
+            }
+        }
+        $uk = "u:" . $target_uri;
+        if (!array_key_exists($uk, $by_uri)) {
+            $by_uri[$uk] = [];
+        }
+        array_push($by_uri[$uk], lsp_diag_to_json($d));
+    }
+
+    // Emit publishDiagnostics for each URI
+    $keys = array_keys($by_uri);
+    $nk = count($keys);
+    for ($i = 0; $i < $nk; $i++) {
+        $uk = strval($keys[$i]);
+        $uri = substr($uk, 2);
+        $arr = $by_uri[$uk];
+        $params = "{\"uri\":" . lsp_jstr($uri) . ",\"diagnostics\":[" . implode(",", $arr) . "]}";
+        lsp_send_notif("textDocument/publishDiagnostics", $params);
+        $srv->published_uris[$uk] = true;
+    }
+}
+
+// =====================================================================
+// AST Symbol, Type & Inheritance Helpers
+// =====================================================================
+
+fn lsp_active_prog(LspDoc $doc): AstProgram {
+    if ($doc->prog != null && (count($doc->prog->decls) > 0 || count($doc->prog->stmts) > 0)) {
+        return $doc->prog;
+    }
+    if ($doc->last_good != null) {
+        return $doc->last_good;
+    }
+    return $doc->prog;
+}
+
+fn lsp_find_class(AstProgram $prog, string $name): AstClass {
+    if ($prog == null || strlen($name) == 0) {
+        return null;
+    }
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->cls_decl != null && $d->cls_decl->name === $name) {
+            return $d->cls_decl;
+        }
+    }
+    return null;
+}
+
+fn lsp_find_enum(AstProgram $prog, string $name): AstEnum {
+    if ($prog == null || strlen($name) == 0) {
+        return null;
+    }
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->enum_decl != null && $d->enum_decl->name === $name) {
+            return $d->enum_decl;
+        }
+    }
+    return null;
+}
+
+fn lsp_find_fn(AstProgram $prog, string $name): AstFn {
+    if ($prog == null || strlen($name) == 0) {
+        return null;
+    }
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_FN() && $d->fn_decl != null && $d->fn_decl->name === $name) {
+            return $d->fn_decl;
+        }
+    }
+    return null;
+}
+
+fn lsp_find_method_in_chain(AstProgram $prog, AstClass $cls, string $mname): AstFn {
+    $cur = $cls;
+    $guard = 0;
+    while ($cur != null && $guard < 24) {
+        $nm = count($cur->methods);
+        for ($i = 0; $i < $nm; $i++) {
+            $m: AstFn = $cur->methods[$i];
+            if ($m->name === $mname) {
+                return $m;
+            }
+        }
+        if ($cur->base != null) {
+            $cur = $cur->base;
+        } elseif (strlen($cur->extends_name) > 0) {
+            $cur = lsp_find_class($prog, $cur->extends_name);
+        } else {
+            break;
+        }
+        $guard = $guard + 1;
+    }
+    return null;
+}
+
+fn lsp_find_field_in_chain(AstProgram $prog, AstClass $cls, string $fname): AstField {
+    $cur = $cls;
+    $guard = 0;
+    while ($cur != null && $guard < 24) {
+        $nf = count($cur->fields);
+        for ($i = 0; $i < $nf; $i++) {
+            $f: AstField = $cur->fields[$i];
+            if ($f->name === $fname) {
+                return $f;
+            }
+        }
+        if ($cur->base != null) {
+            $cur = $cur->base;
+        } elseif (strlen($cur->extends_name) > 0) {
+            $cur = lsp_find_class($prog, $cur->extends_name);
+        } else {
+            break;
+        }
+        $guard = $guard + 1;
+    }
+    return null;
+}
+
+fn lsp_vis_prefix(int $vis): string {
+    if ($vis == VIS_PRIVATE()) { return "private "; }
+    if ($vis == VIS_PROTECTED()) { return "protected "; }
+    return "public ";
+}
+
+fn lsp_format_params(array $params): string {
+    $parts = [];
+    $np = count($params);
+    for ($i = 0; $i < $np; $i++) {
+        $p: AstParam = $params[$i];
+        $ty = "";
+        if ($p->resolved != null) {
+            $ty = ast_type_to_string($p->resolved) . " ";
+        } elseif ($p->type != null) {
+            $ty = ast_type_to_string($p->type) . " ";
+        }
+        $pref = "";
+        if ($p->by_ref) { $pref = "&"; }
+        if ($p->variadic) { $pref = $pref . "..."; }
+        $suf = $p->dflt != null ? " = ..." : "";
+        array_push($parts, $ty . $pref . "$" . $p->name . $suf);
+    }
+    return implode(", ", $parts);
+}
+
+fn lsp_fn_sig(AstFn $fn): string {
+    $ret = $fn->ret != null ? ast_type_to_string($fn->ret) : "mixed";
+    $pref = $fn->is_unsafe ? "unsafe " : "";
+    return $pref . "fn " . $fn->name . "(" . lsp_format_params($fn->params) . "): " . $ret;
+}
+
+fn lsp_method_sig(AstClass $cls, AstFn $m): string {
+    $ret = $m->ret != null ? ast_type_to_string($m->ret) : "mixed";
+    $st = $m->is_static ? "static " : "";
+    $cname = $cls != null ? $cls->name : ($m->cls != null ? $m->cls->name : ($m->owner_cls != null ? $m->owner_cls->name : ""));
+    $owner = strlen($cname) > 0 ? ($cname . "::") : "";
+    return lsp_vis_prefix($m->vis) . $st . "function " . $owner . $m->name . "(" . lsp_format_params($m->params) . "): " . $ret;
+}
+
+fn lsp_field_sig(AstClass $cls, AstField $f): string {
+    $ty = $f->type != null ? ast_type_to_string($f->type) : "mixed";
+    $st = $f->is_static ? "static " : "";
+    $cname = $cls != null ? $cls->name : ($f->cls != null ? $f->cls->name : "");
+    $owner = strlen($cname) > 0 ? ($cname . "::") : "";
+    return lsp_vis_prefix($f->vis) . $st . $ty . " " . $owner . "$" . $f->name;
+}
+
+fn lsp_class_kind_word(AstClass $c): string {
+    if ($c->is_interface) { return "interface"; }
+    if ($c->is_trait) { return "trait"; }
+    if ($c->is_struct) { return "struct"; }
+    return "class";
+}
+
+fn lsp_unwrap_class_name(AstType $t): string {
+    if ($t == null) {
+        return "";
+    }
+    $k = $t->kind;
+    if ($k == TY_CLASS() || $k == TY_STRUCT() || $k == TY_INTERFACE() || $k == TY_ENUM()) {
+        if ($t->decl != null) {
+            return $t->decl->name;
+        }
+        return $t->name;
+    }
+    if ($k == TY_REF() || $k == TY_MUTREF() || $k == TY_OWN() || $k == TY_RC() || $k == TY_NULLABLE()) {
+        return lsp_unwrap_class_name($t->elem);
+    }
+    return "";
+}
+
+fn lsp_enclosing_class(LspDoc $doc, int $line1): AstClass {
+    $prog = lsp_active_prog($doc);
+    if ($prog == null) {
+        return null;
+    }
+    $doc_canon = load_canonical_path($doc->path);
+    $best = null;
+    $best_line = -1;
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->cls_decl == null || $d->cls_decl->name_tok == null) {
+            continue;
+        }
+        $f = $d->cls_decl->name_tok->file;
+        if ($f !== $doc->path && load_canonical_path($f) !== $doc_canon) {
+            continue;
+        }
+        $cl = $d->cls_decl->name_tok->line;
+        if ($cl <= $line1 && $cl > $best_line) {
+            $best_line = $cl;
+            $best = $d->cls_decl;
+        }
+    }
+    if ($best == null) {
+        return null;
+    }
+    // Check brace balance between class start line and $line1 so we don't match after the closing '}'
+    $depth = 0;
+    $seen_open = false;
+    $nlines = count($doc->lines);
+    $end_idx = $line1 - 1;
+    if ($end_idx >= $nlines) {
+        $end_idx = $nlines - 1;
+    }
+    for ($li = $best_line - 1; $li <= $end_idx; $li++) {
+        $ln = lsp_strip_non_code(strval($doc->lines[$li]));
+        $ll = strlen($ln);
+        for ($ci = 0; $ci < $ll; $ci++) {
+            $b = str_u8_at($ln, $ci);
+            if ($b == 123) {
+                $depth = $depth + 1;
+                $seen_open = true;
+            } elseif ($b == 125) {
+                $depth = $depth - 1;
+                if ($seen_open && $depth <= 0 && $li < $end_idx) {
+                    return null;
+                }
+            }
+        }
+    }
+    return $best;
+}
+
+fn lsp_enclosing_fn(LspDoc $doc, int $line1): AstFn {
+    $prog = lsp_active_prog($doc);
+    if ($prog == null) {
+        return null;
+    }
+    $doc_canon = load_canonical_path($doc->path);
+    $best = null;
+    $best_line = -1;
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_FN() && $d->fn_decl != null && $d->fn_decl->name_tok != null) {
+            $f = $d->fn_decl->name_tok->file;
+            if ($f === $doc->path || load_canonical_path($f) === $doc_canon) {
+                $fl = $d->fn_decl->name_tok->line;
+                if ($fl <= $line1 && $fl > $best_line) {
+                    $best_line = $fl;
+                    $best = $d->fn_decl;
+                }
+            }
+        }
+        if ($d->cls_decl != null) {
+            $nm = count($d->cls_decl->methods);
+            for ($j = 0; $j < $nm; $j++) {
+                $m: AstFn = $d->cls_decl->methods[$j];
+                if ($m->name_tok == null) {
+                    continue;
+                }
+                $f = $m->name_tok->file;
+                if ($f === $doc->path || load_canonical_path($f) === $doc_canon) {
+                    $ml = $m->name_tok->line;
+                    if ($ml <= $line1 && $ml > $best_line) {
+                        $best_line = $ml;
+                        $best = $m;
+                    }
+                }
+            }
+        }
+    }
+    return $best;
+}
+
+// =====================================================================
+// AST Cursor Hit Walker & Variable Type Resolver
+// =====================================================================
+
+fn lsp_tok_matches_file(Token $t, string $path, string $canon): bool {
+    if ($t == null) {
+        return false;
+    }
+    if ($t->file === $path) {
+        return true;
+    }
+    if (strlen($t->file) > 0 && load_canonical_path($t->file) === $canon) {
+        return true;
+    }
+    return false;
+}
+
+fn lsp_tok_hit(Token $t, string $path, string $canon, int $line1, int $col1): bool {
+    if ($t == null || $t->line != $line1) {
+        return false;
+    }
+    if (!lsp_tok_matches_file($t, $path, $canon)) {
+        return false;
+    }
+    $tlen = $t->len > 0 ? $t->len : strlen($t->text);
+    if ($tlen < 1) {
+        $tlen = 1;
+    }
+    return $col1 >= $t->col && $col1 <= $t->col + $tlen;
+}
+
+fn lsp_walk_expr_hit(AstExpr $e, string $path, string $canon, int $line1, int $col1, LspHit $out): bool {
+    if ($e == null) {
+        return false;
+    }
+    // Check EX_CALL callee BEFORE recursing into $e->callee (which is a bare EX_VAR node!)
+    $k = $e->kind;
+    if ($k == EX_CALL() && $e->callee != null && lsp_tok_hit($e->callee->tok, $path, $canon, $line1, $col1)) {
+        if (strlen($e->builtin) > 0) {
+            $out->kind = 8;
+            $out->name = $e->builtin;
+            $out->type = $e->type;
+            return true;
+        }
+        if ($e->target_fn != null) {
+            $out->kind = 2;
+            $out->name = $e->target_fn->name;
+            $out->fn_ref = $e->target_fn;
+            $out->type = $e->type;
+            return true;
+        }
+    }
+    // Recurse into sub-expressions first so innermost node wins!
+    if (lsp_walk_expr_hit($e->obj, $path, $canon, $line1, $col1, $out)) { return true; }
+    if (lsp_walk_expr_hit($e->idx, $path, $canon, $line1, $col1, $out)) { return true; }
+    if ($k != EX_CALL() || ($e->callee != null && !$e->callee->bare_name)) {
+        if (lsp_walk_expr_hit($e->callee, $path, $canon, $line1, $col1, $out)) { return true; }
+    }
+    if (lsp_walk_expr_hit($e->left, $path, $canon, $line1, $col1, $out)) { return true; }
+    if (lsp_walk_expr_hit($e->right, $path, $canon, $line1, $col1, $out)) { return true; }
+    if (lsp_walk_expr_hit($e->third, $path, $canon, $line1, $col1, $out)) { return true; }
+    if (lsp_walk_expr_hit($e->operand, $path, $canon, $line1, $col1, $out)) { return true; }
+
+    $na = count($e->args);
+    for ($i = 0; $i < $na; $i++) {
+        if (lsp_walk_expr_hit($e->args[$i], $path, $canon, $line1, $col1, $out)) { return true; }
+    }
+    $ne = count($e->elems);
+    for ($i = 0; $i < $ne; $i++) {
+        if ($e->elems[$i] != null && lsp_walk_expr_hit($e->elems[$i], $path, $canon, $line1, $col1, $out)) { return true; }
+    }
+    $nk = count($e->keys);
+    for ($i = 0; $i < $nk; $i++) {
+        if (lsp_walk_expr_hit($e->keys[$i], $path, $canon, $line1, $col1, $out)) { return true; }
+    }
+    $nv = count($e->vals);
+    for ($i = 0; $i < $nv; $i++) {
+        if (lsp_walk_expr_hit($e->vals[$i], $path, $canon, $line1, $col1, $out)) { return true; }
+    }
+    $nt = count($e->tpl_exprs);
+    for ($i = 0; $i < $nt; $i++) {
+        if (lsp_walk_expr_hit($e->tpl_exprs[$i], $path, $canon, $line1, $col1, $out)) { return true; }
+    }
+
+    $k2 = $e->kind;
+    if ($k2 == EX_METHOD() && lsp_tok_hit($e->name_tok, $path, $canon, $line1, $col1)) {
+        $out->kind = 3;
+        $out->name = $e->name;
+        $out->fn_ref = $e->target_fn;
+        $out->type = $e->type;
+        if ($e->target_fn != null && $e->target_fn->cls != null) {
+            $out->cls_ref = $e->target_fn->cls;
+        } elseif ($e->target_fn != null && $e->target_fn->owner_cls != null) {
+            $out->cls_ref = $e->target_fn->owner_cls;
+        } elseif ($e->obj != null && $e->obj->type != null && $e->obj->type->decl != null) {
+            $out->cls_ref = $e->obj->type->decl;
+        }
+        return true;
+    }
+    if ($k2 == EX_FIELD() && lsp_tok_hit($e->name_tok, $path, $canon, $line1, $col1)) {
+        $out->kind = 4;
+        $out->name = $e->name;
+        $out->field_ref = $e->field_res;
+        $out->cls_ref = $e->cls_res;
+        $out->type = $e->type;
+        return true;
+    }
+    if ($k2 == EX_STATIC() && lsp_tok_hit($e->name_tok, $path, $canon, $line1, $col1)) {
+        if ($e->target_fn != null) {
+            $out->kind = 3;
+            $out->fn_ref = $e->target_fn;
+            $out->cls_ref = $e->cls_res;
+        } else {
+            $out->kind = 7;
+            $out->cls_ref = $e->cls_res;
+        }
+        $out->name = $e->name;
+        $out->type = $e->type;
+        return true;
+    }
+    if ($k2 == EX_NEW() && lsp_tok_hit($e->name_tok, $path, $canon, $line1, $col1)) {
+        $out->kind = 5;
+        $out->name = $e->cls_name;
+        $out->cls_ref = $e->cls_res;
+        $out->type = $e->type;
+        return true;
+    }
+    if ($k2 == EX_VAR() && !$e->bare_name && lsp_tok_hit($e->tok, $path, $canon, $line1, $col1)) {
+        $out->kind = 1;
+        $out->name = $e->name;
+        $out->var_ref = $e->sym;
+        $out->type = $e->narrowed_type != null ? $e->narrowed_type : $e->type;
+        if ($out->type == null && $e->sym != null) {
+            $out->type = $e->sym->type;
+        }
+        return true;
+    }
+    return false;
+}
+
+fn lsp_walk_stmts_hit(array $stmts, string $path, string $canon, int $line1, int $col1, LspHit $out): bool {
+    $ns = count($stmts);
+    for ($i = 0; $i < $ns; $i++) {
+        $s: AstStmt = $stmts[$i];
+        if ($s == null) {
+            continue;
+        }
+        if ($s->kind == ST_LET() && lsp_tok_hit($s->name_tok, $path, $canon, $line1, $col1)) {
+            $out->kind = 1;
+            $out->name = $s->name;
+            $out->var_ref = $s->sym;
+            $out->type = $s->sym != null ? $s->sym->type : $s->ann;
+            return true;
+        }
+        if (lsp_walk_expr_hit($s->expr, $path, $canon, $line1, $col1, $out)) { return true; }
+        $ne = count($s->exprs);
+        for ($j = 0; $j < $ne; $j++) {
+            if (lsp_walk_expr_hit($s->exprs[$j], $path, $canon, $line1, $col1, $out)) { return true; }
+        }
+        if (lsp_walk_stmts_hit($s->body, $path, $canon, $line1, $col1, $out)) { return true; }
+        if (lsp_walk_stmts_hit($s->els, $path, $canon, $line1, $col1, $out)) { return true; }
+        if (lsp_walk_stmts_hit($s->for_init, $path, $canon, $line1, $col1, $out)) { return true; }
+        if (lsp_walk_stmts_hit($s->for_step, $path, $canon, $line1, $col1, $out)) { return true; }
+        $nc = count($s->catches);
+        for ($j = 0; $j < $nc; $j++) {
+            $cc: AstCatchClause = $s->catches[$j];
+            if (lsp_walk_stmts_hit($cc->body, $path, $canon, $line1, $col1, $out)) { return true; }
+        }
+        $nsc = count($s->switch_cases);
+        for ($j = 0; $j < $nsc; $j++) {
+            $sc: AstSwitchCase = $s->switch_cases[$j];
+            if (lsp_walk_stmts_hit($sc->body, $path, $canon, $line1, $col1, $out)) { return true; }
+        }
+    }
+    return false;
+}
+
+fn lsp_walk_fn_hit(AstFn $fn, AstClass $owner, string $path, string $canon, int $line1, int $col1, LspHit $out): bool {
+    if ($fn == null) {
+        return false;
+    }
+    if (lsp_tok_hit($fn->name_tok, $path, $canon, $line1, $col1)) {
+        $out->kind = $owner != null ? 3 : 2;
+        $out->name = $fn->name;
+        $out->fn_ref = $fn;
+        $out->cls_ref = $owner;
+        return true;
+    }
+    $np = count($fn->params);
+    for ($i = 0; $i < $np; $i++) {
+        $p: AstParam = $fn->params[$i];
+        if (lsp_tok_hit($p->name_tok, $path, $canon, $line1, $col1)) {
+            $out->kind = 1;
+            $out->name = $p->name;
+            $out->var_ref = $p->sym;
+            $out->type = $p->resolved != null ? $p->resolved : $p->type;
+            return true;
+        }
+    }
+    return lsp_walk_stmts_hit($fn->body, $path, $canon, $line1, $col1, $out);
+}
+
+fn lsp_find_hit(LspDoc $doc, int $line1, int $col1): LspHit {
+    $out = new LspHit();
+    $prog = lsp_active_prog($doc);
+    if ($prog == null) {
+        return $out;
+    }
+    $path = $doc->path;
+    $canon = load_canonical_path($path);
+
+    // Check imports
+    $ni = count($prog->imports);
+    for ($i = 0; $i < $ni; $i++) {
+        $im: AstImport = $prog->imports[$i];
+        if ($im->tok != null && $im->tok->line == $line1) {
+            $out->kind = 9;
+            $out->name = $im->path;
+            $out->imp_ref = $im;
+            return $out;
+        }
+    }
+
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_FN() && $d->fn_decl != null) {
+            if (lsp_walk_fn_hit($d->fn_decl, null, $path, $canon, $line1, $col1, $out)) {
+                return $out;
+            }
+        } elseif ($d->cls_decl != null) {
+            $c = $d->cls_decl;
+            if (lsp_tok_hit($c->name_tok, $path, $canon, $line1, $col1)) {
+                $out->kind = 5;
+                $out->name = $c->name;
+                $out->cls_ref = $c;
+                return $out;
+            }
+            $nf = count($c->fields);
+            for ($j = 0; $j < $nf; $j++) {
+                $f: AstField = $c->fields[$j];
+                if (lsp_tok_hit($f->name_tok, $path, $canon, $line1, $col1)) {
+                    $out->kind = 4;
+                    $out->name = $f->name;
+                    $out->field_ref = $f;
+                    $out->cls_ref = $c;
+                    $out->type = $f->type;
+                    return $out;
+                }
+            }
+            $nm = count($c->methods);
+            for ($j = 0; $j < $nm; $j++) {
+                if (lsp_walk_fn_hit($c->methods[$j], $c, $path, $canon, $line1, $col1, $out)) {
+                    return $out;
+                }
+            }
+        } elseif ($d->enum_decl != null) {
+            $en = $d->enum_decl;
+            if (lsp_tok_hit($en->name_tok, $path, $canon, $line1, $col1)) {
+                $out->kind = 6;
+                $out->name = $en->name;
+                $out->enum_ref = $en;
+                return $out;
+            }
+            $nc = count($en->cases);
+            for ($j = 0; $j < $nc; $j++) {
+                $cs: AstEnumCase = $en->cases[$j];
+                if (lsp_tok_hit($cs->name_tok, $path, $canon, $line1, $col1)) {
+                    $out->kind = 7;
+                    $out->name = $cs->name;
+                    $out->enum_ref = $en;
+                    $out->case_ref = $cs;
+                    return $out;
+                }
+            }
+        }
+    }
+    lsp_walk_stmts_hit($prog->stmts, $path, $canon, $line1, $col1, $out);
+    return $out;
+}
+
+// Find a variable symbol by name inside statements (prefers latest declaration before $line1).
+fn lsp_find_var_sym_in_expr(AstExpr $e, string $vname, int $line1): AstVarSym {
+    if ($e == null) {
+        return null;
+    }
+    if ($e->kind == EX_ASSIGN() && $e->left != null && $e->left->kind == EX_VAR() && $e->left->name === $vname) {
+        if ($e->left->sym != null) {
+            return $e->left->sym;
+        }
+    }
+    if ($e->kind == EX_VAR() && $e->name === $vname && $e->sym != null) {
+        return $e->sym;
+    }
+    $r = lsp_find_var_sym_in_expr($e->left, $vname, $line1);
+    if ($r != null) { return $r; }
+    $r = lsp_find_var_sym_in_expr($e->right, $vname, $line1);
+    if ($r != null) { return $r; }
+    return null;
+}
+
+fn lsp_find_var_sym_in_stmts(array $stmts, string $vname, int $line1): AstVarSym {
+    $best = null;
+    $ns = count($stmts);
+    for ($i = 0; $i < $ns; $i++) {
+        $s: AstStmt = $stmts[$i];
+        if ($s == null) {
+            continue;
+        }
+        if ($s->tok != null && $s->tok->line > $line1) {
+            continue;
+        }
+        if ($s->kind == ST_LET() && $s->name === $vname && $s->sym != null) {
+            $best = $s->sym;
+        }
+        if ($s->kind == ST_FOREACH()) {
+            if ($s->vsym != null && $s->vsym->name === $vname) { $best = $s->vsym; }
+            if ($s->ksym != null && $s->ksym->name === $vname) { $best = $s->ksym; }
+        }
+        $ef = lsp_find_var_sym_in_expr($s->expr, $vname, $line1);
+        if ($ef != null) { $best = $ef; }
+        $bf = lsp_find_var_sym_in_stmts($s->body, $vname, $line1);
+        if ($bf != null) { $best = $bf; }
+        $lf = lsp_find_var_sym_in_stmts($s->els, $vname, $line1);
+        if ($lf != null) { $best = $lf; }
+    }
+    return $best;
+}
+
+// Text-based fallback for variable type when mid-edit syntax error prevented sema from running.
+fn lsp_var_type_from_text(LspDoc $doc, string $vname, int $line1): string {
+    $n = count($doc->lines);
+    $lim = $line1 < $n ? $line1 : $n;
+    $needle_var = "$" . $vname;
+    $found = "";
+    for ($i = 0; $i < $lim; $i++) {
+        $ln = lsp_strip_non_code(strval($doc->lines[$i]));
+        $pos = strpos($ln, $needle_var);
+        if ($pos === false) {
+            continue;
+        }
+        $p = intval($pos);
+        $after_pos = $p + strlen($needle_var);
+        if ($after_pos < strlen($ln) && util_is_alnum(str_u8_at($ln, $after_pos))) {
+            continue;
+        }
+        // Check: let $x: Type = ...
+        $after = ltrim(substr($ln, $after_pos));
+        if (str_starts_with($after, ":")) {
+            $rest = ltrim(substr($after, 1));
+            $w = lsp_word_at_line($rest, 0);
+            if (strlen($w->word) > 0) {
+                $found = $w->word;
+            }
+        }
+        // Check: $x = new ClassName(...)
+        if (str_starts_with($after, "=") && !str_starts_with($after, "==")) {
+            $rhs = ltrim(substr($after, 1));
+            if (str_starts_with($rhs, "new ")) {
+                $rest2 = ltrim(substr($rhs, 4));
+                $w2 = lsp_word_at_line($rest2, 0);
+                if (strlen($w2->word) > 0) {
+                    $found = $w2->word;
+                }
+            }
+        }
+        // Check: ClassName $x (parameter or typed declaration)
+        if ($p > 0) {
+            $before = rtrim(substr($ln, 0, $p));
+            $blen = strlen($before);
+            if ($blen > 0) {
+                $w3 = lsp_word_at_line($before, $blen);
+                $tw = $w3->word;
+                if (strlen($tw) > 0 && $tw !== "let" && $tw !== "mut" && $tw !== "return"
+                    && $tw !== "echo" && $tw !== "print" && $tw !== "as" && $tw !== "global"
+                    && $tw !== "if" && $tw !== "while" && $tw !== "for" && $tw !== "foreach"
+                    && !str_starts_with($tw, "$")) {
+                    $found = $tw;
+                }
+            }
+        }
+    }
+    return $found;
+}
+
+fn lsp_resolve_var_type_name(LspDoc $doc, string $vname, int $line1): string {
+    if ($vname === "this") {
+        $ec = lsp_enclosing_class($doc, $line1);
+        return $ec != null ? $ec->name : "";
+    }
+    $ef = lsp_enclosing_fn($doc, $line1);
+    if ($ef != null) {
+        $np = count($ef->params);
+        for ($i = 0; $i < $np; $i++) {
+            $p: AstParam = $ef->params[$i];
+            if ($p->name === $vname) {
+                if ($p->resolved != null) { return ast_type_to_string($p->resolved); }
+                if ($p->type != null) { return ast_type_to_string($p->type); }
+            }
+        }
+        $sym = lsp_find_var_sym_in_stmts($ef->body, $vname, $line1);
+        if ($sym != null && $sym->type != null && $sym->type->kind != TY_ERROR()) {
+            return ast_type_to_string($sym->type);
+        }
+    }
+    $prog = lsp_active_prog($doc);
+    if ($prog != null) {
+        $sym2 = lsp_find_var_sym_in_stmts($prog->stmts, $vname, $line1);
+        if ($sym2 != null && $sym2->type != null && $sym2->type->kind != TY_ERROR()) {
+            return ast_type_to_string($sym2->type);
+        }
+    }
+    return lsp_var_type_from_text($doc, $vname, $line1);
+}
+
+// Resolve a receiver expression like "$p", "$this", "$this->field", "ClassName", "self", "parent" to an AstClass.
+fn lsp_resolve_receiver_class(LspDoc $doc, string $recv, int $line1): AstClass {
+    $prog = lsp_active_prog($doc);
+    if ($prog == null || strlen($recv) == 0) {
+        return null;
+    }
+    $r = trim($recv);
+    if ($r === "\$this" || $r === "self" || $r === "static") {
+        return lsp_enclosing_class($doc, $line1);
+    }
+    if ($r === "parent") {
+        $ec = lsp_enclosing_class($doc, $line1);
+        if ($ec == null) { return null; }
+        if ($ec->base != null) { return $ec->base; }
+        if (strlen($ec->extends_name) > 0) { return lsp_find_class($prog, $ec->extends_name); }
+        return null;
+    }
+    // Chained access like $this->child or $a->b
+    $arrow = str_contains($r, "->");
+    if ($arrow) {
+        $parts = explode("->", $r);
+        $cur = lsp_resolve_receiver_class($doc, strval($parts[0]), $line1);
+        $np = count($parts);
+        for ($i = 1; $i < $np; $i++) {
+            if ($cur == null) { return null; }
+            $seg = trim(strval($parts[$i]));
+            $paren = strpos($seg, "(");
+            if ($paren !== false) {
+                $mname = substr($seg, 0, intval($paren));
+                $m = lsp_find_method_in_chain($prog, $cur, $mname);
+                if ($m == null || $m->ret == null) { return null; }
+                $cur = lsp_find_class($prog, lsp_unwrap_class_name($m->ret));
+            } else {
+                $fld = lsp_find_field_in_chain($prog, $cur, $seg);
+                if ($fld == null || $fld->type == null) { return null; }
+                $cur = lsp_find_class($prog, lsp_unwrap_class_name($fld->type));
+            }
+        }
+        return $cur;
+    }
+    if (str_starts_with($r, "$")) {
+        $tname = lsp_resolve_var_type_name($doc, substr($r, 1), $line1);
+        if (str_starts_with($tname, "?")) { $tname = substr($tname, 1); }
+        if (str_starts_with($tname, "&mut ")) { $tname = substr($tname, 5); }
+        if (str_starts_with($tname, "&")) { $tname = substr($tname, 1); }
+        if (str_starts_with($tname, "own ")) { $tname = substr($tname, 4); }
+        return lsp_find_class($prog, $tname);
+    }
+    return lsp_find_class($prog, $r);
+}
+
+// =====================================================================
+// Builtins, Constants & Keywords Documentation
+// =====================================================================
+
+fn lsp_builtin_sig(BuiltinDef $b): string {
+    $parts = [];
+    $np = count($b->params);
+    for ($i = 0; $i < $np; $i++) {
+        $pt: AstType = $b->params[$i];
+        $ts = ast_type_to_string($pt);
+        array_push($parts, $ts . " \$arg" . strval($i + 1));
+    }
+    if ($b->is_variadic) {
+        array_push($parts, "...\$args");
+    }
+    $ret = $b->ret != null ? ast_type_to_string($b->ret) : "mixed";
+    return $b->name . "(" . implode(", ", $parts) . "): " . $ret;
+}
+
+fn lsp_builtin_hover_md(BuiltinDef $b): string {
+    $sig = lsp_builtin_sig($b);
+    $doc = cache_lookup_builtin_doc($b->name);
+    $sb = sb_new();
+    sb_put($sb, "**" . $b->name . "** — builtin");
+    if (strlen($b->module) > 0 && $b->module !== "core") {
+        sb_put($sb, " (`" . $b->module . "`)");
+    }
+    sb_put($sb, "\n\n```holyphp\n" . $sig . "\n```");
+    if (strlen($doc) > 0) {
+        sb_put($sb, "\n\n" . $doc);
+    }
+    if ($b->is_unsafe) {
+        sb_put($sb, "\n\n⚠️ **unsafe**: only callable inside `unsafe { ... }` blocks");
+    }
+    return sb_take_safe($sb);
+}
+
+fn lsp_const_doc(string $name): string {
+    if ($name === "PHP_INT_MAX") { return "**PHP_INT_MAX** — predefined constant (`int`)\n\n```holyphp\nPHP_INT_MAX = 9223372036854775807\n```\n\nLargest 64-bit signed integer."; }
+    if ($name === "PHP_INT_MIN") { return "**PHP_INT_MIN** — predefined constant (`int`)\n\n```holyphp\nPHP_INT_MIN = -9223372036854775808\n```\n\nSmallest 64-bit signed integer."; }
+    if ($name === "PHP_INT_SIZE") { return "**PHP_INT_SIZE** — predefined constant (`int`)\n\n```holyphp\nPHP_INT_SIZE = 8\n```\n\nSize of an integer in bytes."; }
+    if ($name === "PHP_EOL") { return "**PHP_EOL** — predefined constant (`string`)\n\nPlatform end-of-line sequence."; }
+    if ($name === "PHP_OS") { return "**PHP_OS** — predefined constant (`string`)\n\nOperating system name."; }
+    if ($name === "M_PI" || $name === "PHP_PI") { return "**" . $name . "** — predefined constant (`float`)\n\n```holyphp\n" . $name . " = 3.141592653589793\n```\n\nMathematical constant π."; }
+    if ($name === "M_E" || $name === "PHP_EULER") { return "**" . $name . "** — predefined constant (`float`)\n\n```holyphp\n" . $name . " = 2.718281828459045\n```\n\nEuler's number e."; }
+    if ($name === "RESET" || $name === "BLACK" || $name === "RED" || $name === "GREEN" ||
+        $name === "YELLOW" || $name === "BLUE" || $name === "MAGENTA" || $name === "CYAN" ||
+        $name === "WHITE" || str_starts_with($name, "BRIGHT_")) {
+        return "**" . $name . "** — ANSI colour constant (`int`)\n\nPass as the second argument to `print()`, `println()`, or `input()`.";
+    }
+    if ($name === "JSON_PRETTY_PRINT" || $name === "JSON_UNESCAPED_SLASHES" || $name === "JSON_NUMERIC_CHECK" || $name === "JSON_FORCE_OBJECT") {
+        return "**" . $name . "** — `json_encode()` flag (`int`).";
+    }
+    return "";
+}
+
+fn lsp_keyword_doc(string $word): string {
+    if ($word === "fn" || $word === "function") { return "**" . $word . "** — function declaration\n\n```holyphp\nfn name(int \$x): int { return \$x; }\n```"; }
+    if ($word === "class") { return "**class** — class declaration\n\n```holyphp\nclass Name { public int \$x; }\n```"; }
+    if ($word === "interface") { return "**interface** — interface declaration"; }
+    if ($word === "trait") { return "**trait** — trait declaration"; }
+    if ($word === "enum") { return "**enum** — enum declaration\n\n```holyphp\nenum Color { Red, Green, Blue }\n```"; }
+    if ($word === "import") { return "**import** — module import\n\n```holyphp\nimport \"./module.hphp\";\n```"; }
+    if ($word === "let") { return "**let** — typed variable declaration\n\n```holyphp\nlet \$x: int = 42;\n```"; }
+    if ($word === "mut") { return "**mut** — mutable binding or `&mut` borrow"; }
+    if ($word === "own") { return "**own** — exclusive ownership modifier"; }
+    if ($word === "unsafe") { return "**unsafe** — block permitting raw pointer / FFI / low-level builtins"; }
+    if ($word === "match") { return "**match** — pattern matching expression"; }
+    if ($word === "int" || $word === "i8" || $word === "i16" || $word === "i32" || $word === "i64" ||
+        $word === "u8" || $word === "u16" || $word === "u32" || $word === "u64" || $word === "float" ||
+        $word === "f32" || $word === "f64" || $word === "bool" || $word === "string" || $word === "void" ||
+        $word === "array" || $word === "mixed" || $word === "Vec" || $word === "Map" || $word === "Set" ||
+        $word === "Option" || $word === "Result") {
+        return "**" . $word . "** — built-in HolyPHP type";
+    }
+    return "";
+}
+
+// =====================================================================
+// Hover Formatting & Handler (textDocument/hover)
+// =====================================================================
+
+fn lsp_format_method_hover(LspDoc $doc, AstClass $cls, AstFn $m): string {
+    $sig = lsp_method_sig($cls, $m);
+    $doc_str = "";
+    if ($m->name_tok != null) {
+        $doc_str = lsp_extract_doc($doc, $m->name_tok->file, $m->name_tok->line);
+    }
+    $sb = sb_new();
+    sb_put($sb, "```holyphp\n" . $sig . "\n```");
+    if (strlen($doc_str) > 0) {
+        sb_put($sb, "\n\n" . $doc_str);
+    }
+    if ($m->name_tok != null && strlen($m->name_tok->file) > 0) {
+        sb_put($sb, "\n\n*Defined in `" . util_path_basename($m->name_tok->file) . "` line " . strval($m->name_tok->line) . "*");
+    }
+    return sb_take_safe($sb);
+}
+
+fn lsp_format_fn_hover(LspDoc $doc, AstFn $fn): string {
+    $sig = lsp_fn_sig($fn);
+    $doc_str = "";
+    if ($fn->name_tok != null) {
+        $doc_str = lsp_extract_doc($doc, $fn->name_tok->file, $fn->name_tok->line);
+    }
+    $sb = sb_new();
+    sb_put($sb, "```holyphp\n" . $sig . "\n```");
+    if (strlen($doc_str) > 0) {
+        sb_put($sb, "\n\n" . $doc_str);
+    }
+    if ($fn->name_tok != null && strlen($fn->name_tok->file) > 0) {
+        sb_put($sb, "\n\n*Defined in `" . util_path_basename($fn->name_tok->file) . "` line " . strval($fn->name_tok->line) . "*");
+    }
+    return sb_take_safe($sb);
+}
+
+fn lsp_format_field_hover(LspDoc $doc, AstClass $cls, AstField $f): string {
+    $sig = lsp_field_sig($cls, $f);
+    $doc_str = "";
+    if ($f->name_tok != null) {
+        $doc_str = lsp_extract_doc($doc, $f->name_tok->file, $f->name_tok->line);
+    }
+    $sb = sb_new();
+    sb_put($sb, "```holyphp\n" . $sig . "\n```");
+    if (strlen($doc_str) > 0) {
+        sb_put($sb, "\n\n" . $doc_str);
+    }
+    if ($f->name_tok != null && strlen($f->name_tok->file) > 0) {
+        sb_put($sb, "\n\n*Defined in `" . util_path_basename($f->name_tok->file) . "` line " . strval($f->name_tok->line) . "*");
+    }
+    return sb_take_safe($sb);
+}
+
+fn lsp_format_class_hover(LspDoc $doc, AstClass $c): string {
+    $kw = lsp_class_kind_word($c);
+    $hdr = $kw . " " . $c->name;
+    if (strlen($c->extends_name) > 0) {
+        $hdr = $hdr . " extends " . $c->extends_name;
+    }
+    $doc_str = "";
+    if ($c->name_tok != null) {
+        $doc_str = lsp_extract_doc($doc, $c->name_tok->file, $c->name_tok->line);
+    }
+    $sb = sb_new();
+    sb_put($sb, "```holyphp\n" . $hdr);
+    $nf = count($c->fields);
+    $nm = count($c->methods);
+    if ($nf > 0 || $nm > 0) {
+        sb_put($sb, " {\n");
+        $lim_f = $nf < 8 ? $nf : 8;
+        for ($i = 0; $i < $lim_f; $i++) {
+            $f: AstField = $c->fields[$i];
+            $fty = $f->type != null ? ast_type_to_string($f->type) : "mixed";
+            sb_put($sb, "    " . lsp_vis_prefix($f->vis) . $fty . " $" . $f->name . ";\n");
+        }
+        $lim_m = $nm < 12 ? $nm : 12;
+        for ($i = 0; $i < $lim_m; $i++) {
+            $m: AstFn = $c->methods[$i];
+            $mret = $m->ret != null ? ast_type_to_string($m->ret) : "mixed";
+            sb_put($sb, "    " . lsp_vis_prefix($m->vis) . "function " . $m->name . "(" . lsp_format_params($m->params) . "): " . $mret . "\n");
+        }
+        sb_put($sb, "}");
+    }
+    sb_put($sb, "\n```");
+    if (strlen($doc_str) > 0) {
+        sb_put($sb, "\n\n" . $doc_str);
+    }
+    if ($c->name_tok != null && strlen($c->name_tok->file) > 0) {
+        sb_put($sb, "\n\n*Defined in `" . util_path_basename($c->name_tok->file) . "` line " . strval($c->name_tok->line) . "*");
+    }
+    return sb_take_safe($sb);
+}
+
+fn lsp_format_enum_hover(LspDoc $doc, AstEnum $en): string {
+    $doc_str = "";
+    if ($en->name_tok != null) {
+        $doc_str = lsp_extract_doc($doc, $en->name_tok->file, $en->name_tok->line);
+    }
+    $parts = [];
+    $nc = count($en->cases);
+    for ($i = 0; $i < $nc; $i++) {
+        $cs: AstEnumCase = $en->cases[$i];
+        array_push($parts, "    case " . $cs->name . ";");
+    }
+    $sb = sb_new();
+    sb_put($sb, "```holyphp\nenum " . $en->name . " {\n" . implode("\n", $parts) . "\n}\n```");
+    if (strlen($doc_str) > 0) {
+        sb_put($sb, "\n\n" . $doc_str);
+    }
+    return sb_take_safe($sb);
+}
+
+// Extract receiver expression immediately before `->`, `?->`, or `::` in $before.
+fn lsp_extract_receiver_before(string $before): string {
+    $t = rtrim($before);
+    $n = strlen($t);
+    if ($n == 0) {
+        return "";
+    }
+    $i = $n - 1;
+    while ($i >= 0) {
+        $c = str_u8_at($t, $i);
+        if (lsp_is_word_byte($c)) {
+            $i = $i - 1;
+            continue;
+        }
+        // Allow chained -> like $this->sub
+        if ($c == 62 && $i > 0 && str_u8_at($t, $i - 1) == 45) {
+            $i = $i - 2;
+            continue;
+        }
+        break;
+    }
+    return trim(substr($t, $i + 1));
+}
+
+fn lsp_hover_markdown(LspDoc $doc, int $line0, int $col0): string {
+    $prog = lsp_active_prog($doc);
+    $line_text = lsp_line_of($doc, $line0);
+    $w = lsp_word_at_line($line_text, $col0);
+    $word = $w->word;
+
+    // 1. Exact AST hit (from real sema_check!)
+    $hit = lsp_find_hit($doc, $line0 + 1, $col0 + 1);
+    if ($hit->kind == 3 && $hit->fn_ref != null) {
+        return lsp_format_method_hover($doc, $hit->cls_ref, $hit->fn_ref);
+    }
+    if ($hit->kind == 4 && $hit->field_ref != null) {
+        return lsp_format_field_hover($doc, $hit->cls_ref, $hit->field_ref);
+    }
+    if ($hit->kind == 2 && $hit->fn_ref != null) {
+        return lsp_format_fn_hover($doc, $hit->fn_ref);
+    }
+    if ($hit->kind == 5 && $hit->cls_ref != null) {
+        return lsp_format_class_hover($doc, $hit->cls_ref);
+    }
+    if ($hit->kind == 6 && $hit->enum_ref != null) {
+        return lsp_format_enum_hover($doc, $hit->enum_ref);
+    }
+    if ($hit->kind == 7 && $hit->enum_ref != null) {
+        $cs_doc = "";
+        if ($hit->case_ref != null && $hit->case_ref->name_tok != null) {
+            $cs_doc = lsp_extract_doc($doc, $hit->case_ref->name_tok->file, $hit->case_ref->name_tok->line);
+        }
+        $md = "```holyphp\n" . $hit->enum_ref->name . "::" . $hit->name . "\n```";
+        if (strlen($cs_doc) > 0) {
+            $md = $md . "\n\n" . $cs_doc;
+        }
+        return $md;
+    }
+    if ($hit->kind == 8) {
+        $bi = bi_lookup($hit->name);
+        if ($bi != null) {
+            return lsp_builtin_hover_md($bi);
+        }
+    }
+    if ($hit->kind == 1) {
+        if ($hit->name === "this") {
+            $ec = lsp_enclosing_class($doc, $line0 + 1);
+            if ($ec != null) {
+                return lsp_format_class_hover($doc, $ec);
+            }
+        }
+        $tstr = $hit->type != null ? ast_type_to_string($hit->type) : lsp_resolve_var_type_name($doc, $hit->name, $line0 + 1);
+        if (strlen($tstr) == 0) {
+            $tstr = "mixed";
+        }
+        $role = ($hit->var_ref != null && $hit->var_ref->is_param) ? "parameter" : "variable";
+        $md = "**$" . $hit->name . "** — " . $role . "\n\n```holyphp\n$" . $hit->name . ": " . $tstr . "\n```";
+        if ($hit->var_ref != null && $hit->var_ref->tok != null) {
+            $md = $md . "\n\n*Declared on line " . strval($hit->var_ref->tok->line) . "*";
+        }
+        return $md;
+    }
+
+    if (strlen($word) == 0) {
+        return "";
+    }
+
+    // 2. Context-aware fallback (works even during mid-edit syntax errors!)
+    $before = rtrim(substr($line_text, 0, $w->start));
+    if (str_ends_with($before, "->")) {
+        $op_len = str_ends_with($before, "?->") ? 3 : 2;
+        $recv = lsp_extract_receiver_before(substr($before, 0, strlen($before) - $op_len));
+        $cls = lsp_resolve_receiver_class($doc, $recv, $line0 + 1);
+        if ($cls != null) {
+            $m = lsp_find_method_in_chain($prog, $cls, $word);
+            if ($m != null) {
+                return lsp_format_method_hover($doc, $m->cls != null ? $m->cls : $cls, $m);
+            }
+            $f = lsp_find_field_in_chain($prog, $cls, $word);
+            if ($f != null) {
+                return lsp_format_field_hover($doc, $f->cls != null ? $f->cls : $cls, $f);
+            }
+        }
+    }
+    if (str_ends_with($before, "::")) {
+        $recv = lsp_extract_receiver_before(substr($before, 0, strlen($before) - 2));
+        $cls = lsp_resolve_receiver_class($doc, $recv, $line0 + 1);
+        if ($cls != null) {
+            $m = lsp_find_method_in_chain($prog, $cls, $word);
+            if ($m != null) {
+                return lsp_format_method_hover($doc, $m->cls != null ? $m->cls : $cls, $m);
+            }
+            $f = lsp_find_field_in_chain($prog, $cls, $word);
+            if ($f != null) {
+                return lsp_format_field_hover($doc, $f->cls != null ? $f->cls : $cls, $f);
+            }
+        }
+        $en = lsp_find_enum($prog, $recv);
+        if ($en != null) {
+            $nc = count($en->cases);
+            for ($i = 0; $i < $nc; $i++) {
+                $cs: AstEnumCase = $en->cases[$i];
+                if ($cs->name === $word) {
+                    $cdoc = $cs->name_tok != null ? lsp_extract_doc($doc, $cs->name_tok->file, $cs->name_tok->line) : "";
+                    $md = "```holyphp\n" . $en->name . "::" . $cs->name . "\n```";
+                    if (strlen($cdoc) > 0) { $md = $md . "\n\n" . $cdoc; }
+                    return $md;
+                }
+            }
+        }
+    }
+
+    // Variable hover
+    if (str_starts_with($word, "$")) {
+        $vn = substr($word, 1);
+        if ($vn === "this") {
+            $ec = lsp_enclosing_class($doc, $line0 + 1);
+            if ($ec != null) { return lsp_format_class_hover($doc, $ec); }
+        }
+        $vt = lsp_resolve_var_type_name($doc, $vn, $line0 + 1);
+        if (strlen($vt) == 0) { $vt = "mixed"; }
+        return "**" . $word . "** — variable\n\n```holyphp\n" . $word . ": " . $vt . "\n```";
+    }
+
+    // Builtin hover (558+ builtins with full docs!)
+    $bi = bi_lookup($word);
+    if ($bi != null) {
+        return lsp_builtin_hover_md($bi);
+    }
+
+    // User / imported function
+    $fn = lsp_find_fn($prog, $word);
+    if ($fn != null) {
+        return lsp_format_fn_hover($doc, $fn);
+    }
+
+    // Class / interface / trait / struct
+    $cl = lsp_find_class($prog, $word);
+    if ($cl != null) {
+        return lsp_format_class_hover($doc, $cl);
+    }
+
+    // Enum
+    $en = lsp_find_enum($prog, $word);
+    if ($en != null) {
+        return lsp_format_enum_hover($doc, $en);
+    }
+
+    // Predefined constants & keywords
+    $cd = lsp_const_doc($word);
+    if (strlen($cd) > 0) { return $cd; }
+    $kd = lsp_keyword_doc($word);
+    if (strlen($kd) > 0) { return $kd; }
+
+    return "";
+}
+
+fn lsp_handle_hover(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $pos = $params["position"];
+    $line0 = is_array($pos) && array_key_exists("line", $pos) ? intval($pos["line"]) : 0;
+    $col0 = is_array($pos) && array_key_exists("character", $pos) ? intval($pos["character"]) : 0;
+    $md = lsp_hover_markdown($doc, $line0, $col0);
+    if (strlen($md) == 0) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $w = lsp_word_at_line(lsp_line_of($doc, $line0), $col0);
+    $res = "{\"contents\":{\"kind\":\"markdown\",\"value\":" . lsp_jstr($md) . "}";
+    if (strlen($w->word) > 0) {
+        $res = $res . ",\"range\":" . lsp_jrange($line0, $w->start, $line0, $w->end);
+    }
+    $res = $res . "}";
+    lsp_send_result($id, $res);
+}
+
+// =====================================================================
+// Completion Handler (textDocument/completion)
+// =====================================================================
+
+fn lsp_comp_item(string $label, int $kind, string $detail, string $doc_md, string $insert_text, bool $is_snippet, string $sort): string {
+    $sb = sb_new();
+    sb_put($sb, "{\"label\":");
+    sb_json_str($sb, $label);
+    sb_put($sb, ",\"kind\":" . strval($kind));
+    if (strlen($detail) > 0) {
+        sb_put($sb, ",\"detail\":");
+        sb_json_str($sb, $detail);
+    }
+    if (strlen($doc_md) > 0) {
+        sb_put($sb, ",\"documentation\":{\"kind\":\"markdown\",\"value\":");
+        sb_json_str($sb, $doc_md);
+        sb_put($sb, "}");
+    }
+    sb_put($sb, ",\"insertText\":");
+    sb_json_str($sb, $insert_text);
+    sb_put($sb, ",\"insertTextFormat\":" . ($is_snippet ? "2" : "1"));
+    if (strlen($sort) > 0) {
+        sb_put($sb, ",\"sortText\":");
+        sb_json_str($sb, $sort);
+    }
+    sb_put($sb, "}");
+    return sb_take_safe($sb);
+}
+
+fn lsp_build_fn_snippet(string $name, array $params): string {
+    $np = count($params);
+    if ($np == 0) {
+        return $name . "()\$0";
+    }
+    $parts = [];
+    $idx = 1;
+    for ($i = 0; $i < $np; $i++) {
+        $p: AstParam = $params[$i];
+        if ($p->dflt != null) {
+            break;
+        }
+        array_push($parts, "\${" . strval($idx) . ":\$" . $p->name . "}");
+        $idx = $idx + 1;
+    }
+    return $name . "(" . implode(", ", $parts) . ")\$0";
+}
+
+fn lsp_complete_members(LspDoc $doc, AstClass $cls, bool $static_only): array {
+    $prog = lsp_active_prog($doc);
+    $items = [];
+    $seen = [];
+    $cur = $cls;
+    $guard = 0;
+    while ($cur != null && $guard < 24) {
+        $nm = count($cur->methods);
+        for ($i = 0; $i < $nm; $i++) {
+            $m: AstFn = $cur->methods[$i];
+            if ($static_only && !$m->is_static) {
+                continue;
+            }
+            if (!$static_only && ($m->is_static || $m->name === "__construct")) {
+                continue;
+            }
+            $mk = "m:" . $m->name;
+            if (array_key_exists($mk, $seen)) {
+                continue;
+            }
+            $seen[$mk] = true;
+            $sig = lsp_method_sig($cur, $m);
+            $mdoc = $m->name_tok != null ? lsp_extract_doc($doc, $m->name_tok->file, $m->name_tok->line) : "";
+            $full_doc = "```holyphp\n" . $sig . "\n```" . (strlen($mdoc) > 0 ? ("\n\n" . $mdoc) : "");
+            $snip = lsp_build_fn_snippet($m->name, $m->params);
+            array_push($items, lsp_comp_item($m->name, 2, $sig, $full_doc, $snip, true, "0_" . $m->name));
+        }
+        $nf = count($cur->fields);
+        for ($i = 0; $i < $nf; $i++) {
+            $f: AstField = $cur->fields[$i];
+            if ($static_only && !$f->is_static) {
+                continue;
+            }
+            $fk = "f:" . $f->name;
+            if (array_key_exists($fk, $seen)) {
+                continue;
+            }
+            $seen[$fk] = true;
+            $sig = lsp_field_sig($cur, $f);
+            $fdoc = $f->name_tok != null ? lsp_extract_doc($doc, $f->name_tok->file, $f->name_tok->line) : "";
+            $full_doc = "```holyphp\n" . $sig . "\n```" . (strlen($fdoc) > 0 ? ("\n\n" . $fdoc) : "");
+            array_push($items, lsp_comp_item($f->name, 5, $sig, $full_doc, $f->name, false, "1_" . $f->name));
+        }
+        if ($cur->base != null) {
+            $cur = $cur->base;
+        } elseif (strlen($cur->extends_name) > 0) {
+            $cur = lsp_find_class($prog, $cur->extends_name);
+        } else {
+            break;
+        }
+        $guard = $guard + 1;
+    }
+    return $items;
+}
+
+fn lsp_complete_imports(LspDoc $doc, string $prefix): array {
+    $items = [];
+    $seen = [];
+    $dir = util_path_dirname($doc->path);
+    // Relative .hphp files in current directory
+    if (is_dir($dir)) {
+        $entries = scandir($dir);
+        $ne = count($entries);
+        for ($i = 0; $i < $ne; $i++) {
+            $e = strval($entries[$i]);
+            if ($e === "." || $e === "..") { continue; }
+            if (str_ends_with($e, ".hphp")) {
+                $cand = "./" . $e;
+                if (strlen($prefix) == 0 || str_starts_with($cand, $prefix) || str_starts_with($e, $prefix)) {
+                    if (!array_key_exists($cand, $seen)) {
+                        $seen[$cand] = true;
+                        array_push($items, lsp_comp_item($cand, 17, "local module", "", $cand, false, "0_" . $cand));
+                    }
+                }
+            }
+        }
+    }
+    // Project .hphp/packages/
+    $root = load_find_project_root($dir);
+    if (strlen($root) > 0) {
+        $pdir = util_path_join($root, ".hphp/packages");
+        if (is_dir($pdir)) {
+            $ents = scandir($pdir);
+            $ne = count($ents);
+            for ($i = 0; $i < $ne; $i++) {
+                $e = strval($ents[$i]);
+                if ($e === "." || $e === "..") { continue; }
+                if (strlen($prefix) == 0 || str_starts_with($e, $prefix)) {
+                    if (!array_key_exists($e, $seen)) {
+                        $seen[$e] = true;
+                        array_push($items, lsp_comp_item($e, 9, "installed package", "", $e, false, "1_" . $e));
+                    }
+                }
+            }
+        }
+    }
+    // Official bundled libraries
+    $libs = ["ui", "http", "async", "thread", "html", "websocket", "sqlite", "math", "json", "crypto", "fs", "net", "test"];
+    $nl = count($libs);
+    for ($i = 0; $i < $nl; $i++) {
+        $lb = strval($libs[$i]);
+        if (strlen($prefix) == 0 || str_starts_with($lb, $prefix)) {
+            if (!array_key_exists($lb, $seen)) {
+                $seen[$lb] = true;
+                array_push($items, lsp_comp_item($lb, 9, "HolyPHP standard library", "", $lb, false, "2_" . $lb));
+            }
+        }
+    }
+    return $items;
+}
+
+fn lsp_collect_vars_from_stmts(array $stmts, array $seen, array $out): void {
+    $ns = count($stmts);
+    for ($i = 0; $i < $ns; $i++) {
+        $s: AstStmt = $stmts[$i];
+        if ($s == null) { continue; }
+        if ($s->kind == ST_LET() && strlen($s->name) > 0) {
+            $k = "v:" . $s->name;
+            if (!array_key_exists($k, $seen)) {
+                $seen[$k] = true;
+                $ty = ($s->sym != null && $s->sym->type != null) ? ast_type_to_string($s->sym->type) : ($s->ann != null ? ast_type_to_string($s->ann) : "mixed");
+                array_push($out, ["name" => $s->name, "type" => $ty]);
+            }
+        }
+        if ($s->kind == ST_EXPR() && $s->expr != null && $s->expr->kind == EX_ASSIGN() &&
+            $s->expr->left != null && $s->expr->left->kind == EX_VAR()) {
+            $vn = $s->expr->left->name;
+            $k = "v:" . $vn;
+            if (strlen($vn) > 0 && !array_key_exists($k, $seen)) {
+                $seen[$k] = true;
+                $ty = $s->expr->left->type != null ? ast_type_to_string($s->expr->left->type) : "mixed";
+                array_push($out, ["name" => $vn, "type" => $ty]);
+            }
+        }
+        lsp_collect_vars_from_stmts($s->body, $seen, $out);
+        lsp_collect_vars_from_stmts($s->els, $seen, $out);
+    }
+}
+
+fn lsp_complete_general(LspDoc $doc, int $line0, int $col0, string $prefix): array {
+    $prog = lsp_active_prog($doc);
+    $items = [];
+    $low_pre = strtolower($prefix);
+    $want_var = str_starts_with($prefix, "$");
+    $var_pre = $want_var ? strtolower(substr($prefix, 1)) : $low_pre;
+    $var_start_col = $col0 - strlen($prefix);
+    if ($var_start_col < 0) { $var_start_col = 0; }
+
+    // 1. In-scope local variables & parameters
+    $seen_v = [];
+    $vars = [];
+    $ef = lsp_enclosing_fn($doc, $line0 + 1);
+    if ($ef != null) {
+        $np = count($ef->params);
+        for ($i = 0; $i < $np; $i++) {
+            $p: AstParam = $ef->params[$i];
+            $seen_v["v:" . $p->name] = true;
+            $ty = $p->resolved != null ? ast_type_to_string($p->resolved) : ($p->type != null ? ast_type_to_string($p->type) : "mixed");
+            array_push($vars, ["name" => $p->name, "type" => $ty]);
+        }
+        lsp_collect_vars_from_stmts($ef->body, $seen_v, $vars);
+    }
+    if ($prog != null) {
+        lsp_collect_vars_from_stmts($prog->stmts, $seen_v, $vars);
+    }
+    $nv = count($vars);
+    for ($i = 0; $i < $nv; $i++) {
+        $v = $vars[$i];
+        $vn = strval($v["name"]);
+        if (strlen($var_pre) > 0 && !str_contains(strtolower($vn), $var_pre)) {
+            continue;
+        }
+        $label = "$" . $vn;
+        $det = $label . ": " . strval($v["type"]);
+        $sb = sb_new();
+        sb_put($sb, "{\"label\":");
+        sb_json_str($sb, $label);
+        sb_put($sb, ",\"kind\":6,\"detail\":");
+        sb_json_str($sb, $det);
+        sb_put($sb, ",\"filterText\":");
+        sb_json_str($sb, $label);
+        sb_put($sb, ",\"textEdit\":{\"range\":" . lsp_jrange($line0, $var_start_col, $line0, $col0) . ",\"newText\":");
+        sb_json_str($sb, $label);
+        sb_put($sb, "},\"sortText\":");
+        sb_json_str($sb, "0_" . $vn);
+        sb_put($sb, "}");
+        array_push($items, sb_take_safe($sb));
+    }
+    if ($want_var) {
+        return $items;
+    }
+
+    // 2. Functions, classes, enums from AST (open file + all imports!)
+    if ($prog != null) {
+        $nd = count($prog->decls);
+        for ($i = 0; $i < $nd; $i++) {
+            $d: AstDecl = $prog->decls[$i];
+            if ($d->kind == DK_FN() && $d->fn_decl != null) {
+                $fn = $d->fn_decl;
+                if (strlen($low_pre) > 0 && !str_contains(strtolower($fn->name), $low_pre)) { continue; }
+                $sig = lsp_fn_sig($fn);
+                $fdoc = $fn->name_tok != null ? lsp_extract_doc($doc, $fn->name_tok->file, $fn->name_tok->line) : "";
+                $md = "```holyphp\n" . $sig . "\n```" . (strlen($fdoc) > 0 ? ("\n\n" . $fdoc) : "");
+                $snip = lsp_build_fn_snippet($fn->name, $fn->params);
+                array_push($items, lsp_comp_item($fn->name, 3, $sig, $md, $snip, true, "1_" . $fn->name));
+            } elseif ($d->cls_decl != null) {
+                $cl = $d->cls_decl;
+                if (strlen($low_pre) > 0 && !str_contains(strtolower($cl->name), $low_pre)) { continue; }
+                $cdoc = $cl->name_tok != null ? lsp_extract_doc($doc, $cl->name_tok->file, $cl->name_tok->line) : "";
+                $det = lsp_class_kind_word($cl) . " " . $cl->name;
+                array_push($items, lsp_comp_item($cl->name, 7, $det, $cdoc, $cl->name, false, "1_" . $cl->name));
+            } elseif ($d->enum_decl != null) {
+                $en = $d->enum_decl;
+                if (strlen($low_pre) > 0 && !str_contains(strtolower($en->name), $low_pre)) { continue; }
+                $edoc = $en->name_tok != null ? lsp_extract_doc($doc, $en->name_tok->file, $en->name_tok->line) : "";
+                array_push($items, lsp_comp_item($en->name, 13, "enum " . $en->name, $edoc, $en->name, false, "1_" . $en->name));
+            }
+        }
+    }
+
+    // 3. Builtins (558+ from bi_all() with cached summary docs!)
+    $all_bi = bi_all();
+    $nb = count($all_bi);
+    for ($i = 0; $i < $nb; $i++) {
+        $b: BuiltinDef = $all_bi[$i];
+        if (strlen($low_pre) > 0 && !str_contains(strtolower($b->name), $low_pre)) {
+            continue;
+        }
+        $sig = lsp_builtin_sig($b);
+        $sum = cache_lookup_builtin_summary($b->name);
+        $md = "```holyphp\n" . $sig . "\n```" . (strlen($sum) > 0 ? ("\n\n" . $sum) : "");
+        if ($b->is_unsafe) {
+            $md = $md . "\n\n⚠️ unsafe";
+        }
+        $np = count($b->params);
+        $snip = $b->name . "()\$0";
+        if ($np > 0) {
+            $ps = [];
+            for ($k = 0; $k < $np; $k++) {
+                array_push($ps, "\${" . strval($k + 1) . ":arg" . strval($k + 1) . "}");
+            }
+            $snip = $b->name . "(" . implode(", ", $ps) . ")\$0";
+        }
+        array_push($items, lsp_comp_item($b->name, 3, $sig, $md, $snip, true, "2_" . $b->name));
+    }
+
+    // 4. Keywords & types
+    $kws = ["fn", "function", "class", "interface", "trait", "enum", "import", "let", "mut", "own",
+            "if", "else", "elseif", "while", "for", "foreach", "match", "switch", "case", "return",
+            "try", "catch", "throw", "new", "echo", "print", "public", "private", "protected",
+            "static", "unsafe", "true", "false", "null", "int", "float", "bool", "string", "void",
+            "array", "mixed", "Vec", "Map", "Set", "Option", "Result"];
+    $nk = count($kws);
+    for ($i = 0; $i < $nk; $i++) {
+        $kw = strval($kws[$i]);
+        if (strlen($low_pre) > 0 && !str_starts_with(strtolower($kw), $low_pre)) { continue; }
+        array_push($items, lsp_comp_item($kw, 14, "keyword", "", $kw, false, "3_" . $kw));
+    }
+    return $items;
+}
+
+fn lsp_handle_completion(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $pos = $params["position"];
+    $line0 = is_array($pos) && array_key_exists("line", $pos) ? intval($pos["line"]) : 0;
+    $col0 = is_array($pos) && array_key_exists("character", $pos) ? intval($pos["character"]) : 0;
+    $line_text = lsp_line_of($doc, $line0);
+    $clamped = $col0 > strlen($line_text) ? strlen($line_text) : $col0;
+    $lp = substr($line_text, 0, $clamped);
+
+    // Check import "..." context
+    $imp_pos = strpos($lp, "import ");
+    if ($imp_pos !== false) {
+        $after_imp = ltrim(substr($lp, intval($imp_pos) + 7));
+        if (str_starts_with($after_imp, "\"") || str_starts_with($after_imp, "'")) {
+            $q = substr($after_imp, 0, 1);
+            $rest = substr($after_imp, 1);
+            if (!str_contains($rest, $q)) {
+                $items = lsp_complete_imports($doc, $rest);
+                lsp_send_result($id, "[" . implode(",", $items) . "]");
+                return;
+            }
+        }
+    }
+
+    // Split trailing partial identifier
+    $w = lsp_word_at_line($lp, strlen($lp));
+    $before = rtrim(substr($lp, 0, $w->start));
+    $prog = lsp_active_prog($doc);
+
+    // Member access: $obj-> / $this->
+    if (str_ends_with($before, "->")) {
+        $op_len = str_ends_with($before, "?->") ? 3 : 2;
+        $recv = lsp_extract_receiver_before(substr($before, 0, strlen($before) - $op_len));
+        $cls = lsp_resolve_receiver_class($doc, $recv, $line0 + 1);
+        $items = [];
+        if ($cls != null) {
+            $items = lsp_complete_members($doc, $cls, false);
+        } elseif ($prog != null) {
+            // Fallback: offer members of all known classes
+            $nd = count($prog->decls);
+            for ($i = 0; $i < $nd; $i++) {
+                $d: AstDecl = $prog->decls[$i];
+                if ($d->cls_decl != null) {
+                    $sub = lsp_complete_members($doc, $d->cls_decl, false);
+                    $ns = count($sub);
+                    for ($k = 0; $k < $ns; $k++) { array_push($items, $sub[$k]); }
+                }
+            }
+        }
+        lsp_send_result($id, "[" . implode(",", $items) . "]");
+        return;
+    }
+
+    // Static / Enum access: ClassName:: / EnumName::
+    if (str_ends_with($before, "::")) {
+        $recv = lsp_extract_receiver_before(substr($before, 0, strlen($before) - 2));
+        $items = [];
+        $cls = lsp_resolve_receiver_class($doc, $recv, $line0 + 1);
+        if ($cls != null) {
+            $items = lsp_complete_members($doc, $cls, true);
+        }
+        $en = lsp_find_enum($prog, $recv);
+        if ($en != null) {
+            $nc = count($en->cases);
+            for ($i = 0; $i < $nc; $i++) {
+                $cs: AstEnumCase = $en->cases[$i];
+                $cdoc = $cs->name_tok != null ? lsp_extract_doc($doc, $cs->name_tok->file, $cs->name_tok->line) : "";
+                array_push($items, lsp_comp_item($cs->name, 20, $en->name . "::" . $cs->name, $cdoc, $cs->name, false, "0_" . $cs->name));
+            }
+        }
+        lsp_send_result($id, "[" . implode(",", $items) . "]");
+        return;
+    }
+
+    // Class context after `new `
+    if (str_ends_with($before, "new") && (strlen($before) == 3 || !util_is_alnum(str_u8_at($before, strlen($before) - 4)))) {
+        $items = [];
+        if ($prog != null) {
+            $nd = count($prog->decls);
+            for ($i = 0; $i < $nd; $i++) {
+                $d: AstDecl = $prog->decls[$i];
+                if ($d->cls_decl != null && !$d->cls_decl->is_interface && !$d->cls_decl->is_trait) {
+                    $cl = $d->cls_decl;
+                    $cdoc = $cl->name_tok != null ? lsp_extract_doc($doc, $cl->name_tok->file, $cl->name_tok->line) : "";
+                    array_push($items, lsp_comp_item($cl->name, 7, "class " . $cl->name, $cdoc, $cl->name, false, "0_" . $cl->name));
+                }
+            }
+        }
+        lsp_send_result($id, "[" . implode(",", $items) . "]");
+        return;
+    }
+
+    $items = lsp_complete_general($doc, $line0, $col0, $w->word);
+    lsp_send_result($id, "[" . implode(",", $items) . "]");
+}
+
+// =====================================================================
+// Signature Help Handler (textDocument/signatureHelp)
+// =====================================================================
+
+fn lsp_find_call_ctx(string $text, int $offset): LspCallCtx {
+    $ctx = new LspCallCtx();
+    $code = lsp_strip_non_code($text);
+    $n = strlen($code);
+    $lim = $offset < $n ? $offset : $n;
+    // Find innermost unclosed '(' before $lim
+    $stack = [];
+    for ($i = 0; $i < $lim; $i++) {
+        $c = str_u8_at($code, $i);
+        if ($c == 40) {
+            array_push($stack, $i);
+        } elseif ($c == 41 && count($stack) > 0) {
+            array_pop($stack);
+        }
+    }
+    if (count($stack) == 0) {
+        return $ctx;
+    }
+    $open = intval($stack[count($stack) - 1]);
+
+    // Count top-level commas between $open+1 and $lim
+    $depth = 0;
+    $commas = 0;
+    for ($i = $open + 1; $i < $lim; $i++) {
+        $c = str_u8_at($code, $i);
+        if ($c == 40 || $c == 91 || $c == 123) { $depth = $depth + 1; }
+        elseif ($c == 41 || $c == 93 || $c == 125) { $depth = $depth - 1; }
+        elseif ($c == 44 && $depth == 0) { $commas = $commas + 1; }
+    }
+    $ctx->active = $commas;
+
+    // Extract callee immediately before '('
+    $before = rtrim(substr($code, 0, $open));
+    $w = lsp_word_at_line($before, strlen($before));
+    $name = $w->word;
+    if (strlen($name) == 0) {
+        return $ctx;
+    }
+    if ($name === "if" || $name === "elseif" || $name === "while" || $name === "for" ||
+        $name === "foreach" || $name === "switch" || $name === "match" || $name === "catch" ||
+        $name === "function" || $name === "fn") {
+        return $ctx;
+    }
+    $ctx->callee = $name;
+    $pre = rtrim(substr($before, 0, $w->start));
+    if (str_ends_with($pre, "->")) {
+        $op_len = str_ends_with($pre, "?->") ? 3 : 2;
+        $ctx->kind = 2;
+        $ctx->receiver = lsp_extract_receiver_before(substr($pre, 0, strlen($pre) - $op_len));
+    } elseif (str_ends_with($pre, "::")) {
+        $ctx->kind = 3;
+        $ctx->receiver = lsp_extract_receiver_before(substr($pre, 0, strlen($pre) - 2));
+    } elseif (str_ends_with($pre, "new")) {
+        $ctx->kind = 4;
+    } else {
+        $ctx->kind = 1;
+    }
+    return $ctx;
+}
+
+fn lsp_sig_json_for_fn(LspDoc $doc, string $label, array $params, string $doc_md, int $active): string {
+    $p_json = [];
+    $np = count($params);
+    for ($i = 0; $i < $np; $i++) {
+        $p: AstParam = $params[$i];
+        $ty = $p->resolved != null ? ast_type_to_string($p->resolved) : ($p->type != null ? ast_type_to_string($p->type) : "mixed");
+        $pl = $ty . " $" . $p->name;
+        array_push($p_json, "{\"label\":" . lsp_jstr($pl) . "}");
+    }
+    $act = $active;
+    if ($np > 0 && $act >= $np) { $act = $np - 1; }
+    if ($act < 0) { $act = 0; }
+    $sig_obj = "{\"label\":" . lsp_jstr($label)
+        . (strlen($doc_md) > 0 ? (",\"documentation\":{\"kind\":\"markdown\",\"value\":" . lsp_jstr($doc_md) . "}") : "")
+        . ",\"parameters\":[" . implode(",", $p_json) . "]}";
+    return "{\"signatures\":[" . $sig_obj . "],\"activeSignature\":0,\"activeParameter\":" . strval($act) . "}";
+}
+
+fn lsp_handle_signature_help(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $pos = $params["position"];
+    $line0 = is_array($pos) && array_key_exists("line", $pos) ? intval($pos["line"]) : 0;
+    $col0 = is_array($pos) && array_key_exists("character", $pos) ? intval($pos["character"]) : 0;
+    $off = lsp_pos_to_offset($doc->text, $line0, $col0);
+    $ctx = lsp_find_call_ctx($doc->text, $off);
+    if ($ctx->kind == 0) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $prog = lsp_active_prog($doc);
+
+    if ($ctx->kind == 2 || $ctx->kind == 3) {
+        $cls = lsp_resolve_receiver_class($doc, $ctx->receiver, $line0 + 1);
+        if ($cls != null) {
+            $m = lsp_find_method_in_chain($prog, $cls, $ctx->callee);
+            if ($m != null) {
+                $sig = lsp_method_sig($m->cls != null ? $m->cls : $cls, $m);
+                $md = $m->name_tok != null ? lsp_extract_doc($doc, $m->name_tok->file, $m->name_tok->line) : "";
+                lsp_send_result($id, lsp_sig_json_for_fn($doc, $sig, $m->params, $md, $ctx->active));
+                return;
+            }
+        }
+        lsp_send_result($id, "null");
+        return;
+    }
+
+    if ($ctx->kind == 4) {
+        $cls = lsp_find_class($prog, $ctx->callee);
+        if ($cls != null) {
+            $ctor = lsp_find_method_in_chain($prog, $cls, "__construct");
+            if ($ctor != null) {
+                $sig = "new " . $cls->name . "(" . lsp_format_params($ctor->params) . ")";
+                $md = $ctor->name_tok != null ? lsp_extract_doc($doc, $ctor->name_tok->file, $ctor->name_tok->line) : "";
+                lsp_send_result($id, lsp_sig_json_for_fn($doc, $sig, $ctor->params, $md, $ctx->active));
+                return;
+            }
+        }
+        lsp_send_result($id, "null");
+        return;
+    }
+
+    // Normal function call or builtin
+    $fn = lsp_find_fn($prog, $ctx->callee);
+    if ($fn != null) {
+        $sig = lsp_fn_sig($fn);
+        $md = $fn->name_tok != null ? lsp_extract_doc($doc, $fn->name_tok->file, $fn->name_tok->line) : "";
+        lsp_send_result($id, lsp_sig_json_for_fn($doc, $sig, $fn->params, $md, $ctx->active));
+        return;
+    }
+    $bi = bi_lookup($ctx->callee);
+    if ($bi != null) {
+        $sig = lsp_builtin_sig($bi);
+        $bdoc = cache_lookup_builtin_doc($bi->name);
+        $p_json = [];
+        $np = count($bi->params);
+        for ($i = 0; $i < $np; $i++) {
+            $pt: AstType = $bi->params[$i];
+            $pl = ast_type_to_string($pt) . " \$arg" . strval($i + 1);
+            array_push($p_json, "{\"label\":" . lsp_jstr($pl) . "}");
+        }
+        $act = $ctx->active;
+        if ($np > 0 && $act >= $np) { $act = $np - 1; }
+        $sig_obj = "{\"label\":" . lsp_jstr($sig)
+            . (strlen($bdoc) > 0 ? (",\"documentation\":{\"kind\":\"markdown\",\"value\":" . lsp_jstr($bdoc) . "}") : "")
+            . ",\"parameters\":[" . implode(",", $p_json) . "]}";
+        lsp_send_result($id, "{\"signatures\":[" . $sig_obj . "],\"activeSignature\":0,\"activeParameter\":" . strval($act) . "}");
+        return;
+    }
+    lsp_send_result($id, "null");
+}
+
+// =====================================================================
+// Go-to-Definition Handler (textDocument/definition)
+// =====================================================================
+
+fn lsp_tok_location_json(LspDoc $doc, Token $t, string $fallback_name): string {
+    if ($t == null) {
+        return "null";
+    }
+    $fpath = strlen($t->file) > 0 ? $t->file : $doc->path;
+    $uri = ($fpath === $doc->path) ? $doc->uri : lsp_path_to_uri(load_canonical_path($fpath));
+    $l0 = $t->line > 0 ? $t->line - 1 : 0;
+    $c0 = $t->col > 0 ? $t->col - 1 : 0;
+    $tlen = $t->len > 0 ? $t->len : strlen($fallback_name);
+    if ($tlen < 1) { $tlen = 1; }
+    return lsp_jloc($uri, $l0, $c0, $l0, $c0 + $tlen);
+}
+
+fn lsp_handle_definition(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $pos = $params["position"];
+    $line0 = is_array($pos) && array_key_exists("line", $pos) ? intval($pos["line"]) : 0;
+    $col0 = is_array($pos) && array_key_exists("character", $pos) ? intval($pos["character"]) : 0;
+    $prog = lsp_active_prog($doc);
+
+    // 1. Exact AST hit
+    $hit = lsp_find_hit($doc, $line0 + 1, $col0 + 1);
+    if ($hit->kind == 9 && $hit->imp_ref != null) {
+        $resolved = load_resolve_spec($doc->path, $hit->imp_ref->path);
+        if (strlen($resolved) > 0) {
+            lsp_send_result($id, lsp_jloc(lsp_path_to_uri(load_canonical_path($resolved)), 0, 0, 0, 0));
+            return;
+        }
+    }
+    if (($hit->kind == 2 || $hit->kind == 3) && $hit->fn_ref != null && $hit->fn_ref->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $hit->fn_ref->name_tok, $hit->fn_ref->name));
+        return;
+    }
+    if ($hit->kind == 4 && $hit->field_ref != null && $hit->field_ref->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $hit->field_ref->name_tok, $hit->field_ref->name));
+        return;
+    }
+    if ($hit->kind == 5 && $hit->cls_ref != null && $hit->cls_ref->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $hit->cls_ref->name_tok, $hit->cls_ref->name));
+        return;
+    }
+    if ($hit->kind == 6 && $hit->enum_ref != null && $hit->enum_ref->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $hit->enum_ref->name_tok, $hit->enum_ref->name));
+        return;
+    }
+    if ($hit->kind == 7 && $hit->case_ref != null && $hit->case_ref->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $hit->case_ref->name_tok, $hit->case_ref->name));
+        return;
+    }
+    if ($hit->kind == 1 && $hit->var_ref != null && $hit->var_ref->tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $hit->var_ref->tok, "$" . $hit->var_ref->name));
+        return;
+    }
+
+    // 2. Context fallback (handles type annotations, mid-edit files, member/static access)
+    $line_text = lsp_line_of($doc, $line0);
+    // Check import line directly in case of syntax error
+    $imp_p = strpos($line_text, "import ");
+    if ($imp_p !== false) {
+        $q1 = strpos($line_text, "\"", intval($imp_p));
+        if ($q1 !== false) {
+            $q2 = strpos($line_text, "\"", intval($q1) + 1);
+            if ($q2 !== false && intval($q2) > intval($q1)) {
+                $spec = substr($line_text, intval($q1) + 1, intval($q2) - intval($q1) - 1);
+                $res = load_resolve_spec($doc->path, $spec);
+                if (strlen($res) > 0) {
+                    lsp_send_result($id, lsp_jloc(lsp_path_to_uri(load_canonical_path($res)), 0, 0, 0, 0));
+                    return;
+                }
+            }
+        }
+    }
+
+    $w = lsp_word_at_line($line_text, $col0);
+    $word = $w->word;
+    if (strlen($word) == 0) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $before = rtrim(substr($line_text, 0, $w->start));
+    if (str_ends_with($before, "->") || str_ends_with($before, "::")) {
+        $op_len = str_ends_with($before, "?->") ? 3 : 2;
+        $recv = lsp_extract_receiver_before(substr($before, 0, strlen($before) - $op_len));
+        $cls = lsp_resolve_receiver_class($doc, $recv, $line0 + 1);
+        if ($cls != null) {
+            $m = lsp_find_method_in_chain($prog, $cls, $word);
+            if ($m != null && $m->name_tok != null) {
+                lsp_send_result($id, lsp_tok_location_json($doc, $m->name_tok, $m->name));
+                return;
+            }
+            $f = lsp_find_field_in_chain($prog, $cls, $word);
+            if ($f != null && $f->name_tok != null) {
+                lsp_send_result($id, lsp_tok_location_json($doc, $f->name_tok, $f->name));
+                return;
+            }
+        }
+        $en = lsp_find_enum($prog, $recv);
+        if ($en != null) {
+            $nc = count($en->cases);
+            for ($i = 0; $i < $nc; $i++) {
+                $cs: AstEnumCase = $en->cases[$i];
+                if ($cs->name === $word && $cs->name_tok != null) {
+                    lsp_send_result($id, lsp_tok_location_json($doc, $cs->name_tok, $cs->name));
+                    return;
+                }
+            }
+        }
+    }
+
+    if (str_starts_with($word, "$")) {
+        $vn = substr($word, 1);
+        $ef = lsp_enclosing_fn($doc, $line0 + 1);
+        if ($ef != null) {
+            $np = count($ef->params);
+            for ($i = 0; $i < $np; $i++) {
+                $p: AstParam = $ef->params[$i];
+                if ($p->name === $vn && $p->name_tok != null) {
+                    lsp_send_result($id, lsp_tok_location_json($doc, $p->name_tok, $word));
+                    return;
+                }
+            }
+            $sym = lsp_find_var_sym_in_stmts($ef->body, $vn, $line0 + 1);
+            if ($sym != null && $sym->tok != null) {
+                lsp_send_result($id, lsp_tok_location_json($doc, $sym->tok, $word));
+                return;
+            }
+        }
+        if ($prog != null) {
+            $sym2 = lsp_find_var_sym_in_stmts($prog->stmts, $vn, $line0 + 1);
+            if ($sym2 != null && $sym2->tok != null) {
+                lsp_send_result($id, lsp_tok_location_json($doc, $sym2->tok, $word));
+                return;
+            }
+        }
+        lsp_send_result($id, "null");
+        return;
+    }
+
+    $fn = lsp_find_fn($prog, $word);
+    if ($fn != null && $fn->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $fn->name_tok, $fn->name));
+        return;
+    }
+    $cl = lsp_find_class($prog, $word);
+    if ($cl != null && $cl->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $cl->name_tok, $cl->name));
+        return;
+    }
+    $en = lsp_find_enum($prog, $word);
+    if ($en != null && $en->name_tok != null) {
+        lsp_send_result($id, lsp_tok_location_json($doc, $en->name_tok, $en->name));
+        return;
+    }
+    lsp_send_result($id, "null");
+}
+
+// =====================================================================
+// Document Symbols Handler (textDocument/documentSymbol)
+// =====================================================================
+
+fn lsp_doc_sym_json(string $name, string $detail, int $kind, int $l0, int $c0, int $len, array $children): string {
+    $rng = lsp_jrange($l0, $c0, $l0, $c0 + ($len > 0 ? $len : 1));
+    $sb = sb_new();
+    sb_put($sb, "{\"name\":");
+    sb_json_str($sb, $name);
+    if (strlen($detail) > 0) {
+        sb_put($sb, ",\"detail\":");
+        sb_json_str($sb, $detail);
+    }
+    sb_put($sb, ",\"kind\":" . strval($kind) . ",\"range\":" . $rng . ",\"selectionRange\":" . $rng);
+    if (count($children) > 0) {
+        sb_put($sb, ",\"children\":[" . implode(",", $children) . "]");
+    }
+    sb_put($sb, "}");
+    return sb_take_safe($sb);
+}
+
+fn lsp_handle_document_symbol(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null || $doc->own_prog == null) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $out = [];
+    $prog = $doc->own_prog;
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_FN() && $d->fn_decl != null && $d->fn_decl->name_tok != null) {
+            $fn = $d->fn_decl;
+            $ret = $fn->ret != null ? ast_type_to_string($fn->ret) : "mixed";
+            $det = "(" . lsp_format_params($fn->params) . "): " . $ret;
+            $l0 = $fn->name_tok->line > 0 ? $fn->name_tok->line - 1 : 0;
+            $c0 = $fn->name_tok->col > 0 ? $fn->name_tok->col - 1 : 0;
+            array_push($out, lsp_doc_sym_json($fn->name, $det, 12, $l0, $c0, strlen($fn->name), []));
+        } elseif ($d->cls_decl != null && $d->cls_decl->name_tok != null) {
+            $c = $d->cls_decl;
+            $children = [];
+            $nf = count($c->fields);
+            for ($j = 0; $j < $nf; $j++) {
+                $f: AstField = $c->fields[$j];
+                if ($f->name_tok == null) { continue; }
+                $fty = $f->type != null ? ast_type_to_string($f->type) : "mixed";
+                $fl0 = $f->name_tok->line > 0 ? $f->name_tok->line - 1 : 0;
+                $fc0 = $f->name_tok->col > 0 ? $f->name_tok->col - 1 : 0;
+                array_push($children, lsp_doc_sym_json("$" . $f->name, $fty, 8, $fl0, $fc0, strlen($f->name) + 1, []));
+            }
+            $nm = count($c->methods);
+            for ($j = 0; $j < $nm; $j++) {
+                $m: AstFn = $c->methods[$j];
+                if ($m->name_tok == null) { continue; }
+                $mret = $m->ret != null ? ast_type_to_string($m->ret) : "mixed";
+                $mdet = "(" . lsp_format_params($m->params) . "): " . $mret;
+                $ml0 = $m->name_tok->line > 0 ? $m->name_tok->line - 1 : 0;
+                $mc0 = $m->name_tok->col > 0 ? $m->name_tok->col - 1 : 0;
+                array_push($children, lsp_doc_sym_json($m->name, $mdet, 6, $ml0, $mc0, strlen($m->name), []));
+            }
+            $ck = $c->is_interface ? 11 : ($c->is_struct ? 23 : 5);
+            $cl0 = $c->name_tok->line > 0 ? $c->name_tok->line - 1 : 0;
+            $cc0 = $c->name_tok->col > 0 ? $c->name_tok->col - 1 : 0;
+            array_push($out, lsp_doc_sym_json($c->name, lsp_class_kind_word($c), $ck, $cl0, $cc0, strlen($c->name), $children));
+        } elseif ($d->enum_decl != null && $d->enum_decl->name_tok != null) {
+            $en = $d->enum_decl;
+            $children = [];
+            $nc = count($en->cases);
+            for ($j = 0; $j < $nc; $j++) {
+                $cs: AstEnumCase = $en->cases[$j];
+                if ($cs->name_tok == null) { continue; }
+                $el0 = $cs->name_tok->line > 0 ? $cs->name_tok->line - 1 : 0;
+                $ec0 = $cs->name_tok->col > 0 ? $cs->name_tok->col - 1 : 0;
+                array_push($children, lsp_doc_sym_json($cs->name, "", 22, $el0, $ec0, strlen($cs->name), []));
+            }
+            $nl0 = $en->name_tok->line > 0 ? $en->name_tok->line - 1 : 0;
+            $nc0 = $en->name_tok->col > 0 ? $en->name_tok->col - 1 : 0;
+            array_push($out, lsp_doc_sym_json($en->name, "enum", 10, $nl0, $nc0, strlen($en->name), $children));
+        }
+    }
+    lsp_send_result($id, "[" . implode(",", $out) . "]");
+}
+
+// =====================================================================
+// Find References & Rename Handlers
+// =====================================================================
+
+fn lsp_find_word_occurrences(string $text, string $target, bool $match_var): array {
+    $code = lsp_strip_non_code($text);
+    $lines = lsp_split_lines($code);
+    $nl = count($lines);
+    $tlen = strlen($target);
+    $hits = [];
+    for ($li = 0; $li < $nl; $li++) {
+        $ln = strval($lines[$li]);
+        $llen = strlen($ln);
+        $pos = 0;
+        while ($pos <= $llen - $tlen) {
+            $found = strpos($ln, $target, $pos);
+            if ($found === false) {
+                break;
+            }
+            $idx = intval($found);
+            $prev_ok = ($idx == 0) || !lsp_is_word_byte(str_u8_at($ln, $idx - 1));
+            $after_i = $idx + $tlen;
+            $next_ok = ($after_i >= $llen) || !lsp_is_word_byte(str_u8_at($ln, $after_i));
+            if (!$match_var && $idx > 0 && str_u8_at($ln, $idx - 1) == 36) {
+                $prev_ok = false;
+            }
+            if ($prev_ok && $next_ok) {
+                array_push($hits, ["line" => $li, "col" => $idx, "end" => $after_i]);
+            }
+            $pos = $idx + $tlen;
+        }
+    }
+    return $hits;
+}
+
+fn lsp_handle_references(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $pos = $params["position"];
+    $line0 = is_array($pos) && array_key_exists("line", $pos) ? intval($pos["line"]) : 0;
+    $col0 = is_array($pos) && array_key_exists("character", $pos) ? intval($pos["character"]) : 0;
+    $w = lsp_word_at_line(lsp_line_of($doc, $line0), $col0);
+    if (strlen($w->word) == 0) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $is_var = str_starts_with($w->word, "$");
+    $locs = [];
+    $seen_uri = [];
+
+    // Search all open documents + loaded files of $doc
+    $dkeys = array_keys($srv->docs);
+    $nd = count($dkeys);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: LspDoc = $srv->docs[strval($dkeys[$i])];
+        $seen_uri["u:" . $d->uri] = true;
+        $occ = lsp_find_word_occurrences($d->text, $w->word, $is_var);
+        $no = count($occ);
+        for ($k = 0; $k < $no; $k++) {
+            $o = $occ[$k];
+            array_push($locs, lsp_jloc($d->uri, intval($o["line"]), intval($o["col"]), intval($o["line"]), intval($o["end"])));
+        }
+    }
+    $nlp = count($doc->loaded_paths);
+    for ($i = 0; $i < $nlp; $i++) {
+        $lp = strval($doc->loaded_paths[$i]);
+        $uri = lsp_path_to_uri(load_canonical_path($lp));
+        if (array_key_exists("u:" . $uri, $seen_uri)) { continue; }
+        $seen_uri["u:" . $uri] = true;
+        $fk = "f:" . $lp;
+        if (!array_key_exists($fk, $doc->file_texts)) { continue; }
+        $occ = lsp_find_word_occurrences(strval($doc->file_texts[$fk]), $w->word, $is_var);
+        $no = count($occ);
+        for ($k = 0; $k < $no; $k++) {
+            $o = $occ[$k];
+            array_push($locs, lsp_jloc($uri, intval($o["line"]), intval($o["col"]), intval($o["line"]), intval($o["end"])));
+        }
+    }
+    lsp_send_result($id, "[" . implode(",", $locs) . "]");
+}
+
+fn lsp_valid_ident(string $s): bool {
+    $n = strlen($s);
+    if ($n == 0) { return false; }
+    $start = str_u8_at($s, 0) == 36 ? 1 : 0;
+    if ($start >= $n) { return false; }
+    if (!util_is_alpha(str_u8_at($s, $start))) { return false; }
+    for ($i = $start + 1; $i < $n; $i++) {
+        if (!util_is_alnum(str_u8_at($s, $i))) { return false; }
+    }
+    return true;
+}
+
+fn lsp_handle_prepare_rename(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $pos = $params["position"];
+    $line0 = is_array($pos) && array_key_exists("line", $pos) ? intval($pos["line"]) : 0;
+    $col0 = is_array($pos) && array_key_exists("character", $pos) ? intval($pos["character"]) : 0;
+    $w = lsp_word_at_line(lsp_line_of($doc, $line0), $col0);
+    if (strlen($w->word) == 0 || bi_lookup($w->word) != null || strlen(lsp_keyword_doc($w->word)) > 0) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $res = "{\"range\":" . lsp_jrange($line0, $w->start, $line0, $w->end) . ",\"placeholder\":" . lsp_jstr($w->word) . "}";
+    lsp_send_result($id, $res);
+}
+
+fn lsp_handle_rename(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $new_name = array_key_exists("newName", $params) ? strval($params["newName"]) : "";
+    if (!lsp_valid_ident($new_name)) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $pos = $params["position"];
+    $line0 = is_array($pos) && array_key_exists("line", $pos) ? intval($pos["line"]) : 0;
+    $col0 = is_array($pos) && array_key_exists("character", $pos) ? intval($pos["character"]) : 0;
+    $w = lsp_word_at_line(lsp_line_of($doc, $line0), $col0);
+    if (strlen($w->word) == 0 || bi_lookup($w->word) != null) {
+        lsp_send_result($id, "null");
+        return;
+    }
+    $is_var = str_starts_with($w->word, "$");
+    $rep = $new_name;
+    if ($is_var && !str_starts_with($rep, "$")) {
+        $rep = "$" . $rep;
+    }
+    $entries = [];
+    $dkeys = array_keys($srv->docs);
+    $nd = count($dkeys);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: LspDoc = $srv->docs[strval($dkeys[$i])];
+        $occ = lsp_find_word_occurrences($d->text, $w->word, $is_var);
+        $no = count($occ);
+        if ($no == 0) { continue; }
+        $edits = [];
+        for ($k = 0; $k < $no; $k++) {
+            $o = $occ[$k];
+            array_push($edits, "{\"range\":" . lsp_jrange(intval($o["line"]), intval($o["col"]), intval($o["line"]), intval($o["end"])) . ",\"newText\":" . lsp_jstr($rep) . "}");
+        }
+        array_push($entries, lsp_jstr($d->uri) . ":[" . implode(",", $edits) . "]");
+    }
+    lsp_send_result($id, "{\"changes\":{" . implode(",", $entries) . "}}");
+}
+
+// =====================================================================
+// Formatting (via fmt_source), Inlay Hints & Code Actions
+// =====================================================================
+
+fn lsp_handle_formatting(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $formatted = $doc->text;
+    try {
+        $formatted = fmt_source($doc->text);
+    } catch ($e) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    if ($formatted === $doc->text || strlen($formatted) == 0) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $last_line = count($doc->lines) > 0 ? count($doc->lines) - 1 : 0;
+    $last_col = strlen(lsp_line_of($doc, $last_line));
+    $edit = "{\"range\":" . lsp_jrange(0, 0, $last_line, $last_col) . ",\"newText\":" . lsp_jstr($formatted) . "}";
+    lsp_send_result($id, "[" . $edit . "]");
+}
+
+fn lsp_collect_inlay_stmts(array $stmts, string $path, string $canon, int $start_l1, int $end_l1, array $hints): void {
+    $ns = count($stmts);
+    for ($i = 0; $i < $ns; $i++) {
+        $s: AstStmt = $stmts[$i];
+        if ($s == null) { continue; }
+        if ($s->kind == ST_LET() && $s->ann == null && $s->sym != null && $s->sym->type != null && $s->name_tok != null) {
+            $t = $s->name_tok;
+            if ($t->line >= $start_l1 && $t->line <= $end_l1 && lsp_tok_matches_file($t, $path, $canon)) {
+                $tk = $s->sym->type->kind;
+                if ($tk != TY_ERROR() && $tk != TY_MIXED()) {
+                    $ts = ast_type_to_string($s->sym->type);
+                    $c0 = ($t->col > 0 ? $t->col - 1 : 0) + strlen($s->name) + 1;
+                    array_push($hints, "{\"position\":" . lsp_jpos($t->line - 1, $c0) . ",\"label\":" . lsp_jstr(": " . $ts) . ",\"kind\":1}");
+                }
+            }
+        }
+        lsp_collect_inlay_stmts($s->body, $path, $canon, $start_l1, $end_l1, $hints);
+        lsp_collect_inlay_stmts($s->els, $path, $canon, $start_l1, $end_l1, $hints);
+    }
+}
+
+fn lsp_handle_inlay_hint(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null || $doc->prog == null) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $start_l1 = 1;
+    $end_l1 = count($doc->lines) + 1;
+    if (array_key_exists("range", $params) && is_array($params["range"])) {
+        $r = $params["range"];
+        if (array_key_exists("start", $r) && is_array($r["start"])) {
+            $start_l1 = intval($r["start"]["line"]) + 1;
+        }
+        if (array_key_exists("end", $r) && is_array($r["end"])) {
+            $end_l1 = intval($r["end"]["line"]) + 1;
+        }
+    }
+    $hints = [];
+    $canon = load_canonical_path($doc->path);
+    $prog = $doc->prog;
+    $nd = count($prog->decls);
+    for ($i = 0; $i < $nd; $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_FN() && $d->fn_decl != null) {
+            lsp_collect_inlay_stmts($d->fn_decl->body, $doc->path, $canon, $start_l1, $end_l1, $hints);
+        } elseif ($d->cls_decl != null) {
+            $nm = count($d->cls_decl->methods);
+            for ($j = 0; $j < $nm; $j++) {
+                $m: AstFn = $d->cls_decl->methods[$j];
+                lsp_collect_inlay_stmts($m->body, $doc->path, $canon, $start_l1, $end_l1, $hints);
+            }
+        }
+    }
+    lsp_collect_inlay_stmts($prog->stmts, $doc->path, $canon, $start_l1, $end_l1, $hints);
+    lsp_send_result($id, "[" . implode(",", $hints) . "]");
+}
+
+fn lsp_handle_code_action(LspServer $srv, mixed $id, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    if (!array_key_exists("context", $params) || !is_array($params["context"])) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $ctx = $params["context"];
+    if (!array_key_exists("diagnostics", $ctx) || !is_array($ctx["diagnostics"])) {
+        lsp_send_result($id, "[]");
+        return;
+    }
+    $diags = $ctx["diagnostics"];
+    $actions = [];
+    $nd = count($diags);
+    $all_bi = bi_all();
+    $nb = count($all_bi);
+    for ($i = 0; $i < $nd; $i++) {
+        $d = $diags[$i];
+        if (!is_array($d) || !array_key_exists("message", $d) || !array_key_exists("range", $d)) {
+            continue;
+        }
+        $msg = strval($d["message"]);
+        $q1 = strpos($msg, "'");
+        if ($q1 === false) { continue; }
+        $q2 = strpos($msg, "'", intval($q1) + 1);
+        if ($q2 === false || intval($q2) <= intval($q1) + 1) { continue; }
+        $bad = substr($msg, intval($q1) + 1, intval($q2) - intval($q1) - 1);
+        if (str_ends_with($bad, "()")) {
+            $bad = substr($bad, 0, strlen($bad) - 2);
+        }
+        if (strlen($bad) < 2) { continue; }
+        $rng = $d["range"];
+        $sl = intval($rng["start"]["line"]);
+        $sc = intval($rng["start"]["character"]);
+        $el = intval($rng["end"]["line"]);
+        $ec = intval($rng["end"]["character"]);
+        $best = "";
+        $best_d = 3;
+        for ($k = 0; $k < $nb; $k++) {
+            $b: BuiltinDef = $all_bi[$k];
+            $dist = levenshtein(strtolower($bad), strtolower($b->name));
+            if ($dist > 0 && $dist < $best_d) {
+                $best_d = $dist;
+                $best = $b->name;
+            }
+        }
+        if (strlen($best) > 0) {
+            $act = "{\"title\":" . lsp_jstr("Replace with '" . $best . "'")
+                . ",\"kind\":\"quickfix\",\"edit\":{\"changes\":{"
+                . lsp_jstr($doc->uri) . ":[{\"range\":" . lsp_jrange($sl, $sc, $el, $ec)
+                . ",\"newText\":" . lsp_jstr($best) . "}]}}}";
+            array_push($actions, $act);
+        }
+    }
+    lsp_send_result($id, "[" . implode(",", $actions) . "]");
+}
+
+// =====================================================================
+// Lifecycle, Document Sync & Main Dispatch Loop
+// =====================================================================
+
+fn lsp_doc_from_params(LspServer $srv, array $params): LspDoc {
+    if (!array_key_exists("textDocument", $params) || !is_array($params["textDocument"])) {
+        return null;
+    }
+    $td = $params["textDocument"];
+    if (!array_key_exists("uri", $td)) {
+        return null;
+    }
+    $uri = strval($td["uri"]);
+    $uk = "u:" . $uri;
+    if (!array_key_exists($uk, $srv->docs)) {
+        return null;
+    }
+    return $srv->docs[$uk];
+}
+
+fn lsp_handle_initialize(LspServer $srv, mixed $id, array $params): void {
+    if (array_key_exists("rootUri", $params) && is_string($params["rootUri"])) {
+        $srv->root_path = lsp_uri_to_path(strval($params["rootUri"]));
+    } elseif (array_key_exists("rootPath", $params) && is_string($params["rootPath"])) {
+        $srv->root_path = strval($params["rootPath"]);
+    }
+    $srv->initialized = true;
+    $caps = "{"
+        . "\"textDocumentSync\":{\"openClose\":true,\"change\":1,\"save\":{\"includeText\":true}},"
+        . "\"hoverProvider\":true,"
+        . "\"completionProvider\":{\"triggerCharacters\":[\"$\",\">\",\":\",\"\\\"\",\"'\",\"/\"],\"resolveProvider\":false},"
+        . "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"],\"retriggerCharacters\":[\",\"]},"
+        . "\"definitionProvider\":true,"
+        . "\"documentSymbolProvider\":true,"
+        . "\"referencesProvider\":true,"
+        . "\"renameProvider\":{\"prepareProvider\":true},"
+        . "\"documentFormattingProvider\":true,"
+        . "\"inlayHintProvider\":true,"
+        . "\"codeActionProvider\":{\"codeActionKinds\":[\"quickfix\"]}"
+        . "}";
+    $res = "{\"capabilities\":" . $caps
+        . ",\"serverInfo\":{\"name\":\"HolyPHP Native Language Server\",\"version\":\"" . cli_version() . "\"}}";
+    lsp_send_result($id, $res);
+}
+
+fn lsp_handle_did_open(LspServer $srv, array $params): void {
+    if (!array_key_exists("textDocument", $params) || !is_array($params["textDocument"])) {
+        return;
+    }
+    $td = $params["textDocument"];
+    $uri = array_key_exists("uri", $td) ? strval($td["uri"]) : "";
+    $text = array_key_exists("text", $td) ? strval($td["text"]) : "";
+    $ver = array_key_exists("version", $td) ? intval($td["version"]) : 1;
+    if (strlen($uri) == 0) {
+        return;
+    }
+    $path = lsp_uri_to_path($uri);
+    $doc = new LspDoc($uri, $path, $text, $ver);
+    $srv->docs["u:" . $uri] = $doc;
+    $srv->by_path["p:" . load_canonical_path($path)] = $uri;
+    lsp_analyze_doc($srv, $doc);
+    lsp_publish_diagnostics($srv, $doc);
+}
+
+fn lsp_handle_did_change(LspServer $srv, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        return;
+    }
+    if (array_key_exists("contentChanges", $params) && is_array($params["contentChanges"])) {
+        $doc->text = lsp_apply_changes($doc->text, $params["contentChanges"]);
+        $doc->lines = lsp_split_lines($doc->text);
+    }
+    $td = $params["textDocument"];
+    if (is_array($td) && array_key_exists("version", $td)) {
+        $doc->version = intval($td["version"]);
+    }
+    lsp_analyze_doc($srv, $doc);
+    lsp_publish_diagnostics($srv, $doc);
+}
+
+fn lsp_handle_did_save(LspServer $srv, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        return;
+    }
+    if (array_key_exists("text", $params) && is_string($params["text"])) {
+        $doc->text = strval($params["text"]);
+        $doc->lines = lsp_split_lines($doc->text);
+    }
+    // Re-analyze this document AND any other open documents (which may import it!)
+    lsp_analyze_doc($srv, $doc);
+    lsp_publish_diagnostics($srv, $doc);
+    $keys = array_keys($srv->docs);
+    $nk = count($keys);
+    for ($i = 0; $i < $nk; $i++) {
+        $other: LspDoc = $srv->docs[strval($keys[$i])];
+        if ($other->uri !== $doc->uri) {
+            lsp_analyze_doc($srv, $other);
+            lsp_publish_diagnostics($srv, $other);
+        }
+    }
+}
+
+fn lsp_handle_did_close(LspServer $srv, array $params): void {
+    $doc = lsp_doc_from_params($srv, $params);
+    if ($doc == null) {
+        return;
+    }
+    lsp_send_notif("textDocument/publishDiagnostics", "{\"uri\":" . lsp_jstr($doc->uri) . ",\"diagnostics\":[]}");
+    unset($srv->docs["u:" . $doc->uri]);
+}
+
+fn lsp_dispatch_message(LspServer $srv, array $msg): bool {
+    $method = array_key_exists("method", $msg) ? strval($msg["method"]) : "";
+    $has_id = array_key_exists("id", $msg);
+    $id = $has_id ? $msg["id"] : null;
+    $params = (array_key_exists("params", $msg) && is_array($msg["params"])) ? $msg["params"] : [];
+
+    if ($method === "exit") {
+        return false;
+    }
+    if ($method === "shutdown") {
+        $srv->shutdown = true;
+        if ($has_id) { lsp_send_result($id, "null"); }
+        return true;
+    }
+    if ($method === "initialize") {
+        lsp_handle_initialize($srv, $id, $params);
+        return true;
+    }
+    if ($method === "initialized" || $method === "$/cancelRequest" || $method === "$/setTrace") {
+        return true;
+    }
+    if ($method === "textDocument/didOpen") {
+        lsp_handle_did_open($srv, $params);
+        return true;
+    }
+    if ($method === "textDocument/didChange") {
+        lsp_handle_did_change($srv, $params);
+        return true;
+    }
+    if ($method === "textDocument/didSave") {
+        lsp_handle_did_save($srv, $params);
+        return true;
+    }
+    if ($method === "textDocument/didClose") {
+        lsp_handle_did_close($srv, $params);
+        return true;
+    }
+    if ($method === "textDocument/hover") {
+        lsp_handle_hover($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/completion") {
+        lsp_handle_completion($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/signatureHelp") {
+        lsp_handle_signature_help($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/definition") {
+        lsp_handle_definition($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/documentSymbol") {
+        lsp_handle_document_symbol($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/references") {
+        lsp_handle_references($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/prepareRename") {
+        lsp_handle_prepare_rename($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/rename") {
+        lsp_handle_rename($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/formatting") {
+        lsp_handle_formatting($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/inlayHint") {
+        lsp_handle_inlay_hint($srv, $id, $params);
+        return true;
+    }
+    if ($method === "textDocument/codeAction") {
+        lsp_handle_code_action($srv, $id, $params);
+        return true;
+    }
+    // Unknown request: reply with MethodNotFound (-32601) if it expects a response
+    if ($has_id) {
+        lsp_send_error($id, -32601, "Method not found: " . $method);
+    }
+    return true;
+}
+
+fn lsp_main(): int {
+    diag_init();
+    bi_init();
+    $srv = new LspServer();
+    while (true) {
+        $raw = lsp_read_msg();
+        if (strlen($raw) == 0) {
+            break;
+        }
+        $trim = trim($raw);
+        if (strlen($trim) < 2 || str_u8_at($trim, 0) != 123) {
+            continue;
+        }
+        try {
+            $msg = json_decode($trim);
+            if (!is_array($msg)) {
+                continue;
+            }
+            $keep_going = lsp_dispatch_message($srv, $msg);
+            if (!$keep_going) {
+                break;
+            }
+        } catch ($e) {
+            // Malformed request or internal error: never crash the LSP loop!
+        }
+    }
+    if (file_exists($srv->diag_tmp)) {
+        unlink($srv->diag_tmp);
+    }
+    return $srv->shutdown ? 0 : 0;
+}

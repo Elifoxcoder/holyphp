@@ -9061,7 +9061,12 @@
    "sig": "RESET(...$args): int",
    "args": -2,
    "desc": "Colour constant: the terminal's default colour. Pass it as the second argument of print()/println()/input() to end a coloured line.",
-   "unsafe": false
+   "unsafe": false,
+   "params": [],
+   "returns": "",
+   "example": "",
+   "exampleOutput": "",
+   "seeAlso": []
   },
   {
    "name": "BLACK",
@@ -12637,6 +12642,1253 @@
    ],
    "authoredNoCode": false,
    "authoredSignature": "int $p, int $off, int $v"
+  },
+  {
+   "name": "array_diff_key",
+   "sig": "array_diff_key(array $array, ...array $arrays): mixed",
+   "args": -1,
+   "desc": "array_diff_key($array, ...$arrays) — returns entries from $array whose keys are not present in any of the other arrays, preserving keys.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "base associative array",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$arrays",
+     "type": "...array",
+     "description": "arrays whose keys are excluded",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Entries from $array whose keys are absent in all other arrays.",
+   "example": "$d = array_diff_key([\"a\" => 1, \"b\" => 2, \"c\" => 3], [\"b\" => 99]);\necho implode(\",\", array_keys($d));",
+   "exampleOutput": "a,c",
+   "seeAlso": [
+    "array_intersect_key",
+    "array_diff",
+    "array_diff_assoc"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, ...array $arrays"
+  },
+  {
+   "name": "array_intersect_key",
+   "sig": "array_intersect_key(array $array, ...array $arrays): mixed",
+   "args": -1,
+   "desc": "array_intersect_key($array, ...$arrays) — returns entries from $array whose keys are present in all of the other arrays, preserving keys.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "base associative array",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$arrays",
+     "type": "...array",
+     "description": "arrays to intersect keys with",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Entries from $array whose keys appear in every other array.",
+   "example": "$i = array_intersect_key([\"a\" => 1, \"b\" => 2, \"c\" => 3], [\"b\" => 9, \"c\" => 8]);\necho implode(\",\", array_keys($i)), \":\", implode(\",\", array_values($i));",
+   "exampleOutput": "b,c:2,3",
+   "seeAlso": [
+    "array_diff_key",
+    "array_intersect",
+    "array_intersect_assoc"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, ...array $arrays"
+  },
+  {
+   "name": "array_diff_assoc",
+   "sig": "array_diff_assoc(array $array, ...array $arrays): mixed",
+   "args": -1,
+   "desc": "array_diff_assoc($array, ...$arrays) — returns entries from $array whose key and value pair does not appear in any of the other arrays.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "base associative array",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$arrays",
+     "type": "...array",
+     "description": "arrays to compare key-value pairs against",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Entries from $array whose key+value pair is absent in all other arrays.",
+   "example": "$d = array_diff_assoc([\"a\" => 1, \"b\" => 2, \"c\" => 3], [\"a\" => 1, \"b\" => 9]);\necho implode(\",\", array_keys($d));",
+   "exampleOutput": "b,c",
+   "seeAlso": [
+    "array_diff",
+    "array_diff_key",
+    "array_intersect_assoc"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, ...array $arrays"
+  },
+  {
+   "name": "array_intersect_assoc",
+   "sig": "array_intersect_assoc(array $array, ...array $arrays): mixed",
+   "args": -1,
+   "desc": "array_intersect_assoc($array, ...$arrays) — returns entries from $array whose key and value pair appears in all of the other arrays.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "base associative array",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$arrays",
+     "type": "...array",
+     "description": "arrays to compare key-value pairs against",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Entries from $array whose key+value pair appears in all other arrays.",
+   "example": "$i = array_intersect_assoc([\"a\" => 1, \"b\" => 2, \"c\" => 3], [\"a\" => 1, \"b\" => 9]);\necho implode(\",\", array_keys($i));",
+   "exampleOutput": "a",
+   "seeAlso": [
+    "array_intersect",
+    "array_intersect_key",
+    "array_diff_assoc"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, ...array $arrays"
+  },
+  {
+   "name": "array_count_values",
+   "sig": "array_count_values(array $array): mixed",
+   "args": -2,
+   "desc": "array_count_values($array) — counts occurrences of each int or string value in $array and returns a value => count map.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "array of int/string values to count",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Associative map of value => occurrence count.",
+   "example": "$c = array_count_values([\"a\", \"b\", \"a\", \"c\", \"a\"]);\necho $c[\"a\"], \" \", $c[\"b\"], \" \", $c[\"c\"];",
+   "exampleOutput": "3 1 1",
+   "seeAlso": [
+    "array_unique",
+    "count"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array"
+  },
+  {
+   "name": "array_is_list",
+   "sig": "array_is_list(array $array): bool",
+   "args": -2,
+   "desc": "array_is_list($array) — returns true if $array is a list (empty or consecutive integer keys 0..n-1), false otherwise.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "array to check",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "true if $array has consecutive integer keys 0..n-1 (or is empty), false otherwise.",
+   "example": "var_dump(array_is_list([10, 20, 30]));\nvar_dump(array_is_list([\"a\" => 1]));",
+   "exampleOutput": "bool(true)\nbool(false)",
+   "seeAlso": [
+    "array_values",
+    "is_array"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array"
+  },
+  {
+   "name": "array_find",
+   "sig": "array_find(array $array, callable $callback): mixed",
+   "args": -2,
+   "desc": "array_find($array, $callback) — returns the first element for which $callback($value, $key) is truthy, or null if none matches.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "array to search",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$callback",
+     "type": "callable",
+     "description": "predicate fn($value, $key): bool",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "First matching element, or null if none matches.",
+   "example": "$v = array_find([3, 7, 12, 15], fn($x) => $x > 10);\necho $v;",
+   "exampleOutput": "12",
+   "seeAlso": [
+    "array_find_key",
+    "array_any",
+    "array_all",
+    "array_filter"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, callable $callback"
+  },
+  {
+   "name": "array_find_key",
+   "sig": "array_find_key(array $array, callable $callback): mixed",
+   "args": -2,
+   "desc": "array_find_key($array, $callback) — returns the key of the first element for which $callback($value, $key) is truthy, or null if none matches.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "array to search",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$callback",
+     "type": "callable",
+     "description": "predicate fn($value, $key): bool",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Key of the first matching element, or null if none matches.",
+   "example": "$k = array_find_key([\"a\" => 1, \"b\" => 20, \"c\" => 30], fn($x) => $x >= 20);\necho $k;",
+   "exampleOutput": "b",
+   "seeAlso": [
+    "array_find",
+    "array_search"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, callable $callback"
+  },
+  {
+   "name": "array_any",
+   "sig": "array_any(array $array, callable $callback): bool",
+   "args": -2,
+   "desc": "array_any($array, $callback) — returns true if $callback($value, $key) is truthy for at least one element, false otherwise.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "array to test",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$callback",
+     "type": "callable",
+     "description": "predicate fn($value, $key): bool",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "true if any element satisfies $callback, false otherwise.",
+   "example": "var_dump(array_any([1, 2, 3], fn($x) => $x > 2));\nvar_dump(array_any([1, 2, 3], fn($x) => $x > 5));",
+   "exampleOutput": "bool(true)\nbool(false)",
+   "seeAlso": [
+    "array_all",
+    "array_find"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, callable $callback"
+  },
+  {
+   "name": "array_all",
+   "sig": "array_all(array $array, callable $callback): bool",
+   "args": -2,
+   "desc": "array_all($array, $callback) — returns true if $callback($value, $key) is truthy for every element (or $array is empty), false otherwise.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "array to test",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$callback",
+     "type": "callable",
+     "description": "predicate fn($value, $key): bool",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "true if all elements satisfy $callback (or array is empty), false otherwise.",
+   "example": "var_dump(array_all([2, 4, 6], fn($x) => $x % 2 == 0));\nvar_dump(array_all([2, 3, 6], fn($x) => $x % 2 == 0));",
+   "exampleOutput": "bool(true)\nbool(false)",
+   "seeAlso": [
+    "array_any",
+    "array_find"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array, callable $callback"
+  },
+  {
+   "name": "array_change_key_case",
+   "sig": "array_change_key_case(array $array[, int $case]): mixed",
+   "args": -2,
+   "desc": "array_change_key_case($array[, $case]) — converts all string keys to lowercase (0, default) or uppercase (1), keeping integer keys unchanged.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "input array",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$case",
+     "type": "int",
+     "description": "0 for lowercase (default), 1 for uppercase",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "New array with string keys lowercased or uppercased.",
+   "example": "$u = array_change_key_case([\"Foo\" => 1, \"bar\" => 2], 1);\necho implode(\",\", array_keys($u));",
+   "exampleOutput": "FOO,BAR",
+   "seeAlso": [
+    "strtolower",
+    "strtoupper",
+    "array_keys"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array[, int $case]"
+  },
+  {
+   "name": "array_rand",
+   "sig": "array_rand(array $array[, int $num]): mixed",
+   "args": -2,
+   "desc": "array_rand($array[, $num]) — picks one random key (returned directly) or $num distinct random keys (returned as an array in original order).",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$array",
+     "type": "array",
+     "description": "non-empty input array",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$num",
+     "type": "int",
+     "description": "number of random keys to pick (default 1)",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "A random key when $num is 1, or an array of $num distinct random keys.",
+   "example": "$a = [\"x\" => 10, \"y\" => 20, \"z\" => 30];\n$k = array_rand($a);\n$ks = array_rand($a, 2);\necho array_key_exists($k, $a) && count($ks) == 2 ? \"ok\" : \"bad\";",
+   "exampleOutput": "ok",
+   "seeAlso": [
+    "shuffle",
+    "rand"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "array $array[, int $num]"
+  },
+  {
+   "name": "stripos",
+   "sig": "stripos(string $haystack, string $needle[, int $offset]): mixed",
+   "args": -2,
+   "desc": "stripos($haystack, $needle[, $offset]) — case-insensitive position of the first occurrence of $needle in $haystack, or false if not found.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$haystack",
+     "type": "string",
+     "description": "string to search in",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$needle",
+     "type": "string",
+     "description": "substring to search for",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$offset",
+     "type": "int",
+     "description": "starting byte offset (negative counts from end)",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Zero-based byte offset of the first case-insensitive match, or false.",
+   "example": "echo stripos(\"Hello HolyPHP\", \"holy\"), \"\n\";\nvar_dump(stripos(\"Hello\", \"xyz\"));",
+   "exampleOutput": "6\nbool(false)",
+   "seeAlso": [
+    "strpos",
+    "strrpos",
+    "strripos",
+    "stristr"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $haystack, string $needle[, int $offset]"
+  },
+  {
+   "name": "strrpos",
+   "sig": "strrpos(string $haystack, string $needle[, int $offset]): mixed",
+   "args": -2,
+   "desc": "strrpos($haystack, $needle[, $offset]) — position of the last occurrence of $needle in $haystack, or false if not found.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$haystack",
+     "type": "string",
+     "description": "string to search in",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$needle",
+     "type": "string",
+     "description": "substring to search for",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$offset",
+     "type": "int",
+     "description": "search offset (negative limits from end)",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Zero-based byte offset of the last match, or false.",
+   "example": "echo strrpos(\"ababa\", \"ba\"), \"\n\";\necho strrpos(\"ababa\", \"a\", -2);",
+   "exampleOutput": "3\n2",
+   "seeAlso": [
+    "strpos",
+    "strripos",
+    "stripos"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $haystack, string $needle[, int $offset]"
+  },
+  {
+   "name": "strripos",
+   "sig": "strripos(string $haystack, string $needle[, int $offset]): mixed",
+   "args": -2,
+   "desc": "strripos($haystack, $needle[, $offset]) — case-insensitive position of the last occurrence of $needle in $haystack, or false if not found.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$haystack",
+     "type": "string",
+     "description": "string to search in",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$needle",
+     "type": "string",
+     "description": "substring to search for",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$offset",
+     "type": "int",
+     "description": "search offset (negative limits from end)",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Zero-based byte offset of the last case-insensitive match, or false.",
+   "example": "echo strripos(\"FooBarFOO\", \"foo\");",
+   "exampleOutput": "6",
+   "seeAlso": [
+    "strrpos",
+    "stripos",
+    "strpos"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $haystack, string $needle[, int $offset]"
+  },
+  {
+   "name": "str_ireplace",
+   "sig": "str_ireplace(string|array $search, string|array $replace, string $subject): string",
+   "args": -2,
+   "desc": "str_ireplace($search, $replace, $subject) — case-insensitive replacement of $search with $replace in $subject; accepts strings or arrays for $search/$replace.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$search",
+     "type": "string|array",
+     "description": "case-insensitive substring(s) to replace",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$replace",
+     "type": "string|array",
+     "description": "replacement string(s)",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$subject",
+     "type": "string",
+     "description": "input string",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "String with all case-insensitive occurrences replaced.",
+   "example": "echo str_ireplace(\"php\", \"HolyPHP\", \"I love PHP and php!\");",
+   "exampleOutput": "I love HolyPHP and HolyPHP!",
+   "seeAlso": [
+    "str_replace",
+    "stripos",
+    "strtr"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string|array $search, string|array $replace, string $subject"
+  },
+  {
+   "name": "substr_replace",
+   "sig": "substr_replace(string $string, string $replace, int $offset[, int $length]): string",
+   "args": -2,
+   "desc": "substr_replace($string, $replace, $offset[, $length]) — replaces a slice of $string starting at $offset (with optional $length, negative values allowed) with $replace.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "input string",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$replace",
+     "type": "string",
+     "description": "replacement text",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$offset",
+     "type": "int",
+     "description": "start position (negative counts from end)",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$length",
+     "type": "int",
+     "description": "bytes to replace (omit for rest of string)",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Modified string with the specified slice replaced.",
+   "example": "echo substr_replace(\"abcdef\", \"XY\", 2, 2), \"\n\";\necho substr_replace(\"abcdef\", \"!\", -1);",
+   "exampleOutput": "abXYef\nabcde!",
+   "seeAlso": [
+    "substr",
+    "str_replace"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string, string $replace, int $offset[, int $length]"
+  },
+  {
+   "name": "chunk_split",
+   "sig": "chunk_split(string $string[, int $length, string $separator]): string",
+   "args": -2,
+   "desc": "chunk_split($string[, $length[, $separator]]) — splits $string into chunks of $length bytes (default 76) terminated by $separator (default \"\\r\\n\").",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "input string",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$length",
+     "type": "int",
+     "description": "chunk size in bytes (default 76)",
+     "optional": true,
+     "variadic": false
+    },
+    {
+     "name": "$separator",
+     "type": "string",
+     "description": "line ending appended to each chunk (default \"\\r\\n\")",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Chunked string with $separator appended after every chunk.",
+   "example": "echo chunk_split(\"abcdef\", 2, \"-\");",
+   "exampleOutput": "ab-cd-ef-",
+   "seeAlso": [
+    "str_split",
+    "wordwrap"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string[, int $length, string $separator]"
+  },
+  {
+   "name": "str_word_count",
+   "sig": "str_word_count(string $string[, int $format, string $characters]): mixed",
+   "args": -2,
+   "desc": "str_word_count($string[, $format[, $characters]]) — counts words (format 0), returns a list of words (format 1), or returns an offset => word map (format 2).",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "input text",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$format",
+     "type": "int",
+     "description": "0 = count (default), 1 = word list, 2 = offset => word map",
+     "optional": true,
+     "variadic": false
+    },
+    {
+     "name": "$characters",
+     "type": "string",
+     "description": "extra characters treated as word letters",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Word count (format 0) or array of words (format 1 or 2).",
+   "example": "echo str_word_count(\"Hello, HolyPHP world!\"), \"\n\";\necho implode(\"|\", str_word_count(\"don't stop-now\", 1));",
+   "exampleOutput": "3\ndon't|stop-now",
+   "seeAlso": [
+    "explode",
+    "strlen"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string[, int $format, string $characters]"
+  },
+  {
+   "name": "str_increment",
+   "sig": "str_increment(string $string): string",
+   "args": 1,
+   "desc": "str_increment($string) — increments an ASCII alphanumeric string using PHP 8.3 carry rules (e.g. \"z\" -> \"aa\", \"99\" -> \"100\").",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "non-empty ASCII alphanumeric string",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Next alphanumeric string according to PHP 8.3 carry rules.",
+   "example": "echo str_increment(\"AZ\"), \" \", str_increment(\"99\");",
+   "exampleOutput": "BA 100",
+   "seeAlso": [
+    "str_decrement"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string"
+  },
+  {
+   "name": "str_decrement",
+   "sig": "str_decrement(string $string): string",
+   "args": 1,
+   "desc": "str_decrement($string) — decrements an ASCII alphanumeric string using PHP 8.3 borrow rules (e.g. \"aa\" -> \"z\", \"100\" -> \"99\").",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "non-empty ASCII alphanumeric string",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Previous alphanumeric string according to PHP 8.3 borrow rules.",
+   "example": "echo str_decrement(\"AA\"), \" \", str_decrement(\"100\");",
+   "exampleOutput": "Z 99",
+   "seeAlso": [
+    "str_increment"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string"
+  },
+  {
+   "name": "stristr",
+   "sig": "stristr(string $haystack, string $needle[, bool $before_needle]): mixed",
+   "args": -2,
+   "desc": "stristr($haystack, $needle[, $before_needle]) — case-insensitive strstr(); returns the portion of $haystack from (or before) the first match of $needle, or false.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$haystack",
+     "type": "string",
+     "description": "input string",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$needle",
+     "type": "string",
+     "description": "case-insensitive substring to locate",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$before_needle",
+     "type": "bool",
+     "description": "if true, return part before match",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Substring from (or before) the first case-insensitive match, or false.",
+   "example": "echo stristr(\"user@EXAMPLE.com\", \"example\"), \"\n\";\necho stristr(\"user@EXAMPLE.com\", \"@\", true);",
+   "exampleOutput": "EXAMPLE.com\nuser",
+   "seeAlso": [
+    "strstr",
+    "stripos"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $haystack, string $needle[, bool $before_needle]"
+  },
+  {
+   "name": "strtr",
+   "sig": "strtr(string $string, string|array $from[, string $to]): string",
+   "args": -2,
+   "desc": "strtr($string, $from[, $to]) — translates characters with 3 arguments, or replaces substrings using a search => replace map (longest key first) with 2 arguments.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "input string",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$from",
+     "type": "string|array",
+     "description": "characters to translate, or search => replace map",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$to",
+     "type": "string",
+     "description": "replacement characters (3-argument form)",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Translated string.",
+   "example": "echo strtr(\"hilla warld\", \"ia\", \"eo\"), \"\n\";\necho strtr(\"hi all\", [\"hi\" => \"hello\", \"all\" => \"world\"]);",
+   "exampleOutput": "hello world\nhello world",
+   "seeAlso": [
+    "str_replace",
+    "str_ireplace"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string, string|array $from[, string $to]"
+  },
+  {
+   "name": "preg_quote",
+   "sig": "preg_quote(string $str[, string $delimiter]): string",
+   "args": -2,
+   "desc": "preg_quote($str[, $delimiter]) — escapes regular expression metacharacters and an optional delimiter character with backslashes.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$str",
+     "type": "string",
+     "description": "literal text to escape for regex use",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$delimiter",
+     "type": "string",
+     "description": "optional delimiter character to escape as well",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "String with regex metacharacters escaped by backslashes.",
+   "example": "echo preg_quote(\"a.b+c/d\", \"/\");",
+   "exampleOutput": "a\\.b\\+c\\/d",
+   "seeAlso": [
+    "preg_match",
+    "preg_replace"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $str[, string $delimiter]"
+  },
+  {
+   "name": "str_getcsv",
+   "sig": "str_getcsv(string $string[, string $separator, string $enclosure, string $escape]): mixed",
+   "args": -2,
+   "desc": "str_getcsv($string[, $separator[, $enclosure[, $escape]]]) — parses a single CSV record into an array of field strings.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "CSV line to parse",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$separator",
+     "type": "string",
+     "description": "field delimiter (default \",\")",
+     "optional": true,
+     "variadic": false
+    },
+    {
+     "name": "$enclosure",
+     "type": "string",
+     "description": "quote character (default '\"')",
+     "optional": true,
+     "variadic": false
+    },
+    {
+     "name": "$escape",
+     "type": "string",
+     "description": "escape character (default \"\\\\\")",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Array of parsed field strings.",
+   "example": "$row = str_getcsv(\"a,\\\"b,c\\\",\\\"d\\\"\\\"e\\\"\");\necho implode(\"|\", $row);",
+   "exampleOutput": "a|b,c|d\"e",
+   "seeAlso": [
+    "explode",
+    "implode"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string[, string $separator, string $enclosure, string $escape]"
+  },
+  {
+   "name": "parse_str",
+   "sig": "parse_str(string $string[, array $result]): mixed",
+   "args": -2,
+   "desc": "parse_str($string[, &$result]) — parses a URL query string into an associative array (supporting [] and [key] notation); returns the array and also fills $result when passed.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "URL-encoded query string",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$result",
+     "type": "array",
+     "description": "optional output variable to populate",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Associative array of parsed query parameters.",
+   "example": "$out = [];\nparse_str(\"name=Ada+Lovelace&lang=HolyPHP\", $out);\necho $out[\"name\"], \" / \", $out[\"lang\"];",
+   "exampleOutput": "Ada Lovelace / HolyPHP",
+   "seeAlso": [
+    "http_build_query",
+    "parse_url",
+    "urldecode"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string[, array $result]"
+  },
+  {
+   "name": "rawurlencode",
+   "sig": "rawurlencode(string $string): string",
+   "args": 1,
+   "desc": "rawurlencode($string) — RFC 3986 percent-encoding (spaces become %20; unreserved A-Za-z0-9-_.~ are unchanged).",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "string to percent-encode",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "RFC 3986 encoded string (spaces encoded as %20).",
+   "example": "echo rawurlencode(\"hello world/1+2\");",
+   "exampleOutput": "hello%20world%2F1%2B2",
+   "seeAlso": [
+    "rawurldecode",
+    "urlencode"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string"
+  },
+  {
+   "name": "rawurldecode",
+   "sig": "rawurldecode(string $string): string",
+   "args": 1,
+   "desc": "rawurldecode($string) — decodes RFC 3986 %XX sequences while leaving '+' untouched.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$string",
+     "type": "string",
+     "description": "RFC 3986 encoded string",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Decoded string with '+' preserved literally.",
+   "example": "echo rawurldecode(\"hello%20world+1\");",
+   "exampleOutput": "hello world+1",
+   "seeAlso": [
+    "rawurlencode",
+    "urldecode"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $string"
+  },
+  {
+   "name": "filemtime",
+   "sig": "filemtime(string $filename): mixed",
+   "args": 1,
+   "desc": "filemtime($filename) — returns the Unix timestamp of the file's last modification time, or false on failure.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$filename",
+     "type": "string",
+     "description": "path to an existing file",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Unix timestamp of last modification, or false if the file cannot be stated.",
+   "example": "$f = tempnam(sys_get_temp_dir(), \"hphp_mt_\");\n$t = filemtime($f);\nunlink($f);\necho $t > 0 ? \"ok\" : \"bad\";",
+   "exampleOutput": "ok",
+   "seeAlso": [
+    "filesize",
+    "file_exists",
+    "tempnam"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $filename"
+  },
+  {
+   "name": "tempnam",
+   "sig": "tempnam(string $directory, string $prefix): mixed",
+   "args": 2,
+   "desc": "tempnam($directory, $prefix) — creates a unique empty temporary file in $directory (or the system temp dir) and returns its full path, or false on failure.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$directory",
+     "type": "string",
+     "description": "target directory (falls back to system temp dir)",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$prefix",
+     "type": "string",
+     "description": "filename prefix",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Full path of the newly created unique file, or false on failure.",
+   "example": "$f = tempnam(sys_get_temp_dir(), \"hphp_ex_\");\n$ok = is_file($f);\nunlink($f);\necho $ok ? \"ok\" : \"bad\";",
+   "exampleOutput": "ok",
+   "seeAlso": [
+    "sys_get_temp_dir",
+    "unlink",
+    "is_file"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $directory, string $prefix"
+  },
+  {
+   "name": "file",
+   "sig": "file(string $filename[, int $flags]): mixed",
+   "args": -2,
+   "desc": "file($filename[, $flags]) — reads a file into an array of lines (flags: 2 = ignore newlines, 4 = skip empty lines), or returns false on failure.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$filename",
+     "type": "string",
+     "description": "path to file",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$flags",
+     "type": "int",
+     "description": "bitmask: 2 = ignore newlines, 4 = skip empty lines",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Array of lines from the file, or false on failure.",
+   "example": "$f = tempnam(sys_get_temp_dir(), \"hphp_fl_\");\nfile_put_contents($f, \"one\n\ntwo\n\");\n$lines = file($f, 6);\nunlink($f);\necho implode(\",\", $lines);",
+   "exampleOutput": "one,two",
+   "seeAlso": [
+    "file_get_contents",
+    "file_put_contents"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $filename[, int $flags]"
+  },
+  {
+   "name": "hash",
+   "sig": "hash(string $algo, string $data[, bool $binary]): mixed",
+   "args": -2,
+   "desc": "hash($algo, $data[, $binary]) — computes a digest using sha256, sha1, md5, or crc32b/crc32 as lowercase hex (or raw bytes when $binary is true); false for unknown algorithms.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$algo",
+     "type": "string",
+     "description": "algorithm name: sha256, sha1, md5, crc32b, crc32",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$data",
+     "type": "string",
+     "description": "input message",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$binary",
+     "type": "bool",
+     "description": "true for raw binary bytes, false for hex (default)",
+     "optional": true,
+     "variadic": false
+    }
+   ],
+   "returns": "Hex (or raw binary) message digest, or false for an unsupported algorithm.",
+   "example": "echo hash(\"md5\", \"hello\"), \"\n\";\necho strlen(hash(\"sha256\", \"hello\", true));",
+   "exampleOutput": "5d41402abc4b2a76b9719d911017c592\n32",
+   "seeAlso": [
+    "sha256",
+    "sha1",
+    "md5",
+    "hash_hmac"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $algo, string $data[, bool $binary]"
+  },
+  {
+   "name": "clamp",
+   "sig": "clamp(mixed $value, mixed $min, mixed $max): mixed",
+   "args": -2,
+   "desc": "clamp($value, $min, $max) — clamps $value to the inclusive range [$min, $max].",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$value",
+     "type": "mixed",
+     "description": "value to clamp",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$min",
+     "type": "mixed",
+     "description": "lower bound",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$max",
+     "type": "mixed",
+     "description": "upper bound",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "$min if $value < $min, $max if $value > $max, otherwise $value.",
+   "example": "echo clamp(-5, 0, 10), \" \", clamp(7, 0, 10), \" \", clamp(42, 0, 10);",
+   "exampleOutput": "0 7 10",
+   "seeAlso": [
+    "min",
+    "max"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "mixed $value, mixed $min, mixed $max"
+  },
+  {
+   "name": "fdiv",
+   "sig": "fdiv(float $num1, float $num2): float",
+   "args": -2,
+   "desc": "fdiv($num1, $num2) — IEEE 754 floating-point division; dividing by zero yields INF, -INF, or NAN instead of an error.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$num1",
+     "type": "float",
+     "description": "dividend",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$num2",
+     "type": "float",
+     "description": "divisor",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "IEEE 754 quotient (INF, -INF, or NAN when dividing by zero).",
+   "example": "echo fdiv(7, 2), \"\\n\";\nvar_dump(is_infinite(fdiv(1.0, 0.0)));",
+   "exampleOutput": "3.5\nbool(true)",
+   "seeAlso": [
+    "intdiv",
+    "fmod",
+    "is_infinite"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "float $num1, float $num2"
+  },
+  {
+   "name": "base_convert",
+   "sig": "base_convert(string $num, int $from_base, int $to_base): string",
+   "args": -2,
+   "desc": "base_convert($num, $from_base, $to_base) — converts a non-negative integer string between arbitrary bases 2 through 36.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$num",
+     "type": "string",
+     "description": "number string in $from_base",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$from_base",
+     "type": "int",
+     "description": "input radix (2..36)",
+     "optional": false,
+     "variadic": false
+    },
+    {
+     "name": "$to_base",
+     "type": "int",
+     "description": "output radix (2..36)",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "Converted number string in lowercase $to_base digits.",
+   "example": "echo base_convert(\"ff\", 16, 10), \" \", base_convert(\"255\", 10, 2);",
+   "exampleOutput": "255 11111111",
+   "seeAlso": [
+    "dechex",
+    "hexdec",
+    "decbin",
+    "bindec"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "string $num, int $from_base, int $to_base"
+  },
+  {
+   "name": "get_debug_type",
+   "sig": "get_debug_type(mixed $value): string",
+   "args": 1,
+   "desc": "get_debug_type($value) — returns the PHP 8 canonical type name (int, float, string, bool, array, null, Closure, object).",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$value",
+     "type": "mixed",
+     "description": "value to inspect",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "PHP 8 canonical type name (int, float, string, bool, array, null, Closure, object).",
+   "example": "echo get_debug_type(42), \" \", get_debug_type(3.14), \" \", get_debug_type(null), \" \", get_debug_type([1]);",
+   "exampleOutput": "int float null array",
+   "seeAlso": [
+    "gettype",
+    "is_scalar"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "mixed $value"
+  },
+  {
+   "name": "is_scalar",
+   "sig": "is_scalar(mixed $value): bool",
+   "args": 1,
+   "desc": "is_scalar($value) — returns true if $value is an int, float, string, or bool; false for null, array, object, or Closure.",
+   "unsafe": false,
+   "params": [
+    {
+     "name": "$value",
+     "type": "mixed",
+     "description": "value to check",
+     "optional": false,
+     "variadic": false
+    }
+   ],
+   "returns": "true for int, float, string, bool; false for null, array, object, Closure.",
+   "example": "var_dump(is_scalar(42));\nvar_dump(is_scalar(\"hi\"));\nvar_dump(is_scalar([1]));\nvar_dump(is_scalar(null));",
+   "exampleOutput": "bool(true)\nbool(true)\nbool(false)\nbool(false)",
+   "seeAlso": [
+    "is_int",
+    "is_float",
+    "is_string",
+    "is_bool",
+    "get_debug_type"
+   ],
+   "authoredNoCode": false,
+   "authoredSignature": "mixed $value"
   }
  ]
 }

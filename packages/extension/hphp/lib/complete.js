@@ -1,8 +1,8 @@
 /* lib/complete.js — the completion model.
  *
  * Decides what the cursor is asking for (a variable, a member after `->`, a
- * type, a class after `new`, …) and produces plain item descriptors. The
- * extension maps those to vscode.CompletionItem; the tests use them directly.
+ * static member after `::`, a type, a class after `new`, …) and produces plain
+ * item descriptors with rich doc-comment documentation and valid snippets.
  */
 "use strict";
 
@@ -26,7 +26,7 @@ function isTypePosition(text, offset) {
     if (/\b(?:function|fn)\s+[A-Za-z_]\w*\s*$/.test(before) || /\bfn\s*$/.test(before)) return true;
   }
   const lp = linePrefix(text, offset);
-  if (/\blet\s+\$[A-Za-z_]\w*\s*:\s*[A-Za-z_]*$/.test(lp)) return true;
+  if (/\blet\s+(?:mut\s+)?\$[A-Za-z_]\w*\s*:\s*[A-Za-z_]*$/.test(lp)) return true;
   if (/\bconst\s+[A-Za-z_]\w*\s*:\s*[A-Za-z_]*$/.test(lp)) return true;
   if (/\b(?:implements|extends)\s+[A-Za-z_, ]*$/.test(lp)) return true;
   return false;
@@ -46,12 +46,12 @@ function completionContext(text, offset) {
   }
   if (/\bnew\s+$/.test(before)) return { kind: "class", prefix: word };
   if (isTypePosition(text, offset)) return { kind: "type", prefix: word };
-  if (/\bfunction\s+$/.test(before)) return { kind: "function-name", prefix: word };
+  if (/\b(?:function|fn)\s+$/.test(before)) return { kind: "function-name", prefix: word };
   if (/\b(?:let|const|global)\s+\$?$/.test(before)) return { kind: "declare", prefix: word };
   return { kind: "general", prefix: word };
 }
 
-/* Members of `className`, walking `extends` inside the file. */
+/* Members of `className`, walking `extends` inside the file / merged symbols. */
 function classMembers(symbols, className, seen) {
   const name = (className || "").replace(/^\\/, "");
   if (!name) return [];
@@ -71,9 +71,13 @@ function classMembers(symbols, className, seen) {
 /* The class a receiver expression refers to, or "". */
 function resolveReceiver(symbols, text, receiver, offset) {
   if (!receiver) return "";
-  if (receiver === "$this") {
+  if (receiver === "$this" || receiver === "self" || receiver === "static") {
     const c = enclosingClass(symbols, offset);
     return c ? c.name : "";
+  }
+  if (receiver === "parent") {
+    const c = enclosingClass(symbols, offset);
+    return c && c.extends ? c.extends : "";
   }
   if (receiver[0] === "$") return variableType(symbols, text, receiver.slice(1), offset);
   return receiver;
@@ -109,59 +113,64 @@ function builtinItem(b) {
       (b.unsafe ? "\n\n⚠️ only callable inside `unsafe` blocks" : "") +
       "\n\n" + docBlock(b.sig),
     insertText: snippet,
-    snippet: insertParams.length > 0,
+    snippet: true,
     sortText: "2" + b.name,
   };
 }
 
 function functionItem(f) {
-  const snippet = f.params.length
-    ? f.name + "(" + f.params.map((p, i) =>
+  const req = (f.params || []).filter((p) => !p.optional);
+  const snippet = req.length
+    ? f.name + "(" + req.map((p, i) =>
         "${" + (i + 1) + ":" + p.name + "}").join(", ") + ")$0"
     : f.name + "()$0";
+  const sig = `function ${f.name}(${f.paramsRaw || ""}): ${f.ret}`;
   return {
     label: f.name,
     kind: "function",
     detail: `function (${f.paramsRaw || ""}): ${f.ret}`,
-    documentation: docBlock(`function ${f.name}(${f.paramsRaw || ""}): ${f.ret}`),
+    documentation: docBlock(sig) + (f.doc ? "\n\n" + f.doc : ""),
     insertText: snippet,
-    snippet: f.params.length > 0,
+    snippet: true,
     sortText: "1" + f.name,
   };
 }
 
 function memberItem(m) {
   if (m.kind === "method") {
-    const params = m.params || [];
-    const snippet = params.length
-      ? m.name + "(" + params.map((p, i) => "${" + (i + 1) + ":" + p.name + "}").join(", ") + ")$0"
+    const req = (m.params || []).filter((p) => !p.optional);
+    const snippet = req.length
+      ? m.name + "(" + req.map((p, i) => "${" + (i + 1) + ":" + p.name + "}").join(", ") + ")$0"
       : m.name + "()$0";
+    const sig = `${m.owner}::${m.name}(${m.paramsRaw || ""}): ${m.ret}`;
     return {
       label: m.name,
       kind: "method",
-      detail: `${m.owner}.${m.name}(${(m.paramsRaw || "")}): ${m.ret}`,
-      documentation: docBlock(`${m.owner}.${m.name}(${m.paramsRaw || ""}): ${m.ret}`),
+      detail: sig,
+      documentation: docBlock(sig) + (m.doc ? "\n\n" + m.doc : ""),
       insertText: snippet,
-      snippet: params.length > 0,
+      snippet: true,
       sortText: "0" + m.name,
     };
   }
   if (m.kind === "field") {
+    const sig = `${m.owner}.$${m.name}: ${m.type}`;
     return {
       label: m.name,
       kind: "field",
-      detail: `${m.owner}.$${m.name}: ${m.type}`,
-      documentation: docBlock(`$${m.name}: ${m.type}`),
+      detail: sig,
+      documentation: docBlock(`$${m.name}: ${m.type}`) + (m.doc ? "\n\n" + m.doc : ""),
       insertText: m.name,
       snippet: false,
       sortText: "0" + m.name,
     };
   }
+  const sig = `${m.owner}::${m.name}`;
   return {
     label: m.name,
     kind: "constant",
-    detail: `${m.owner}::${m.name}`,
-    documentation: docBlock(`${m.owner}::${m.name}`),
+    detail: sig,
+    documentation: docBlock(sig) + (m.doc ? "\n\n" + m.doc : ""),
     insertText: m.name,
     snippet: false,
     sortText: "0" + m.name,
@@ -193,6 +202,7 @@ function buildItems(ctx, symbols, text, offset, model) {
       : symbols.classes.flatMap((c) => classMembers(symbols, c.name));
     const seen = new Set();
     for (const m of members) {
+      if (ctx.kind === "member" && m.name === "__construct") continue;
       if (seen.has(m.kind + m.name)) continue;
       seen.add(m.kind + m.name);
       items.push(memberItem(m));
@@ -206,7 +216,7 @@ function buildItems(ctx, symbols, text, offset, model) {
         label: c.name,
         kind: "class",
         detail: `${c.kind} ${c.name}${c.extends ? " extends " + c.extends : ""}`,
-        documentation: docBlock(`${c.kind} ${c.name}`),
+        documentation: docBlock(`${c.kind} ${c.name}`) + (c.doc ? "\n\n" + c.doc : ""),
         insertText: c.name,
         snippet: false,
         sortText: "0" + c.name,
@@ -231,6 +241,7 @@ function buildItems(ctx, symbols, text, offset, model) {
         label: c.name,
         kind: "class",
         detail: `${c.kind} ${c.name}`,
+        documentation: c.doc || undefined,
         insertText: c.name,
         snippet: false,
         sortText: "0" + c.name,
@@ -265,6 +276,7 @@ function buildItems(ctx, symbols, text, offset, model) {
       label: c.name,
       kind: "class",
       detail: `${c.kind} ${c.name}`,
+      documentation: c.doc ? docBlock(`${c.kind} ${c.name}`) + "\n\n" + c.doc : undefined,
       insertText: c.name,
       snippet: false,
       sortText: "1" + c.name,
@@ -275,6 +287,7 @@ function buildItems(ctx, symbols, text, offset, model) {
       label: c.name,
       kind: "constant",
       detail: "const " + c.name,
+      documentation: c.doc || undefined,
       insertText: c.name,
       snippet: false,
       sortText: "1" + c.name,
@@ -306,9 +319,7 @@ function buildItems(ctx, symbols, text, offset, model) {
 }
 
 /* Offset where a completion should start replacing: the start of the name
- * being typed, including its leading "$". Editors treat "$" as a word
- * separator, so without this "$meineVa" + "$meineVariable" became
- * "$$meineVariable". */
+ * being typed, including its leading "$". */
 function replaceStart(text, offset) {
   const m = /\$?(?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*$|\$$/.exec(text.slice(0, offset));
   return m ? offset - m[0].length : offset;

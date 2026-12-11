@@ -1,4 +1,55 @@
 {
+  "HolyPHP file header": {
+    "prefix": "hphp",
+    "body": [
+      "<?hphp",
+      "",
+      "$0"
+    ],
+    "description": "HolyPHP <?hphp opening tag"
+  },
+  "PHP opening tag": {
+    "prefix": "php",
+    "body": [
+      "<?php",
+      "",
+      "$0"
+    ],
+    "description": "Classic <?php opening tag"
+  },
+  "HolyPHP fn": {
+    "prefix": "fn",
+    "body": [
+      "/**",
+      " * ${4:Description}",
+      " */",
+      "fn ${1:name}(${2:int \\$n}): ${3|int,string,bool,float,void,array|} {",
+      "\t$0",
+      "}"
+    ],
+    "description": "HolyPHP fn declaration with doc-comment"
+  },
+  "Doc comment": {
+    "prefix": "doc",
+    "body": [
+      "/**",
+      " * ${1:Summary}",
+      " * @param ${2:type} \\$${3:name} ${4:description}",
+      " * @return ${5:type} ${6:description}",
+      " */"
+    ],
+    "description": "PHPDoc / JSDoc block comment"
+  },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:Status} {",
+      "\tcase ${2:Active};",
+      "\tcase ${3:Inactive};",
+      "}"
+    ],
+    "description": "enum declaration"
+  },
   "PHP function": {
     "prefix": "fun",
     "body": [

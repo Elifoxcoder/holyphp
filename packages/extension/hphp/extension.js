@@ -1,281 +1,202 @@
-/* extension.js — HolyPHP language support for VS Code.
+/* extension.js — HolyPHP 2.1+ Language Support for VS Code.
  *
- * The editor glue lives here; everything testable is in lib/:
- *   lib/data.js        builtins (generated), constants, keywords, signatures
- *   lib/text.js        offsets, word ranges, comment/string stripping
- *   lib/symbols.js     functions, classes, methods, fields, variables
- *   lib/diagnostics.js `hphp check` output -> line/column/severity
- *   lib/complete.js    what to offer where (member, type, class, general)
- *   lib/hover.js       markdown for the symbol under the cursor
- *   lib/signature.js   the call the cursor is in and its active argument
- *
- * Live diagnostics run `hphp check` on the *buffer*: a dirty document is
- * written to a temporary file next to the real one (so relative imports still
- * resolve), checked, and the temporary file is removed again. Syntax errors
- * (the compiler's `hphpc: error: file:line:col:` style) are mapped just like
- * sema errors.
+ * Smart Native-First LSP Architecture:
+ *   1. Auto-detects the `hphp` binary (`holyphp.compilerPath` -> custom
+ *      `holyphp.hphpPath` -> workspace `./hphp` -> `PATH` `hphp`).
+ *   2. Probes whether the binary supports native `hphp lsp` (HolyPHP 2.1+).
+ *   3. When available, connects VS Code's LanguageClient directly to `hphp lsp`
+ *      for real compiler diagnostics (type + borrow checker), doc-comment hover,
+ *      type-aware completion, signature help, go-to-definition, formatting, and
+ *      inlay hints.
+ *   4. Falls back cleanly to the zero-dependency Node.js `server.bundle.js` +
+ *      `Checker` (`hphp check`) on older installations or when `holyphp.lspMode`
+ *      is `"fallback"`.
  */
+"use strict";
+
 const vscode = require("vscode");
 const path = require("path");
 const fs = require("fs");
 const os = require("os");
-const { execFile } = require("child_process");
+const { execFile, spawnSync } = require("child_process");
 const { LanguageClient, TransportKind } = require("vscode-languageclient/node");
 
 const data = require("./lib/data");
 const { collectSymbols } = require("./lib/symbols");
 const { parseCompilerOutput, rangeFor, samePath } = require("./lib/diagnostics");
-const { completionContext, buildItems, replaceStart } = require("./lib/complete");
-const { hoverFor } = require("./lib/hover");
-const { signatureAt } = require("./lib/signature");
 const { stripNonCode } = require("./lib/text");
+const { formatIndentation } = require("./lib/format");
 
-const SELECTOR = [{ language: "holyphp" }];
-const KIND = {
-  variable: vscode.CompletionItemKind.Variable,
-  function: vscode.CompletionItemKind.Function,
-  method: vscode.CompletionItemKind.Method,
-  field: vscode.CompletionItemKind.Field,
-  class: vscode.CompletionItemKind.Class,
-  constant: vscode.CompletionItemKind.Constant,
-  keyword: vscode.CompletionItemKind.Keyword,
-  type: vscode.CompletionItemKind.TypeParameter,
-};
+let activeClient = null;
+let activeOutputChannel = null;
+const nativeLspCache = new Map();
 
 function cfg() {
   return vscode.workspace.getConfiguration("holyphp");
 }
 
-/* ---------------- completion ---------------- */
-
-function toItem(it) {
-  const item = new vscode.CompletionItem(it.label, KIND[it.kind] || vscode.CompletionItemKind.Text);
-  item.detail = it.detail;
-  if (it.documentation) item.documentation = new vscode.MarkdownString(it.documentation);
-  item.insertText = it.snippet ? new vscode.SnippetString(it.insertText) : it.insertText;
-  item.sortText = it.sortText;
-  return item;
+function getWorkspaceRoot() {
+  const folders = vscode.workspace.workspaceFolders;
+  if (folders && folders.length > 0 && folders[0].uri && folders[0].uri.fsPath) {
+    return folders[0].uri.fsPath;
+  }
+  return "";
 }
 
-function registerCompletion(ctx) {
-  ctx.subscriptions.push(
-    vscode.languages.registerCompletionItemProvider(
-      SELECTOR,
-      {
-        provideCompletionItems(doc, pos) {
-          const text = doc.getText();
-          const offset = doc.offsetAt(pos);
-          const symbols = collectSymbols(text);
-          const context = completionContext(text, offset);
-          /* Variables carry their "$": replace from the typed "$" on. */
-          const range = new vscode.Range(doc.positionAt(replaceStart(text, offset)), pos);
-          return buildItems(context, symbols, text, offset).map((it) => {
-            const item = toItem(it);
-            if (!it.snippet && it.insertText && it.insertText.startsWith("$")) {
-              item.range = range;
-              item.filterText = it.insertText;
-            }
-            return item;
-          });
-        },
-      },
-      "$", ">", ":"
-    )
-  );
-}
-
-/* ---------------- hover ---------------- */
-
-function registerHover(ctx) {
-  ctx.subscriptions.push(
-    vscode.languages.registerHoverProvider(SELECTOR, {
-      provideHover(doc, pos) {
-        const text = doc.getText();
-        const symbols = collectSymbols(text);
-        const h = hoverFor(text, doc.offsetAt(pos), symbols);
-        if (!h) return null;
-        const range = doc.getWordRangeAtPosition(pos, /[$A-Za-z_][A-Za-z0-9_]*/);
-        return new vscode.Hover(new vscode.MarkdownString(h.markdown), range);
-      },
-    })
-  );
-}
-
-/* ---------------- signature help ---------------- */
-
-function registerSignatureHelp(ctx) {
-  ctx.subscriptions.push(
-    vscode.languages.registerSignatureHelpProvider(
-      SELECTOR,
-      {
-        provideSignatureHelp(doc, pos) {
-          const text = doc.getText();
-          const sig = signatureAt(text, doc.offsetAt(pos));
-          if (!sig) return null;
-
-          const symbols = collectSymbols(text);
-          const fn = symbols.functions.find((f) => f.name === sig.name);
-          const b = data.builtin(sig.name);
-          let label, params, docMd;
-          if (fn) {
-            label = `${fn.name}(${fn.paramsRaw || ""}): ${fn.ret}`;
-            params = fn.params;
-          } else if (b) {
-            label = b.sig;
-            params = b.params;
-            docMd = b.desc || "";
-            if (b.unsafe) docMd += "\n\n⚠️ only callable inside `unsafe` blocks";
-          } else {
-            return null;
-          }
-
-          const info = new vscode.SignatureInformation(label,
-            docMd ? new vscode.MarkdownString(docMd) : undefined);
-          info.parameters = params.map((p) => new vscode.ParameterInformation(p.name, p.type));
-          const help = new vscode.SignatureHelp();
-          help.signatures = [info];
-          help.activeSignature = 0;
-          help.activeParameter = Math.max(0, Math.min(sig.active, params.length - 1));
-          return help;
-        },
-      },
-      "(", ","
-    )
-  );
-}
-
-/* ---------------- document symbols ---------------- */
-
-function symbolKind(kind) {
-  switch (kind) {
-    case "class": return vscode.SymbolKind.Class;
-    case "interface": return vscode.SymbolKind.Interface;
-    case "trait": return vscode.SymbolKind.Class;
-    case "enum": return vscode.SymbolKind.Enum;
-    default: return vscode.SymbolKind.Object;
+function isExecutableFile(p) {
+  try {
+    if (!p || !fs.existsSync(p)) return false;
+    const st = fs.statSync(p);
+    return st.isFile();
+  } catch (_) {
+    return false;
   }
 }
 
-function lineRange(doc, line) {
-  const l = Math.max(0, Math.min(line, doc.lineCount - 1));
-  return doc.lineAt(l).range;
+/* Auto-detect the hphp binary:
+ *   1. `holyphp.compilerPath` (explicit override)
+ *   2. `holyphp.hphpPath` (if user set a custom path other than default "hphp")
+ *   3. Workspace `./hphp` (or `./hphp.exe` on Windows)
+ *   4. `holyphp.hphpPath` ("hphp" on PATH) */
+function resolveCompilerPath() {
+  const c = cfg();
+  const explicit = String(c.get("compilerPath", "") || "").trim();
+  if (explicit) return explicit;
+
+  const legacy = String(c.get("hphpPath", "hphp") || "").trim();
+  if (legacy && legacy !== "hphp" && legacy !== "hphp.exe") {
+    return legacy;
+  }
+
+  const root = getWorkspaceRoot();
+  if (root) {
+    const names = process.platform === "win32" ? ["hphp.exe", "hphp"] : ["hphp"];
+    for (const name of names) {
+      const candidate = path.join(root, name);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+
+  return legacy || "hphp";
 }
 
-function registerSymbols(ctx) {
-  ctx.subscriptions.push(
-    vscode.languages.registerDocumentSymbolProvider(SELECTOR, {
-      provideDocumentSymbols(doc) {
-        const text = doc.getText();
-        const s = collectSymbols(text);
-        const out = [];
-        for (const c of s.classes) {
-          const sel = lineRange(doc, c.line);
-          const end = doc.positionAt(Math.min(c.endOffset, text.length));
-          const sym = new vscode.DocumentSymbol(
-            c.name, c.kind, symbolKind(c.kind),
-            new vscode.Range(sel.start, end), sel
-          );
-          for (const m of c.methods) {
-            const r = lineRange(doc, m.line);
-            sym.children.push(new vscode.DocumentSymbol(
-              m.name, `(${m.paramsRaw || ""}): ${m.ret}`, vscode.SymbolKind.Method, r, r));
-          }
-          for (const f of c.fields) {
-            const r = lineRange(doc, f.line);
-            sym.children.push(new vscode.DocumentSymbol(
-              f.name, f.type, vscode.SymbolKind.Field, r, r));
-          }
-          for (const k of c.constants) {
-            const r = lineRange(doc, k.line);
-            sym.children.push(new vscode.DocumentSymbol(
-              k.name, "const", vscode.SymbolKind.Constant, r, r));
-          }
-          out.push(sym);
-        }
-        for (const f of s.functions) {
-          const r = lineRange(doc, f.line);
-          out.push(new vscode.DocumentSymbol(
-            f.name, `(${f.paramsRaw || ""}): ${f.ret}`, vscode.SymbolKind.Function, r, r));
-        }
-        for (const c of s.constants) {
-          const r = lineRange(doc, c.line);
-          out.push(new vscode.DocumentSymbol(c.name, "const", vscode.SymbolKind.Constant, r, r));
-        }
-        for (const i of s.imports) {
-          const r = lineRange(doc, i.line);
-          out.push(new vscode.DocumentSymbol(i.name, "import", vscode.SymbolKind.Module, r, r));
-        }
-        return out;
-      },
-    })
-  );
+/* Probe whether `compilerPath` supports native `hphp lsp` (cached per path).
+ * Uses `hphp help lsp` (stdout) and falls back to an actual LSP `initialize`
+ * handshake so it works identically on Linux pipes, Node socketpairs, macOS,
+ * and Windows. */
+function supportsNativeLsp(compilerPath) {
+  if (!compilerPath) return false;
+  if (nativeLspCache.has(compilerPath)) return nativeLspCache.get(compilerPath);
+  let supported = false;
+  try {
+    const help = spawnSync(compilerPath, ["help", "lsp"], {
+      timeout: 2500,
+      windowsHide: true,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const combined = String((help && help.stdout) || "") + "\n" + String((help && help.stderr) || "");
+    if (help && help.status === 0 && /\bhphp\s+lsp\b/i.test(combined)) {
+      supported = true;
+    } else {
+      const initBody = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { processId: process.pid, rootUri: null, capabilities: {} } });
+      const exitBody = JSON.stringify({ jsonrpc: "2.0", method: "exit", params: {} });
+      const input = `Content-Length: ${Buffer.byteLength(initBody)}\r\n\r\n${initBody}Content-Length: ${Buffer.byteLength(exitBody)}\r\n\r\n${exitBody}`;
+      const probe = spawnSync(compilerPath, ["lsp"], {
+        input,
+        timeout: 2500,
+        windowsHide: true,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      supported = !!(probe && typeof probe.stdout === "string" && /"capabilities"\s*:/.test(probe.stdout));
+    }
+  } catch (_) {
+    supported = false;
+  }
+  nativeLspCache.set(compilerPath, supported);
+  return supported;
 }
 
-/* ---------------- go to definition (same file) ---------------- */
-
-function registerDefinition(ctx) {
-  ctx.subscriptions.push(
-    vscode.languages.registerDefinitionProvider(SELECTOR, {
-      provideDefinition(doc, pos) {
-        const range = doc.getWordRangeAtPosition(pos, /[$A-Za-z_][A-Za-z0-9_]*/);
-        if (!range) return null;
-        const word = doc.getText(range).replace(/^\$/, "");
-        const s = collectSymbols(doc.getText());
-        const fn = s.functions.find((f) => f.name === word);
-        const cls = s.classes.find((c) => c.name === word);
-        const target = fn || cls;
-        if (!target) return null;
-        return new vscode.Location(doc.uri, new vscode.Position(target.line, 0));
-      },
-    })
-  );
+function quoteForShell(arg) {
+  const s = String(arg || "");
+  if (process.platform === "win32") {
+    return `"${s.replace(/"/g, '\\"')}"`;
+  }
+  return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
-/* Search the current file and open workspace files for HolyPHP declarations. */
-function registerWorkspaceSymbols(ctx) {
-  ctx.subscriptions.push(vscode.languages.registerWorkspaceSymbolProvider({
-    provideWorkspaceSymbols(query) {
-      const out = [];
-      for (const doc of vscode.workspace.textDocuments) {
-        if (doc.languageId !== "holyphp") continue;
-        const symbols = collectSymbols(doc.getText());
-        for (const item of [...symbols.functions, ...symbols.classes, ...symbols.constants]) {
-          if (query && !item.name.toLowerCase().includes(query.toLowerCase())) continue;
-          const kind = item.kind === "class" || item.kind === "interface" || item.kind === "trait" || item.kind === "enum"
-            ? vscode.SymbolKind.Class : item.params ? vscode.SymbolKind.Function : vscode.SymbolKind.Constant;
-          out.push(new vscode.SymbolInformation(item.name, kind, "", new vscode.Location(doc.uri, new vscode.Position(item.line, 0))));
-        }
+function runCompilerAsync(args, cwd, timeoutMs = 30000) {
+  const hphp = resolveCompilerPath();
+  return new Promise((resolve) => {
+    execFile(
+      hphp,
+      args,
+      { cwd: cwd || getWorkspaceRoot() || process.cwd(), windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err ? (err.code || 1) : 0,
+          err,
+          stdout: String(stdout || ""),
+          stderr: String(stderr || ""),
+          compiler: hphp,
+        });
       }
-      return out;
-    },
-  }));
+    );
+  });
 }
 
-/* A searchable reference view backed by the same per-function docs as hover. */
-function registerBuiltinReference(ctx) {
-  ctx.subscriptions.push(vscode.commands.registerCommand("holyphp.builtins", async () => {
-    const all = data.load().builtins;
-    const pick = await vscode.window.showQuickPick(all.map((b) => ({
-      label: b.name,
-      description: b.sig,
-      detail: b.desc,
-      builtin: b,
-    })), { placeHolder: "Search 300+ HolyPHP builtins by name or description", matchOnDescription: true, matchOnDetail: true });
-    if (!pick) return;
-    const b = pick.builtin;
-    const params = (b.params || []).map((p) => `- \`${p.name}\` (**${p.type}**): ${p.description || "—"}`).join("\n");
-    let md = `# \`${b.name}()\`\n\n\`\`\`holyphp\n${b.sig}\n\`\`\`\n\n${b.desc || ""}`;
-    if (params) md += `\n\n## Parameters\n\n${params}`;
-    if (b.returns) md += `\n\n## Return value\n\n${b.returns}`;
-    if (b.example) md += `\n\n## Example\n\n\`\`\`holyphp\n${b.example}\n\`\`\``;
-    if (b.exampleOutput) md += `\n\nOutput:\n\n\`\`\`text\n${b.exampleOutput}\n\`\`\``;
-    if (b.seeAlso && b.seeAlso.length) md += `\n\nSee also: ${b.seeAlso.map((n) => `\`${n}()\``).join(", ")}`;
-    if (b.authoredNoCode) md += "\n\n> This builtin is interactive, blocking, unsafe, or has external side effects, so its reference intentionally omits a runnable sample.";
-    if (b.unsafe) md += "\n\n> Requires an `unsafe { ... }` block.";
-    const document = await vscode.workspace.openTextDocument({ language: "markdown", content: md });
-    await vscode.window.showTextDocument(document, { preview: true });
-  }));
+function createLogger() {
+  if (typeof vscode.window.createOutputChannel === "function") {
+    activeOutputChannel = vscode.window.createOutputChannel("HolyPHP");
+    return {
+      channel: activeOutputChannel,
+      log(msg) {
+        activeOutputChannel.appendLine(`[${new Date().toISOString()}] ${msg}`);
+      },
+      show() {
+        activeOutputChannel.show(true);
+      },
+    };
+  }
+  return {
+    channel: null,
+    log(msg) { console.log("holyphp: " + msg); },
+    show() {},
+  };
 }
+
+/* ---------------- builtin reference command ---------------- */
+
+function registerBuiltinReference(ctx) {
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.builtins", async () => {
+      const all = data.load().builtins;
+      const pick = await vscode.window.showQuickPick(all.map((b) => ({
+        label: b.name,
+        description: b.sig,
+        detail: b.desc,
+        builtin: b,
+      })), { placeHolder: "Search 550+ HolyPHP builtins by name or description", matchOnDescription: true, matchOnDetail: true });
+      if (!pick) return;
+      const b = pick.builtin;
+      const params = (b.params || []).map((p) => `- \`${p.name}\` (**${p.type}**): ${p.description || "—"}`).join("\n");
+      let md = `# \`${b.name}()\`\n\n\`\`\`holyphp\n${b.sig}\n\`\`\`\n\n${b.desc || ""}`;
+      if (params) md += `\n\n## Parameters\n\n${params}`;
+      if (b.returns) md += `\n\n## Return value\n\n${b.returns}`;
+      if (b.example) md += `\n\n## Example\n\n\`\`\`holyphp\n${b.example}\n\`\`\``;
+      if (b.exampleOutput) md += `\n\nOutput:\n\n\`\`\`text\n${b.exampleOutput}\n\`\`\``;
+      if (b.seeAlso && b.seeAlso.length) md += `\n\nSee also: ${b.seeAlso.map((n) => `\`${n}()\``).join(", ")}`;
+      if (b.authoredNoCode) md += "\n\n> This builtin is interactive, blocking, unsafe, or has external side effects, so its reference intentionally omits a runnable sample.";
+      if (b.unsafe) md += "\n\n> Requires an `unsafe { ... }` block.";
+      const document = await vscode.workspace.openTextDocument({ language: "markdown", content: md });
+      await vscode.window.showTextDocument(document, { preview: true });
+    })
+  );
+}
+
+/* ---------------- workspace index for fallback LSP ---------------- */
 
 let workspaceIndexPromise = null;
 function positionAt(text, offset, starts) {
@@ -316,7 +237,7 @@ function buildWorkspaceIndex() {
           for (const f of symbols.functions) add({ ...f, detail: `(${f.paramsRaw || ""}): ${f.ret}` }, 12, "");
           for (const c of symbols.constants) add({ ...c, detail: "constant" }, 14, "");
           entries.push({ uri: uri.toString(), text });
-        } catch (_) { /* unreadable, generated, or concurrently removed file */ }
+        } catch (_) { /* unreadable or removed file */ }
       }
     });
     await Promise.all(workers);
@@ -384,7 +305,7 @@ function registerServerWorkspaceRequests(client) {
   });
 }
 
-/* ---------------- live diagnostics ---------------- */
+/* ---------------- live diagnostics (fallback & explicit check) ---------------- */
 
 const TEMP_PREFIX = ".hphp-check-";
 let tempSeq = 0;
@@ -405,20 +326,22 @@ class Checker {
     this.collection = collection;
     this.status = status;
     this.log = log;
-    this.running = null;        // {uri, child, temp}
-    this.pending = new Map();   // uri -> {doc, version}
-    this.timers = new Map();    // uri -> Timeout
-    this.related = new Map();   // docUri -> Set<fileUri string>
+    this.running = null;
+    this.pending = new Map();
+    this.timers = new Map();
+    this.related = new Map();
     this.missingShown = false;
+    this.nativeMode = false;
   }
 
   schedule(doc, immediate) {
     if (!doc || doc.languageId !== "holyphp") return;
+    /* In native LSP mode, hphp lsp publishes live diagnostics directly on didOpen/didChange/didSave. */
+    if (this.nativeMode && !immediate) return;
     if (!cfg().get("diagnostics", true)) {
       this.collection.delete(doc.uri);
       return;
     }
-    /* "save" mode: only explicit runs (save/open/command) check. */
     if (!immediate && cfg().get("diagnosticsMode", "type") === "save") return;
     const key = doc.uri.toString();
     const t = this.timers.get(key);
@@ -447,7 +370,7 @@ class Checker {
 
   run(job) {
     const doc = job.doc;
-    const hphp = cfg().get("hphpPath", "hphp");
+    const hphp = resolveCompilerPath();
     let target = doc.uri.fsPath || "";
     let temp = null;
 
@@ -485,15 +408,12 @@ class Checker {
   }
 
   apply(doc, version, output, target) {
-    /* The document was closed while the check ran: its diagnostics are gone. */
     if (doc.isClosed) return;
-    /* A newer keystroke is already queued: its result would be overwritten
-     * anyway, so skip the flicker. */
     if (doc.version !== version && doc.isDirty) return;
 
     const entries = parseCompilerOutput(output);
     const lines = linesOf(doc);
-    const byFile = new Map();   // uriString -> Diagnostic[]
+    const byFile = new Map();
 
     for (const e of entries) {
       if (e.file && samePath(e.file, target)) {
@@ -513,7 +433,6 @@ class Checker {
       }
       if (!e.file) continue;
 
-      /* an error in an imported file: resolve it relative to the check's cwd */
       const abs = path.isAbsolute(e.file) ? e.file : path.resolve(path.dirname(target), e.file);
       const uri = vscode.Uri.file(abs);
       const open = vscode.workspace.textDocuments.find(
@@ -534,7 +453,6 @@ class Checker {
       byFile.get(key).push(d);
     }
 
-    /* clear the files this document's previous run touched */
     const previous = this.related.get(doc.uri.toString()) || new Set();
     for (const key of previous) {
       if (!byFile.has(key)) this.collection.delete(vscode.Uri.parse(key));
@@ -556,11 +474,11 @@ class Checker {
     if (this.missingShown) return;
     this.missingShown = true;
     vscode.window.showWarningMessage(
-      `HolyPHP: could not run "${hphp}". Set "holyphp.hphpPath" to the compiler binary.`,
+      `HolyPHP: could not run "${hphp}". Set "holyphp.compilerPath" or "holyphp.hphpPath" to the compiler binary.`,
       "Open Settings"
     ).then((choice) => {
       if (choice === "Open Settings") {
-        vscode.commands.executeCommand("workbench.action.openSettings", "holyphp.hphpPath");
+        vscode.commands.executeCommand("workbench.action.openSettings", "holyphp.compilerPath");
       }
     });
   }
@@ -573,7 +491,7 @@ class Checker {
   updateStatus() {
     const ed = vscode.window.activeTextEditor;
     if (!ed || ed.document.languageId !== "holyphp") {
-      this.setStatus("HolyPHP");
+      this.setStatus(this.nativeMode ? "$(zap) HolyPHP LSP" : "HolyPHP");
       return;
     }
     const diags = this.collection.get(ed.document.uri) || [];
@@ -586,8 +504,10 @@ class Checker {
       this.status.text = `$(warning) ${warnings}`;
       this.status.tooltip = `${warnings} warning(s) — click to re-check`;
     } else {
-      this.status.text = "$(check) HolyPHP";
-      this.status.tooltip = "No problems — syntax, types, borrows and names check out";
+      this.status.text = this.nativeMode ? "$(check) HolyPHP LSP" : "$(check) HolyPHP";
+      this.status.tooltip = this.nativeMode
+        ? "Native HolyPHP LSP active — syntax, types, and borrows checked live"
+        : "No problems — syntax, types, borrows and names check out";
     }
   }
 
@@ -616,11 +536,8 @@ function registerDiagnostics(ctx, log) {
 
   const checker = new Checker(collection, status, log);
 
-  /* A file's diagnostics depend on the files it imports, which the checker
-   * reads from disk. When one .hphp file is saved, created, deleted or changed
-   * outside the editor, re-check every other open HolyPHP document too, so a
-   * changed signature in day1.hphp updates main.hphp without a window reload. */
   const recheckOthers = (changedUri) => {
+    if (checker.nativeMode) return;
     const changed = changedUri ? changedUri.toString() : "";
     for (const other of vscode.workspace.textDocuments) {
       if (other.languageId === "holyphp" && other.uri.toString() !== changed) checker.schedule(other, true);
@@ -642,67 +559,314 @@ function registerDiagnostics(ctx, log) {
     vscode.window.onDidChangeActiveTextEditor(() => checker.updateStatus()),
     vscode.commands.registerCommand("holyphp.check", () => {
       const ed = vscode.window.activeTextEditor;
-      if (ed) checker.schedule(ed.document, true);
+      if (!ed) {
+        vscode.window.showWarningMessage("HolyPHP: open a .hphp file to check.");
+        return;
+      }
+      checker.schedule(ed.document, true);
     })
   );
 
-  /* re-check when the compiler path or the mode changes */
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("holyphp")) return;
+      nativeLspCache.clear();
       for (const doc of vscode.workspace.textDocuments) {
         if (doc.languageId === "holyphp") checker.schedule(doc, true);
       }
     })
   );
 
-  /* first pass for everything that is already open */
   for (const doc of vscode.workspace.textDocuments) checker.schedule(doc, true);
 
   return checker;
 }
 
-/* ---------------- run command ---------------- */
+/* ---------------- CLI commands (Linux + Windows safe) ---------------- */
 
-function registerRun(ctx) {
+function getActiveHolyFile() {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed || ed.document.languageId !== "holyphp") {
+    vscode.window.showWarningMessage("HolyPHP: open a .hphp file first.");
+    return null;
+  }
+  const file = ed.document.uri.fsPath;
+  if (!file || ed.document.uri.scheme !== "file") {
+    vscode.window.showWarningMessage("HolyPHP: save the file to disk first.");
+    return null;
+  }
+  return { editor: ed, doc: ed.document, file };
+}
+
+function registerCommands(ctx, logger, restartLspFn) {
+  /* Run current file */
   ctx.subscriptions.push(
     vscode.commands.registerCommand("holyphp.run", async () => {
-      const ed = vscode.window.activeTextEditor;
-      if (!ed || ed.document.languageId !== "holyphp") return;
-      const hphp = cfg().get("hphpPath", "hphp");
-      const file = ed.document.uri.fsPath;
-      if (!file) {
-        vscode.window.showWarningMessage("HolyPHP: save the file before running it.");
-        return;
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") {
+        await target.doc.save();
       }
-      const term = vscode.window.terminals.find((t) => t.name === "HolyPHP") ||
+      const hphp = resolveCompilerPath();
+      const term = (vscode.window.terminals || []).find((t) => t.name === "HolyPHP") ||
         vscode.window.createTerminal("HolyPHP");
       term.show();
-      term.sendText(`"${hphp}" run "${file}"`);
+      const cmd = `${quoteForShell(hphp)} run ${quoteForShell(target.file)}`;
+      logger.log(`run: ${cmd}`);
+      term.sendText(cmd);
+    })
+  );
+
+  /* Build native executable */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.build", async () => {
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") {
+        await target.doc.save();
+      }
+      logger.log(`building ${target.file}...`);
+      const res = await runCompilerAsync(["build", target.file], path.dirname(target.file), 60000);
+      const out = (res.stdout + "\n" + res.stderr).trim();
+      if (out) logger.log(out);
+      if (res.ok) {
+        if (typeof vscode.window.showInformationMessage === "function") {
+          vscode.window.showInformationMessage(`HolyPHP: built ${path.basename(target.file)} successfully.`);
+        }
+      } else {
+        logger.show();
+        vscode.window.showWarningMessage(`HolyPHP build failed (exit ${res.code}). See HolyPHP Output for details.`);
+      }
+    })
+  );
+
+  /* Format current file */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.format", async () => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed || ed.document.languageId !== "holyphp") {
+        vscode.window.showWarningMessage("HolyPHP: open a .hphp file to format.");
+        return;
+      }
+      const doc = ed.document;
+      const original = doc.getText();
+      let formatted = null;
+      if (doc.uri.scheme === "file" && doc.uri.fsPath) {
+        const tmp = tempPathFor(doc);
+        try {
+          fs.writeFileSync(tmp, original, "utf8");
+          const res = await runCompilerAsync(["fmt", "--stdout", tmp], path.dirname(tmp), 10000);
+          if (res.ok && res.stdout.length > 0) formatted = res.stdout;
+        } catch (e) {
+          logger.log(`fmt fallback: ${e.message}`);
+        } finally {
+          try { fs.unlinkSync(tmp); } catch (_) { /* ignore */ }
+        }
+      }
+      if (!formatted) {
+        formatted = formatIndentation(original, 4, true);
+      }
+      if (formatted === original) return;
+      if (typeof ed.edit === "function") {
+        await ed.edit((eb) => {
+          const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(original.length));
+          eb.replace(fullRange, formatted);
+        });
+      }
+    })
+  );
+
+  /* Show IR (hphp emit) */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.showIr", async () => {
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") await target.doc.save();
+      const res = await runCompilerAsync(["emit", target.file], path.dirname(target.file), 30000);
+      if (!res.ok) {
+        logger.log(res.stderr || res.stdout);
+        logger.show();
+        vscode.window.showWarningMessage("HolyPHP: failed to emit IR. See HolyPHP Output.");
+        return;
+      }
+      const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content: res.stdout });
+      await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn ? vscode.ViewColumn.Beside : undefined });
+    })
+  );
+
+  /* Show Assembly (hphp emit --asm) */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.showAsm", async () => {
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") await target.doc.save();
+      const res = await runCompilerAsync(["emit", "--asm", target.file], path.dirname(target.file), 30000);
+      if (!res.ok) {
+        logger.log(res.stderr || res.stdout);
+        logger.show();
+        vscode.window.showWarningMessage("HolyPHP: failed to emit assembly. See HolyPHP Output.");
+        return;
+      }
+      const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content: res.stdout });
+      await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn ? vscode.ViewColumn.Beside : undefined });
+    })
+  );
+
+  /* Create Project */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.createProject", async () => {
+      if (typeof vscode.window.showInputBox !== "function") return;
+      const name = await vscode.window.showInputBox({ prompt: "New HolyPHP project name", placeHolder: "my-app" });
+      if (!name || !name.trim()) return;
+      const cwd = getWorkspaceRoot() || os.homedir();
+      const res = await runCompilerAsync(["create", name.trim()], cwd, 30000);
+      logger.log((res.stdout + "\n" + res.stderr).trim() || `created project ${name.trim()}`);
+      logger.show();
+      if (!res.ok) {
+        vscode.window.showWarningMessage(`HolyPHP: failed to create project "${name.trim()}".`);
+      }
+    })
+  );
+
+  /* Install Package */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.installPackage", async () => {
+      if (typeof vscode.window.showInputBox !== "function") return;
+      const pkg = await vscode.window.showInputBox({ prompt: "HolyPHP package name (e.g. ui or pkg@1.0.0)", placeHolder: "ui" });
+      if (!pkg || !pkg.trim()) return;
+      const cwd = getWorkspaceRoot() || process.cwd();
+      logger.log(`installing package ${pkg.trim()}...`);
+      const res = await runCompilerAsync(["install", pkg.trim()], cwd, 60000);
+      logger.log((res.stdout + "\n" + res.stderr).trim());
+      logger.show();
+      if (!res.ok) {
+        vscode.window.showWarningMessage(`HolyPHP: failed to install "${pkg.trim()}". See HolyPHP Output.`);
+      }
+    })
+  );
+
+  /* Doctor */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.doctor", async () => {
+      const hphp = resolveCompilerPath();
+      const nativeOk = supportsNativeLsp(hphp);
+      const ver = await runCompilerAsync(["version"], getWorkspaceRoot() || process.cwd(), 5000);
+      const docRes = await runCompilerAsync(["doctor"], getWorkspaceRoot() || process.cwd(), 10000);
+      logger.log("=== HolyPHP Doctor ===");
+      logger.log(`Compiler path: ${hphp}`);
+      logger.log(`Version: ${ver.ok ? ver.stdout.trim() : "unavailable (" + ver.code + ")"}`);
+      logger.log(`Native LSP (hphp lsp): ${nativeOk ? "supported" : "not supported (using fallback Node.js LSP)"}`);
+      logger.log(`LSP mode setting: ${cfg().get("lspMode", "auto")}`);
+      if (docRes.stdout.trim()) logger.log(docRes.stdout.trim());
+      if (docRes.stderr.trim() && !docRes.ok) logger.log(docRes.stderr.trim());
+      logger.show();
+    })
+  );
+
+  /* Restart Language Server */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.restartLsp", async () => {
+      nativeLspCache.clear();
+      logger.log("restarting HolyPHP language server...");
+      await restartLspFn();
     })
   );
 }
 
-/* ---------------- activation ---------------- */
-
-function activate(ctx) {
-  const log = (msg) => console.log("holyphp: " + msg);
-  registerBuiltinReference(ctx);
-  registerIndexInvalidation(ctx);
-  registerDiagnostics(ctx, log);
-  registerRun(ctx);
-  const serverModule = contextPath(ctx, "server.bundle.js");
-  const serverOptions = { run: { module: serverModule, transport: TransportKind.stdio }, debug: { module: serverModule, transport: TransportKind.stdio, options: { execArgv: ["--nolazy", "--inspect=6009"] } } };
-  const clientOptions = { documentSelector: [{ scheme: "file", language: "holyphp" }, { scheme: "untitled", language: "holyphp" }], synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/*.hphp") } };
-  const client = new LanguageClient("holyphp", "HolyPHP Language Server", serverOptions, clientOptions);
-  registerServerWorkspaceRequests(client);
-  ctx.subscriptions.push(client);
-  client.start().then(() => log("language server ready"), (err) => log("language server failed: " + (err && err.stack || err)));
-  log("language server started");
-}
+/* ---------------- LSP client startup (native-first with fallback) ---------------- */
 
 function contextPath(ctx, name) { return path.join(ctx.extensionPath, name); }
 
-function deactivate() {}
+function startLanguageClient(ctx, logger, checker) {
+  const mode = String(cfg().get("lspMode", "auto") || "auto");
+  const hphp = resolveCompilerPath();
+  const useNative = mode === "native" || (mode === "auto" && supportsNativeLsp(hphp));
 
-module.exports = { activate, deactivate, _internals: { Checker, parseCompilerOutput, rangeFor } };
+  const clientOptions = {
+    documentSelector: [
+      { scheme: "file", language: "holyphp" },
+      { scheme: "untitled", language: "holyphp" },
+    ],
+    synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/*.hphp") },
+    outputChannel: logger.channel || undefined,
+  };
+
+  let serverOptions;
+  if (useNative) {
+    logger.log(`starting native HolyPHP LSP: "${hphp}" lsp`);
+    serverOptions = {
+      command: hphp,
+      args: ["lsp"],
+      options: { cwd: getWorkspaceRoot() || process.cwd(), env: process.env },
+    };
+    checker.nativeMode = true;
+    checker.updateStatus();
+  } else {
+    const bundlePath = contextPath(ctx, "server.bundle.js");
+    const serverModule = fs.existsSync(bundlePath) ? bundlePath : contextPath(ctx, "server.js");
+    logger.log(`starting fallback Node.js HolyPHP LSP: ${serverModule}`);
+    serverOptions = {
+      run: { module: serverModule, transport: TransportKind.stdio },
+      debug: { module: serverModule, transport: TransportKind.stdio, options: { execArgv: ["--nolazy", "--inspect=6009"] } },
+    };
+    checker.nativeMode = false;
+    checker.updateStatus();
+  }
+
+  const client = new LanguageClient("holyphp", "HolyPHP Language Server", serverOptions, clientOptions);
+  registerServerWorkspaceRequests(client);
+  activeClient = client;
+  ctx.subscriptions.push(client);
+
+  client.start().then(
+    () => logger.log(useNative ? "native language server ready" : "language server ready"),
+    (err) => {
+      logger.log("language server failed: " + ((err && err.stack) || err));
+      if (useNative && mode === "auto") {
+        logger.log("native LSP failed to start — falling back to built-in Node.js LSP");
+        nativeLspCache.set(hphp, false);
+        checker.nativeMode = false;
+        checker.updateStatus();
+        startLanguageClient(ctx, logger, checker);
+      }
+    }
+  );
+  logger.log("language server started");
+  return client;
+}
+
+/* ---------------- activation / deactivation ---------------- */
+
+function activate(ctx) {
+  const logger = createLogger();
+  const log = (msg) => logger.log(msg);
+  registerBuiltinReference(ctx);
+  registerIndexInvalidation(ctx);
+  const checker = registerDiagnostics(ctx, log);
+
+  const restartLsp = async () => {
+    if (activeClient && typeof activeClient.stop === "function") {
+      try { await activeClient.stop(); } catch (_) { /* ignore */ }
+    }
+    activeClient = null;
+    startLanguageClient(ctx, logger, checker);
+  };
+
+  registerCommands(ctx, logger, restartLsp);
+  startLanguageClient(ctx, logger, checker);
+}
+
+function deactivate() {
+  if (activeClient && typeof activeClient.stop === "function") {
+    const c = activeClient;
+    activeClient = null;
+    return c.stop();
+  }
+  return undefined;
+}
+
+module.exports = {
+  activate,
+  deactivate,
+  _internals: { Checker, parseCompilerOutput, rangeFor, resolveCompilerPath, supportsNativeLsp },
+};

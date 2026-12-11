@@ -98,3 +98,14 @@ test("the hash comment does not swallow attributes", () => {
   assert.ok(!new RegExp(rule.match).test("#[Attr]"), "#[Attr] treated as a comment");
   assert.ok(new RegExp(rule.match).test("# note"));
 });
+
+
+test("<?hphp and <?php tags and PHPDoc comments are highlighted", () => {
+  const tags = grammar.repository.tags && grammar.repository.tags.patterns;
+  assert.ok(Array.isArray(tags) && tags.length >= 2, "tags repository missing");
+  const openTag = new RegExp(tags[0].match);
+  assert.ok(openTag.test("<?hphp"), "<?hphp tag not matched");
+  assert.ok(openTag.test("<?php"), "<?php tag not matched");
+  const docRule = grammar.repository.comments.patterns.find((p) => p.name === "comment.block.documentation.hphp");
+  assert.ok(docRule, "PHPDoc documentation rule missing");
+});

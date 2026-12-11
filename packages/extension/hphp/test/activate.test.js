@@ -17,7 +17,19 @@ test("activation starts the LSP client and registers editor tools", () => {
   assert.deepEqual([...clients[0].requests.keys()].sort(), [
     "holyphp/findDefinition", "holyphp/findReferences", "holyphp/findWorkspaceSymbols", "holyphp/rename", "holyphp/workspaceImports",
   ]);
-  assert.deepEqual(commands.map((c) => c.id).sort(), ["holyphp.builtins", "holyphp.check", "holyphp.run"]);
+  assert.deepEqual(commands.map((c) => c.id).sort(), [
+    "holyphp.build",
+    "holyphp.builtins",
+    "holyphp.check",
+    "holyphp.createProject",
+    "holyphp.doctor",
+    "holyphp.format",
+    "holyphp.installPackage",
+    "holyphp.restartLsp",
+    "holyphp.run",
+    "holyphp.showAsm",
+    "holyphp.showIr",
+  ]);
   assert.ok(getStatusBar(), "no compiler status item");
-  assert.ok(ctx.subscriptions.length >= 5);
+  assert.ok(ctx.subscriptions.length >= 10);
 });

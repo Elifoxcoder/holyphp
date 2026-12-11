@@ -154,3 +154,20 @@ test("variable completion replaces from the typed $ (no $$)", () => {
   const t3 = "<?php\necho meineVa";
   assert.equal(t3.slice(replaceStart(t3, t3.length)), "meineVa");
 });
+
+
+test("0-arg method/function/builtin snippets mark snippet=true so $0 is never inserted literally", () => {
+  const src = `<?hphp
+class Counter {
+    // Reset the counter to zero.
+    public function reset(): void {}
+}
+let $c: Counter = new Counter();
+$c->`;
+  const s = collectSymbols(src);
+  const items = buildItems({ kind: "member", prefix: "", receiver: "$c" }, s, src, src.length);
+  const reset = items.find((i) => i.label === "reset");
+  assert.ok(reset, "reset method missing");
+  assert.equal(reset.snippet, true, "0-arg snippet with $0 must set snippet=true");
+  assert.match(reset.documentation, /Reset the counter to zero/, "method doc-comment missing from completion");
+});

@@ -1,6 +1,11 @@
+"use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
-  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+  try {
+    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
+  } catch (e) {
+    throw mod = 0, e;
+  }
 };
 
 // node_modules/vscode-languageclient/lib/common/utils/is.js
@@ -9637,7 +9642,7 @@ var require_minimatch = __commonJS({
     module2.exports = minimatch;
     var path2 = require_path();
     minimatch.sep = path2.sep;
-    var GLOBSTAR = Symbol("globstar **");
+    var GLOBSTAR = /* @__PURE__ */ Symbol("globstar **");
     minimatch.GLOBSTAR = GLOBSTAR;
     var expand = require_brace_expansion();
     var plTypes = {
@@ -9701,7 +9706,7 @@ var require_minimatch = __commonJS({
         throw new TypeError("pattern is too long");
       }
     };
-    var SUBPARSE = Symbol("subparse");
+    var SUBPARSE = /* @__PURE__ */ Symbol("subparse");
     minimatch.makeRe = (pattern, options) => new Minimatch(pattern, options || {}).makeRe();
     minimatch.match = (list, pattern, options = {}) => {
       const mm = new Minimatch(pattern, options);
@@ -17286,7 +17291,7 @@ var require_cmp = __commonJS({
 var require_comparator = __commonJS({
   "node_modules/semver/classes/comparator.js"(exports2, module2) {
     "use strict";
-    var ANY = Symbol("SemVer ANY");
+    var ANY = /* @__PURE__ */ Symbol("SemVer ANY");
     var Comparator = class _Comparator {
       static get ANY() {
         return ANY;
@@ -18992,6 +18997,56 @@ var require_symbols = __commonJS({
       }
       return line;
     }
+    function formatDocTag(raw) {
+      const t = raw.trim();
+      if (t.startsWith("@param ")) return `- **@param** \`${t.slice(7).trim()}\``;
+      if (t.startsWith("@return ")) return `- **@return** ${t.slice(8).trim()}`;
+      if (t.startsWith("@returns ")) return `- **@return** ${t.slice(9).trim()}`;
+      if (t.startsWith("@throws ")) return `- **@throws** ${t.slice(8).trim()}`;
+      return raw;
+    }
+    function extractDocComment(text, declLine) {
+      if (declLine <= 0) return "";
+      const lines = text.split(/\r?\n/);
+      let idx = Math.min(declLine - 1, lines.length - 1);
+      while (idx >= 0 && /^\s*#\[/.test(lines[idx])) idx--;
+      if (idx < 0) return "";
+      const first = lines[idx].trim();
+      if (!first) return "";
+      if (first.endsWith("*/")) {
+        let start = idx;
+        while (start >= 0 && !lines[start].includes("/*")) start--;
+        if (start < 0) return "";
+        const out = [];
+        for (let i = start; i <= idx; i++) {
+          let s = lines[i].trim();
+          if (i === start) s = s.replace(/^\/\*\*?/, "");
+          if (i === idx) s = s.replace(/\*\/$/, "");
+          s = s.trimStart();
+          if (s.startsWith("*")) {
+            s = s.slice(1);
+            if (s.startsWith(" ")) s = s.slice(1);
+          }
+          s = s.trimEnd();
+          if ((i === start || i === idx) && !s) continue;
+          out.push(formatDocTag(s));
+        }
+        return out.join("\n").trim();
+      }
+      if (first.startsWith("//")) {
+        let start = idx;
+        while (start > 0 && lines[start - 1].trim().startsWith("//")) start--;
+        const out = [];
+        for (let i = start; i <= idx; i++) {
+          let s = lines[i].trim();
+          s = s.replace(/^\/\/\/?/, "");
+          if (s.startsWith(" ")) s = s.slice(1);
+          out.push(formatDocTag(s.trimEnd()));
+        }
+        return out.join("\n").trim();
+      }
+      return "";
+    }
     function parseParams(raw) {
       if (!raw || !raw.trim()) return [];
       const out = [];
@@ -19026,74 +19081,113 @@ var require_symbols = __commonJS({
       const constants = [];
       const imports = [];
       const variables = [];
-      const classRe = /\b(class|interface|trait|enum)\s+([A-Za-z_]\w*)([^{]*)\{/g;
+      const classRe = /\b(class|interface|trait|struct|enum)\s+([A-Za-z_]\w*)([^{]*)\{/g;
       let m;
       while ((m = classRe.exec(code)) !== null) {
         const open = code.indexOf("{", m.index + m[0].length - 1);
         const close = matchBrace(code, open);
         const body = code.slice(open + 1, close);
         const bodyOffset = open + 1;
+        const clsLine = lineOf(text, m.index);
         const cls = {
           name: m[2],
           kind: m[1],
-          line: lineOf(text, m.index),
+          line: clsLine,
           offset: m.index,
           nameOffset: m.index + m[0].indexOf(m[2]),
           endOffset: close,
           extends: (/extends\s+([A-Za-z_]\w*)/.exec(m[3] || "") || [])[1] || "",
+          doc: extractDocComment(text, clsLine),
           methods: [],
           fields: [],
           constants: []
         };
-        const methodRe = /\bfunction\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z_][\w<>\[\]|?]*))?/g;
+        const methodRe = /\b(?:function|fn)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?/g;
         let mm;
         while ((mm = methodRe.exec(body)) !== null) {
+          const mLine = lineOf(text, bodyOffset + mm.index);
+          const prefix = body.slice(Math.max(0, mm.index - 40), mm.index);
+          const visMatch = /\b(public|protected|private)\b/.exec(prefix);
           cls.methods.push({
             name: mm[1],
             params: parseParams(mm[2]),
             paramsRaw: (mm[2] || "").trim(),
             ret: mm[3] || "mixed",
-            line: lineOf(text, bodyOffset + mm.index),
+            line: mLine,
             offset: bodyOffset + mm.index,
             nameOffset: bodyOffset + mm.index + mm[0].indexOf(mm[1]),
-            static: /\bstatic\s+$/.test(body.slice(Math.max(0, mm.index - 20), mm.index))
+            static: /\bstatic\s+$/.test(prefix),
+            visibility: visMatch ? visMatch[1] : "public",
+            doc: extractDocComment(text, mLine)
           });
         }
-        const fieldRe = /\b(?:public|protected|private|static|readonly)\s+(?:static\s+)?([A-Za-z_][\w<>\[\]|?]*)\s+\$([A-Za-z_]\w*)/g;
+        const fieldRe = /\b(public|protected|private|static|readonly)\s+(?:static\s+)?([?&A-Za-z_\[\]][\w<>\[\]|?]*)\s+\$([A-Za-z_]\w*)/g;
         let fm;
         while ((fm = fieldRe.exec(body)) !== null) {
+          const fLine = lineOf(text, bodyOffset + fm.index);
           cls.fields.push({
-            name: fm[2],
-            type: fm[1],
-            line: lineOf(text, bodyOffset + fm.index),
-            nameOffset: bodyOffset + fm.index + fm[0].lastIndexOf(fm[2])
+            name: fm[3],
+            type: fm[2],
+            visibility: fm[1],
+            line: fLine,
+            nameOffset: bodyOffset + fm.index + fm[0].lastIndexOf(fm[3]),
+            doc: extractDocComment(text, fLine)
           });
         }
         const constRe2 = /\bconst\s+([A-Za-z_]\w*)/g;
         let cm;
         while ((cm = constRe2.exec(body)) !== null) {
-          cls.constants.push({ name: cm[1], line: lineOf(text, bodyOffset + cm.index), nameOffset: bodyOffset + cm.index + cm[0].indexOf(cm[1]) });
+          const cLine = lineOf(text, bodyOffset + cm.index);
+          cls.constants.push({
+            name: cm[1],
+            line: cLine,
+            nameOffset: bodyOffset + cm.index + cm[0].indexOf(cm[1]),
+            doc: extractDocComment(text, cLine)
+          });
+        }
+        if (m[1] === "enum") {
+          const caseRe = /\bcase\s+([A-Za-z_]\w*)/g;
+          let em;
+          while ((em = caseRe.exec(body)) !== null) {
+            const eLine = lineOf(text, bodyOffset + em.index);
+            cls.constants.push({
+              name: em[1],
+              enumCase: true,
+              line: eLine,
+              nameOffset: bodyOffset + em.index + em[0].indexOf(em[1]),
+              doc: extractDocComment(text, eLine)
+            });
+          }
         }
         classes.push(cls);
       }
-      const fnRe = /\bfunction\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([A-Za-z_][\w<>\[\]|?]*))?/g;
+      const fnRe = /\b(?:function|fn)\s+([A-Za-z_]\w*)\s*\(([^)]*)\)(?:\s*:\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?/g;
       while ((m = fnRe.exec(code)) !== null) {
         const inside = classes.some((c) => m.index > c.offset && m.index < c.endOffset);
         if (inside) continue;
+        const fLine = lineOf(text, m.index);
         functions.push({
           name: m[1],
           params: parseParams(m[2]),
           paramsRaw: (m[2] || "").trim(),
           ret: m[3] || "mixed",
-          line: lineOf(text, m.index),
+          line: fLine,
           offset: m.index,
-          nameOffset: m.index + m[0].indexOf(m[1])
+          nameOffset: m.index + m[0].indexOf(m[1]),
+          doc: extractDocComment(text, fLine)
         });
       }
       const constRe = /\bconst\s+([A-Za-z_]\w*)/g;
       while ((m = constRe.exec(code)) !== null) {
         if (classes.some((c) => m.index > c.offset && m.index < c.endOffset)) continue;
-        constants.push({ name: m[1], line: lineOf(text, m.index), offset: m.index, nameOffset: m.index + m[0].indexOf(m[1]) });
+        const cLine = lineOf(text, m.index);
+        constants.push({
+          name: m[1],
+          line: cLine,
+          offset: m.index,
+          nameOffset: m.index + m[0].indexOf(m[1]),
+          doc: extractDocComment(text, cLine)
+        });
       }
       const impRe = /\b(?:import|use)\s+["']([^"']+)["']/g;
       while ((m = impRe.exec(text)) !== null) {
@@ -19101,12 +19195,12 @@ var require_symbols = __commonJS({
         imports.push({ name: m[1], line: lineOf(text, m.index), offset: m.index });
       }
       const seen = /* @__PURE__ */ new Set();
-      const letRe = /\blet\s+\$([A-Za-z_]\w*)(?:\s*:\s*([A-Za-z_][\w<>\[\]|?]*))?/g;
+      const letRe = /\blet\s+(?:mut\s+)?\$([A-Za-z_]\w*)(?:\s*:\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?/g;
       while ((m = letRe.exec(code)) !== null) {
         seen.add(m[1]);
         variables.push({ name: m[1], type: m[2] || "", line: lineOf(text, m.index), declared: true });
       }
-      const assignRe = /\$([A-Za-z_]\w*)\s*(?::\s*([A-Za-z_][\w<>\[\]|?]*))?\s*=(?!=)/g;
+      const assignRe = /\$([A-Za-z_]\w*)\s*(?::\s*([?&A-Za-z_\[\]][\w<>\[\]|?]*))?\s*=(?!=)/g;
       while ((m = assignRe.exec(code)) !== null) {
         if (seen.has(m[1])) continue;
         seen.add(m[1]);
@@ -19132,15 +19226,24 @@ var require_symbols = __commonJS({
     function variableType(symbols, text, name, offset) {
       const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const code = stripNonCode2(text);
-      let m = new RegExp("\\blet\\s+\\$" + esc + "\\s*:\\s*([A-Za-z_][\\w<>\\[\\]|?]*)").exec(code);
-      if (m) return m[1];
-      m = new RegExp("\\$" + esc + "\\s*=\\s*new\\s+([A-Za-z_][\\w]*)").exec(code);
-      if (m) return m[1];
-      m = new RegExp("([A-Za-z_][\\w<>\\[\\]|?]*)\\s+\\$" + esc + "\\b").exec(code);
-      if (m && !/^(if|while|for|foreach|switch|return|echo|print|match)$/.test(m[1])) return m[1];
-      return "";
+      const search = (src) => {
+        let m = new RegExp("\\blet\\s+(?:mut\\s+)?\\$" + esc + "\\s*:\\s*([?&A-Za-z_\\[\\]][\\w<>\\[\\]|?]*)").exec(src);
+        if (m) return m[1].replace(/^\?/, "");
+        m = new RegExp("\\$" + esc + "\\s*=\\s*new\\s+([A-Za-z_][\\w]*)").exec(src);
+        if (m) return m[1];
+        m = new RegExp("([?&A-Za-z_\\[\\]][\\w<>\\[\\]|?]*)\\s+\\$" + esc + "\\b").exec(src);
+        if (m && !/^(if|while|for|foreach|switch|return|echo|print|match|let|mut|own|global|as)$/.test(m[1])) {
+          return m[1].replace(/^\?/, "");
+        }
+        return "";
+      };
+      if (typeof offset === "number" && offset > 0) {
+        const before = search(code.slice(0, offset + 200));
+        if (before) return before;
+      }
+      return search(code);
     }
-    module2.exports = { collectSymbols: collectSymbols2, enclosingClass, variableType, parseParams, matchBrace };
+    module2.exports = { collectSymbols: collectSymbols2, enclosingClass, variableType, parseParams, matchBrace, extractDocComment };
   }
 });
 
@@ -19243,418 +19346,35 @@ var require_diagnostics = __commonJS({
   }
 });
 
-// lib/complete.js
-var require_complete = __commonJS({
-  "lib/complete.js"(exports2, module2) {
+// lib/format.js
+var require_format = __commonJS({
+  "lib/format.js"(exports2, module2) {
     "use strict";
-    var data2 = require_data();
-    var { linePrefix, findOpenParen } = require_text();
-    var { enclosingClass, variableType } = require_symbols();
-    function receiverExpr(prefix) {
-      const t = prefix.replace(/(?:\?->|->|::)\s*$/, "");
-      const m = /(\$this|\$[A-Za-z_]\w*|[A-Za-z_]\w*)\s*$/.exec(t);
-      return m ? m[1] : "";
-    }
-    function isTypePosition(text, offset) {
-      const open = findOpenParen(text, offset);
-      if (open >= 0) {
-        const before = text.slice(0, open);
-        if (/\b(?:function|fn)\s+[A-Za-z_]\w*\s*$/.test(before) || /\bfn\s*$/.test(before)) return true;
-      }
-      const lp = linePrefix(text, offset);
-      if (/\blet\s+\$[A-Za-z_]\w*\s*:\s*[A-Za-z_]*$/.test(lp)) return true;
-      if (/\bconst\s+[A-Za-z_]\w*\s*:\s*[A-Za-z_]*$/.test(lp)) return true;
-      if (/\b(?:implements|extends)\s+[A-Za-z_, ]*$/.test(lp)) return true;
-      return false;
-    }
-    function completionContext2(text, offset) {
-      const lp = linePrefix(text, offset);
-      const word = (/[A-Za-z0-9_$]*$/.exec(lp) || [""])[0];
-      const before = lp.slice(0, lp.length - word.length);
-      if (/(?:\?->|->)\s*$/.test(before)) {
-        return { kind: "member", prefix: word, receiver: receiverExpr(before) };
-      }
-      if (/::\s*$/.test(before)) {
-        return { kind: "static", prefix: word, receiver: receiverExpr(before) };
-      }
-      if (/\bnew\s+$/.test(before)) return { kind: "class", prefix: word };
-      if (isTypePosition(text, offset)) return { kind: "type", prefix: word };
-      if (/\bfunction\s+$/.test(before)) return { kind: "function-name", prefix: word };
-      if (/\b(?:let|const|global)\s+\$?$/.test(before)) return { kind: "declare", prefix: word };
-      return { kind: "general", prefix: word };
-    }
-    function classMembers(symbols, className, seen) {
-      const name = (className || "").replace(/^\\/, "");
-      if (!name) return [];
-      const visited = seen || /* @__PURE__ */ new Set();
-      if (visited.has(name)) return [];
-      visited.add(name);
-      const cls = symbols.classes.find((c) => c.name === name);
-      if (!cls) return [];
-      const out = [];
-      for (const m of cls.methods) out.push({ ...m, kind: "method", owner: cls.name });
-      for (const f of cls.fields) out.push({ ...f, kind: "field", owner: cls.name });
-      for (const c of cls.constants) out.push({ ...c, kind: "constant", owner: cls.name });
-      if (cls.extends) out.push(...classMembers(symbols, cls.extends, visited));
-      return out;
-    }
-    function resolveReceiver(symbols, text, receiver, offset) {
-      if (!receiver) return "";
-      if (receiver === "$this") {
-        const c = enclosingClass(symbols, offset);
-        return c ? c.name : "";
-      }
-      if (receiver[0] === "$") return variableType(symbols, text, receiver.slice(1), offset);
-      return receiver;
-    }
-    function docBlock(code) {
-      return "```holyphp\n" + code + "\n```";
-    }
-    function builtinItem(b) {
-      if (b.constant) {
-        const c = data2.constant(b.name);
-        return {
-          label: b.name,
-          kind: "constant",
-          detail: `${b.name} = ${c ? c.literal : "?"} \xB7 ${c ? c.type : "int"}`,
-          documentation: (c ? c.desc : "") + "\n\n" + docBlock(`${b.name} = ${c ? c.literal : "?"}`),
-          insertText: b.name,
-          snippet: false,
-          sortText: "3" + b.name
-        };
-      }
-      const insertParams = b.params.filter((p) => !p.optional);
-      const snippet = insertParams.length ? b.name + "(" + insertParams.map((p, i) => "${" + (i + 1) + ":" + (p.name || "arg" + (i + 1)) + "}").join(", ") + ")$0" : b.name + "()$0";
-      return {
-        label: b.name,
-        kind: "function",
-        detail: b.sig + (b.unsafe ? "  (unsafe)" : ""),
-        documentation: (b.desc || "builtin") + (b.unsafe ? "\n\n\u26A0\uFE0F only callable inside `unsafe` blocks" : "") + "\n\n" + docBlock(b.sig),
-        insertText: snippet,
-        snippet: insertParams.length > 0,
-        sortText: "2" + b.name
-      };
-    }
-    function functionItem(f) {
-      const snippet = f.params.length ? f.name + "(" + f.params.map((p, i) => "${" + (i + 1) + ":" + p.name + "}").join(", ") + ")$0" : f.name + "()$0";
-      return {
-        label: f.name,
-        kind: "function",
-        detail: `function (${f.paramsRaw || ""}): ${f.ret}`,
-        documentation: docBlock(`function ${f.name}(${f.paramsRaw || ""}): ${f.ret}`),
-        insertText: snippet,
-        snippet: f.params.length > 0,
-        sortText: "1" + f.name
-      };
-    }
-    function memberItem(m) {
-      if (m.kind === "method") {
-        const params = m.params || [];
-        const snippet = params.length ? m.name + "(" + params.map((p, i) => "${" + (i + 1) + ":" + p.name + "}").join(", ") + ")$0" : m.name + "()$0";
-        return {
-          label: m.name,
-          kind: "method",
-          detail: `${m.owner}.${m.name}(${m.paramsRaw || ""}): ${m.ret}`,
-          documentation: docBlock(`${m.owner}.${m.name}(${m.paramsRaw || ""}): ${m.ret}`),
-          insertText: snippet,
-          snippet: params.length > 0,
-          sortText: "0" + m.name
-        };
-      }
-      if (m.kind === "field") {
-        return {
-          label: m.name,
-          kind: "field",
-          detail: `${m.owner}.$${m.name}: ${m.type}`,
-          documentation: docBlock(`$${m.name}: ${m.type}`),
-          insertText: m.name,
-          snippet: false,
-          sortText: "0" + m.name
-        };
-      }
-      return {
-        label: m.name,
-        kind: "constant",
-        detail: `${m.owner}::${m.name}`,
-        documentation: docBlock(`${m.owner}::${m.name}`),
-        insertText: m.name,
-        snippet: false,
-        sortText: "0" + m.name
-      };
-    }
-    function variableItem(v) {
-      const type = v.type ? ": " + v.type : "";
-      return {
-        label: "$" + v.name,
-        kind: "variable",
-        detail: "$" + v.name + type,
-        documentation: v.declared ? `Declared on line ${v.line + 1}` : void 0,
-        insertText: "$" + v.name,
-        snippet: false,
-        sortText: "0" + v.name
-      };
-    }
-    function buildItems2(ctx, symbols, text, offset, model) {
-      const d = model || data2.load();
-      const items = [];
-      if (ctx.kind === "member" || ctx.kind === "static") {
-        const type = resolveReceiver(symbols, text, ctx.receiver, offset);
-        const members = type ? classMembers(symbols, type) : symbols.classes.flatMap((c) => classMembers(symbols, c.name));
-        const seen = /* @__PURE__ */ new Set();
-        for (const m of members) {
-          if (seen.has(m.kind + m.name)) continue;
-          seen.add(m.kind + m.name);
-          items.push(memberItem(m));
+    var { stripNonCode: stripNonCode2 } = require_text();
+    function formatIndentation2(text, tabSize, insertSpaces) {
+      const newline = text.includes("\r\n") ? "\r\n" : "\n";
+      const sourceLines = text.split(/\r?\n/);
+      const codeLines = stripNonCode2(text).split(/\r?\n/);
+      const unit = insertSpaces === false ? "	" : " ".repeat(Math.max(1, Math.min(16, tabSize || 4)));
+      let depth = 0;
+      const formatted = sourceLines.map((line, i) => {
+        const code = codeLines[i] || "";
+        const body = line.trim();
+        if (!body) return "";
+        const leading = /^\s*(}+)/.exec(code);
+        const closes = leading ? leading[1].length : 0;
+        const indent = Math.max(0, depth - closes);
+        let balance = 0;
+        for (const ch of code) {
+          if (ch === "{") balance++;
+          else if (ch === "}") balance--;
         }
-        return items;
-      }
-      if (ctx.kind === "class") {
-        for (const c of symbols.classes) {
-          items.push({
-            label: c.name,
-            kind: "class",
-            detail: `${c.kind} ${c.name}${c.extends ? " extends " + c.extends : ""}`,
-            documentation: docBlock(`${c.kind} ${c.name}`),
-            insertText: c.name,
-            snippet: false,
-            sortText: "0" + c.name
-          });
-        }
-        return items;
-      }
-      if (ctx.kind === "type") {
-        for (const t of data2.TYPES) {
-          items.push({
-            label: t,
-            kind: "type",
-            detail: "HolyPHP type",
-            insertText: t,
-            snippet: false,
-            sortText: "0" + t
-          });
-        }
-        for (const c of symbols.classes) {
-          items.push({
-            label: c.name,
-            kind: "class",
-            detail: `${c.kind} ${c.name}`,
-            insertText: c.name,
-            snippet: false,
-            sortText: "0" + c.name
-          });
-        }
-        return items;
-      }
-      if (ctx.kind === "function-name") {
-        return items;
-      }
-      if (ctx.kind === "declare") {
-        for (const t of data2.TYPES) {
-          items.push({
-            label: t,
-            kind: "type",
-            detail: "HolyPHP type",
-            insertText: t,
-            snippet: false,
-            sortText: "0" + t
-          });
-        }
-        return items;
-      }
-      for (const v of symbols.variables) items.push(variableItem(v));
-      for (const f of symbols.functions) items.push(functionItem(f));
-      for (const c of symbols.classes) {
-        items.push({
-          label: c.name,
-          kind: "class",
-          detail: `${c.kind} ${c.name}`,
-          insertText: c.name,
-          snippet: false,
-          sortText: "1" + c.name
-        });
-      }
-      for (const c of symbols.constants) {
-        items.push({
-          label: c.name,
-          kind: "constant",
-          detail: "const " + c.name,
-          insertText: c.name,
-          snippet: false,
-          sortText: "1" + c.name
-        });
-      }
-      for (const b of d.builtins) items.push(builtinItem(b));
-      for (const [w, kind, detail] of data2.KEYWORDS) {
-        items.push({
-          label: w,
-          kind: "keyword",
-          detail: "HolyPHP " + (kind === "statement" ? "statement" : "keyword"),
-          documentation: docBlock(detail),
-          insertText: w,
-          snippet: false,
-          sortText: "3" + w
-        });
-      }
-      for (const t of data2.TYPES) {
-        items.push({
-          label: t,
-          kind: "type",
-          detail: "HolyPHP type",
-          insertText: t,
-          snippet: false,
-          sortText: "4" + t
-        });
-      }
-      return items;
+        depth = Math.max(0, depth + balance);
+        return unit.repeat(indent) + body;
+      });
+      return formatted.join(newline);
     }
-    function replaceStart2(text, offset) {
-      const m = /\$?(?:[A-Za-z_]|[^\x00-\x7f])(?:\w|[^\x00-\x7f])*$|\$$/.exec(text.slice(0, offset));
-      return m ? offset - m[0].length : offset;
-    }
-    module2.exports = {
-      completionContext: completionContext2,
-      replaceStart: replaceStart2,
-      buildItems: buildItems2,
-      classMembers,
-      resolveReceiver,
-      isTypePosition,
-      receiverExpr
-    };
-  }
-});
-
-// lib/hover.js
-var require_hover2 = __commonJS({
-  "lib/hover.js"(exports2, module2) {
-    "use strict";
-    var data2 = require_data();
-    var { wordRangeAt } = require_text();
-    var { collectSymbols: collectSymbols2, enclosingClass, variableType } = require_symbols();
-    function code(s) {
-      return "```holyphp\n" + s + "\n```";
-    }
-    function describeVariable(text, symbols, name) {
-      const type = variableType(symbols, text, name);
-      const uses = (text.match(new RegExp("\\$" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "g")) || []).length;
-      const v = symbols.variables.find((x) => x.name === name);
-      const bits = [];
-      if (v) bits.push("declared line " + (v.line + 1));
-      bits.push("used " + uses + "\xD7");
-      if (!type) bits.push("type not inferred");
-      return {
-        word: "$" + name,
-        markdown: "**$" + name + "** \u2014 variable\n\n" + code("$" + name + (type ? ": " + type : "")) + "\n\n" + bits.join(" \xB7 ") + "\n\n_Static view \u2014 runtime values only show while the program runs._"
-      };
-    }
-    function hoverFor2(text, offset, symbols) {
-      const range = wordRangeAt(text, offset);
-      const word = range.word;
-      if (!word) return null;
-      if (word[0] === "$") {
-        return describeVariable(text, symbols, word.slice(1));
-      }
-      const c = data2.constant(word);
-      if (c) {
-        return {
-          word,
-          markdown: "**" + word + "** \u2014 predefined constant (" + c.type + ")\n\n" + code(word + " = " + c.literal) + "\n\n" + c.desc
-        };
-      }
-      const b = data2.builtin(word);
-      if (b) {
-        let md = "**" + word + "** \u2014 builtin\n\n" + code(b.sig) + "\n\n" + (b.desc || "");
-        if (b.params && b.params.length) {
-          md += "\n\n**Parameters**\n\n" + b.params.map(
-            (p) => `- \`${p.name}\` (\`${p.type}\`): ${p.description || "No additional parameter notes."}`
-          ).join("\n");
-        }
-        if (b.returns) md += "\n\n**Returns:** " + b.returns;
-        if (b.example) md += "\n\n**Example**\n\n" + code(b.example);
-        if (b.exampleOutput) md += "\n\n_Output:_\n\n" + code(b.exampleOutput);
-        if (b.seeAlso && b.seeAlso.length) md += "\n\n**See also:** " + b.seeAlso.map((x) => `\`${x}()\``).join(", ");
-        if (b.authoredNoCode) md += "\n\n_This builtin has no standalone example because it is interactive, blocking, unsafe, or has external side effects._";
-        if (b.unsafe) md += "\n\n\u26A0\uFE0F **unsafe**: only callable inside `unsafe` blocks";
-        return { word, markdown: md };
-      }
-      const fn = symbols.functions.find((f) => f.name === word);
-      if (fn) {
-        return {
-          word,
-          markdown: "**" + word + "** \u2014 function\n\n" + code("function " + fn.name + "(" + (fn.paramsRaw || "") + "): " + fn.ret) + "\n\nDeclared on line " + (fn.line + 1)
-        };
-      }
-      const cls = symbols.classes.find((k) => k.name === word);
-      if (cls) {
-        const members = [
-          ...cls.methods.map((m) => "  function " + m.name + "(" + (m.paramsRaw || "") + "): " + m.ret),
-          ...cls.fields.map((f) => "  " + f.type + " $" + f.name)
-        ].join("\n");
-        return {
-          word,
-          markdown: "**" + word + "** \u2014 " + cls.kind + "\n\n" + code(cls.kind + " " + cls.name + (cls.extends ? " extends " + cls.extends : "") + (members ? " {\n" + members + "\n}" : "")) + "\n\nDeclared on line " + (cls.line + 1)
-        };
-      }
-      const kw = data2.KEYWORDS.find((k) => k[0] === word);
-      if (kw) {
-        return {
-          word,
-          markdown: "**" + word + "** \u2014 " + kw[1] + "\n\n" + code(kw[2])
-        };
-      }
-      if (data2.TYPES.includes(word)) {
-        return { word, markdown: "**" + word + "** \u2014 type" };
-      }
-      const enc = enclosingClass(symbols, offset);
-      if (enc) {
-        const m = enc.methods.find((x) => x.name === word) || enc.fields.find((x) => x.name === word);
-        if (m) {
-          const sig = m.paramsRaw !== void 0 ? "function " + m.name + "(" + m.paramsRaw + "): " + m.ret : m.type + " $" + m.name;
-          return {
-            word,
-            markdown: "**" + word + "** \u2014 member of " + enc.name + "\n\n" + code(sig) + "\n\nDeclared on line " + (m.line + 1)
-          };
-        }
-      }
-      return null;
-    }
-    module2.exports = { hoverFor: hoverFor2 };
-  }
-});
-
-// lib/signature.js
-var require_signature = __commonJS({
-  "lib/signature.js"(exports2, module2) {
-    "use strict";
-    var { findOpenParen, countTopLevelCommas } = require_text();
-    var CONTROL = /* @__PURE__ */ new Set([
-      "if",
-      "elseif",
-      "while",
-      "for",
-      "foreach",
-      "switch",
-      "match",
-      "catch",
-      "function",
-      "fn",
-      "isset",
-      "empty"
-    ]);
-    function signatureAt2(text, offset) {
-      const open = findOpenParen(text, offset);
-      if (open < 0) return null;
-      const before = text.slice(0, open);
-      const m = /([A-Za-z_]\w*)\s*$/.exec(before);
-      if (!m) return null;
-      const name = m[1];
-      if (CONTROL.has(name)) return null;
-      return {
-        name,
-        open,
-        active: countTopLevelCommas(text, open + 1, offset)
-      };
-    }
-    module2.exports = { signatureAt: signatureAt2, CONTROL };
+    module2.exports = { formatIndentation: formatIndentation2 };
   }
 });
 
@@ -19663,79 +19383,192 @@ var vscode = require("vscode");
 var path = require("path");
 var fs = require("fs");
 var os = require("os");
-var { execFile } = require("child_process");
+var { execFile, spawnSync } = require("child_process");
 var { LanguageClient, TransportKind } = require_node3();
 var data = require_data();
 var { collectSymbols } = require_symbols();
 var { parseCompilerOutput, rangeFor, samePath } = require_diagnostics();
-var { completionContext, buildItems, replaceStart } = require_complete();
-var { hoverFor } = require_hover2();
-var { signatureAt } = require_signature();
 var { stripNonCode } = require_text();
-var KIND = {
-  variable: vscode.CompletionItemKind.Variable,
-  function: vscode.CompletionItemKind.Function,
-  method: vscode.CompletionItemKind.Method,
-  field: vscode.CompletionItemKind.Field,
-  class: vscode.CompletionItemKind.Class,
-  constant: vscode.CompletionItemKind.Constant,
-  keyword: vscode.CompletionItemKind.Keyword,
-  type: vscode.CompletionItemKind.TypeParameter
-};
+var { formatIndentation } = require_format();
+var activeClient = null;
+var activeOutputChannel = null;
+var nativeLspCache = /* @__PURE__ */ new Map();
 function cfg() {
   return vscode.workspace.getConfiguration("holyphp");
 }
+function getWorkspaceRoot() {
+  const folders = vscode.workspace.workspaceFolders;
+  if (folders && folders.length > 0 && folders[0].uri && folders[0].uri.fsPath) {
+    return folders[0].uri.fsPath;
+  }
+  return "";
+}
+function isExecutableFile(p) {
+  try {
+    if (!p || !fs.existsSync(p)) return false;
+    const st = fs.statSync(p);
+    return st.isFile();
+  } catch (_) {
+    return false;
+  }
+}
+function resolveCompilerPath() {
+  const c = cfg();
+  const explicit = String(c.get("compilerPath", "") || "").trim();
+  if (explicit) return explicit;
+  const legacy = String(c.get("hphpPath", "hphp") || "").trim();
+  if (legacy && legacy !== "hphp" && legacy !== "hphp.exe") {
+    return legacy;
+  }
+  const root = getWorkspaceRoot();
+  if (root) {
+    const names = process.platform === "win32" ? ["hphp.exe", "hphp"] : ["hphp"];
+    for (const name of names) {
+      const candidate = path.join(root, name);
+      if (isExecutableFile(candidate)) return candidate;
+    }
+  }
+  return legacy || "hphp";
+}
+function supportsNativeLsp(compilerPath) {
+  if (!compilerPath) return false;
+  if (nativeLspCache.has(compilerPath)) return nativeLspCache.get(compilerPath);
+  let supported = false;
+  try {
+    const help = spawnSync(compilerPath, ["help", "lsp"], {
+      timeout: 2500,
+      windowsHide: true,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const combined = String(help && help.stdout || "") + "\n" + String(help && help.stderr || "");
+    if (help && help.status === 0 && /\bhphp\s+lsp\b/i.test(combined)) {
+      supported = true;
+    } else {
+      const initBody = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { processId: process.pid, rootUri: null, capabilities: {} } });
+      const exitBody = JSON.stringify({ jsonrpc: "2.0", method: "exit", params: {} });
+      const input = `Content-Length: ${Buffer.byteLength(initBody)}\r
+\r
+${initBody}Content-Length: ${Buffer.byteLength(exitBody)}\r
+\r
+${exitBody}`;
+      const probe = spawnSync(compilerPath, ["lsp"], {
+        input,
+        timeout: 2500,
+        windowsHide: true,
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"]
+      });
+      supported = !!(probe && typeof probe.stdout === "string" && /"capabilities"\s*:/.test(probe.stdout));
+    }
+  } catch (_) {
+    supported = false;
+  }
+  nativeLspCache.set(compilerPath, supported);
+  return supported;
+}
+function quoteForShell(arg) {
+  const s = String(arg || "");
+  if (process.platform === "win32") {
+    return `"${s.replace(/"/g, '\\"')}"`;
+  }
+  return `'${s.replace(/'/g, "'\\''")}'`;
+}
+function runCompilerAsync(args, cwd, timeoutMs = 3e4) {
+  const hphp = resolveCompilerPath();
+  return new Promise((resolve) => {
+    execFile(
+      hphp,
+      args,
+      { cwd: cwd || getWorkspaceRoot() || process.cwd(), windowsHide: true, timeout: timeoutMs, maxBuffer: 16 * 1024 * 1024 },
+      (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          code: err ? err.code || 1 : 0,
+          err,
+          stdout: String(stdout || ""),
+          stderr: String(stderr || ""),
+          compiler: hphp
+        });
+      }
+    );
+  });
+}
+function createLogger() {
+  if (typeof vscode.window.createOutputChannel === "function") {
+    activeOutputChannel = vscode.window.createOutputChannel("HolyPHP");
+    return {
+      channel: activeOutputChannel,
+      log(msg) {
+        activeOutputChannel.appendLine(`[${(/* @__PURE__ */ new Date()).toISOString()}] ${msg}`);
+      },
+      show() {
+        activeOutputChannel.show(true);
+      }
+    };
+  }
+  return {
+    channel: null,
+    log(msg) {
+      console.log("holyphp: " + msg);
+    },
+    show() {
+    }
+  };
+}
 function registerBuiltinReference(ctx) {
-  ctx.subscriptions.push(vscode.commands.registerCommand("holyphp.builtins", async () => {
-    const all = data.load().builtins;
-    const pick = await vscode.window.showQuickPick(all.map((b2) => ({
-      label: b2.name,
-      description: b2.sig,
-      detail: b2.desc,
-      builtin: b2
-    })), { placeHolder: "Search 300+ HolyPHP builtins by name or description", matchOnDescription: true, matchOnDetail: true });
-    if (!pick) return;
-    const b = pick.builtin;
-    const params = (b.params || []).map((p) => `- \`${p.name}\` (**${p.type}**): ${p.description || "\u2014"}`).join("\n");
-    let md = `# \`${b.name}()\`
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.builtins", async () => {
+      const all = data.load().builtins;
+      const pick = await vscode.window.showQuickPick(all.map((b2) => ({
+        label: b2.name,
+        description: b2.sig,
+        detail: b2.desc,
+        builtin: b2
+      })), { placeHolder: "Search 550+ HolyPHP builtins by name or description", matchOnDescription: true, matchOnDetail: true });
+      if (!pick) return;
+      const b = pick.builtin;
+      const params = (b.params || []).map((p) => `- \`${p.name}\` (**${p.type}**): ${p.description || "\u2014"}`).join("\n");
+      let md = `# \`${b.name}()\`
 
 \`\`\`holyphp
 ${b.sig}
 \`\`\`
 
 ${b.desc || ""}`;
-    if (params) md += `
+      if (params) md += `
 
 ## Parameters
 
 ${params}`;
-    if (b.returns) md += `
+      if (b.returns) md += `
 
 ## Return value
 
 ${b.returns}`;
-    if (b.example) md += `
+      if (b.example) md += `
 
 ## Example
 
 \`\`\`holyphp
 ${b.example}
 \`\`\``;
-    if (b.exampleOutput) md += `
+      if (b.exampleOutput) md += `
 
 Output:
 
 \`\`\`text
 ${b.exampleOutput}
 \`\`\``;
-    if (b.seeAlso && b.seeAlso.length) md += `
+      if (b.seeAlso && b.seeAlso.length) md += `
 
 See also: ${b.seeAlso.map((n) => `\`${n}()\``).join(", ")}`;
-    if (b.authoredNoCode) md += "\n\n> This builtin is interactive, blocking, unsafe, or has external side effects, so its reference intentionally omits a runnable sample.";
-    if (b.unsafe) md += "\n\n> Requires an `unsafe { ... }` block.";
-    const document = await vscode.workspace.openTextDocument({ language: "markdown", content: md });
-    await vscode.window.showTextDocument(document, { preview: true });
-  }));
+      if (b.authoredNoCode) md += "\n\n> This builtin is interactive, blocking, unsafe, or has external side effects, so its reference intentionally omits a runnable sample.";
+      if (b.unsafe) md += "\n\n> Requires an `unsafe { ... }` block.";
+      const document = await vscode.workspace.openTextDocument({ language: "markdown", content: md });
+      await vscode.window.showTextDocument(document, { preview: true });
+    })
+  );
 }
 var workspaceIndexPromise = null;
 function positionAt(text, offset, starts) {
@@ -19879,9 +19712,11 @@ var Checker = class {
     this.timers = /* @__PURE__ */ new Map();
     this.related = /* @__PURE__ */ new Map();
     this.missingShown = false;
+    this.nativeMode = false;
   }
   schedule(doc, immediate) {
     if (!doc || doc.languageId !== "holyphp") return;
+    if (this.nativeMode && !immediate) return;
     if (!cfg().get("diagnostics", true)) {
       this.collection.delete(doc.uri);
       return;
@@ -19911,7 +19746,7 @@ var Checker = class {
   }
   run(job) {
     const doc = job.doc;
-    const hphp = cfg().get("hphpPath", "hphp");
+    const hphp = resolveCompilerPath();
     let target = doc.uri.fsPath || "";
     let temp = null;
     if (doc.isDirty || doc.uri.scheme !== "file") {
@@ -20013,11 +19848,11 @@ var Checker = class {
     if (this.missingShown) return;
     this.missingShown = true;
     vscode.window.showWarningMessage(
-      `HolyPHP: could not run "${hphp}". Set "holyphp.hphpPath" to the compiler binary.`,
+      `HolyPHP: could not run "${hphp}". Set "holyphp.compilerPath" or "holyphp.hphpPath" to the compiler binary.`,
       "Open Settings"
     ).then((choice) => {
       if (choice === "Open Settings") {
-        vscode.commands.executeCommand("workbench.action.openSettings", "holyphp.hphpPath");
+        vscode.commands.executeCommand("workbench.action.openSettings", "holyphp.compilerPath");
       }
     });
   }
@@ -20028,7 +19863,7 @@ var Checker = class {
   updateStatus() {
     const ed = vscode.window.activeTextEditor;
     if (!ed || ed.document.languageId !== "holyphp") {
-      this.setStatus("HolyPHP");
+      this.setStatus(this.nativeMode ? "$(zap) HolyPHP LSP" : "HolyPHP");
       return;
     }
     const diags = this.collection.get(ed.document.uri) || [];
@@ -20041,8 +19876,8 @@ var Checker = class {
       this.status.text = `$(warning) ${warnings}`;
       this.status.tooltip = `${warnings} warning(s) \u2014 click to re-check`;
     } else {
-      this.status.text = "$(check) HolyPHP";
-      this.status.tooltip = "No problems \u2014 syntax, types, borrows and names check out";
+      this.status.text = this.nativeMode ? "$(check) HolyPHP LSP" : "$(check) HolyPHP";
+      this.status.tooltip = this.nativeMode ? "Native HolyPHP LSP active \u2014 syntax, types, and borrows checked live" : "No problems \u2014 syntax, types, borrows and names check out";
     }
   }
   clear(doc) {
@@ -20070,6 +19905,7 @@ function registerDiagnostics(ctx, log) {
   ctx.subscriptions.push(status);
   const checker = new Checker(collection, status, log);
   const recheckOthers = (changedUri) => {
+    if (checker.nativeMode) return;
     const changed = changedUri ? changedUri.toString() : "";
     for (const other of vscode.workspace.textDocuments) {
       if (other.languageId === "holyphp" && other.uri.toString() !== changed) checker.schedule(other, true);
@@ -20093,12 +19929,17 @@ function registerDiagnostics(ctx, log) {
     vscode.window.onDidChangeActiveTextEditor(() => checker.updateStatus()),
     vscode.commands.registerCommand("holyphp.check", () => {
       const ed = vscode.window.activeTextEditor;
-      if (ed) checker.schedule(ed.document, true);
+      if (!ed) {
+        vscode.window.showWarningMessage("HolyPHP: open a .hphp file to check.");
+        return;
+      }
+      checker.schedule(ed.document, true);
     })
   );
   ctx.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("holyphp")) return;
+      nativeLspCache.clear();
       for (const doc of vscode.workspace.textDocuments) {
         if (doc.languageId === "holyphp") checker.schedule(doc, true);
       }
@@ -20107,41 +19948,263 @@ function registerDiagnostics(ctx, log) {
   for (const doc of vscode.workspace.textDocuments) checker.schedule(doc, true);
   return checker;
 }
-function registerRun(ctx) {
+function getActiveHolyFile() {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed || ed.document.languageId !== "holyphp") {
+    vscode.window.showWarningMessage("HolyPHP: open a .hphp file first.");
+    return null;
+  }
+  const file = ed.document.uri.fsPath;
+  if (!file || ed.document.uri.scheme !== "file") {
+    vscode.window.showWarningMessage("HolyPHP: save the file to disk first.");
+    return null;
+  }
+  return { editor: ed, doc: ed.document, file };
+}
+function registerCommands(ctx, logger, restartLspFn) {
   ctx.subscriptions.push(
     vscode.commands.registerCommand("holyphp.run", async () => {
-      const ed = vscode.window.activeTextEditor;
-      if (!ed || ed.document.languageId !== "holyphp") return;
-      const hphp = cfg().get("hphpPath", "hphp");
-      const file = ed.document.uri.fsPath;
-      if (!file) {
-        vscode.window.showWarningMessage("HolyPHP: save the file before running it.");
-        return;
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") {
+        await target.doc.save();
       }
-      const term = vscode.window.terminals.find((t) => t.name === "HolyPHP") || vscode.window.createTerminal("HolyPHP");
+      const hphp = resolveCompilerPath();
+      const term = (vscode.window.terminals || []).find((t) => t.name === "HolyPHP") || vscode.window.createTerminal("HolyPHP");
       term.show();
-      term.sendText(`"${hphp}" run "${file}"`);
+      const cmd = `${quoteForShell(hphp)} run ${quoteForShell(target.file)}`;
+      logger.log(`run: ${cmd}`);
+      term.sendText(cmd);
     })
   );
-}
-function activate(ctx) {
-  const log = (msg) => console.log("holyphp: " + msg);
-  registerBuiltinReference(ctx);
-  registerIndexInvalidation(ctx);
-  registerDiagnostics(ctx, log);
-  registerRun(ctx);
-  const serverModule = contextPath(ctx, "server.bundle.js");
-  const serverOptions = { run: { module: serverModule, transport: TransportKind.stdio }, debug: { module: serverModule, transport: TransportKind.stdio, options: { execArgv: ["--nolazy", "--inspect=6009"] } } };
-  const clientOptions = { documentSelector: [{ scheme: "file", language: "holyphp" }, { scheme: "untitled", language: "holyphp" }], synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/*.hphp") } };
-  const client = new LanguageClient("holyphp", "HolyPHP Language Server", serverOptions, clientOptions);
-  registerServerWorkspaceRequests(client);
-  ctx.subscriptions.push(client);
-  client.start().then(() => log("language server ready"), (err) => log("language server failed: " + (err && err.stack || err)));
-  log("language server started");
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.build", async () => {
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") {
+        await target.doc.save();
+      }
+      logger.log(`building ${target.file}...`);
+      const res = await runCompilerAsync(["build", target.file], path.dirname(target.file), 6e4);
+      const out = (res.stdout + "\n" + res.stderr).trim();
+      if (out) logger.log(out);
+      if (res.ok) {
+        if (typeof vscode.window.showInformationMessage === "function") {
+          vscode.window.showInformationMessage(`HolyPHP: built ${path.basename(target.file)} successfully.`);
+        }
+      } else {
+        logger.show();
+        vscode.window.showWarningMessage(`HolyPHP build failed (exit ${res.code}). See HolyPHP Output for details.`);
+      }
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.format", async () => {
+      const ed = vscode.window.activeTextEditor;
+      if (!ed || ed.document.languageId !== "holyphp") {
+        vscode.window.showWarningMessage("HolyPHP: open a .hphp file to format.");
+        return;
+      }
+      const doc = ed.document;
+      const original = doc.getText();
+      let formatted = null;
+      if (doc.uri.scheme === "file" && doc.uri.fsPath) {
+        const tmp = tempPathFor(doc);
+        try {
+          fs.writeFileSync(tmp, original, "utf8");
+          const res = await runCompilerAsync(["fmt", "--stdout", tmp], path.dirname(tmp), 1e4);
+          if (res.ok && res.stdout.length > 0) formatted = res.stdout;
+        } catch (e) {
+          logger.log(`fmt fallback: ${e.message}`);
+        } finally {
+          try {
+            fs.unlinkSync(tmp);
+          } catch (_) {
+          }
+        }
+      }
+      if (!formatted) {
+        formatted = formatIndentation(original, 4, true);
+      }
+      if (formatted === original) return;
+      if (typeof ed.edit === "function") {
+        await ed.edit((eb) => {
+          const fullRange = new vscode.Range(doc.positionAt(0), doc.positionAt(original.length));
+          eb.replace(fullRange, formatted);
+        });
+      }
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.showIr", async () => {
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") await target.doc.save();
+      const res = await runCompilerAsync(["emit", target.file], path.dirname(target.file), 3e4);
+      if (!res.ok) {
+        logger.log(res.stderr || res.stdout);
+        logger.show();
+        vscode.window.showWarningMessage("HolyPHP: failed to emit IR. See HolyPHP Output.");
+        return;
+      }
+      const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content: res.stdout });
+      await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn ? vscode.ViewColumn.Beside : void 0 });
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.showAsm", async () => {
+      const target = getActiveHolyFile();
+      if (!target) return;
+      if (target.doc.isDirty && typeof target.doc.save === "function") await target.doc.save();
+      const res = await runCompilerAsync(["emit", "--asm", target.file], path.dirname(target.file), 3e4);
+      if (!res.ok) {
+        logger.log(res.stderr || res.stdout);
+        logger.show();
+        vscode.window.showWarningMessage("HolyPHP: failed to emit assembly. See HolyPHP Output.");
+        return;
+      }
+      const doc = await vscode.workspace.openTextDocument({ language: "plaintext", content: res.stdout });
+      await vscode.window.showTextDocument(doc, { preview: true, viewColumn: vscode.ViewColumn ? vscode.ViewColumn.Beside : void 0 });
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.createProject", async () => {
+      if (typeof vscode.window.showInputBox !== "function") return;
+      const name = await vscode.window.showInputBox({ prompt: "New HolyPHP project name", placeHolder: "my-app" });
+      if (!name || !name.trim()) return;
+      const cwd = getWorkspaceRoot() || os.homedir();
+      const res = await runCompilerAsync(["create", name.trim()], cwd, 3e4);
+      logger.log((res.stdout + "\n" + res.stderr).trim() || `created project ${name.trim()}`);
+      logger.show();
+      if (!res.ok) {
+        vscode.window.showWarningMessage(`HolyPHP: failed to create project "${name.trim()}".`);
+      }
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.installPackage", async () => {
+      if (typeof vscode.window.showInputBox !== "function") return;
+      const pkg = await vscode.window.showInputBox({ prompt: "HolyPHP package name (e.g. ui or pkg@1.0.0)", placeHolder: "ui" });
+      if (!pkg || !pkg.trim()) return;
+      const cwd = getWorkspaceRoot() || process.cwd();
+      logger.log(`installing package ${pkg.trim()}...`);
+      const res = await runCompilerAsync(["install", pkg.trim()], cwd, 6e4);
+      logger.log((res.stdout + "\n" + res.stderr).trim());
+      logger.show();
+      if (!res.ok) {
+        vscode.window.showWarningMessage(`HolyPHP: failed to install "${pkg.trim()}". See HolyPHP Output.`);
+      }
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.doctor", async () => {
+      const hphp = resolveCompilerPath();
+      const nativeOk = supportsNativeLsp(hphp);
+      const ver = await runCompilerAsync(["version"], getWorkspaceRoot() || process.cwd(), 5e3);
+      const docRes = await runCompilerAsync(["doctor"], getWorkspaceRoot() || process.cwd(), 1e4);
+      logger.log("=== HolyPHP Doctor ===");
+      logger.log(`Compiler path: ${hphp}`);
+      logger.log(`Version: ${ver.ok ? ver.stdout.trim() : "unavailable (" + ver.code + ")"}`);
+      logger.log(`Native LSP (hphp lsp): ${nativeOk ? "supported" : "not supported (using fallback Node.js LSP)"}`);
+      logger.log(`LSP mode setting: ${cfg().get("lspMode", "auto")}`);
+      if (docRes.stdout.trim()) logger.log(docRes.stdout.trim());
+      if (docRes.stderr.trim() && !docRes.ok) logger.log(docRes.stderr.trim());
+      logger.show();
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.restartLsp", async () => {
+      nativeLspCache.clear();
+      logger.log("restarting HolyPHP language server...");
+      await restartLspFn();
+    })
+  );
 }
 function contextPath(ctx, name) {
   return path.join(ctx.extensionPath, name);
 }
-function deactivate() {
+function startLanguageClient(ctx, logger, checker) {
+  const mode = String(cfg().get("lspMode", "auto") || "auto");
+  const hphp = resolveCompilerPath();
+  const useNative = mode === "native" || mode === "auto" && supportsNativeLsp(hphp);
+  const clientOptions = {
+    documentSelector: [
+      { scheme: "file", language: "holyphp" },
+      { scheme: "untitled", language: "holyphp" }
+    ],
+    synchronize: { fileEvents: vscode.workspace.createFileSystemWatcher("**/*.hphp") },
+    outputChannel: logger.channel || void 0
+  };
+  let serverOptions;
+  if (useNative) {
+    logger.log(`starting native HolyPHP LSP: "${hphp}" lsp`);
+    serverOptions = {
+      command: hphp,
+      args: ["lsp"],
+      options: { cwd: getWorkspaceRoot() || process.cwd(), env: process.env }
+    };
+    checker.nativeMode = true;
+    checker.updateStatus();
+  } else {
+    const bundlePath = contextPath(ctx, "server.bundle.js");
+    const serverModule = fs.existsSync(bundlePath) ? bundlePath : contextPath(ctx, "server.js");
+    logger.log(`starting fallback Node.js HolyPHP LSP: ${serverModule}`);
+    serverOptions = {
+      run: { module: serverModule, transport: TransportKind.stdio },
+      debug: { module: serverModule, transport: TransportKind.stdio, options: { execArgv: ["--nolazy", "--inspect=6009"] } }
+    };
+    checker.nativeMode = false;
+    checker.updateStatus();
+  }
+  const client = new LanguageClient("holyphp", "HolyPHP Language Server", serverOptions, clientOptions);
+  registerServerWorkspaceRequests(client);
+  activeClient = client;
+  ctx.subscriptions.push(client);
+  client.start().then(
+    () => logger.log(useNative ? "native language server ready" : "language server ready"),
+    (err) => {
+      logger.log("language server failed: " + (err && err.stack || err));
+      if (useNative && mode === "auto") {
+        logger.log("native LSP failed to start \u2014 falling back to built-in Node.js LSP");
+        nativeLspCache.set(hphp, false);
+        checker.nativeMode = false;
+        checker.updateStatus();
+        startLanguageClient(ctx, logger, checker);
+      }
+    }
+  );
+  logger.log("language server started");
+  return client;
 }
-module.exports = { activate, deactivate, _internals: { Checker, parseCompilerOutput, rangeFor } };
+function activate(ctx) {
+  const logger = createLogger();
+  const log = (msg) => logger.log(msg);
+  registerBuiltinReference(ctx);
+  registerIndexInvalidation(ctx);
+  const checker = registerDiagnostics(ctx, log);
+  const restartLsp = async () => {
+    if (activeClient && typeof activeClient.stop === "function") {
+      try {
+        await activeClient.stop();
+      } catch (_) {
+      }
+    }
+    activeClient = null;
+    startLanguageClient(ctx, logger, checker);
+  };
+  registerCommands(ctx, logger, restartLsp);
+  startLanguageClient(ctx, logger, checker);
+}
+function deactivate() {
+  if (activeClient && typeof activeClient.stop === "function") {
+    const c = activeClient;
+    activeClient = null;
+    return c.stop();
+  }
+  return void 0;
+}
+module.exports = {
+  activate,
+  deactivate,
+  _internals: { Checker, parseCompilerOutput, rangeFor, resolveCompilerPath, supportsNativeLsp }
+};

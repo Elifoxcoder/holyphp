@@ -75,3 +75,60 @@ test("type hover", () => {
 test("nothing to say about plain words", () => {
   assert.equal(hoverAt("some random text", "random"), null);
 });
+
+
+test("method hover resolves $obj->method() with extracted JSDoc/PHPDoc", () => {
+  const doc = `<?hphp
+/**
+ * Geometric point in 2D space.
+ */
+class Vec2 {
+    // Horizontal coordinate.
+    public int $x;
+
+    /**
+     * Compute Euclidean length from the origin.
+     * @return float Distance in units
+     */
+    public function magnitude(): float {
+        return 0.0;
+    }
+}
+let $v: Vec2 = new Vec2();
+$v->magnitude();
+$v->x;
+`;
+  const hm = hoverAt(doc, "->magnitude", 4);
+  assert.ok(hm, "method hover returned null");
+  assert.match(hm.markdown, /Vec2::magnitude/);
+  assert.match(hm.markdown, /Compute Euclidean length/);
+
+  const hf = hoverAt(doc, "->x;", 2);
+  assert.ok(hf, "field hover returned null");
+  assert.match(hf.markdown, /Horizontal coordinate/);
+});
+
+test("inherited method hover and fn doc-comment hover work", () => {
+  const doc = `<?hphp
+class Base {
+    // Returns the identifier.
+    public function getId(): int { return 1; }
+}
+class Child extends Base {}
+/**
+ * Multiply two integers.
+ */
+fn mul(int $a, int $b): int { return $a * $b; }
+let $c = new Child();
+$c->getId();
+mul(2, 3);
+`;
+  const hi = hoverAt(doc, "->getId", 4);
+  assert.ok(hi, "inherited method hover missing");
+  assert.match(hi.markdown, /Base::getId/);
+  assert.match(hi.markdown, /Returns the identifier/);
+
+  const hfn = hoverAt(doc, "mul(2", 1);
+  assert.ok(hfn, "fn hover missing");
+  assert.match(hfn.markdown, /Multiply two integers/);
+});
