@@ -66,15 +66,18 @@ fn load_lib_rel_spec(string $spec): string {
     return $stem . "/" . $spec;
 }
 
+// "thread.hphp" or "thread/x.hphp" -> "thread"
+fn load_import_pkg_name(string $spec): string {
+    $slash = strpos($spec, "/");
+    if ($slash !== false) {
+        return substr($spec, 0, intval($slash));
+    }
+    return pkg_strip_hphp_ext($spec);
+}
+
 // "thread.hphp" or "thread/x.hphp" -> is "thread" an official library?
 fn load_import_names_official(string $spec): bool {
-    $slash = strpos($spec, "/");
-    $pkg = "";
-    if ($slash !== false) {
-        $pkg = substr($spec, 0, intval($slash));
-    } else {
-        $pkg = pkg_strip_hphp_ext($spec);
-    }
+    $pkg = load_import_pkg_name($spec);
     if (strlen($pkg) == 0) {
         return false;
     }
@@ -236,9 +239,18 @@ fn load_resolve_spec(string $importer, string $raw_spec): string {
     $c = load_search_hphp_path($spec, $rel);
     if (strlen($c) > 0) { return $c; }
 
-    // Step 6: Bundled official libraries relative to compiler binary (<compiler_dir>/../packages/lib/)
+    // Step 6: Bundled official libraries relative to compiler binary (<compiler_dir>/../packages/lib/ or <bundle_dir>/lib/)
     $c = load_search_compiler_libs($spec, $rel);
     if (strlen($c) > 0) { return $c; }
+
+    // Step 7: User-installed copy of an unbundled official library (only after bundled/repo-local
+    // libs were checked, so stale user copies never shadow bundled core libraries)
+    if (load_import_names_official($spec)) {
+        $pkg_c2 = pkg_import_candidate($spec);
+        if (strlen($pkg_c2) > 0 && strlen(load_try_file($pkg_c2)) > 0) {
+            return $pkg_c2;
+        }
+    }
 
     return "";
 }
@@ -265,8 +277,14 @@ fn load_source_recursive(LoadCtx $ctx, string $display_path, string $src): void 
         $resolved = load_resolve_spec($display_path, $im_path);
         if (strlen($resolved) == 0) {
             $idir = util_path_dirname($display_path);
+            $spec_norm = load_normalize_spec($im_path);
+            $hint = "";
+            if (!str_starts_with($spec_norm, ".") && !str_starts_with($spec_norm, "/") && load_import_names_official($spec_norm)) {
+                $pkg_name = load_import_pkg_name($spec_norm);
+                $hint = "\n  hint: install it with 'hphp install " . $pkg_name . "'";
+            }
             diag_fatal_plain($display_path . ": cannot import \"" . $im_path . "\"\n"
-                . "  searched: lib/, the project's .hphp/packages/, src/hphpc/std/, " . $idir . "/, installed packages, \$HPHP_PATH, built-in libraries");
+                . "  searched: lib/, the project's .hphp/packages/, src/hphpc/std/, " . $idir . "/, installed packages, \$HPHP_PATH, built-in libraries" . $hint);
         }
         $rcanon = load_canonical_path($resolved);
         if (array_key_exists("p:" . $rcanon, $ctx->visited)) {

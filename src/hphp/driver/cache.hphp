@@ -318,6 +318,8 @@ fn cache_bundle_extract_into(string $data, int $payload_off, int $payload_len, s
             $sub = "runtime-lib";
         } elseif ($kind == 2) {
             $sub = "lib";
+        } elseif ($kind == 3) {
+            $sub = "docs";
         } else {
             return false;
         }
@@ -409,4 +411,408 @@ fn cache_ensure_bundle_dir(): string {
     }
     $g_cache_bundle_dir = $target;
     return $target;
+}
+
+// =====================================================================
+// Builtin documentation index (from HPHPRT01 docs/builtins.tsv or repo fallback)
+// Exports:
+//   cache_lookup_builtin_doc(string $name): string
+//   cache_search_builtin_docs(string $query): [string]
+// =====================================================================
+
+class CacheStrListBox {
+    public [string] $v;
+    public function __construct() {
+        $this->v = [];
+    }
+}
+
+class CacheDocStore {
+    public bool $loaded;
+    public string $source_path;
+    public array $desc_by_name;    // "d:" . name => one-line description
+    public array $full_by_name;    // "d:" . name => formatted full doc string
+    public [string] $names;
+
+    public function __construct() {
+        $this->loaded = false;
+        $this->source_path = "";
+        $this->desc_by_name = [];
+        $this->full_by_name = [];
+        $this->names = [];
+    }
+}
+
+fn cache_empty_str_list(): [string] {
+    $b = new CacheStrListBox();
+    return $b->v;
+}
+
+fn cache_doc_store(): CacheDocStore {
+    global $g_cache_doc_store;
+    if ($g_cache_doc_store == null) {
+        $g_cache_doc_store = new CacheDocStore();
+    }
+    return $g_cache_doc_store;
+}
+
+fn cache_tsv_unescape(string $s): string {
+    if (!str_contains($s, "\\")) {
+        return $s;
+    }
+    $n = strlen($s);
+    $sb = sb_new();
+    $i = 0;
+    while ($i < $n) {
+        $c = str_u8_at($s, $i);
+        if ($c == 92 && $i + 1 < $n) {
+            $nx = str_u8_at($s, $i + 1);
+            if ($nx == 110) {
+                sb_put($sb, "\n");
+                $i = $i + 2;
+                continue;
+            } elseif ($nx == 116) {
+                sb_put($sb, "\t");
+                $i = $i + 2;
+                continue;
+            } elseif ($nx == 92) {
+                sb_put($sb, "\\");
+                $i = $i + 2;
+                continue;
+            }
+        }
+        sb_put($sb, substr($s, $i, 1));
+        $i = $i + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+fn cache_doc_indent_block(string $text, string $prefix): string {
+    $lines = explode("\n", $text);
+    $n = count($lines);
+    $sb = sb_new();
+    for ($i = 0; $i < $n; $i++) {
+        if ($i > 0) {
+            sb_put($sb, "\n");
+        }
+        sb_put($sb, $prefix . strval($lines[$i]));
+    }
+    return sb_take_safe($sb);
+}
+
+fn cache_doc_format_entry(string $desc, string $params, string $ret, string $ex, string $see): string {
+    $sb = sb_new();
+    $has_any = false;
+    if (strlen($desc) > 0) {
+        sb_put($sb, $desc);
+        $has_any = true;
+    }
+    if (strlen($params) > 0) {
+        if ($has_any) { sb_put($sb, "\n\n"); }
+        sb_put($sb, "Parameters:\n");
+        sb_put($sb, cache_doc_indent_block($params, "  "));
+        $has_any = true;
+    }
+    if (strlen($ret) > 0) {
+        if ($has_any) { sb_put($sb, "\n\n"); }
+        sb_put($sb, "Returns:\n  " . $ret);
+        $has_any = true;
+    }
+    if (strlen($ex) > 0) {
+        if ($has_any) { sb_put($sb, "\n\n"); }
+        sb_put($sb, "Example:\n");
+        sb_put($sb, cache_doc_indent_block($ex, "  "));
+        $has_any = true;
+    }
+    if (strlen($see) > 0) {
+        if ($has_any) { sb_put($sb, "\n\n"); }
+        sb_put($sb, "See also: " . $see);
+    }
+    return sb_take_safe($sb);
+}
+
+fn cache_doc_load_tsv(CacheDocStore $st, string $path): bool {
+    $raw = util_read_file_soft($path);
+    if ($raw === null) {
+        return false;
+    }
+    $text = strval($raw);
+    if (strlen($text) == 0) {
+        return false;
+    }
+    $lines = explode("\n", $text);
+    $nl = count($lines);
+    for ($i = 0; $i < $nl; $i++) {
+        $line = strval($lines[$i]);
+        if (strlen($line) == 0) {
+            continue;
+        }
+        $cols = explode("\t", $line);
+        $nc = count($cols);
+        if ($nc < 2) {
+            continue;
+        }
+        $name = cache_tsv_unescape(strval($cols[0]));
+        if (strlen($name) == 0) {
+            continue;
+        }
+        $desc = cache_tsv_unescape(strval($cols[1]));
+        $params = $nc > 2 ? cache_tsv_unescape(strval($cols[2])) : "";
+        $ret = $nc > 3 ? cache_tsv_unescape(strval($cols[3])) : "";
+        $ex = $nc > 4 ? cache_tsv_unescape(strval($cols[4])) : "";
+        $see = $nc > 5 ? cache_tsv_unescape(strval($cols[5])) : "";
+        $k = "d:" . $name;
+        if (!array_key_exists($k, $st->full_by_name)) {
+            array_push($st->names, $name);
+        }
+        $st->desc_by_name[$k] = $desc;
+        $st->full_by_name[$k] = cache_doc_format_entry($desc, $params, $ret, $ex, $see);
+    }
+    $st->source_path = $path;
+    return count($st->names) > 0;
+}
+
+fn cache_doc_unescape_js_str(string $s): string {
+    if (!str_contains($s, "\\")) {
+        return $s;
+    }
+    $n = strlen($s);
+    $sb = sb_new();
+    $i = 0;
+    while ($i < $n) {
+        $c = str_u8_at($s, $i);
+        if ($c == 92 && $i + 1 < $n) {
+            $nx = str_u8_at($s, $i + 1);
+            if ($nx == 110) { sb_put($sb, "\n"); $i = $i + 2; continue; }
+            if ($nx == 116) { sb_put($sb, "\t"); $i = $i + 2; continue; }
+            if ($nx == 114) { sb_put($sb, "\r"); $i = $i + 2; continue; }
+            if ($nx == 34 || $nx == 39 || $nx == 92) {
+                sb_put($sb, substr($s, $i + 1, 1));
+                $i = $i + 2;
+                continue;
+            }
+        }
+        sb_put($sb, substr($s, $i, 1));
+        $i = $i + 1;
+    }
+    return sb_take_safe($sb);
+}
+
+// Repo-local fallback parser for scripts/builtin-docs.js when running a bare
+// unbundled compiler binary inside the repository.
+fn cache_doc_load_js(CacheDocStore $st, string $path): bool {
+    $raw = util_read_file_soft($path);
+    if ($raw === null) {
+        return false;
+    }
+    $lines = explode("\n", strval($raw));
+    $nl = count($lines);
+    for ($i = 0; $i < $nl; $i++) {
+        $line = trim(strval($lines[$i]));
+        $len = strlen($line);
+        if ($len < 6) {
+            continue;
+        }
+        $c0 = str_u8_at($line, 0);
+        if (!util_is_alpha($c0)) {
+            continue;
+        }
+        $p = 0;
+        while ($p < $len && util_is_alnum(str_u8_at($line, $p))) {
+            $p = $p + 1;
+        }
+        $name = substr($line, 0, $p);
+        while ($p < $len && (str_u8_at($line, $p) == 32 || str_u8_at($line, $p) == 9)) {
+            $p = $p + 1;
+        }
+        if ($p >= $len || str_u8_at($line, $p) != 58) {
+            continue;
+        }
+        $p = $p + 1;
+        while ($p < $len && (str_u8_at($line, $p) == 32 || str_u8_at($line, $p) == 9)) {
+            $p = $p + 1;
+        }
+        if ($p >= $len) {
+            continue;
+        }
+        $q = str_u8_at($line, $p);
+        if ($q != 34 && $q != 39) {
+            continue;
+        }
+        $p = $p + 1;
+        $start = $p;
+        while ($p < $len) {
+            $ch = str_u8_at($line, $p);
+            if ($ch == 92 && $p + 1 < $len) {
+                $p = $p + 2;
+                continue;
+            }
+            if ($ch == $q) {
+                break;
+            }
+            $p = $p + 1;
+        }
+        if ($p >= $len) {
+            continue;
+        }
+        $desc = cache_doc_unescape_js_str(substr($line, $start, $p - $start));
+        $k = "d:" . $name;
+        if (!array_key_exists($k, $st->full_by_name)) {
+            array_push($st->names, $name);
+        }
+        $st->desc_by_name[$k] = $desc;
+        $st->full_by_name[$k] = $desc;
+    }
+    $st->source_path = $path;
+    return count($st->names) > 0;
+}
+
+fn cache_doc_find_upwards(string $start_dir, string $rel_path): string {
+    $dir = $start_dir;
+    if (strlen($dir) == 0 || $dir === ".") {
+        $dir = getcwd();
+    }
+    for ($depth = 0; $depth < 10; $depth++) {
+        $cand = util_path_join($dir, $rel_path);
+        if (file_exists($cand) && !is_dir($cand)) {
+            return $cand;
+        }
+        $parent = util_path_dirname($dir);
+        if ($parent === $dir || strlen($parent) == 0) {
+            break;
+        }
+        $dir = $parent;
+    }
+    return "";
+}
+
+fn cache_doc_ensure_loaded(): CacheDocStore {
+    $st = cache_doc_store();
+    if ($st->loaded) {
+        return $st;
+    }
+    $st->loaded = true;
+
+    // 1. Standalone bundle docs/builtins.tsv (extracted from HPHPRT01 kind=3)
+    $bdir = cache_ensure_bundle_dir();
+    if (strlen($bdir) > 0) {
+        $btsv = util_path_join($bdir, "docs/builtins.tsv");
+        if (file_exists($btsv) && cache_doc_load_tsv($st, $btsv)) {
+            return $st;
+        }
+    }
+
+    // 2. Repo-local or compiler-relative prebuilt docs/builtins.tsv
+    $exe = realpath("/proc/self/exe");
+    $exe_dir = $exe !== false ? util_path_dirname(strval($exe)) : getcwd();
+    $tsv1 = cache_doc_find_upwards(getcwd(), "docs/builtins.tsv");
+    if (strlen($tsv1) > 0 && cache_doc_load_tsv($st, $tsv1)) {
+        return $st;
+    }
+    $tsv2 = cache_doc_find_upwards($exe_dir, "docs/builtins.tsv");
+    if (strlen($tsv2) > 0 && cache_doc_load_tsv($st, $tsv2)) {
+        return $st;
+    }
+
+    // 3. Repo-local scripts/builtin-docs.js fallback
+    $js1 = cache_doc_find_upwards(getcwd(), "scripts/builtin-docs.js");
+    if (strlen($js1) > 0 && cache_doc_load_js($st, $js1)) {
+        return $st;
+    }
+    $js2 = cache_doc_find_upwards($exe_dir, "scripts/builtin-docs.js");
+    if (strlen($js2) > 0 && cache_doc_load_js($st, $js2)) {
+        return $st;
+    }
+    return $st;
+}
+
+fn cache_lookup_builtin_doc(string $name): string {
+    if (strlen($name) == 0) {
+        return "";
+    }
+    $st = cache_doc_ensure_loaded();
+    $k = "d:" . $name;
+    if (array_key_exists($k, $st->full_by_name)) {
+        return strval($st->full_by_name[$k]);
+    }
+    return "";
+}
+
+fn cache_lookup_builtin_summary(string $name): string {
+    if (strlen($name) == 0) {
+        return "";
+    }
+    $st = cache_doc_ensure_loaded();
+    $k = "d:" . $name;
+    if (array_key_exists($k, $st->desc_by_name)) {
+        return strval($st->desc_by_name[$k]);
+    }
+    return "";
+}
+
+fn cache_builtin_doc_count(): int {
+    $st = cache_doc_ensure_loaded();
+    return count($st->names);
+}
+
+fn cache_builtin_doc_source(): string {
+    $st = cache_doc_ensure_loaded();
+    return $st->source_path;
+}
+
+fn cache_sort_strings([string] $arr): [string] {
+    $n = count($arr);
+    for ($i = 1; $i < $n; $i++) {
+        $key = $arr[$i];
+        $j = $i - 1;
+        while ($j >= 0 && strcmp($arr[$j], $key) > 0) {
+            $arr[$j + 1] = $arr[$j];
+            $j = $j - 1;
+        }
+        $arr[$j + 1] = $key;
+    }
+    return $arr;
+}
+
+fn cache_search_builtin_docs(string $query): [string] {
+    $st = cache_doc_ensure_loaded();
+    $q = strtolower(trim($query));
+    $exact = cache_empty_str_list();
+    $prefix = cache_empty_str_list();
+    $substr_name = cache_empty_str_list();
+    $substr_desc = cache_empty_str_list();
+
+    $n = count($st->names);
+    for ($i = 0; $i < $n; $i++) {
+        $nm = $st->names[$i];
+        if (strlen($q) == 0) {
+            array_push($prefix, $nm);
+            continue;
+        }
+        $lnm = strtolower($nm);
+        if ($lnm === $q) {
+            array_push($exact, $nm);
+        } elseif (str_starts_with($lnm, $q)) {
+            array_push($prefix, $nm);
+        } elseif (str_contains($lnm, $q)) {
+            array_push($substr_name, $nm);
+        } else {
+            $k = "d:" . $nm;
+            $desc = array_key_exists($k, $st->desc_by_name) ? strtolower(strval($st->desc_by_name[$k])) : "";
+            if (strlen($desc) > 0 && str_contains($desc, $q)) {
+                array_push($substr_desc, $nm);
+            }
+        }
+    }
+
+    $prefix = cache_sort_strings($prefix);
+    $substr_name = cache_sort_strings($substr_name);
+    $substr_desc = cache_sort_strings($substr_desc);
+
+    $out = cache_empty_str_list();
+    for ($i = 0; $i < count($exact); $i++) { array_push($out, $exact[$i]); }
+    for ($i = 0; $i < count($prefix); $i++) { array_push($out, $prefix[$i]); }
+    for ($i = 0; $i < count($substr_name); $i++) { array_push($out, $substr_name[$i]); }
+    for ($i = 0; $i < count($substr_desc); $i++) { array_push($out, $substr_desc[$i]); }
+    return $out;
 }

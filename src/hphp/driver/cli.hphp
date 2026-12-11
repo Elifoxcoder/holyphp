@@ -1,13 +1,13 @@
 // src/hphp/driver/cli.hphp — CLI argument parser, build/run orchestrator & command dispatcher.
-// Prefix: cli_ / CliArgs.
-// Full CLI parity with src/hphpc/main.c (HolyPHP 1.1.3).
+// Prefix: cli_ / CliArgs / CliTimings.
 // Requires: core/util.hphp, core/diag.hphp, frontend/token.hphp, frontend/ast.hphp,
-//           middle/ir.hphp, driver/cache.hphp, driver/pkg.hphp, driver/project.hphp,
-//           driver/loader.hphp imported before this file.
+//           frontend/builtins.hphp, middle/ir.hphp, driver/cache.hphp, driver/pkg.hphp,
+//           driver/project.hphp, driver/loader.hphp, driver/fmt.hphp imported before this file.
 // Frozen cross-module calls:
-//   bi_init(), load_program(), sema_check(), borrow_check(), lower_program(),
-//   opt_module(), ir_dump_module(), backend_find_rt_dir(), backend_compile_to_obj(),
-//   backend_emit_asm(), backend_link_exe().
+//   bi_init(), bi_lookup(), bi_all(), load_program(), sema_check(), borrow_check(),
+//   lower_program(), opt_module(), ir_dump_module(), backend_find_rt_dir(),
+//   backend_find_ld(), backend_compile_to_obj(), backend_emit_asm(), backend_link_exe(),
+//   fmt_source(), cache_lookup_builtin_doc(), cache_search_builtin_docs().
 
 fn cli_enable_fast_exit(): void {
     global $g_cli_fast_exit;
@@ -32,6 +32,14 @@ class CliArgs {
     public string $outname;
     public bool $gui;
     public bool $emit_asm;
+    public int $opt_override;    // -1 = unset, 0..3 = explicit
+    public bool $no_cache;
+    public bool $verbose;
+    public bool $show_time;
+    public string $diag_mode;    // "" | "rich" | "compact" | "quiet" | "json"
+    public bool $strict;
+    public bool $watch;
+    public string $parse_err;
     public [string] $prog_args;
 
     public function __construct() {
@@ -40,9 +48,43 @@ class CliArgs {
         $this->outname = "";
         $this->gui = false;
         $this->emit_asm = false;
+        $this->opt_override = -1;
+        $this->no_cache = false;
+        $this->verbose = false;
+        $this->show_time = false;
+        $this->diag_mode = "";
+        $this->strict = false;
+        $this->watch = false;
+        $this->parse_err = "";
         $this->prog_args = [];
     }
 }
+
+class CliTimings {
+    public int $load_ns;
+    public int $sema_ns;
+    public int $borrow_ns;
+    public int $lower_ns;
+    public int $opt_ns;
+    public int $backend_ns;
+    public int $link_ns;
+    public bool $cache_hit;
+
+    public function __construct() {
+        $this->load_ns = 0;
+        $this->sema_ns = 0;
+        $this->borrow_ns = 0;
+        $this->lower_ns = 0;
+        $this->opt_ns = 0;
+        $this->backend_ns = 0;
+        $this->link_ns = 0;
+        $this->cache_hit = false;
+    }
+}
+
+// =====================================================================
+// Help & Built-in Manual (`hphp help [cmd]`)
+// =====================================================================
 
 fn cli_print_usage(): void {
     $v = cli_version();
@@ -50,11 +92,18 @@ fn cli_print_usage(): void {
         "HolyPHP " . $v . " — a low-level, PHP-flavored compiled language\n"
         . "\n"
         . "usage: hphp <file.hphp>               run a HolyPHP program\n"
-        . "       hphp run <file.hphp>           run a HolyPHP program\n"
-        . "       hphp dev <file.hphp>           run in dev mode (faster builds, -O0)\n"
-        . "       hphp build <file.hphp> [-o app]  build a native executable\n"
-        . "       hphp check <file.hphp>         type- & borrow-check only\n"
-        . "       hphp emit <file.hphp>          inspect the internal representation\n"
+        . "       hphp run <file.hphp> [flags]   run a HolyPHP program\n"
+        . "       hphp dev <file.hphp> [flags]   run in dev mode (faster builds, -O0)\n"
+        . "       hphp build <file.hphp> [-o a]  build a native executable\n"
+        . "       hphp check <file.hphp> [flags] type- & borrow-check only\n"
+        . "       hphp emit <file.hphp> [flags]  inspect IR (--emit=ir) or assembly (--emit=asm)\n"
+        . "\n"
+        . "tools & documentation:\n"
+        . "       hphp fmt [file|dir] [flags]    format HolyPHP code (--check, --write)\n"
+        . "       hphp doc <name>                show docs for a builtin (--search <query>)\n"
+        . "       hphp doctor                    inspect toolchain, bundle, linker & cache\n"
+        . "       hphp lsp                       start the native Language Server (stdio)\n"
+        . "       hphp help [command|topic]      detailed manual (topics: flags, env, tags)\n"
         . "\n"
         . "projects (a folder with hphp.yaml):\n"
         . "       hphp create [name]             new project, asks a few questions (--help)\n"
@@ -64,12 +113,579 @@ fn cli_print_usage(): void {
         . "       hphp update [pkg]              move dependencies to the newest allowed version\n"
         . "       hphp remove <pkg>              drop a dependency\n"
         . "       hphp deps                      list the installed dependencies\n"
-        . "       hphp test [filter]             run tests/*.hphp\n"
+        . "       hphp test [filter] [flags]     run tests/*.hphp\n"
         . "\n"
         . "       hphp pkg <command> [args]      package manager (hphp pkg help)\n"
         . "       hphp version                   print version\n"
+        . "\n"
+        . "common flags: -O0|-O1|-O2  --release  --debug  --no-cache  --verbose\n"
+        . "              --time  --diag=rich|compact|quiet|json  --strict  --watch\n"
+        . "Run 'hphp help <command>' for full documentation of any command.\n"
     );
 }
+
+fn cli_help_compile_cmds(string $topic): string {
+    if ($topic === "run") {
+        return "hphp run — compile (with content-hash cache) and execute a HolyPHP program\n\n"
+            . "USAGE:\n  hphp run [flags] [file.hphp] [-- prog_args...]\n  hphp <file.hphp> [prog_args...]\n\n"
+            . "FLAGS:\n  -O0, -O1, -O2, --release, --debug   Optimization level (default: -O2)\n"
+            . "  -o <path>                           Place built binary at <path>\n"
+            . "  --no-cache                          Bypass the build cache\n"
+            . "  --verbose                           Show cache & linker details\n"
+            . "  --time                              Print per-phase compilation timings\n"
+            . "  --diag=rich|compact|quiet|json      Diagnostic output format\n"
+            . "  --strict                            Enforce memory safety & treat warnings as errors\n"
+            . "  --watch                             Re-run automatically when source files change\n"
+            . "  --                                  Pass all following arguments to the program\n";
+    }
+    if ($topic === "dev") {
+        return "hphp dev — fast compile-and-run in unoptimized (-O0) development mode\n\n"
+            . "USAGE:\n  hphp dev [flags] [file.hphp] [-- prog_args...]\n\n"
+            . "Equivalent to 'hphp run -O0' unless overridden with -O1/-O2/--release.\n"
+            . "Supports --watch, --time, --no-cache, --diag=..., --strict, --verbose.\n";
+    }
+    if ($topic === "build") {
+        return "hphp build — compile a HolyPHP program to a standalone native x86-64 ELF binary\n\n"
+            . "USAGE:\n  hphp build [flags] [file.hphp] [-o output]\n\n"
+            . "FLAGS:\n  -o <path>                           Output executable path\n"
+            . "  -O0, -O1, -O2, --release, --debug   Optimization level (default: -O2)\n"
+            . "  --no-cache                          Force full rebuild without build cache\n"
+            . "  --time                              Print per-phase compilation timings\n"
+            . "  --diag=rich|compact|quiet|json      Diagnostic output format\n"
+            . "  --strict                            Enforce memory safety & warnings as errors\n"
+            . "  --watch                             Rebuild automatically on file changes\n"
+            . "  --verbose                           Print linker invocation and cache status\n";
+    }
+    if ($topic === "check") {
+        return "hphp check — run lexer, parser, semantic type-checker, and borrow checker only\n\n"
+            . "USAGE:\n  hphp check [flags] [file.hphp]\n\n"
+            . "FLAGS:\n  --diag=rich|compact|quiet|json      Output format (json emits a JSON array)\n"
+            . "  --strict                            Enforce memory safety & treat warnings as errors\n"
+            . "  --time                              Print load/parse, sema, and borrow timings\n"
+            . "  --watch                             Re-check automatically on save\n";
+    }
+    if ($topic === "emit") {
+        return "hphp emit — print HolyPHP SSA IR or generated x86-64 assembly to stdout\n\n"
+            . "USAGE:\n  hphp emit [flags] [file.hphp]\n\n"
+            . "FLAGS:\n  --emit=ir                           Emit middle-end SSA/TAC IR (default)\n"
+            . "  --emit=asm, --asm                   Emit x86-64 GAS assembly\n"
+            . "  -O0, -O1, -O2, --release, --debug   Optimization level before emission\n"
+            . "  --time                              Print per-phase timings to stderr\n";
+    }
+    return "";
+}
+
+fn cli_help_tool_cmds(string $topic): string {
+    if ($topic === "fmt") {
+        return "hphp fmt — deterministic HolyPHP source code formatter\n\n"
+            . "USAGE:\n  hphp fmt [file|dir] [--check] [--write]\n  hphp fmt -                          Read from stdin, write formatted code to stdout\n\n"
+            . "BEHAVIOR:\n  Normalizes line endings to LF, indents with 4 spaces, strips trailing\n"
+            . "  whitespace, preserves strings/comments/heredocs/<?hphp/<?php byte-accurately,\n"
+            . "  and ensures a single trailing newline.\n\n"
+            . "FLAGS:\n  --check                             Exit 1 if any file needs formatting\n"
+            . "  --write, -w                         Rewrite modified files in place\n";
+    }
+    if ($topic === "doc") {
+        return "hphp doc — inspect built-in function documentation from the terminal\n\n"
+            . "USAGE:\n  hphp doc <name>                     Show signature, description, params & example\n"
+            . "  hphp doc --search <query>           Search builtins by name or description\n"
+            . "  hphp doc -s <query>                 Shorthand for --search\n\n"
+            . "Works standalone anywhere using the embedded HPHPRT01 docs index.\n";
+    }
+    if ($topic === "doctor") {
+        return "hphp doctor — diagnose compiler environment, bundle, linker, and cache health\n\n"
+            . "USAGE:\n  hphp doctor\n\n"
+            . "Checks compiler version, HPHPRT01 standalone bundle, runtime static archives,\n"
+            . "native linker (/usr/bin/ld or \$HPHP_LD), libc6-dev startup objects, env vars,\n"
+            . "and build cache statistics.\n";
+    }
+    if ($topic === "lsp") {
+        return "hphp lsp — start the native compiler-backed Language Server Protocol server\n\n"
+            . "USAGE:\n  hphp lsp\n\n"
+            . "Speaks LSP JSON-RPC 2.0 over stdin/stdout (Content-Length framing).\n"
+            . "Provides live diagnostics, hover docs, type-aware completions, signature help,\n"
+            . "go-to-definition, document symbols, formatting, and inlay hints.\n";
+    }
+    if ($topic === "test") {
+        return "hphp test — run project tests under tests/*.hphp\n\n"
+            . "USAGE:\n  hphp test [filter] [flags]\n\n"
+            . "FLAGS:\n  --verbose, -v                       Stream test output live\n"
+            . "  --watch                             Re-run tests whenever src/ or tests/ change\n"
+            . "  --time                              Print total test suite timing\n"
+            . "  -O0, -O1, -O2, --no-cache, --strict Forward compiler flags to test runs\n";
+    }
+    return "";
+}
+
+fn cli_help_topics(string $topic): string {
+    if ($topic === "flags") {
+        return "HolyPHP CLI Flags Reference:\n\n"
+            . "  -O0, --debug                        Disable optimizations (fastest compile)\n"
+            . "  -O1                                 Basic IR optimizations\n"
+            . "  -O2, --release                      Full optimizations (default)\n"
+            . "  -o <path>                           Output executable path\n"
+            . "  --no-cache                          Bypass content-hash build cache\n"
+            . "  --verbose                           Print cache hits/misses and linker command\n"
+            . "  --time                              Print per-phase compilation timings to stderr\n"
+            . "  --diag=rich                         Colored Cargo-style source frames\n"
+            . "  --diag=compact                      Single-line file:line:col: sev: msg\n"
+            . "  --diag=quiet                        Suppress diagnostic output\n"
+            . "  --diag=json                         Machine-readable JSON array of diagnostics\n"
+            . "  --strict                            Enforce memory safety & warnings as errors\n"
+            . "  --emit=ir|asm                       Select IR or x86-64 assembly output (emit)\n"
+            . "  --watch                             Poll source files and re-run on save\n";
+    }
+    if ($topic === "env") {
+        return "HolyPHP Environment Variables:\n\n"
+            . "  HPHP_HOME       Base directory for packages & cache (default: ~/.hphp)\n"
+            . "  HPHP_PATH       Colon-separated extra import search paths\n"
+            . "  HPHP_OPT        Default optimization level (-O0, -O1, -O2)\n"
+            . "  HPHP_NO_CACHE   Non-empty/non-0 disables the build cache\n"
+            . "  HPHP_DIAG       Default diagnostic format (rich, compact, quiet)\n"
+            . "  HPHP_VERBOSE    Non-empty enables verbose compiler & linker logs\n"
+            . "  HPHP_RT_DIR     Override runtime static archive directory\n"
+            . "  HPHP_LD         Override native ELF linker binary (default: /usr/bin/ld)\n"
+            . "  HPHP_REGISTRY   Override package registry URL\n"
+            . "  NO_COLOR        Disable ANSI color escape sequences\n";
+    }
+    if ($topic === "tags") {
+        return "HolyPHP Opening & Closing Tags:\n\n"
+            . "  <?hphp          Native HolyPHP opening tag (must be followed by whitespace/EOF)\n"
+            . "  <?php           Standard PHP opening tag (100% supported)\n"
+            . "  <?              Short opening tag (followed by whitespace/EOF)\n"
+            . "  <?=             Echo shorthand opening tag\n"
+            . "  ?>              Closing tag (ignores remainder of line)\n"
+            . "  (none)          Tags are optional — bare .hphp files also compile cleanly.\n";
+    }
+    if ($topic === "create" || $topic === "install" || $topic === "update" ||
+        $topic === "remove" || $topic === "deps" || $topic === "pkg" || $topic === "version") {
+        return "hphp " . $topic . " — project & package management command\n\n"
+            . "Run 'hphp create --help' for project templates, 'hphp pkg help' for low-level\n"
+            . "package commands, or 'hphp help' for the full command summary.\n";
+    }
+    return "";
+}
+
+fn cli_cmd_help([string] $rest): int {
+    if (count($rest) == 0) {
+        cli_print_usage();
+        return 0;
+    }
+    $topic = strtolower(trim($rest[0]));
+    $text = cli_help_compile_cmds($topic);
+    if (strlen($text) == 0) {
+        $text = cli_help_tool_cmds($topic);
+    }
+    if (strlen($text) == 0) {
+        $text = cli_help_topics($topic);
+    }
+    if (strlen($text) == 0) {
+        util_eprintln("hphp help: unknown command or topic '" . $rest[0] . "'");
+        util_eprintln("  try: hphp help, or hphp help <run|dev|build|check|emit|fmt|doc|doctor|lsp|test|flags|env|tags>");
+        return 1;
+    }
+    echo $text;
+    return 0;
+}
+
+// =====================================================================
+// Builtin Documentation CLI (`hphp doc <name>` / `hphp doc --search <q>`)
+// =====================================================================
+
+fn cli_format_builtin_sig(BuiltinDef $bi): string {
+    $sb = sb_new();
+    sb_put($sb, "fn " . $bi->name . "(");
+    $np = count($bi->params);
+    for ($i = 0; $i < $np; $i++) {
+        if ($i > 0) {
+            sb_put($sb, ", ");
+        }
+        sb_put($sb, ast_type_to_string($bi->params[$i]));
+    }
+    if ($bi->is_variadic) {
+        if ($np > 0) {
+            sb_put($sb, ", ");
+        }
+        sb_put($sb, "...");
+    } elseif ($np == 0 && $bi->max_arity != 0) {
+        if ($bi->min_arity > 0 && $bi->max_arity == $bi->min_arity) {
+            for ($k = 0; $k < $bi->min_arity; $k++) {
+                if ($k > 0) { sb_put($sb, ", "); }
+                sb_put($sb, "mixed");
+            }
+        } elseif ($bi->max_arity < 0) {
+            sb_put($sb, "...");
+        } else {
+            sb_put($sb, "mixed ...");
+        }
+    }
+    sb_put($sb, "): " . ast_type_to_string($bi->ret));
+    return sb_take_safe($sb);
+}
+
+fn cli_doc_print_search(string $query): int {
+    $hits = cache_search_builtin_docs($query);
+    $nh = count($hits);
+    if ($nh == 0) {
+        echo "No builtins matching \"" . $query . "\".\n";
+        return 1;
+    }
+    $limit = $nh > 50 ? 50 : $nh;
+    for ($i = 0; $i < $limit; $i++) {
+        $nm = $hits[$i];
+        $desc = cache_lookup_builtin_summary($nm);
+        $pad = 28 - strlen($nm);
+        if ($pad < 2) { $pad = 2; }
+        $short = strlen($desc) > 76 ? (substr($desc, 0, 73) . "...") : $desc;
+        echo "  " . $nm . str_repeat(" ", $pad) . $short . "\n";
+    }
+    if ($nh > $limit) {
+        echo "\n... and " . ($nh - $limit) . " more matches (" . $nh . " total). Narrow your query.\n";
+    } else {
+        echo "\n" . $nh . " builtin(s) matched \"" . $query . "\".\n";
+    }
+    return 0;
+}
+
+fn cli_cmd_doc([string] $rest): int {
+    bi_init();
+    $n = count($rest);
+    if ($n == 0 || $rest[0] === "--help" || $rest[0] === "-h") {
+        $cnt = cache_builtin_doc_count();
+        echo "HolyPHP Built-in Documentation (" . $cnt . " documented builtins)\n\n";
+        echo "usage: hphp doc <name>             show signature, description & example\n";
+        echo "       hphp doc --search <query>   search builtins by name or description\n";
+        return 0;
+    }
+    if ($rest[0] === "--search" || $rest[0] === "-s") {
+        if ($n < 2) {
+            util_eprintln("hphp doc --search: missing query");
+            return 1;
+        }
+        return cli_doc_print_search($rest[1]);
+    }
+    $name = $rest[0];
+    $bi = bi_lookup($name);
+    $doc = cache_lookup_builtin_doc($name);
+    if ($bi == null && strlen($doc) == 0) {
+        util_eprintln("hphp doc: unknown builtin '" . $name . "'");
+        $sug = cache_search_builtin_docs($name);
+        $ns = count($sug);
+        if ($ns > 0) {
+            $lim = $ns > 8 ? 8 : $ns;
+            $sb = sb_new();
+            for ($i = 0; $i < $lim; $i++) {
+                if ($i > 0) { sb_put($sb, ", "); }
+                sb_put($sb, $sug[$i]);
+            }
+            util_eprintln("  did you mean: " . sb_take_safe($sb));
+        }
+        return 1;
+    }
+
+    if ($bi != null) {
+        $sig = cli_format_builtin_sig($bi);
+        $tags = "";
+        if ($bi->is_unsafe) {
+            $tags = $tags . " [unsafe]";
+        }
+        if (strlen($bi->module) > 0 && $bi->module !== "core") {
+            $tags = $tags . " [module: " . $bi->module . "]";
+        }
+        echo $sig . $tags . "\n";
+        echo str_repeat("-", strlen($sig) + strlen($tags)) . "\n";
+    } else {
+        echo $name . "\n" . str_repeat("-", strlen($name)) . "\n";
+    }
+    if (strlen($doc) > 0) {
+        echo $doc . "\n";
+    } else {
+        echo "(no extended description available in current docs index)\n";
+    }
+    return 0;
+}
+
+// =====================================================================
+// Toolchain Health Check (`hphp doctor`)
+// =====================================================================
+
+fn cli_doctor_first_line(string $s): string {
+    $t = trim($s);
+    $nl = strpos($t, "\n");
+    if ($nl !== false) {
+        return trim(substr($t, 0, intval($nl)));
+    }
+    return $t;
+}
+
+fn cli_doctor_cache_stats(string $cdir): string {
+    if (!is_dir($cdir)) {
+        return "0 entries, 0 KB";
+    }
+    $items = scandir($cdir);
+    $n = count($items);
+    $bins = 0;
+    $bytes = 0;
+    for ($i = 0; $i < $n; $i++) {
+        $nm = strval($items[$i]);
+        if (str_ends_with($nm, "_bin")) {
+            $p = util_path_join($cdir, $nm);
+            if (file_exists($p) && !is_dir($p)) {
+                $bins = $bins + 1;
+                $sz = filesize($p);
+                if ($sz > 0) {
+                    $bytes = $bytes + $sz;
+                }
+            }
+        }
+    }
+    $kb = intdiv($bytes + 1023, 1024);
+    return strval($bins) . " cached binaries, " . strval($kb) . " KB";
+}
+
+fn cli_cmd_doctor(string $compiler_exe): int {
+    $failures = 0;
+    echo "HolyPHP Doctor (v" . cli_version() . ")\n";
+    echo "========================================\n";
+    echo "[OK]   compiler:    " . $compiler_exe . "\n";
+
+    // Bundle cache
+    $bdir = cache_ensure_bundle_dir();
+    if (strlen($bdir) > 0) {
+        $blib = util_path_join($bdir, "lib");
+        $lib_names = pkg_list_sorted($blib);
+        echo "[OK]   bundle:      " . $bdir . " (" . count($lib_names) . " core libs: " . implode(", ", $lib_names) . ")\n";
+    } else {
+        echo "[INFO] bundle:      bare binary (using repo/system runtime-lib & packages/lib)\n";
+    }
+
+    // Builtin docs index
+    $dcnt = cache_builtin_doc_count();
+    $dsrc = cache_builtin_doc_source();
+    if ($dcnt > 0) {
+        echo "[OK]   docs index:  " . $dcnt . " builtins (" . $dsrc . ")\n";
+    } else {
+        echo "[WARN] docs index:  not found (run embed-bundle.py or run inside repo)\n";
+    }
+
+    // Runtime archives
+    $rt_dir = backend_find_rt_dir($compiler_exe);
+    $rt_names = ["libhphp_std.a", "libhphp_rt_st.a", "libhphp_rt_mt.a", "libhphp_uring.a", "libhphp_sqlite.a"];
+    $rt_ok = 0;
+    for ($i = 0; $i < count($rt_names); $i++) {
+        if (file_exists(util_path_join($rt_dir, strval($rt_names[$i])))) {
+            $rt_ok = $rt_ok + 1;
+        }
+    }
+    if ($rt_ok == 5) {
+        echo "[OK]   runtime:     " . $rt_dir . " (5/5 archives)\n";
+    } else {
+        echo "[FAIL] runtime:     " . $rt_dir . " (" . $rt_ok . "/5 archives missing)\n";
+        $failures = $failures + 1;
+    }
+
+    // Linker
+    $ld = backend_find_ld();
+    $ld_res = util_exec_capture(util_shell_quote($ld) . " --version", ".");
+    if (intval($ld_res["code"]) == 0) {
+        echo "[OK]   linker:      " . $ld . " (" . cli_doctor_first_line(strval($ld_res["stdout"])) . ")\n";
+    } else {
+        echo "[FAIL] linker:      " . $ld . " not working (install binutils)\n";
+        $failures = $failures + 1;
+    }
+
+    // libc6-dev CRT objects
+    $crt_files = [
+        "/usr/lib/x86_64-linux-gnu/crt1.o",
+        "/usr/lib/x86_64-linux-gnu/crti.o",
+        "/usr/lib/x86_64-linux-gnu/crtn.o",
+    ];
+    $crt_ok = 0;
+    for ($i = 0; $i < count($crt_files); $i++) {
+        if (file_exists(strval($crt_files[$i]))) {
+            $crt_ok = $crt_ok + 1;
+        }
+    }
+    if ($crt_ok == 3) {
+        echo "[OK]   libc6-dev:   /usr/lib/x86_64-linux-gnu/crt{1,i,n}.o present\n";
+    } else {
+        echo "[FAIL] libc6-dev:   missing CRT objects (" . $crt_ok . "/3 found; install libc6-dev)\n";
+        $failures = $failures + 1;
+    }
+
+    // Environment & build cache
+    $hhome = getenv("HPHP_HOME");
+    $hpath = getenv("HPHP_PATH");
+    $hopt = getenv("HPHP_OPT");
+    $cdir = cache_dir();
+    echo "[INFO] HPHP_HOME:   " . (strlen($hhome) > 0 ? $hhome : "(default: ~/.hphp)") . "\n";
+    echo "[INFO] HPHP_PATH:   " . (strlen($hpath) > 0 ? $hpath : "(unset)") . "\n";
+    echo "[INFO] HPHP_OPT:    " . (strlen($hopt) > 0 ? $hopt : "(default: -O2)") . "\n";
+    echo "[OK]   build cache: " . $cdir . " (" . cli_doctor_cache_stats($cdir) . ")\n";
+
+    if ($failures > 0) {
+        echo "\nDoctor found " . $failures . " error(s).\n";
+        return 1;
+    }
+    echo "\nAll checks passed.\n";
+    return 0;
+}
+
+// =====================================================================
+// Formatter CLI (`hphp fmt [file|dir] [--check] [--write]`)
+// =====================================================================
+
+fn cli_fmt_skip_dir(string $name): bool {
+    return $name === ".git" || $name === ".hphp" || $name === "build"
+        || $name === "node_modules" || $name === "target" || $name === "dist"
+        || $name === "out" || $name === ".vscode";
+}
+
+fn cli_fmt_collect_files(string $dir, [string] $out): void {
+    $items = pkg_list_sorted($dir);
+    $n = count($items);
+    for ($i = 0; $i < $n; $i++) {
+        $nm = $items[$i];
+        $full = util_path_join($dir, $nm);
+        if (is_dir($full)) {
+            if (!cli_fmt_skip_dir($nm)) {
+                cli_fmt_collect_files($full, $out);
+            }
+        } elseif (str_ends_with($nm, ".hphp")) {
+            array_push($out, $full);
+        }
+    }
+}
+
+fn cli_fmt_read_stdin(): string {
+    $fh = fopen("/dev/stdin", "rb");
+    if ($fh === false) {
+        return "";
+    }
+    $sb = sb_new();
+    while (true) {
+        $chunk = fread($fh, 65536);
+        if ($chunk === false || strlen(strval($chunk)) == 0) {
+            break;
+        }
+        sb_put($sb, strval($chunk));
+    }
+    fclose($fh);
+    return sb_take_safe($sb);
+}
+
+fn cli_cmd_fmt([string] $rest): int {
+    $check = false;
+    $write = false;
+    $use_stdin = false;
+    $targets = pkg_empty_str_list();
+    $n = count($rest);
+    for ($i = 0; $i < $n; $i++) {
+        $a = $rest[$i];
+        if ($a === "--help" || $a === "-h") {
+            echo cli_help_tool_cmds("fmt");
+            return 0;
+        } elseif ($a === "--check") {
+            $check = true;
+        } elseif ($a === "--write" || $a === "-w") {
+            $write = true;
+        } elseif ($a === "-" || $a === "--stdin") {
+            $use_stdin = true;
+        } else {
+            array_push($targets, $a);
+        }
+    }
+
+    if ($use_stdin) {
+        $in = cli_fmt_read_stdin();
+        $out = fmt_source($in);
+        if ($check) {
+            return $in === $out ? 0 : 1;
+        }
+        echo $out;
+        return 0;
+    }
+
+    if (count($targets) == 0) {
+        array_push($targets, ".");
+    }
+
+    $files = pkg_empty_str_list();
+    $has_dir = false;
+    for ($i = 0; $i < count($targets); $i++) {
+        $t = $targets[$i];
+        if (is_dir($t)) {
+            $has_dir = true;
+            cli_fmt_collect_files($t, $files);
+        } elseif (file_exists($t)) {
+            array_push($files, $t);
+        } else {
+            util_eprintln("hphp fmt: path not found: " . $t);
+            return 1;
+        }
+    }
+
+    // Single file without --check or --write prints formatted code to stdout.
+    if (!$check && !$write && !$has_dir && count($files) == 1) {
+        $raw = util_read_file_soft($files[0]);
+        if ($raw === null) {
+            util_eprintln("hphp fmt: cannot read " . $files[0]);
+            return 1;
+        }
+        echo fmt_source(strval($raw));
+        return 0;
+    }
+
+    $changed = 0;
+    $nf = count($files);
+    for ($i = 0; $i < $nf; $i++) {
+        $fp = $files[$i];
+        $raw = util_read_file_soft($fp);
+        if ($raw === null) {
+            util_eprintln("hphp fmt: cannot read " . $fp);
+            return 1;
+        }
+        $src = strval($raw);
+        $formatted = fmt_source($src);
+        if ($formatted !== $src) {
+            $changed = $changed + 1;
+            if ($check) {
+                util_eprintln("unformatted: " . $fp);
+            } else {
+                if (file_put_contents($fp, $formatted) === false) {
+                    util_eprintln("hphp fmt: cannot write " . $fp);
+                    return 1;
+                }
+                echo "formatted " . $fp . "\n";
+            }
+        }
+    }
+
+    if ($check) {
+        if ($changed > 0) {
+            util_eprintln("hphp fmt: " . $changed . " of " . $nf . " file(s) need formatting");
+            return 1;
+        }
+        util_eprintln("hphp fmt: " . $nf . " file(s) formatted cleanly");
+        return 0;
+    }
+    if ($changed == 0) {
+        util_eprintln("hphp fmt: " . $nf . " file(s) already formatted");
+    }
+    return 0;
+}
+
+// =====================================================================
+// LSP Entry Point (`hphp lsp`)
+// =====================================================================
+
+fn cli_cmd_lsp(): int {
+    return lsp_main();
+}
+
+// =====================================================================
+// Compiler Path, Cache, Timing & Execution Helpers
+// =====================================================================
 
 fn cli_find_compiler(string $argv0): string {
     $rp = realpath("/proc/self/exe");
@@ -131,7 +747,44 @@ fn cli_build_tag(): string {
     return dechex($t & 0xFFFFF) . "_" . dechex(($hr ^ $r) & 0xFFFFFF);
 }
 
-fn cli_opt_level(bool $dev): int {
+fn cli_fmt_ms(int $ns): string {
+    $us10 = intdiv($ns, 10000);
+    if ($us10 < 0) {
+        $us10 = 0;
+    }
+    $whole = intdiv($us10, 100);
+    $frac = $us10 % 100;
+    $fstr = $frac < 10 ? ("0" . strval($frac)) : strval($frac);
+    return strval($whole) . "." . $fstr . "ms";
+}
+
+fn cli_print_timings(CliTimings $tm, string $cmd): void {
+    $tot = $tm->load_ns + $tm->sema_ns + $tm->borrow_ns
+         + $tm->lower_ns + $tm->opt_ns + $tm->backend_ns + $tm->link_ns;
+    $sb = sb_new();
+    sb_put($sb, "[time] load/parse: " . cli_fmt_ms($tm->load_ns));
+    sb_put($sb, "  sema: " . cli_fmt_ms($tm->sema_ns));
+    sb_put($sb, "  borrow: " . cli_fmt_ms($tm->borrow_ns));
+    if ($cmd !== "check") {
+        if ($tm->cache_hit) {
+            sb_put($sb, "  (cache hit)");
+        } else {
+            sb_put($sb, "  lower: " . cli_fmt_ms($tm->lower_ns));
+            sb_put($sb, "  opt: " . cli_fmt_ms($tm->opt_ns));
+            sb_put($sb, "  backend: " . cli_fmt_ms($tm->backend_ns));
+            if ($cmd !== "emit") {
+                sb_put($sb, "  link: " . cli_fmt_ms($tm->link_ns));
+            }
+        }
+    }
+    sb_put($sb, "  total: " . cli_fmt_ms($tot));
+    util_eprintln(sb_take_safe($sb));
+}
+
+fn cli_opt_level(bool $dev, int $override): int {
+    if ($override >= 0) {
+        return $override;
+    }
     if ($dev) {
         return 0;
     }
@@ -227,6 +880,310 @@ fn cli_spawn_wait(string $exepath, [string] $prog_args): int {
     return intval($s);
 }
 
+// =====================================================================
+// Diagnostics Mode & `--diag=json` Machine-Readable Output
+// =====================================================================
+
+fn cli_apply_diag_mode(string $mode): void {
+    if (strlen($mode) == 0) {
+        return;
+    }
+    $st = diag_state();
+    if ($mode === "quiet") {
+        $st->quiet = true;
+        $st->tty = false;
+        $st->color = false;
+    } elseif ($mode === "compact") {
+        $st->quiet = false;
+        $st->tty = false;
+        $st->color = false;
+    } elseif ($mode === "rich") {
+        $st->quiet = false;
+        $st->tty = true;
+        $st->color = strlen(getenv("NO_COLOR")) == 0;
+    }
+}
+
+fn cli_json_escape(string $s): string {
+    $sb = sb_new();
+    sb_put($sb, "\"");
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $c = str_u8_at($s, $i);
+        if ($c == 34) { sb_put($sb, "\\\""); }
+        elseif ($c == 92) { sb_put($sb, "\\\\"); }
+        elseif ($c == 10) { sb_put($sb, "\\n"); }
+        elseif ($c == 13) { sb_put($sb, "\\r"); }
+        elseif ($c == 9) { sb_put($sb, "\\t"); }
+        elseif ($c < 32) { sb_put($sb, " "); }
+        else { sb_put($sb, substr($s, $i, 1)); }
+    }
+    sb_put($sb, "\"");
+    return sb_take_safe($sb);
+}
+
+fn cli_is_digits(string $s): bool {
+    $n = strlen($s);
+    if ($n == 0) {
+        return false;
+    }
+    for ($i = 0; $i < $n; $i++) {
+        if (!util_is_digit(str_u8_at($s, $i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn cli_parse_diag_line_json(string $line, string $default_file): string {
+    $t = trim($line);
+    if (strlen($t) == 0 || $t === "hphp: compilation failed") {
+        return "";
+    }
+    if (str_ends_with($t, ": OK (types and borrows check)") || str_starts_with($t, "hphp: built ") || str_starts_with($t, "[time] ")) {
+        return "";
+    }
+
+    // Match "hphpc: <sev>: <msg>"
+    if (str_starts_with($t, "hphpc: ")) {
+        $rest = substr($t, 7, strlen($t) - 7);
+        $colp = strpos($rest, ": ");
+        if ($colp !== false) {
+            $sev = substr($rest, 0, intval($colp));
+            $msg = substr($rest, intval($colp) + 2, strlen($rest) - intval($colp) - 2);
+            return "{\"file\":" . cli_json_escape($default_file)
+                . ",\"line\":0,\"col\":0,\"severity\":" . cli_json_escape($sev)
+                . ",\"message\":" . cli_json_escape($msg) . "}";
+        }
+    }
+
+    // Match "<file>:<line>:<col>: <severity>: <message>"
+    $sevs = [": error: ", ": warning: ", ": note: "];
+    $sev_names = ["error", "warning", "note"];
+    for ($si = 0; $si < 3; $si++) {
+        $needle = strval($sevs[$si]);
+        $pos = strpos($t, $needle);
+        if ($pos === false) {
+            continue;
+        }
+        $p = intval($pos);
+        $lhs = substr($t, 0, $p);
+        $msg = substr($t, $p + strlen($needle), strlen($t) - $p - strlen($needle));
+        $sev = strval($sev_names[$si]);
+        // Parse trailing :line:col from $lhs
+        $c2 = -1;
+        $c1 = -1;
+        $llen = strlen($lhs);
+        for ($k = $llen - 1; $k >= 0; $k--) {
+            if (str_u8_at($lhs, $k) == 58) {
+                if ($c2 < 0) { $c2 = $k; }
+                elseif ($c1 < 0) { $c1 = $k; break; }
+            }
+        }
+        if ($c1 >= 0 && $c2 > $c1) {
+            $lstr = substr($lhs, $c1 + 1, $c2 - $c1 - 1);
+            $cstr = substr($lhs, $c2 + 1, $llen - $c2 - 1);
+            if (cli_is_digits($lstr) && cli_is_digits($cstr)) {
+                $f = substr($lhs, 0, $c1);
+                return "{\"file\":" . cli_json_escape($f)
+                    . ",\"line\":" . intval($lstr)
+                    . ",\"col\":" . intval($cstr)
+                    . ",\"severity\":" . cli_json_escape($sev)
+                    . ",\"message\":" . cli_json_escape($msg) . "}";
+            }
+        }
+        return "{\"file\":" . cli_json_escape($lhs)
+            . ",\"line\":0,\"col\":0,\"severity\":" . cli_json_escape($sev)
+            . ",\"message\":" . cli_json_escape($msg) . "}";
+    }
+    return "";
+}
+
+fn cli_run_diag_json(string $compiler_exe, int $arg_count, [string] $arg_list, string $default_file, string $cmd): int {
+    $sb = sb_new();
+    sb_put($sb, "HPHP_DIAG=compact " . util_shell_quote($compiler_exe));
+    for ($i = 1; $i < $arg_count; $i++) {
+        $a = $arg_list[$i];
+        if ($a === "--diag=json") {
+            sb_put($sb, " --diag=compact");
+        } elseif ($a === "--diag" && $i + 1 < $arg_count && $arg_list[$i + 1] === "json") {
+            sb_put($sb, " --diag=compact");
+            $i = $i + 1;
+        } else {
+            sb_put($sb, " " . util_shell_quote($a));
+        }
+    }
+    $res = util_exec_capture(sb_take_safe($sb), ".");
+    $rc = intval($res["code"]);
+    $err_txt = strval($res["stderr"]);
+    $out_txt = strval($res["stdout"]);
+
+    $lines = explode("\n", $err_txt);
+    $jsb = sb_new();
+    sb_put($jsb, "[");
+    $cnt = 0;
+    $nl = count($lines);
+    for ($i = 0; $i < $nl; $i++) {
+        $obj = cli_parse_diag_line_json(strval($lines[$i]), $default_file);
+        if (strlen($obj) > 0) {
+            if ($cnt > 0) {
+                sb_put($jsb, ",");
+            }
+            sb_put($jsb, $obj);
+            $cnt = $cnt + 1;
+        }
+    }
+    sb_put($jsb, "]\n");
+    $json_out = sb_take_safe($jsb);
+
+    if ($cmd === "emit" && $rc == 0) {
+        echo $out_txt;
+        util_eprint($json_out);
+    } elseif (($cmd === "run" || $cmd === "dev") && $rc == 0 && $cnt == 0) {
+        echo $out_txt;
+    } else {
+        echo $json_out;
+    }
+    return $rc;
+}
+
+// =====================================================================
+// Watch Mode (`--watch` polling loop)
+// =====================================================================
+
+fn cli_watch_fingerprint([string] $files): string {
+    $sb = sb_new();
+    $n = count($files);
+    for ($i = 0; $i < $n; $i++) {
+        $f = $files[$i];
+        $raw = util_read_file_soft($f);
+        if ($raw === null) {
+            sb_put($sb, $f . ":missing|");
+        } else {
+            $s = strval($raw);
+            sb_put($sb, $f . ":" . strlen($s) . ":" . sha256($s) . "|");
+        }
+    }
+    return sha256(sb_take_safe($sb));
+}
+
+fn cli_watch_collect_targets(string $cmd, string $file): [string] {
+    $out = pkg_empty_str_list();
+    if ($cmd === "test") {
+        $root = load_find_project_root(".");
+        $base = strlen($root) > 0 ? $root : ".";
+        $sdir = util_path_join($base, "src");
+        $tdir = util_path_join($base, "tests");
+        if (is_dir($sdir)) { cli_fmt_collect_files($sdir, $out); }
+        if (is_dir($tdir)) { cli_fmt_collect_files($tdir, $out); }
+        return $out;
+    }
+    if (strlen($file) > 0 && file_exists($file)) {
+        array_push($out, $file);
+        $dir = util_path_dirname($file);
+        if (is_dir($dir)) {
+            $peers = pkg_list_sorted($dir);
+            for ($i = 0; $i < count($peers); $i++) {
+                $nm = $peers[$i];
+                if (str_ends_with($nm, ".hphp")) {
+                    $p = util_path_join($dir, $nm);
+                    if ($p !== $file) {
+                        array_push($out, $p);
+                    }
+                }
+            }
+        }
+    }
+    return $out;
+}
+
+fn cli_run_watch(string $compiler_exe, int $arg_count, [string] $arg_list, string $cmd, string $file): int {
+    $sb = sb_new();
+    sb_put($sb, util_shell_quote($compiler_exe));
+    for ($i = 1; $i < $arg_count; $i++) {
+        if ($arg_list[$i] === "--watch") {
+            continue;
+        }
+        sb_put($sb, " " . util_shell_quote($arg_list[$i]));
+    }
+    $child_cmd = sb_take_safe($sb);
+    $max_runs = intval(getenv("HPHP_WATCH_MAX_RUNS"));
+    $runs = 0;
+    $targets = cli_watch_collect_targets($cmd, $file);
+    $prev_fp = cli_watch_fingerprint($targets);
+
+    util_eprintln("[watch] watching " . count($targets) . " file(s) for changes (Ctrl-C to stop)");
+    $rc = util_exec_inherit($child_cmd, ".");
+    $runs = $runs + 1;
+    if ($max_runs > 0 && $runs >= $max_runs) {
+        return $rc;
+    }
+
+    while (true) {
+        usleep(250000);
+        $targets = cli_watch_collect_targets($cmd, $file);
+        $fp = cli_watch_fingerprint($targets);
+        if ($fp !== $prev_fp) {
+            $prev_fp = $fp;
+            util_eprintln("[watch] change detected, re-running '" . $cmd . "'...");
+            $rc = util_exec_inherit($child_cmd, ".");
+            $runs = $runs + 1;
+            if ($max_runs > 0 && $runs >= $max_runs) {
+                return $rc;
+            }
+        }
+    }
+    return $rc;
+}
+
+// =====================================================================
+// Compile Argument Parser
+// =====================================================================
+
+fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string] $arg_list): int {
+    if ($a === "-o" && $idx + 1 < $arg_count) {
+        $ca->outname = $arg_list[$idx + 1];
+        return 2;
+    }
+    if ($a === "--gui") { $ca->gui = true; return 1; }
+    if ($a === "-O0" || $a === "--debug") { $ca->opt_override = 0; return 1; }
+    if ($a === "-O1") { $ca->opt_override = 1; return 1; }
+    if ($a === "-O2" || $a === "--release") { $ca->opt_override = 2; return 1; }
+    if ($a === "-O3") { $ca->opt_override = 3; return 1; }
+    if ($a === "--no-cache") { $ca->no_cache = true; return 1; }
+    if ($a === "--verbose") { $ca->verbose = true; return 1; }
+    if ($a === "--time") { $ca->show_time = true; return 1; }
+    if ($a === "--strict") { $ca->strict = true; return 1; }
+    if ($a === "--watch") { $ca->watch = true; return 1; }
+    if ($a === "--asm" && $ca->cmd === "emit") { $ca->emit_asm = true; return 1; }
+    if (str_starts_with($a, "--emit=")) {
+        $val = substr($a, 7, strlen($a) - 7);
+        if ($val === "asm") { $ca->emit_asm = true; }
+        elseif ($val === "ir") { $ca->emit_asm = false; }
+        else { $ca->parse_err = "unknown --emit value '" . $val . "' (expected ir or asm)"; }
+        return 1;
+    }
+    if (str_starts_with($a, "--diag=")) {
+        $val = substr($a, 7, strlen($a) - 7);
+        if ($val === "rich" || $val === "compact" || $val === "quiet" || $val === "json") {
+            $ca->diag_mode = $val;
+        } else {
+            $ca->parse_err = "unknown --diag mode '" . $val . "' (expected rich, compact, quiet, or json)";
+        }
+        return 1;
+    }
+    if ($a === "--diag" && $idx + 1 < $arg_count) {
+        $val = $arg_list[$idx + 1];
+        if ($val === "rich" || $val === "compact" || $val === "quiet" || $val === "json") {
+            $ca->diag_mode = $val;
+        } else {
+            $ca->parse_err = "unknown --diag mode '" . $val . "' (expected rich, compact, quiet, or json)";
+        }
+        return 2;
+    }
+    return 0;
+}
+
 fn cli_parse_compile_args(int $arg_count, [string] $arg_list): CliArgs {
     $ca = new CliArgs();
     $cmd = $arg_list[1];
@@ -237,20 +1194,31 @@ fn cli_parse_compile_args(int $arg_count, [string] $arg_list): CliArgs {
         $ca->cmd = "run";
         $ca->file = $cmd;
     }
-    for ($i = 2; $i < $arg_count; $i++) {
+    $after_sep = false;
+    $i = 2;
+    while ($i < $arg_count) {
         $a = $arg_list[$i];
-        if ($a === "-o" && $i + 1 < $arg_count) {
+        if ($after_sep) {
+            array_push($ca->prog_args, $a);
             $i = $i + 1;
-            $ca->outname = $arg_list[$i];
-        } elseif ($a === "--gui") {
-            $ca->gui = true;
-        } elseif ($a === "--asm" && $ca->cmd === "emit") {
-            $ca->emit_asm = true;
-        } elseif (strlen($ca->file) == 0) {
+            continue;
+        }
+        if ($a === "--") {
+            $after_sep = true;
+            $i = $i + 1;
+            continue;
+        }
+        $step = cli_try_parse_flag($ca, $a, $i, $arg_count, $arg_list);
+        if ($step > 0) {
+            $i = $i + $step;
+            continue;
+        }
+        if (strlen($ca->file) == 0) {
             $ca->file = $a;
         } else {
             array_push($ca->prog_args, $a);
         }
+        $i = $i + 1;
     }
     return $ca;
 }
@@ -272,7 +1240,80 @@ fn cli_do_check_file(string $path): int {
     return 0;
 }
 
-fn cli_dispatch_project_cmd(string $cmd, [string] $rest, string $compiler_exe): int {
+fn cli_run_test_cmd(string $root, [string] $rest, string $compiler_exe, int $arg_count, [string] $arg_list): int {
+    $watch = false;
+    $show_time = false;
+    $extra_flags = "";
+    $pass_args = pkg_empty_str_list();
+    $n = count($rest);
+    for ($i = 0; $i < $n; $i++) {
+        $a = $rest[$i];
+        if ($a === "--help" || $a === "-h") {
+            echo cli_help_tool_cmds("test");
+            return 0;
+        } elseif ($a === "--watch") {
+            $watch = true;
+        } elseif ($a === "--time") {
+            $show_time = true;
+        } elseif ($a === "-O0" || $a === "--debug" || $a === "-O1" || $a === "-O2" || $a === "--release"
+            || $a === "--no-cache" || $a === "--strict" || str_starts_with($a, "--diag=")) {
+            $extra_flags = $extra_flags . " " . $a;
+        } else {
+            array_push($pass_args, $a);
+        }
+    }
+    if ($watch) {
+        return cli_run_watch($compiler_exe, $arg_count, $arg_list, "test", "");
+    }
+    $t0 = hrtime(true);
+    $rc = 0;
+    if (strlen($extra_flags) == 0) {
+        $rc = proj_cmd_test($root, $pass_args, $compiler_exe);
+    } else {
+        $filter = "";
+        $verbose = false;
+        for ($i = 0; $i < count($pass_args); $i++) {
+            if ($pass_args[$i] === "-v" || $pass_args[$i] === "--verbose") {
+                $verbose = true;
+            } else {
+                $filter = $pass_args[$i];
+            }
+        }
+        $tdir = util_path_join($root, "tests");
+        $names = pkg_list_sorted($tdir);
+        $pass = 0;
+        $fail = 0;
+        for ($i = 0; $i < count($names); $i++) {
+            $nm = $names[$i];
+            if (!str_ends_with($nm, ".hphp")) { continue; }
+            if (strlen($filter) > 0 && !str_contains($nm, $filter)) { continue; }
+            $path = util_path_join($tdir, $nm);
+            $cmd = util_shell_quote($compiler_exe) . " run" . $extra_flags . " " . util_shell_quote($path);
+            $trc = 0;
+            if ($verbose) {
+                $trc = util_exec_inherit($cmd, $root);
+            } else {
+                $res = util_exec_capture($cmd, $root);
+                $trc = intval($res["code"]);
+            }
+            if ($trc == 0) {
+                echo "PASS " . $nm . "\n";
+                $pass = $pass + 1;
+            } else {
+                echo "FAIL " . $nm . "   (details: hphp run tests/" . $nm . ")\n";
+                $fail = $fail + 1;
+            }
+        }
+        echo $pass . " passed, " . $fail . " failed\n";
+        $rc = $fail > 0 ? 1 : 0;
+    }
+    if ($show_time) {
+        util_eprintln("[time] test suite total: " . cli_fmt_ms(hrtime(true) - $t0));
+    }
+    return $rc;
+}
+
+fn cli_dispatch_project_cmd(string $cmd, [string] $rest, string $compiler_exe, int $arg_count, [string] $arg_list): int {
     $root = load_find_project_root(".");
     $has_hpx = count($rest) > 0 && str_contains($rest[0], ".hpx");
     if ($cmd === "install" && (strlen($root) == 0 || $has_hpx)) {
@@ -292,14 +1333,15 @@ fn cli_dispatch_project_cmd(string $cmd, [string] $rest, string $compiler_exe): 
     if ($cmd === "update")  { return proj_cmd_update($root, $rest); }
     if ($cmd === "remove")  { return proj_cmd_remove($root, $rest); }
     if ($cmd === "deps")    { return proj_cmd_deps($root); }
-    return proj_cmd_test($root, $rest, $compiler_exe);
+    return cli_run_test_cmd($root, $rest, $compiler_exe, $arg_count, $arg_list);
 }
 
-fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0): int {
+fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTimings $tm): int {
     $dev = ($ca->cmd === "dev");
-    $opt_level = cli_opt_level($dev);
-    $verbose = strlen(getenv("HPHP_VERBOSE")) > 0;
+    $opt_level = cli_opt_level($dev, $ca->opt_override);
+    $verbose = $ca->verbose || strlen(getenv("HPHP_VERBOSE")) > 0;
     $keep_bin = strlen(getenv("HPHP_KEEP_BIN")) > 0;
+    $use_cache = !$ca->no_cache && !cache_is_disabled();
 
     $rt_env = getenv("HPHP_RT_DIR");
     $rt_dir = $rt_env;
@@ -311,10 +1353,14 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0): int {
     $exepath = cli_resolve_exepath($ca->file, $ca->outname);
 
     // Cache hit fast path
-    $cached = cache_get_exe($ckey);
+    $cached = $use_cache ? cache_get_exe($ckey) : "";
     if (strlen($cached) > 0) {
+        $tm->cache_hit = true;
         if ($verbose) {
-            util_eprintln("[hphp backend] cache hit: " . $cached);
+            util_eprintln("[hphp backend] cache hit: " . $cached . " (-O" . $opt_level . ")");
+        }
+        if ($ca->show_time) {
+            cli_print_timings($tm, $ca->cmd);
         }
         if ($ca->cmd === "build") {
             if (!cache_copy_exe($cached, $exepath)) {
@@ -338,9 +1384,19 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0): int {
         return cli_spawn_wait($cached, $ca->prog_args);
     }
 
+    if ($verbose) {
+        util_eprintln("[hphp backend] compiling -O" . $opt_level . " (rt_dir=" . $rt_dir . ", cache=" . ($use_cache ? "miss" : "disabled") . ")");
+    }
+
     // Cache miss: lower -> opt -> compile to ELF .o -> link native exe
+    $t0 = hrtime(true);
     $mod = lower_program($prog);
+    $t1 = hrtime(true);
+    $tm->lower_ns = $t1 - $t0;
+
     opt_module($mod, $opt_level);
+    $t2 = hrtime(true);
+    $tm->opt_ns = $t2 - $t1;
 
     $wd = cli_work_dir();
     $tag = cli_build_tag();
@@ -350,6 +1406,7 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0): int {
     $tmp_exe = util_path_join($bdir, "prog.out");
     $keep_obj = strlen(getenv("HPHP_KEEP_C")) > 0 || strlen(getenv("HPHP_KEEP_OBJ")) > 0;
 
+    $t3 = hrtime(true);
     if (!backend_compile_to_obj($mod, $obj_path, $opt_level)) {
         if (!$keep_obj) {
             if (file_exists($obj_path)) { unlink($obj_path); }
@@ -358,21 +1415,29 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0): int {
         util_eprintln("hphp: backend failed to compile object file");
         return 1;
     }
+    $t4 = hrtime(true);
+    $tm->backend_ns = $t4 - $t3;
+
     if (!backend_link_exe($mod, $obj_path, $tmp_exe, $rt_dir)) {
         if (!$keep_obj && file_exists($obj_path)) { unlink($obj_path); }
         if (file_exists($tmp_exe)) { unlink($tmp_exe); }
         if (!$keep_obj && is_dir($bdir)) { rmdir($bdir); }
         util_eprintln("hphp: backend failed to produce an executable");
         if (!$verbose) {
-            util_eprintln("  run again with HPHP_VERBOSE=1 to see linker output");
+            util_eprintln("  run again with --verbose or HPHP_VERBOSE=1 to see linker output");
         }
         return 1;
     }
+    $t5 = hrtime(true);
+    $tm->link_ns = $t5 - $t4;
+
     if (!$keep_obj && file_exists($obj_path)) {
         unlink($obj_path);
     }
 
-    cache_put_exe($ckey, $tmp_exe);
+    if ($use_cache) {
+        cache_put_exe($ckey, $tmp_exe);
+    }
 
     if (!cache_move_exe($tmp_exe, $exepath)) {
         if (file_exists($tmp_exe)) { unlink($tmp_exe); }
@@ -383,6 +1448,10 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0): int {
     if (!$keep_obj && is_dir($bdir)) {
         if (file_exists($tmp_exe)) { unlink($tmp_exe); }
         rmdir($bdir);
+    }
+
+    if ($ca->show_time) {
+        cli_print_timings($tm, $ca->cmd);
     }
 
     if ($ca->cmd === "build") {
@@ -415,6 +1484,21 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     }
 
     $rest = pkg_slice_args($arg_list, 2);
+    if ($cmd === "help") {
+        return cli_cmd_help($rest);
+    }
+    if ($cmd === "doc") {
+        return cli_cmd_doc($rest);
+    }
+    if ($cmd === "doctor") {
+        return cli_cmd_doctor($compiler_exe);
+    }
+    if ($cmd === "fmt") {
+        return cli_cmd_fmt($rest);
+    }
+    if ($cmd === "lsp") {
+        return cli_cmd_lsp();
+    }
     if ($cmd === "pkg" || $cmd === "package") {
         return pkg_command($rest);
     }
@@ -422,10 +1506,19 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
         return proj_cmd_create($rest);
     }
     if ($cmd === "install" || $cmd === "update" || $cmd === "remove" || $cmd === "deps" || $cmd === "test") {
-        return cli_dispatch_project_cmd($cmd, $rest, $compiler_exe);
+        return cli_dispatch_project_cmd($cmd, $rest, $compiler_exe, $arg_count, $arg_list);
+    }
+
+    if ($arg_count == 3 && ($arg_list[2] === "--help" || $arg_list[2] === "-h")
+        && ($cmd === "run" || $cmd === "dev" || $cmd === "build" || $cmd === "check" || $cmd === "emit")) {
+        return cli_cmd_help([$cmd]);
     }
 
     $ca = cli_parse_compile_args($arg_count, $arg_list);
+    if (strlen($ca->parse_err) > 0) {
+        util_eprintln("hphp: " . $ca->parse_err);
+        return 1;
+    }
     if (strlen($ca->file) == 0) {
         $def_entry = proj_default_entry();
         if (strlen($def_entry) == 0) {
@@ -438,34 +1531,84 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
         }
     }
 
+    if ($ca->watch) {
+        return cli_run_watch($compiler_exe, $arg_count, $arg_list, $ca->cmd, $ca->file);
+    }
+    if ($ca->diag_mode === "json") {
+        return cli_finish(cli_run_diag_json($compiler_exe, $arg_count, $arg_list, $ca->file, $ca->cmd));
+    }
+    cli_apply_diag_mode($ca->diag_mode);
+
+    $tm = new CliTimings();
     diag_reset();
+    $t0 = hrtime(true);
     $prog = load_program($ca->file);
+    $t1 = hrtime(true);
+    $tm->load_ns = $t1 - $t0;
+
+    if ($ca->strict) {
+        $prog->enforce_memory_safety = true;
+    }
+
     bi_init();
-    if (!sema_check($prog)) {
+    $sema_ok = sema_check($prog);
+    $t2 = hrtime(true);
+    $tm->sema_ns = $t2 - $t1;
+    if (!$sema_ok) {
         diag_summary($ca->file);
         return 1;
     }
-    if (!borrow_check($prog)) {
+
+    $borrow_ok = borrow_check($prog);
+    $t3 = hrtime(true);
+    $tm->borrow_ns = $t3 - $t2;
+    if (!$borrow_ok) {
+        diag_summary($ca->file);
+        return 1;
+    }
+
+    if ($ca->strict && diag_warnings() > 0) {
+        diag_plain("error", "aborting due to " . diag_warnings() . " warning(s) under --strict");
         diag_summary($ca->file);
         return 1;
     }
 
     if ($ca->cmd === "check") {
+        if ($ca->show_time) {
+            cli_print_timings($tm, $ca->cmd);
+        }
         diag_ok($ca->file);
         return cli_finish(0);
     }
 
     if ($ca->cmd === "emit") {
+        $tl0 = hrtime(true);
         $mod = lower_program($prog);
-        $opt_level = cli_opt_level(false);
+        $tl1 = hrtime(true);
+        $tm->lower_ns = $tl1 - $tl0;
+
+        $opt_level = cli_opt_level(false, $ca->opt_override);
         opt_module($mod, $opt_level);
+        $tl2 = hrtime(true);
+        $tm->opt_ns = $tl2 - $tl1;
+
         if ($ca->emit_asm) {
-            echo backend_emit_asm($mod, $opt_level);
+            $asm = backend_emit_asm($mod, $opt_level);
+            $tm->backend_ns = hrtime(true) - $tl2;
+            if ($ca->show_time) {
+                cli_print_timings($tm, $ca->cmd);
+            }
+            echo $asm;
         } else {
-            echo ir_dump_module($mod);
+            $ir = ir_dump_module($mod);
+            $tm->backend_ns = hrtime(true) - $tl2;
+            if ($ca->show_time) {
+                cli_print_timings($tm, $ca->cmd);
+            }
+            echo $ir;
         }
         return cli_finish(0);
     }
 
-    return cli_finish(cli_run_build_or_exec($ca, $prog, $compiler_exe));
+    return cli_finish(cli_run_build_or_exec($ca, $prog, $compiler_exe, $tm));
 }

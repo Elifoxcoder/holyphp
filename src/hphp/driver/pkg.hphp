@@ -154,6 +154,14 @@ fn pkg_find_bundled_libs_dir(): string {
         }
         $cur = $parent;
     }
+    // Standalone HPHPRT01 bundle fallback (for offline `hphp create` / `hphp install` outside the repo).
+    $bundle = cache_ensure_bundle_dir();
+    if (strlen($bundle) > 0) {
+        $blib = util_path_join($bundle, "lib");
+        if (is_dir($blib) && file_exists(util_path_join($blib, "testing/testing.hphp"))) {
+            return $blib;
+        }
+    }
     return "";
 }
 

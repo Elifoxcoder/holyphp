@@ -1,0 +1,563 @@
+// src/hphp/driver/fmt.hphp — Deterministic HolyPHP source code formatter.
+// Prefix: fmt_ / FmtState / FmtFrame.
+// Exports: fmt_source(string $src): string (used by cli.hphp and driver/lsp.hphp).
+// Requires: core/util.hphp imported before this file.
+// Rules: No top-level statements, no enum/Class::CONST, no ?Class prefix fields,
+// <40 locals per function, no param reassignment.
+
+class FmtFrame {
+    public int $delim;       // 123 '{', 91 '[', 40 '('
+    public int $line_no;
+    public int $saved_indent;
+    public int $next_indent;
+    public bool $is_switch;
+    public bool $case_body;
+
+    public function __construct(int $delim, int $line_no, int $saved_indent, int $next_indent, bool $is_switch) {
+        $this->delim = $delim;
+        $this->line_no = $line_no;
+        $this->saved_indent = $saved_indent;
+        $this->next_indent = $next_indent;
+        $this->is_switch = $is_switch;
+        $this->case_body = false;
+    }
+}
+
+class FmtState {
+    public [FmtFrame] $stack;
+    public bool $in_block_comment;
+    public bool $block_is_doc;
+    public int $block_indent;
+    public int $in_str;         // 0 = none, 34 = '"', 39 = "'"
+    public int $str_interp_depth;
+    public string $heredoc_tag;
+    public int $cur_line;
+    public int $line_base;
+    public bool $saw_switch_kw;
+
+    public function __construct() {
+        $this->stack = [];
+        $this->in_block_comment = false;
+        $this->block_is_doc = false;
+        $this->block_indent = 0;
+        $this->in_str = 0;
+        $this->str_interp_depth = 0;
+        $this->heredoc_tag = "";
+        $this->cur_line = 0;
+        $this->line_base = 0;
+        $this->saw_switch_kw = false;
+    }
+}
+
+fn fmt_rtrim_ws(string $s): string {
+    $n = strlen($s);
+    while ($n > 0) {
+        $c = str_u8_at($s, $n - 1);
+        if ($c == 32 || $c == 9 || $c == 13) {
+            $n = $n - 1;
+        } else {
+            break;
+        }
+    }
+    return substr($s, 0, $n);
+}
+
+fn fmt_ltrim_ws(string $s): string {
+    $n = strlen($s);
+    $i = 0;
+    while ($i < $n) {
+        $c = str_u8_at($s, $i);
+        if ($c == 32 || $c == 9) {
+            $i = $i + 1;
+        } else {
+            break;
+        }
+    }
+    return substr($s, $i, $n - $i);
+}
+
+fn fmt_indent_str(int $level): string {
+    if ($level <= 0) {
+        return "";
+    }
+    return str_repeat(" ", $level * 4);
+}
+
+fn fmt_stack_next_indent(FmtState $st): int {
+    $n = count($st->stack);
+    if ($n == 0) {
+        return 0;
+    }
+    $top = $st->stack[$n - 1];
+    return $top->next_indent;
+}
+
+fn fmt_top_is_paren_or_bracket(FmtState $st): bool {
+    $n = count($st->stack);
+    if ($n == 0) {
+        return false;
+    }
+    $d = $st->stack[$n - 1]->delim;
+    return $d == 40 || $d == 91;
+}
+
+fn fmt_top_is_switch(FmtState $st): bool {
+    $n = count($st->stack);
+    if ($n == 0) {
+        return false;
+    }
+    return $st->stack[$n - 1]->is_switch;
+}
+
+fn fmt_is_open_or_close_tag(string $t): bool {
+    if (str_starts_with($t, "<?hphp") || str_starts_with($t, "<?HPHP")) {
+        $n = strlen($t);
+        if ($n == 6) { return true; }
+        $c = str_u8_at($t, 6);
+        return $c == 32 || $c == 9;
+    }
+    if (str_starts_with($t, "<?php") || str_starts_with($t, "<?PHP")) {
+        $n = strlen($t);
+        if ($n == 5) { return true; }
+        $c = str_u8_at($t, 5);
+        return $c == 32 || $c == 9;
+    }
+    if ($t === "<?" || str_starts_with($t, "<? ") || str_starts_with($t, "<?\t")) {
+        return true;
+    }
+    if (str_starts_with($t, "?>")) {
+        return true;
+    }
+    return false;
+}
+
+fn fmt_is_case_or_default(string $t): bool {
+    $n = strlen($t);
+    if ($n >= 5 && str_starts_with($t, "case")) {
+        $c4 = str_u8_at($t, 4);
+        if ($c4 == 32 || $c4 == 9 || $c4 == 40) {
+            return true;
+        }
+    }
+    if ($n >= 8 && str_starts_with($t, "default")) {
+        $c7 = str_u8_at($t, 7);
+        if ($c7 == 58 || $c7 == 32 || $c7 == 9) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn fmt_is_continuation_line(string $t): bool {
+    $n = strlen($t);
+    if ($n < 2) {
+        return false;
+    }
+    if (str_starts_with($t, "->") || str_starts_with($t, "?->")) {
+        return true;
+    }
+    if (str_starts_with($t, "&&") || str_starts_with($t, "||") || str_starts_with($t, "??")) {
+        return true;
+    }
+    if (str_u8_at($t, 0) == 46) {
+        $c1 = str_u8_at($t, 1);
+        if ($c1 == 32 || $c1 == 9 || $c1 == 34 || $c1 == 39 || $c1 == 36) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn fmt_match_heredoc_open(string $line, int $pos): string {
+    $n = strlen($line);
+    $p = $pos + 3; // after "<<<"
+    while ($p < $n && (str_u8_at($line, $p) == 32 || str_u8_at($line, $p) == 9)) {
+        $p = $p + 1;
+    }
+    if ($p >= $n) {
+        return "";
+    }
+    $q = 0;
+    $c = str_u8_at($line, $p);
+    if ($c == 34 || $c == 39) {
+        $q = $c;
+        $p = $p + 1;
+    }
+    if ($p >= $n || !util_is_alpha(str_u8_at($line, $p))) {
+        return "";
+    }
+    $start = $p;
+    while ($p < $n && util_is_alnum(str_u8_at($line, $p))) {
+        $p = $p + 1;
+    }
+    $tag = substr($line, $start, $p - $start);
+    if ($q != 0) {
+        if ($p >= $n || str_u8_at($line, $p) != $q) {
+            return "";
+        }
+        $p = $p + 1;
+    }
+    while ($p < $n && (str_u8_at($line, $p) == 32 || str_u8_at($line, $p) == 9 || str_u8_at($line, $p) == 13)) {
+        $p = $p + 1;
+    }
+    if ($p != $n) {
+        return "";
+    }
+    return $tag;
+}
+
+fn fmt_is_heredoc_close(string $raw_line, string $tag): int {
+    $t = fmt_ltrim_ws($raw_line);
+    $tlen = strlen($tag);
+    if ($tlen == 0 || !str_starts_with($t, $tag)) {
+        return -1;
+    }
+    $n = strlen($t);
+    if ($n == $tlen) {
+        return $n;
+    }
+    $nx = str_u8_at($t, $tlen);
+    if ($nx == 59 || $nx == 44 || $nx == 41 || $nx == 93 || $nx == 32 || $nx == 9 || $nx == 13) {
+        return $tlen;
+    }
+    return -1;
+}
+
+fn fmt_push_delim(FmtState $st, int $delim): void {
+    $is_sw = false;
+    if ($delim == 123 && $st->saw_switch_kw) {
+        $is_sw = true;
+        $st->saw_switch_kw = false;
+    }
+    $base = $st->line_base;
+    $fr = new FmtFrame($delim, $st->cur_line, $base, $base + 1, $is_sw);
+    array_push($st->stack, $fr);
+}
+
+fn fmt_pop_delim(FmtState $st, int $close_ch): int {
+    $n = count($st->stack);
+    if ($n == 0) {
+        return -1;
+    }
+    $want = 123;
+    if ($close_ch == 93) { $want = 91; }
+    elseif ($close_ch == 41) { $want = 40; }
+    $top = $st->stack[$n - 1];
+    if ($top->delim != $want) {
+        // Best-effort match if stack is unbalanced
+        return -1;
+    }
+    array_pop($st->stack);
+    if ($top->line_no < $st->cur_line) {
+        $st->line_base = $top->saved_indent;
+    }
+    return $top->saved_indent;
+}
+
+// Scan string interior starting at $pos until closing quote or end of line.
+// Returns index right after closing quote, or strlen($line) if string continues.
+fn fmt_scan_string_body(FmtState $st, string $line, int $start_pos): int {
+    $n = strlen($line);
+    $p = $start_pos;
+    $q = $st->in_str;
+    while ($p < $n) {
+        $c = str_u8_at($line, $p);
+        if ($q == 34 && $st->str_interp_depth > 0) {
+            if ($c == 123) {
+                $st->str_interp_depth = $st->str_interp_depth + 1;
+            } elseif ($c == 125) {
+                $st->str_interp_depth = $st->str_interp_depth - 1;
+            } elseif ($c == 92 && $p + 1 < $n) {
+                $p = $p + 2;
+                continue;
+            }
+            $p = $p + 1;
+            continue;
+        }
+        if ($c == 92 && $p + 1 < $n) {
+            $p = $p + 2;
+            continue;
+        }
+        if ($q == 34 && $c == 123 && $p + 1 < $n && str_u8_at($line, $p + 1) == 36) {
+            $st->str_interp_depth = 1;
+            $p = $p + 2;
+            continue;
+        }
+        if ($c == $q) {
+            $st->in_str = 0;
+            $st->str_interp_depth = 0;
+            return $p + 1;
+        }
+        $p = $p + 1;
+    }
+    return $n;
+}
+
+// Scan code portion of $line starting at $start_pos to update delimiter,
+// string, block-comment, and heredoc states. Returns last non-ws non-comment byte.
+fn fmt_scan_code_tail(FmtState $st, string $line, int $start_pos): int {
+    $n = strlen($line);
+    $p = $start_pos;
+    $last_sig = 0;
+    while ($p < $n) {
+        if ($st->in_block_comment) {
+            $c = str_u8_at($line, $p);
+            if ($c == 42 && $p + 1 < $n && str_u8_at($line, $p + 1) == 47) {
+                $st->in_block_comment = false;
+                $p = $p + 2;
+                continue;
+            }
+            $p = $p + 1;
+            continue;
+        }
+        if ($st->in_str != 0) {
+            $p = fmt_scan_string_body($st, $line, $p);
+            $last_sig = 34;
+            continue;
+        }
+        $c = str_u8_at($line, $p);
+        if ($c == 32 || $c == 9 || $c == 13) {
+            $p = $p + 1;
+            continue;
+        }
+        // Comments: // or /*
+        if ($c == 47 && $p + 1 < $n) {
+            $c1 = str_u8_at($line, $p + 1);
+            if ($c1 == 47) {
+                return $last_sig;
+            }
+            if ($c1 == 42) {
+                $st->in_block_comment = true;
+                $st->block_is_doc = ($p + 2 < $n && str_u8_at($line, $p + 2) == 42);
+                $st->block_indent = $st->line_base;
+                $p = $p + 2;
+                continue;
+            }
+        }
+        // Hash comment (#...), not attribute (#[)
+        if ($c == 35) {
+            $c1 = $p + 1 < $n ? str_u8_at($line, $p + 1) : 0;
+            if ($c1 != 91) {
+                return $last_sig;
+            }
+        }
+        // Heredoc / nowdoc: <<<IDENT
+        if ($c == 60 && $p + 2 < $n && str_u8_at($line, $p + 1) == 60 && str_u8_at($line, $p + 2) == 60) {
+            $tag = fmt_match_heredoc_open($line, $p);
+            if (strlen($tag) > 0) {
+                $st->heredoc_tag = $tag;
+                return $last_sig;
+            }
+        }
+        // Strings
+        if ($c == 34 || $c == 39) {
+            $st->in_str = $c;
+            $st->str_interp_depth = 0;
+            $p = fmt_scan_string_body($st, $line, $p + 1);
+            $last_sig = $c;
+            continue;
+        }
+        // Keywords (detect `switch`)
+        if (util_is_alpha($c)) {
+            $ws = $p;
+            while ($p < $n && util_is_alnum(str_u8_at($line, $p))) {
+                $p = $p + 1;
+            }
+            $word = substr($line, $ws, $p - $ws);
+            if ($word === "switch") {
+                $st->saw_switch_kw = true;
+            }
+            $last_sig = 97;
+            continue;
+        }
+        // Delimiters
+        if ($c == 123 || $c == 91 || $c == 40) {
+            fmt_push_delim($st, $c);
+            $last_sig = $c;
+            $p = $p + 1;
+            continue;
+        }
+        if ($c == 125 || $c == 93 || $c == 41) {
+            fmt_pop_delim($st, $c);
+            $last_sig = $c;
+            $p = $p + 1;
+            continue;
+        }
+        if ($c == 59) {
+            $st->saw_switch_kw = false;
+        }
+        $last_sig = $c;
+        $p = $p + 1;
+    }
+    return $last_sig;
+}
+
+fn fmt_format_block_comment_line(FmtState $st, string $raw_line): string {
+    $cleaned = fmt_rtrim_ws($raw_line);
+    $trimmed = fmt_ltrim_ws($cleaned);
+    $out_line = $cleaned;
+    if (strlen($trimmed) == 0) {
+        $out_line = "";
+    } elseif (str_starts_with($trimmed, "*/")) {
+        $pad = fmt_indent_str($st->block_indent) . ($st->block_is_doc ? " " : "");
+        $out_line = $pad . $trimmed;
+    } elseif (str_u8_at($trimmed, 0) == 42) {
+        $st->block_is_doc = true;
+        $out_line = fmt_indent_str($st->block_indent) . " " . $trimmed;
+    }
+    $st->line_base = fmt_stack_next_indent($st);
+    fmt_scan_code_tail($st, $trimmed, 0);
+    return $out_line;
+}
+
+fn fmt_format_code_line(FmtState $st, string $raw_line): string {
+    $trimmed = fmt_ltrim_ws(fmt_rtrim_ws($raw_line));
+    if (strlen($trimmed) == 0) {
+        return "";
+    }
+
+    if (fmt_is_open_or_close_tag($trimmed)) {
+        $st->line_base = 0;
+        fmt_scan_code_tail($st, $trimmed, 0);
+        return $trimmed;
+    }
+
+    // Pop any leading closing delimiters: }, ], )
+    $n = strlen($trimmed);
+    $p = 0;
+    $had_close = false;
+    $popped_indent = 0;
+    while ($p < $n) {
+        $c = str_u8_at($trimmed, $p);
+        if ($c == 125 || $c == 93 || $c == 41) {
+            $pi = fmt_pop_delim($st, $c);
+            if ($pi >= 0) {
+                $had_close = true;
+                $popped_indent = $pi;
+            }
+            $p = $p + 1;
+        } else {
+            break;
+        }
+    }
+
+    $is_case = false;
+    $render_indent = 0;
+    if ($had_close) {
+        $render_indent = $popped_indent;
+    } else {
+        $render_indent = fmt_stack_next_indent($st);
+    }
+    if (!$had_close && fmt_top_is_switch($st)) {
+        $top = $st->stack[count($st->stack) - 1];
+        if (fmt_is_case_or_default($trimmed)) {
+            $is_case = true;
+            $top->case_body = false;
+            $render_indent = $top->next_indent;
+        } elseif ($top->case_body) {
+            $render_indent = $top->next_indent + 1;
+        }
+    }
+
+    $cont_bonus = 0;
+    if (!$had_close && !$is_case && !fmt_top_is_paren_or_bracket($st) && fmt_is_continuation_line($trimmed)) {
+        $cont_bonus = 1;
+    }
+
+    $st->line_base = $render_indent;
+    $last_sig = fmt_scan_code_tail($st, $trimmed, $p);
+
+    if ($is_case && $last_sig == 58 && fmt_top_is_switch($st)) {
+        $top2 = $st->stack[count($st->stack) - 1];
+        $top2->case_body = true;
+    }
+
+    return fmt_indent_str($render_indent + $cont_bonus) . $trimmed;
+}
+
+// Format a HolyPHP source string deterministically:
+// - Normalizes line endings to LF
+// - Indents with 4 spaces per structural level
+// - Strips trailing whitespace on code & comment lines
+// - Preserves strings, heredocs, comments, <?hphp / <?php / <? / ?> byte-accurately
+// - Guarantees a single trailing newline (empty input returns "")
+fn fmt_source(string $src): string {
+    if (strlen($src) == 0) {
+        return "";
+    }
+    $bom = "";
+    $work = $src;
+    if (strlen($work) >= 3 &&
+        str_u8_at($work, 0) == 0xEF &&
+        str_u8_at($work, 1) == 0xBB &&
+        str_u8_at($work, 2) == 0xBF) {
+        $bom = substr($work, 0, 3);
+        $work = substr($work, 3, strlen($work) - 3);
+    }
+    // Normalize CRLF and CR to LF
+    $work = str_replace("\r\n", "\n", $work);
+    $work = str_replace("\r", "\n", $work);
+
+    $raw_lines = explode("\n", $work);
+    $nl = count($raw_lines);
+    $out_lines = [];
+    $st = new FmtState();
+
+    for ($i = 0; $i < $nl; $i++) {
+        $st->cur_line = $i + 1;
+        $line = strval($raw_lines[$i]);
+
+        // Inside heredoc/nowdoc: preserve raw bytes untouched
+        if (strlen($st->heredoc_tag) > 0) {
+            array_push($out_lines, $line);
+            $end_off = fmt_is_heredoc_close($line, $st->heredoc_tag);
+            if ($end_off >= 0) {
+                $st->heredoc_tag = "";
+                $t = fmt_ltrim_ws($line);
+                if ($end_off < strlen($t)) {
+                    $st->line_base = fmt_stack_next_indent($st);
+                    fmt_scan_code_tail($st, $t, $end_off);
+                }
+            }
+            continue;
+        }
+
+        // Inside multi-line string literal: preserve raw bytes untouched
+        if ($st->in_str != 0) {
+            array_push($out_lines, $line);
+            $st->line_base = fmt_stack_next_indent($st);
+            $after = fmt_scan_string_body($st, $line, 0);
+            if ($st->in_str == 0 && $after < strlen($line)) {
+                fmt_scan_code_tail($st, $line, $after);
+            }
+            continue;
+        }
+
+        // Inside multi-line block comment
+        if ($st->in_block_comment) {
+            array_push($out_lines, fmt_format_block_comment_line($st, $line));
+            continue;
+        }
+
+        // Regular code line
+        array_push($out_lines, fmt_format_code_line($st, $line));
+    }
+
+    // Trim trailing empty lines, then ensure single trailing newline
+    $end = count($out_lines);
+    while ($end > 0 && strlen(strval($out_lines[$end - 1])) == 0) {
+        $end = $end - 1;
+    }
+    if ($end == 0) {
+        return $bom;
+    }
+    $sb = sb_new();
+    if (strlen($bom) > 0) {
+        sb_put($sb, $bom);
+    }
+    for ($i = 0; $i < $end; $i++) {
+        sb_put($sb, strval($out_lines[$i]));
+        sb_put($sb, "\n");
+    }
+    return sb_take_safe($sb);
+}

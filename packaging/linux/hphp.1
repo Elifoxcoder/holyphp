@@ -1,0 +1,334 @@
+.TH HPHP 1 "2026-12-10" "HolyPHP 2.1.0" "User Commands"
+.SH NAME
+hphp \- self-hosted native x86-64 compiler and toolchain for HolyPHP
+.SH SYNOPSIS
+.B hphp
+.I file.hphp
+.RI [ prog-args ... ]
+.br
+.B hphp
+.I command
+.RI [ options ]
+.RI [ args ... ]
+.SH DESCRIPTION
+.B hphp
+is the standalone, zero-GCC native x86-64 compiler, formatter, documentation
+browser, package manager, and Language Server for the HolyPHP programming
+language.
+HolyPHP combines familiar PHP syntax with static types, ownership/borrow
+checking, deterministic reference counting, and direct ELF64 machine-code
+emission.
+.PP
+A single standalone
+.B hphp
+binary embeds the runtime static archives, the lean core standard library
+.RB ( testing ", " cli ", " http ", " dotenv ", " sqlite ", " async ", " thread ", " websocket ", " html ),
+and a full offline index of built-in function documentation.
+.SH OPENING TAGS
+HolyPHP source files may omit opening tags entirely, or begin with any of:
+.TP
+.B <?hphp
+Native HolyPHP opening tag. Must be followed by whitespace, a newline, or end
+of file.
+.TP
+.B <?php
+Standard PHP opening tag (100% supported for PHP compatibility).
+.TP
+.B <?
+Short opening tag (must be followed by whitespace, newline, or EOF).
+.TP
+.B <?=
+Shorthand echo tag.
+.TP
+.B ?>
+Closing tag; ignores the remainder of the line.
+.SH COMMANDS
+.SS Compilation & Execution
+.TP
+.BI "hphp run " "[flags] [file.hphp] [-- args...]"
+Compile (using the content-hash build cache) and execute a HolyPHP program.
+When invoked inside a project directory containing
+.I hphp.yaml
+without a file argument, runs the project's configured entry point.
+Running
+.BI "hphp " file.hphp
+is shorthand for
+.BR "hphp run" .
+.TP
+.BI "hphp dev " "[flags] [file.hphp] [-- args...]"
+Fast compile-and-run in unoptimized
+.RB ( \-O0 )
+development mode.
+.TP
+.BI "hphp build " "[flags] [file.hphp] [-o output]"
+Compile a HolyPHP program into a native x86-64 ELF executable linked directly
+via
+.BR ld (1).
+.TP
+.BI "hphp check " "[flags] [file.hphp]"
+Run lexing, parsing, import resolution, semantic type-checking, and borrow
+checking without emitting an executable.
+.TP
+.BI "hphp emit " "[flags] [file.hphp]"
+Inspect the compiler's middle-end SSA/TAC IR
+.RB ( \-\-emit=ir ,
+default) or x86-64 GAS assembly
+.RB ( \-\-emit=asm " / " \-\-asm ).
+.SS Developer Tools & Documentation
+.TP
+.BI "hphp fmt " "[file|dir] [--check] [--write]"
+Deterministically format HolyPHP source code with 4-space indentation, LF line
+endings, cleaned trailing whitespace, and a single trailing newline while
+preserving strings, comments, heredocs, and
+.BR <?hphp " / " <?php
+tags byte-accurately.
+Pass
+.B \-
+to format stdin to stdout,
+.B \-\-check
+for CI verification (exits 1 if any file differs), or
+.B \-\-write
+to rewrite files in place.
+.TP
+.BI "hphp doc " name
+Display the signature, return type, unsafe/module tags, description,
+parameters, runnable example, and related functions for any built-in function.
+.TP
+.BI "hphp doc --search " query
+Search all built-in functions by name or description.
+.TP
+.B hphp doctor
+Inspect the compiler binary, embedded
+.B HPHPRT01
+standalone bundle, runtime static archives, native linker
+.RB ( /usr/bin/ld ),
+.B libc6-dev
+CRT startup objects, environment variables, and build cache statistics.
+.TP
+.B hphp lsp
+Start the native compiler-backed Language Server Protocol (JSON-RPC 2.0 over
+stdin/stdout) for editors such as Visual Studio Code.
+.TP
+.BI "hphp help " "[command|topic]"
+Print the built-in manual for any command or topic
+.RB ( flags ", " env ", " tags ).
+.TP
+.B hphp version
+Print the HolyPHP compiler version.
+.SS Projects & Packages
+.TP
+.BI "hphp create " "[name] [-t console|web|lib|empty] [--yes] [--no-git]"
+Scaffold a new HolyPHP project with
+.IR hphp.yaml ,
+.IR hphp.lock ,
+and starter tests.
+.TP
+.BI "hphp install " "[pkg[@version]] [--dev] [--trust]"
+Install dependencies listed in
+.I hphp.yaml
+into
+.IR .hphp/packages/ ,
+or add and lock a new dependency. Outside a project, installs packages for the
+current user.
+.TP
+.BI "hphp update " "[pkg]"
+Update dependencies to the newest allowed semver version and refresh
+.IR hphp.lock .
+.TP
+.BI "hphp remove " pkg
+Remove a dependency from
+.IR hphp.yaml ,
+.IR hphp.lock ,
+and
+.IR .hphp/packages/ .
+.TP
+.B hphp deps
+List installed project dependencies and their trust levels.
+.TP
+.BI "hphp test " "[filter] [flags]"
+Run project test files under
+.IR tests/*.hphp .
+Supports
+.BR \-\-watch ,
+.BR \-\-time ,
+.BR \-\-verbose ,
+and optimization flags.
+.TP
+.BI "hphp pkg " "command [args]"
+Low-level package manager commands
+.RB ( "hphp pkg help" ).
+.SH OPTIONS
+.TP
+.BR \-O0 ", " \-\-debug
+Disable IR/backend optimizations for fastest compile times.
+.TP
+.B \-O1
+Enable basic IR optimizations.
+.TP
+.BR \-O2 ", " \-\-release
+Enable full IR and backend optimizations (default for
+.BR run ", " build ", " emit ).
+.TP
+.BI \-o " path"
+Write the compiled native executable to
+.IR path .
+.TP
+.B \-\-no-cache
+Bypass reading from and writing to the content-hash build cache.
+.TP
+.B \-\-verbose
+Print cache status, optimization level, runtime directory, and linker command.
+.TP
+.B \-\-time
+Print per-phase compilation timings
+.RB ( load/parse ", " sema ", " borrow ", " lower ", " opt ", " backend ", " link ", " total )
+to stderr.
+.TP
+.BI \-\-diag= mode
+Select diagnostic output format:
+.B rich
+(colored Cargo-style source frames),
+.B compact
+(single-line
+.IR file:line:col:\ sev:\ msg ),
+.B quiet
+(suppress diagnostic text), or
+.B json
+(machine-readable JSON array of
+.I {file,line,col,severity,message}
+objects for CI and IDEs).
+.TP
+.B \-\-strict
+Enforce memory/borrow safety checks and treat compiler warnings as errors.
+.TP
+.BI \-\-emit= ir|asm
+Select SSA IR or x86-64 assembly output for
+.BR "hphp emit" .
+.TP
+.B \-\-watch
+Continuously watch source files and re-run
+.BR check ", " run ", " dev ", " build ", or " test
+automatically when changes are saved.
+.TP
+.B \-\-
+Stop parsing compiler flags; pass all remaining arguments directly to the
+executed program.
+.SH ENVIRONMENT
+.TP
+.B HPHP_HOME
+Base directory for user-installed packages and cache (default:
+.IR ~/.hphp ).
+.TP
+.B HPHP_PATH
+Colon-separated list of additional directories searched by
+.B import
+statements.
+.TP
+.B HPHP_OPT
+Default optimization level
+.RB ( \-O0 ", " \-O1 ", " \-O2 ).
+.TP
+.B HPHP_NO_CACHE
+When set to any non-empty value other than
+.BR 0 ,
+disables the build cache.
+.TP
+.B HPHP_DIAG
+Default diagnostic format
+.RB ( rich ", " compact ", " quiet ).
+.TP
+.B HPHP_VERBOSE
+When non-empty, enables verbose compiler and linker diagnostics.
+.TP
+.B HPHP_RT_DIR
+Override the directory containing runtime static archives
+.RB ( libhphp_*.a ).
+.TP
+.B HPHP_LD
+Override the native ELF64 linker executable (default:
+.IR /usr/bin/ld ).
+.TP
+.B HPHP_REGISTRY
+Override the package registry URL.
+.TP
+.B NO_COLOR
+When non-empty, disables ANSI color escape sequences in diagnostics.
+.SH FILES
+.TP
+.I ~/.hphp/cache/
+Content-hash cache of compiled native executables.
+.TP
+.I ~/.hphp/bundle-<hash>/
+Extracted standalone runtime archives, core libraries, and
+.IR docs/builtins.tsv .
+.TP
+.I hphp.yaml
+Project manifest (name, entry, dependencies).
+.TP
+.I hphp.lock
+Reproducible dependency lockfile with SHA-256 checksums.
+.SH EXAMPLES
+Run a program using the native
+.B <?hphp
+tag with per-phase timings:
+.PP
+.RS 4
+.nf
+cat > hello.hphp <<'EOF'
+<?hphp
+fn greet(string $who): string {
+    return "Hello, " . $who . "!";
+}
+echo greet("HolyPHP") . "\\n";
+EOF
+hphp run --time --no-cache hello.hphp
+.fi
+.RE
+.PP
+Build an optimized release binary:
+.PP
+.RS 4
+.nf
+hphp build --release hello.hphp -o hello
+./hello
+.fi
+.RE
+.PP
+Emit machine-readable JSON diagnostics in CI:
+.PP
+.RS 4
+.nf
+hphp check --diag=json src/main.hphp
+.fi
+.RE
+.PP
+Look up built-in function documentation offline:
+.PP
+.RS 4
+.nf
+hphp doc strlen
+hphp doc --search sqlite
+.fi
+.RE
+.PP
+Check formatting across a project:
+.PP
+.RS 4
+.nf
+hphp fmt --check src/
+hphp fmt --write src/
+.fi
+.RE
+.SH DIAGNOSTICS
+.B hphp
+exits with status
+.B 0
+on success and non-zero on compilation, verification, or tooling errors.
+For
+.B hphp run
+and
+.BR "hphp dev" ,
+the exit status of the executed HolyPHP program is forwarded verbatim
+(uncaught runtime exceptions exit with status 255).
+.SH SEE ALSO
+.BR ld (1)
