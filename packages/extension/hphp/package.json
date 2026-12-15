@@ -2,8 +2,9 @@
   "name": "holyphp",
   "displayName": "HolyPHP Language Support",
   "description": "Native compiler-backed HolyPHP Language Server (LSP 3.17): live type & borrow diagnostics, method doc-comments, hover, completion, signature help, go-to-definition, formatting, inlay hints, and CLI commands.",
-  "version": "0.4.0",
+  "version": "0.5.1",
   "publisher": "holyphp",
+  "icon": "icons/hphp-logo.png",
   "license": "MIT",
   "private": true,
   "engines": {
@@ -33,7 +34,18 @@
           ".hphp"
         ],
         "firstLine": "^<\\?(?:hphp|php)\\b",
-        "configuration": "./language-configuration.json"
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/hphp-file.png",
+          "dark": "./icons/hphp-file.png"
+        }
+      }
+    ],
+    "iconThemes": [
+      {
+        "id": "material-icon-theme-holyphp",
+        "label": "Material Icon Theme + HolyPHP",
+        "path": "./icons/material-holyphp-icon-theme.json"
       }
     ],
     "grammars": [
@@ -105,7 +117,12 @@
     "commands": [
       {
         "command": "holyphp.run",
-        "title": "HolyPHP: Run current file"
+        "title": "HolyPHP: Run Project or Current File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "holyphp.runFile",
+        "title": "HolyPHP: Run Current File"
       },
       {
         "command": "holyphp.build",
@@ -146,8 +163,21 @@
       {
         "command": "holyphp.builtins",
         "title": "HolyPHP: Browse Built-in Reference"
+      },
+      {
+        "command": "holyphp.enableMaterialIconTheme",
+        "title": "HolyPHP: Enable HolyPHP Icon with Material Icon Theme"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "holyphp.run",
+          "when": "editorLangId == holyphp || resourceExtname == .hphp",
+          "group": "navigation"
+        }
+      ]
+    },
     "keybindings": [
       {
         "command": "holyphp.run",

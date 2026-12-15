@@ -68,6 +68,14 @@ const vscode = {
     Function: 11, Constant: 13, Object: 18,
   },
   StatusBarAlignment: { Left: 1, Right: 2 },
+  ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+  env: {
+    shell: "powershell.exe",
+  },
+  extensions: {
+    getExtension: () => undefined,
+    onDidChange: () => ({ dispose() {} }),
+  },
   languages: {
     registerCompletionItemProvider: (sel, p) => { registrations.completion.push(p); return { dispose() {} }; },
     registerHoverProvider: (sel, p) => { registrations.hover.push(p); return { dispose() {} }; },
@@ -88,11 +96,17 @@ const vscode = {
   },
   window: {
     activeTextEditor: undefined,
+    terminals: [],
     createStatusBarItem: () => {
       statusBar = { text: "", tooltip: "", command: "", show() {}, hide() {}, dispose() {} };
       return statusBar;
     },
-    createTerminal: () => ({ show() {}, sendText() {} }),
+    createTerminal: (name) => {
+      const term = { name, shown: false, commands: [], show() { this.shown = true; }, sendText(t) { this.commands.push(t); } };
+      vscode.window.terminals.push(term);
+      return term;
+    },
+    showInformationMessage: () => Promise.resolve(undefined),
     showWarningMessage: () => Promise.resolve(undefined),
     onDidChangeActiveTextEditor: () => ({ dispose() {} }),
   },

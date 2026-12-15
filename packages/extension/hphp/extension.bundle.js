@@ -1,11 +1,7 @@
 "use strict";
 var __getOwnPropNames = Object.getOwnPropertyNames;
 var __commonJS = (cb, mod) => function __require() {
-  try {
-    return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
-  } catch (e) {
-    throw mod = 0, e;
-  }
+  return mod || (0, cb[__getOwnPropNames(cb)[0]])((mod = { exports: {} }).exports, mod), mod.exports;
 };
 
 // node_modules/vscode-languageclient/lib/common/utils/is.js
@@ -9642,7 +9638,7 @@ var require_minimatch = __commonJS({
     module2.exports = minimatch;
     var path2 = require_path();
     minimatch.sep = path2.sep;
-    var GLOBSTAR = /* @__PURE__ */ Symbol("globstar **");
+    var GLOBSTAR = Symbol("globstar **");
     minimatch.GLOBSTAR = GLOBSTAR;
     var expand = require_brace_expansion();
     var plTypes = {
@@ -9706,7 +9702,7 @@ var require_minimatch = __commonJS({
         throw new TypeError("pattern is too long");
       }
     };
-    var SUBPARSE = /* @__PURE__ */ Symbol("subparse");
+    var SUBPARSE = Symbol("subparse");
     minimatch.makeRe = (pattern, options) => new Minimatch(pattern, options || {}).makeRe();
     minimatch.match = (list, pattern, options = {}) => {
       const mm = new Minimatch(pattern, options);
@@ -17291,7 +17287,7 @@ var require_cmp = __commonJS({
 var require_comparator = __commonJS({
   "node_modules/semver/classes/comparator.js"(exports2, module2) {
     "use strict";
-    var ANY = /* @__PURE__ */ Symbol("SemVer ANY");
+    var ANY = Symbol("SemVer ANY");
     var Comparator = class _Comparator {
       static get ANY() {
         return ANY;
@@ -19378,6 +19374,458 @@ var require_format = __commonJS({
   }
 });
 
+// lib/icon-theme.js
+var require_icon_theme = __commonJS({
+  "lib/icon-theme.js"(exports2, module2) {
+    "use strict";
+    var fs2 = require("fs");
+    var path2 = require("path");
+    var os2 = require("os");
+    var MATERIAL_EXT_ID2 = "PKief.material-icon-theme";
+    var HOLYPHP_THEME_ID2 = "material-icon-theme-holyphp";
+    var SYNC_STATE_FILE = ".material-sync-state.json";
+    var DEFAULT_THEME_REL = "./icons/material-holyphp-icon-theme.json";
+    var DEFAULT_ICON_REL = "./hphp-file.png";
+    function compareSemverDesc(a, b) {
+      const pa = String(a || "0.0.0").split(/[^0-9]+/).map((n) => parseInt(n, 10) || 0);
+      const pb = String(b || "0.0.0").split(/[^0-9]+/).map((n) => parseInt(n, 10) || 0);
+      const len = Math.max(pa.length, pb.length);
+      for (let i = 0; i < len; i++) {
+        const diff = (pb[i] || 0) - (pa[i] || 0);
+        if (diff !== 0) return diff;
+      }
+      return 0;
+    }
+    function defaultExtensionSearchDirs(homeDir = os2.homedir()) {
+      if (!homeDir) return [];
+      return [
+        path2.join(homeDir, ".vscode", "extensions"),
+        path2.join(homeDir, ".antigravity", "extensions"),
+        path2.join(homeDir, ".vscode-insiders", "extensions"),
+        path2.join(homeDir, ".cursor", "extensions")
+      ];
+    }
+    function readJsonSafe(filePath) {
+      try {
+        return JSON.parse(fs2.readFileSync(filePath, "utf8"));
+      } catch (_) {
+        return null;
+      }
+    }
+    function resolveMaterialManifestPath(extPath) {
+      if (!extPath) return null;
+      const distManifest = path2.join(extPath, "dist", "material-icons.json");
+      if (fs2.existsSync(distManifest)) return distManifest;
+      const pkg = readJsonSafe(path2.join(extPath, "package.json"));
+      const themes = pkg && pkg.contributes && Array.isArray(pkg.contributes.iconThemes) ? pkg.contributes.iconThemes : [];
+      for (const theme of themes) {
+        if (!theme || typeof theme.path !== "string") continue;
+        const candidate = path2.resolve(extPath, theme.path);
+        if (fs2.existsSync(candidate)) return candidate;
+      }
+      return null;
+    }
+    function isInsideDir(parentDir, childPath) {
+      const rel = path2.relative(path2.resolve(parentDir), path2.resolve(childPath));
+      return rel !== "" && !rel.startsWith("..") && !path2.isAbsolute(rel);
+    }
+    function findMaterialIconThemeExtension2(options = {}) {
+      const vscodeApi = options.vscode;
+      const homeDir = options.homeDir || os2.homedir();
+      const searchDirs = options.searchDirs || defaultExtensionSearchDirs(homeDir);
+      if (vscodeApi && vscodeApi.extensions && typeof vscodeApi.extensions.getExtension === "function") {
+        const activeExt = vscodeApi.extensions.getExtension(MATERIAL_EXT_ID2);
+        if (activeExt && activeExt.extensionPath) {
+          const manifestPath = resolveMaterialManifestPath(activeExt.extensionPath);
+          if (manifestPath) {
+            const pkg = activeExt.packageJSON || readJsonSafe(path2.join(activeExt.extensionPath, "package.json")) || {};
+            return {
+              extensionPath: activeExt.extensionPath,
+              version: String(pkg.version || "0.0.0"),
+              manifestPath,
+              source: "vscode.extensions"
+            };
+          }
+        }
+      }
+      const candidates = [];
+      for (const dir of searchDirs) {
+        if (!dir || !fs2.existsSync(dir)) continue;
+        const obsolete = readJsonSafe(path2.join(dir, ".obsolete")) || {};
+        let entries = [];
+        try {
+          entries = fs2.readdirSync(dir, { withFileTypes: true });
+        } catch (_) {
+          continue;
+        }
+        for (const ent of entries) {
+          if (!ent.isDirectory()) continue;
+          if (obsolete[ent.name]) continue;
+          const extPath = path2.join(dir, ent.name);
+          const nameLower = ent.name.toLowerCase();
+          let pkg = null;
+          if (!nameLower.startsWith("pkief.material-icon-theme")) {
+            pkg = readJsonSafe(path2.join(extPath, "package.json"));
+            const id = pkg && pkg.publisher && pkg.name ? `${pkg.publisher}.${pkg.name}`.toLowerCase() : "";
+            if (id !== MATERIAL_EXT_ID2.toLowerCase()) continue;
+          } else {
+            pkg = readJsonSafe(path2.join(extPath, "package.json"));
+          }
+          const manifestPath = resolveMaterialManifestPath(extPath);
+          if (!manifestPath) continue;
+          const fallbackVer = (ent.name.match(/-(\d+\.\d+\.\d+.*)$/) || [])[1] || "0.0.0";
+          candidates.push({
+            extensionPath: extPath,
+            version: String(pkg && pkg.version || fallbackVer),
+            manifestPath,
+            source: dir
+          });
+        }
+      }
+      if (candidates.length === 0) return null;
+      candidates.sort((a, b) => compareSemverDesc(a.version, b.version));
+      return candidates[0];
+    }
+    function buildDefaultHolyPhpTheme(iconAssetRelPath = DEFAULT_ICON_REL, languageId = "holyphp") {
+      return {
+        hidesExplorerArrows: false,
+        iconDefinitions: {
+          holyphp: { iconPath: iconAssetRelPath }
+        },
+        fileExtensions: {
+          hphp: "holyphp"
+        },
+        languageIds: {
+          [languageId]: "holyphp"
+        }
+      };
+    }
+    function mergeMaterialIconTheme(materialManifest, options = {}) {
+      const iconAssetRelPath = options.iconAssetRelPath || DEFAULT_ICON_REL;
+      const languageId = options.languageId || "holyphp";
+      const base = materialManifest && typeof materialManifest === "object" ? JSON.parse(JSON.stringify(materialManifest)) : buildDefaultHolyPhpTheme(iconAssetRelPath, languageId);
+      if (!base.iconDefinitions || typeof base.iconDefinitions !== "object") {
+        base.iconDefinitions = {};
+      }
+      base.iconDefinitions.holyphp = { iconPath: iconAssetRelPath };
+      if (!base.fileExtensions || typeof base.fileExtensions !== "object") {
+        base.fileExtensions = {};
+      }
+      base.fileExtensions.hphp = "holyphp";
+      if (!base.languageIds || typeof base.languageIds !== "object") {
+        base.languageIds = {};
+      }
+      base.languageIds[languageId] = "holyphp";
+      for (const section of ["light", "highContrast"]) {
+        const sub = base[section];
+        if (!sub || typeof sub !== "object") continue;
+        if (sub.fileExtensions && typeof sub.fileExtensions === "object") {
+          sub.fileExtensions.hphp = "holyphp";
+        }
+        if (sub.languageIds && typeof sub.languageIds === "object") {
+          sub.languageIds[languageId] = "holyphp";
+        }
+      }
+      return base;
+    }
+    function copyMaterialAssetsAndRewritePaths(manifest, manifestPath, materialExtPath, ourIconsDir) {
+      const manifestDir = path2.dirname(manifestPath);
+      const materialIconsRoot = path2.join(materialExtPath, "icons");
+      const cacheIconsDir = path2.join(ourIconsDir, "material-icons");
+      const cacheFontsDir = path2.join(ourIconsDir, "material-fonts");
+      if (manifest.iconDefinitions && typeof manifest.iconDefinitions === "object") {
+        for (const def of Object.values(manifest.iconDefinitions)) {
+          if (!def || typeof def.iconPath !== "string" || !def.iconPath.trim()) continue;
+          const srcAsset = path2.resolve(manifestDir, def.iconPath);
+          if (!isInsideDir(materialExtPath, srcAsset) || !fs2.existsSync(srcAsset)) continue;
+          const relFromIcons = isInsideDir(materialIconsRoot, srcAsset) ? path2.relative(materialIconsRoot, srcAsset) : path2.basename(srcAsset);
+          const destAsset = path2.join(cacheIconsDir, relFromIcons);
+          fs2.mkdirSync(path2.dirname(destAsset), { recursive: true });
+          fs2.copyFileSync(srcAsset, destAsset);
+          def.iconPath = "./material-icons/" + relFromIcons.split(path2.sep).join("/");
+        }
+      }
+      if (Array.isArray(manifest.fonts)) {
+        for (const font of manifest.fonts) {
+          if (!font || !Array.isArray(font.src)) continue;
+          for (const srcItem of font.src) {
+            if (!srcItem || typeof srcItem.path !== "string") continue;
+            const srcFont = path2.resolve(manifestDir, srcItem.path);
+            if (!isInsideDir(materialExtPath, srcFont) || !fs2.existsSync(srcFont)) continue;
+            const relFont = path2.basename(srcFont);
+            const destFont = path2.join(cacheFontsDir, relFont);
+            fs2.mkdirSync(path2.dirname(destFont), { recursive: true });
+            fs2.copyFileSync(srcFont, destFont);
+            srcItem.path = "./material-fonts/" + relFont;
+          }
+        }
+      }
+      return manifest;
+    }
+    function readSyncState(ourIconsDir) {
+      return readJsonSafe(path2.join(ourIconsDir, SYNC_STATE_FILE));
+    }
+    function writeDefaultThemeIfNeeded(ourIconsDir) {
+      const themePath = path2.join(ourIconsDir, "material-holyphp-icon-theme.json");
+      if (!fs2.existsSync(themePath)) {
+        fs2.mkdirSync(ourIconsDir, { recursive: true });
+        fs2.writeFileSync(themePath, JSON.stringify(buildDefaultHolyPhpTheme(), null, 2) + "\n", "utf8");
+      }
+      return themePath;
+    }
+    function syncMaterialIconTheme2(options = {}) {
+      const extensionPath = options.extensionPath;
+      if (!extensionPath) {
+        throw new Error("extensionPath is required");
+      }
+      const ourIconsDir = path2.join(extensionPath, "icons");
+      const themePath = path2.join(ourIconsDir, "material-holyphp-icon-theme.json");
+      const statePath = path2.join(ourIconsDir, SYNC_STATE_FILE);
+      const found = findMaterialIconThemeExtension2(options);
+      if (!found) {
+        writeDefaultThemeIfNeeded(ourIconsDir);
+        return {
+          synced: false,
+          reason: "material-not-installed",
+          themePath
+        };
+      }
+      const prevState = readSyncState(ourIconsDir);
+      if (!options.force && prevState && prevState.version === found.version && prevState.sourcePath === found.extensionPath && fs2.existsSync(themePath) && fs2.existsSync(path2.join(ourIconsDir, "material-icons"))) {
+        return {
+          synced: true,
+          upToDate: true,
+          version: found.version,
+          sourcePath: found.extensionPath,
+          themePath
+        };
+      }
+      const rawManifest = readJsonSafe(found.manifestPath);
+      if (!rawManifest || typeof rawManifest !== "object") {
+        writeDefaultThemeIfNeeded(ourIconsDir);
+        return {
+          synced: false,
+          reason: "invalid-material-manifest",
+          materialPath: found.manifestPath,
+          themePath
+        };
+      }
+      fs2.mkdirSync(ourIconsDir, { recursive: true });
+      const cloned = JSON.parse(JSON.stringify(rawManifest));
+      copyMaterialAssetsAndRewritePaths(cloned, found.manifestPath, found.extensionPath, ourIconsDir);
+      const merged = mergeMaterialIconTheme(cloned, {
+        iconAssetRelPath: DEFAULT_ICON_REL,
+        languageId: "holyphp"
+      });
+      fs2.writeFileSync(themePath, JSON.stringify(merged, null, 2) + "\n", "utf8");
+      fs2.writeFileSync(
+        statePath,
+        JSON.stringify(
+          {
+            version: found.version,
+            sourcePath: found.extensionPath,
+            syncedAt: (/* @__PURE__ */ new Date()).toISOString()
+          },
+          null,
+          2
+        ) + "\n",
+        "utf8"
+      );
+      return {
+        synced: true,
+        upToDate: false,
+        version: found.version,
+        sourcePath: found.extensionPath,
+        themePath
+      };
+    }
+    module2.exports = {
+      MATERIAL_EXT_ID: MATERIAL_EXT_ID2,
+      HOLYPHP_THEME_ID: HOLYPHP_THEME_ID2,
+      SYNC_STATE_FILE,
+      DEFAULT_THEME_REL,
+      DEFAULT_ICON_REL,
+      compareSemverDesc,
+      defaultExtensionSearchDirs,
+      resolveMaterialManifestPath,
+      findMaterialIconThemeExtension: findMaterialIconThemeExtension2,
+      buildDefaultHolyPhpTheme,
+      mergeMaterialIconTheme,
+      syncMaterialIconTheme: syncMaterialIconTheme2,
+      readSyncState
+    };
+  }
+});
+
+// lib/runner.js
+var require_runner = __commonJS({
+  "lib/runner.js"(exports2, module2) {
+    "use strict";
+    var fs2 = require("fs");
+    var path2 = require("path");
+    function needsShellQuoting(value) {
+      const s = String(value || "");
+      if (!s) return true;
+      return /[\s"'`$&|;<>()[\]{}*?~#]/.test(s);
+    }
+    function detectShellKind2(shellPath) {
+      const s = String(shellPath || "").trim();
+      if (!s) {
+        if (process.platform === "win32") return "powershell";
+        return "posix";
+      }
+      const base = path2.posix.basename(s.replace(/\\/g, "/")).toLowerCase();
+      if (/pwsh|powershell/.test(base)) return "powershell";
+      if (/^cmd(\.exe)?$/.test(base)) return "cmd";
+      return "posix";
+    }
+    function quoteExecutable(exe, shellKind) {
+      const s = String(exe || "");
+      if (!needsShellQuoting(s)) return s;
+      if (shellKind === "powershell") {
+        return `& "${s.replace(/"/g, '`"')}"`;
+      }
+      if (shellKind === "cmd") {
+        return `"${s.replace(/"/g, '\\"')}"`;
+      }
+      return `'${s.replace(/'/g, "'\\''")}'`;
+    }
+    function quoteArg(arg, shellKind) {
+      const s = String(arg || "");
+      if (!needsShellQuoting(s)) return s;
+      if (shellKind === "powershell") {
+        return `"${s.replace(/"/g, '`"')}"`;
+      }
+      if (shellKind === "cmd") {
+        return `"${s.replace(/"/g, '\\"')}"`;
+      }
+      return `'${s.replace(/'/g, "'\\''")}'`;
+    }
+    function buildRunCommand2({ compilerPath, filePath, projectRoot = "", shellKind = "posix" }) {
+      const target = projectRoot ? (() => {
+        const rel = path2.relative(projectRoot, filePath);
+        if (rel && !rel.startsWith("..") && !path2.isAbsolute(rel)) {
+          return rel.split(path2.sep).join("/");
+        }
+        return filePath;
+      })() : filePath;
+      const runPart = `${quoteExecutable(compilerPath, shellKind)} run ${quoteArg(target, shellKind)}`;
+      if (!projectRoot) return runPart;
+      const cdTarget = quoteArg(projectRoot, shellKind);
+      if (shellKind === "powershell") {
+        return `cd ${cdTarget}; ${runPart}`;
+      }
+      if (shellKind === "cmd") {
+        return `cd /d ${cdTarget} && ${runPart}`;
+      }
+      return `cd ${cdTarget} && ${runPart}`;
+    }
+    function stripYamlComment(text) {
+      let quote = "";
+      for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) {
+          if (ch === quote) quote = "";
+          else if (quote === '"' && ch === "\\") i++;
+          continue;
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "#" && (i === 0 || text[i - 1] === " " || text[i - 1] === "	")) {
+          return text.slice(0, i);
+        }
+      }
+      return text;
+    }
+    function parseYamlScalar(raw) {
+      const cleaned = stripYamlComment(String(raw || "")).trim();
+      if (!cleaned || cleaned === "{}") return null;
+      if (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) {
+        return cleaned.slice(1, -1).replace(/\\n/g, "\n").replace(/\\t/g, "	").replace(/\\(.)/g, "$1");
+      }
+      if (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2) {
+        return cleaned.slice(1, -1).replace(/''/g, "'");
+      }
+      return cleaned;
+    }
+    function parseManifestEntry(manifestPath) {
+      let raw = "";
+      try {
+        raw = fs2.readFileSync(manifestPath, "utf8");
+      } catch (_) {
+        return null;
+      }
+      if (/\.json$/i.test(manifestPath)) {
+        try {
+          const parsed = JSON.parse(raw);
+          return parsed && typeof parsed.entry === "string" && parsed.entry.trim() ? parsed.entry.trim() : null;
+        } catch (_) {
+          return null;
+        }
+      }
+      for (const line of raw.split(/\r?\n/)) {
+        if (!line || /^\s/.test(line) || line.startsWith("#") || line.startsWith("-")) continue;
+        const m = /^entry\s*:(.*)$/.exec(line);
+        if (m) {
+          return parseYamlScalar(m[1]);
+        }
+      }
+      return null;
+    }
+    function isSameOrAncestor(ancestorDir, targetDir) {
+      if (!ancestorDir) return false;
+      const rel = path2.relative(path2.resolve(ancestorDir), path2.resolve(targetDir));
+      return rel === "" || !rel.startsWith("..") && !path2.isAbsolute(rel);
+    }
+    function findHolyPhpProject2(filePath, workspaceRoot = "") {
+      if (!filePath) return null;
+      const startDir = path2.dirname(path2.resolve(filePath));
+      const rootLimit = workspaceRoot && isSameOrAncestor(workspaceRoot, startDir) ? path2.resolve(workspaceRoot) : "";
+      let dir = startDir;
+      for (let depth = 0; depth < 32; depth++) {
+        for (const name of ["hphp.yaml", "hphp.json"]) {
+          const manifestPath = path2.join(dir, name);
+          if (!fs2.existsSync(manifestPath)) continue;
+          let st;
+          try {
+            st = fs2.statSync(manifestPath);
+          } catch (_) {
+            continue;
+          }
+          if (!st.isFile()) continue;
+          const entryRel = parseManifestEntry(manifestPath);
+          if (entryRel) {
+            const entryPath = path2.resolve(dir, entryRel);
+            if (fs2.existsSync(entryPath)) {
+              return { root: dir, manifestPath, entry: entryPath };
+            }
+          }
+          const fallbackMain = path2.join(dir, "src", "main.hphp");
+          if (fs2.existsSync(fallbackMain)) {
+            return { root: dir, manifestPath, entry: fallbackMain };
+          }
+          return null;
+        }
+        if (rootLimit && path2.resolve(dir) === rootLimit) break;
+        const parent = path2.dirname(dir);
+        if (!parent || parent === dir) break;
+        dir = parent;
+      }
+      return null;
+    }
+    module2.exports = {
+      needsShellQuoting,
+      detectShellKind: detectShellKind2,
+      quoteExecutable,
+      quoteArg,
+      buildRunCommand: buildRunCommand2,
+      parseYamlScalar,
+      parseManifestEntry,
+      findHolyPhpProject: findHolyPhpProject2
+    };
+  }
+});
+
 // extension.js
 var vscode = require("vscode");
 var path = require("path");
@@ -19390,6 +19838,13 @@ var { collectSymbols } = require_symbols();
 var { parseCompilerOutput, rangeFor, samePath } = require_diagnostics();
 var { stripNonCode } = require_text();
 var { formatIndentation } = require_format();
+var {
+  HOLYPHP_THEME_ID,
+  MATERIAL_EXT_ID,
+  findMaterialIconThemeExtension,
+  syncMaterialIconTheme
+} = require_icon_theme();
+var { detectShellKind, buildRunCommand, findHolyPhpProject } = require_runner();
 var activeClient = null;
 var activeOutputChannel = null;
 var nativeLspCache = /* @__PURE__ */ new Map();
@@ -19466,13 +19921,6 @@ ${exitBody}`;
   }
   nativeLspCache.set(compilerPath, supported);
   return supported;
-}
-function quoteForShell(arg) {
-  const s = String(arg || "");
-  if (process.platform === "win32") {
-    return `"${s.replace(/"/g, '\\"')}"`;
-  }
-  return `'${s.replace(/'/g, "'\\''")}'`;
 }
 function runCompilerAsync(args, cwd, timeoutMs = 3e4) {
   const hphp = resolveCompilerPath();
@@ -19961,20 +20409,61 @@ function getActiveHolyFile() {
   }
   return { editor: ed, doc: ed.document, file };
 }
+function resolveRunTarget(resourceUri) {
+  if (resourceUri && resourceUri.fsPath && (!resourceUri.scheme || resourceUri.scheme === "file")) {
+    const docs = vscode.workspace.textDocuments || [];
+    const doc = docs.find((d) => d.uri && d.uri.fsPath && samePath(d.uri.fsPath, resourceUri.fsPath)) || null;
+    if (doc && doc.languageId !== "holyphp" && !/\.hphp$/i.test(resourceUri.fsPath)) {
+      vscode.window.showWarningMessage("HolyPHP: open a .hphp file first.");
+      return null;
+    }
+    return { doc, file: resourceUri.fsPath };
+  }
+  return getActiveHolyFile();
+}
+async function saveDirtyProjectFiles(targetDoc, projectRoot) {
+  if (targetDoc && targetDoc.isDirty && typeof targetDoc.save === "function") {
+    await targetDoc.save();
+  }
+  if (!projectRoot) return;
+  const rootResolved = path.resolve(projectRoot);
+  for (const doc of vscode.workspace.textDocuments || []) {
+    if (!doc || !doc.isDirty || typeof doc.save !== "function") continue;
+    if (doc === targetDoc) continue;
+    if (doc.uri && doc.uri.fsPath && doc.languageId === "holyphp") {
+      const rel = path.relative(rootResolved, path.resolve(doc.uri.fsPath));
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        await doc.save();
+      }
+    }
+  }
+}
+function runInHolyTerminal(filePath, projectRoot, logger) {
+  const hphp = resolveCompilerPath();
+  const term = (vscode.window.terminals || []).find((t) => t.name === "HolyPHP" && t.exitStatus === void 0) || vscode.window.createTerminal("HolyPHP");
+  const shellPath = term.creationOptions && term.creationOptions.shellPath || vscode.env && vscode.env.shell || "";
+  const shellKind = detectShellKind(shellPath);
+  const cmd = buildRunCommand({ compilerPath: hphp, filePath, projectRoot, shellKind });
+  term.show();
+  logger.log(`run: ${cmd}`);
+  term.sendText(cmd);
+}
 function registerCommands(ctx, logger, restartLspFn) {
   ctx.subscriptions.push(
-    vscode.commands.registerCommand("holyphp.run", async () => {
-      const target = getActiveHolyFile();
+    vscode.commands.registerCommand("holyphp.run", async (resourceUri) => {
+      const target = resolveRunTarget(resourceUri);
       if (!target) return;
-      if (target.doc.isDirty && typeof target.doc.save === "function") {
-        await target.doc.save();
-      }
-      const hphp = resolveCompilerPath();
-      const term = (vscode.window.terminals || []).find((t) => t.name === "HolyPHP") || vscode.window.createTerminal("HolyPHP");
-      term.show();
-      const cmd = `${quoteForShell(hphp)} run ${quoteForShell(target.file)}`;
-      logger.log(`run: ${cmd}`);
-      term.sendText(cmd);
+      const project = findHolyPhpProject(target.file, getWorkspaceRoot());
+      await saveDirtyProjectFiles(target.doc, project ? project.root : "");
+      runInHolyTerminal(project ? project.entry : target.file, project ? project.root : "", logger);
+    })
+  );
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.runFile", async (resourceUri) => {
+      const target = resolveRunTarget(resourceUri);
+      if (!target) return;
+      await saveDirtyProjectFiles(target.doc, "");
+      runInHolyTerminal(target.file, "", logger);
     })
   );
   ctx.subscriptions.push(
@@ -20176,6 +20665,103 @@ function startLanguageClient(ctx, logger, checker) {
   logger.log("language server started");
   return client;
 }
+async function setWorkbenchIconTheme(themeId) {
+  const wbCfg = vscode.workspace.getConfiguration("workbench");
+  if (!wbCfg || typeof wbCfg.update !== "function") return false;
+  const target = vscode.ConfigurationTarget ? vscode.ConfigurationTarget.Global : true;
+  await wbCfg.update("iconTheme", themeId, target);
+  return true;
+}
+function getWorkbenchIconTheme() {
+  const wbCfg = vscode.workspace.getConfiguration("workbench");
+  return wbCfg && typeof wbCfg.get === "function" ? wbCfg.get("iconTheme") : void 0;
+}
+function registerIconThemeSupport(ctx, logger) {
+  const markPrompted = () => {
+    if (ctx.globalState && typeof ctx.globalState.update === "function") {
+      Promise.resolve(ctx.globalState.update("holyphp.materialPromptDismissed", true)).catch(() => {
+      });
+    }
+  };
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.enableMaterialIconTheme", async () => {
+      let result;
+      try {
+        result = syncMaterialIconTheme({ extensionPath: ctx.extensionPath, vscode, force: true });
+      } catch (err) {
+        logger.log(`icon theme sync failed: ${err.message}`);
+        vscode.window.showWarningMessage(`HolyPHP: failed to sync Material Icon Theme (${err.message}).`);
+        return;
+      }
+      if (result.synced) {
+        await setWorkbenchIconTheme(HOLYPHP_THEME_ID);
+        markPrompted();
+        logger.log(`synced Material Icon Theme v${result.version} -> ${result.themePath}`);
+        if (typeof vscode.window.showInformationMessage === "function") {
+          vscode.window.showInformationMessage(
+            `HolyPHP: Enabled Material Icon Theme + HolyPHP (v${result.version}) for .hphp files.`
+          );
+        }
+        return;
+      }
+      const choice = typeof vscode.window.showInformationMessage === "function" ? await vscode.window.showInformationMessage(
+        "HolyPHP: PKief.material-icon-theme was not found locally. Use the built-in HolyPHP icon theme or install Material Icon Theme first.",
+        "Enable Basic HolyPHP Icon",
+        "Install Material Icon Theme"
+      ) : void 0;
+      if (choice === "Enable Basic HolyPHP Icon") {
+        await setWorkbenchIconTheme(HOLYPHP_THEME_ID);
+        markPrompted();
+      } else if (choice === "Install Material Icon Theme") {
+        vscode.commands.executeCommand("extension.open", MATERIAL_EXT_ID);
+      }
+    })
+  );
+  const maybeSyncOrPrompt = () => {
+    const currentTheme = getWorkbenchIconTheme();
+    if (currentTheme === HOLYPHP_THEME_ID) {
+      try {
+        const res = syncMaterialIconTheme({ extensionPath: ctx.extensionPath, vscode });
+        if (res.synced && !res.upToDate) {
+          logger.log(`auto-resynced Material Icon Theme v${res.version} into ${res.themePath}`);
+        }
+      } catch (err) {
+        logger.log(`icon theme auto-resync failed: ${err.message}`);
+      }
+      return;
+    }
+    if (currentTheme === "material-icon-theme") {
+      const alreadyPrompted = ctx.globalState && typeof ctx.globalState.get === "function" ? ctx.globalState.get("holyphp.materialPromptDismissed", false) : true;
+      if (alreadyPrompted) return;
+      const found = findMaterialIconThemeExtension({ vscode });
+      if (!found) return;
+      if (typeof vscode.window.showInformationMessage !== "function") return;
+      Promise.resolve(
+        vscode.window.showInformationMessage(
+          "HolyPHP: Material Icon Theme is active. Enable the HolyPHP halo icon for .hphp files alongside Material icons?",
+          "Enable",
+          "Not now"
+        )
+      ).then((choice) => {
+        markPrompted();
+        if (choice === "Enable") {
+          vscode.commands.executeCommand("holyphp.enableMaterialIconTheme");
+        }
+      }, () => {
+      });
+    }
+  };
+  maybeSyncOrPrompt();
+  if (vscode.extensions && typeof vscode.extensions.onDidChange === "function") {
+    ctx.subscriptions.push(
+      vscode.extensions.onDidChange(() => {
+        if (getWorkbenchIconTheme() === HOLYPHP_THEME_ID) {
+          maybeSyncOrPrompt();
+        }
+      })
+    );
+  }
+}
 function activate(ctx) {
   const logger = createLogger();
   const log = (msg) => logger.log(msg);
@@ -20193,6 +20779,7 @@ function activate(ctx) {
     startLanguageClient(ctx, logger, checker);
   };
   registerCommands(ctx, logger, restartLsp);
+  registerIconThemeSupport(ctx, logger);
   startLanguageClient(ctx, logger, checker);
 }
 function deactivate() {
@@ -20206,5 +20793,5 @@ function deactivate() {
 module.exports = {
   activate,
   deactivate,
-  _internals: { Checker, parseCompilerOutput, rangeFor, resolveCompilerPath, supportsNativeLsp }
+  _internals: { Checker, parseCompilerOutput, rangeFor, resolveCompilerPath, supportsNativeLsp, resolveRunTarget }
 };

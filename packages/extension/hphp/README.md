@@ -14,7 +14,8 @@ Production-grade VS Code language tooling for **HolyPHP 2.1+**, powered by the *
 
 ## Commands
 
-- `HolyPHP: Run current file` (`Ctrl+F5`)
+- `HolyPHP: Run Project or Current File` (`Ctrl+F5` or Editor Title Play button — runs project entrypoint if inside a HolyPHP project, otherwise active file)
+- `HolyPHP: Run Current File` (always runs only the active `.hphp` file)
 - `HolyPHP: Build native executable`
 - `HolyPHP: Check current file` (`Ctrl+Shift+M`)
 - `HolyPHP: Format current file`
@@ -25,6 +26,7 @@ Production-grade VS Code language tooling for **HolyPHP 2.1+**, powered by the *
 - `HolyPHP: Run Doctor`
 - `HolyPHP: Restart Language Server`
 - `HolyPHP: Browse Built-in Reference`
+- `HolyPHP: Enable HolyPHP Icon with Material Icon Theme`
 
 ## Settings
 

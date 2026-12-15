@@ -26,6 +26,13 @@ const { collectSymbols } = require("./lib/symbols");
 const { parseCompilerOutput, rangeFor, samePath } = require("./lib/diagnostics");
 const { stripNonCode } = require("./lib/text");
 const { formatIndentation } = require("./lib/format");
+const {
+  HOLYPHP_THEME_ID,
+  MATERIAL_EXT_ID,
+  findMaterialIconThemeExtension,
+  syncMaterialIconTheme,
+} = require("./lib/icon-theme");
+const { detectShellKind, buildRunCommand, findHolyPhpProject } = require("./lib/runner");
 
 let activeClient = null;
 let activeOutputChannel = null;
@@ -116,14 +123,6 @@ function supportsNativeLsp(compilerPath) {
   }
   nativeLspCache.set(compilerPath, supported);
   return supported;
-}
-
-function quoteForShell(arg) {
-  const s = String(arg || "");
-  if (process.platform === "win32") {
-    return `"${s.replace(/"/g, '\\"')}"`;
-  }
-  return `'${s.replace(/'/g, "'\\''")}'`;
 }
 
 function runCompilerAsync(args, cwd, timeoutMs = 30000) {
@@ -598,22 +597,69 @@ function getActiveHolyFile() {
   return { editor: ed, doc: ed.document, file };
 }
 
-function registerCommands(ctx, logger, restartLspFn) {
-  /* Run current file */
-  ctx.subscriptions.push(
-    vscode.commands.registerCommand("holyphp.run", async () => {
-      const target = getActiveHolyFile();
-      if (!target) return;
-      if (target.doc.isDirty && typeof target.doc.save === "function") {
-        await target.doc.save();
+function resolveRunTarget(resourceUri) {
+  if (resourceUri && resourceUri.fsPath && (!resourceUri.scheme || resourceUri.scheme === "file")) {
+    const docs = vscode.workspace.textDocuments || [];
+    const doc = docs.find((d) => d.uri && d.uri.fsPath && samePath(d.uri.fsPath, resourceUri.fsPath)) || null;
+    if (doc && doc.languageId !== "holyphp" && !/\.hphp$/i.test(resourceUri.fsPath)) {
+      vscode.window.showWarningMessage("HolyPHP: open a .hphp file first.");
+      return null;
+    }
+    return { doc, file: resourceUri.fsPath };
+  }
+  return getActiveHolyFile();
+}
+
+async function saveDirtyProjectFiles(targetDoc, projectRoot) {
+  if (targetDoc && targetDoc.isDirty && typeof targetDoc.save === "function") {
+    await targetDoc.save();
+  }
+  if (!projectRoot) return;
+  const rootResolved = path.resolve(projectRoot);
+  for (const doc of vscode.workspace.textDocuments || []) {
+    if (!doc || !doc.isDirty || typeof doc.save !== "function") continue;
+    if (doc === targetDoc) continue;
+    if (doc.uri && doc.uri.fsPath && doc.languageId === "holyphp") {
+      const rel = path.relative(rootResolved, path.resolve(doc.uri.fsPath));
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        await doc.save();
       }
-      const hphp = resolveCompilerPath();
-      const term = (vscode.window.terminals || []).find((t) => t.name === "HolyPHP") ||
-        vscode.window.createTerminal("HolyPHP");
-      term.show();
-      const cmd = `${quoteForShell(hphp)} run ${quoteForShell(target.file)}`;
-      logger.log(`run: ${cmd}`);
-      term.sendText(cmd);
+    }
+  }
+}
+
+function runInHolyTerminal(filePath, projectRoot, logger) {
+  const hphp = resolveCompilerPath();
+  const term = (vscode.window.terminals || []).find((t) => t.name === "HolyPHP" && t.exitStatus === undefined) ||
+    vscode.window.createTerminal("HolyPHP");
+  const shellPath = (term.creationOptions && term.creationOptions.shellPath) ||
+    (vscode.env && vscode.env.shell) || "";
+  const shellKind = detectShellKind(shellPath);
+  const cmd = buildRunCommand({ compilerPath: hphp, filePath, projectRoot, shellKind });
+  term.show();
+  logger.log(`run: ${cmd}`);
+  term.sendText(cmd);
+}
+
+function registerCommands(ctx, logger, restartLspFn) {
+  /* Run project entrypoint (if inside a HolyPHP project) or current file */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.run", async (resourceUri) => {
+      const target = resolveRunTarget(resourceUri);
+      if (!target) return;
+      const project = findHolyPhpProject(target.file, getWorkspaceRoot());
+      await saveDirtyProjectFiles(target.doc, project ? project.root : "");
+      runInHolyTerminal(project ? project.entry : target.file, project ? project.root : "", logger);
+    })
+  );
+
+  /* Run strictly the active .hphp file */
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.runFile", async (resourceUri) => {
+      const target = resolveRunTarget(resourceUri);
+      if (!target) return;
+      await saveDirtyProjectFiles(target.doc, "");
+      runInHolyTerminal(target.file, "", logger);
     })
   );
 
@@ -835,6 +881,117 @@ function startLanguageClient(ctx, logger, checker) {
   return client;
 }
 
+/* ---------------- Material Icon Theme companion sync ---------------- */
+
+async function setWorkbenchIconTheme(themeId) {
+  const wbCfg = vscode.workspace.getConfiguration("workbench");
+  if (!wbCfg || typeof wbCfg.update !== "function") return false;
+  const target = vscode.ConfigurationTarget ? vscode.ConfigurationTarget.Global : true;
+  await wbCfg.update("iconTheme", themeId, target);
+  return true;
+}
+
+function getWorkbenchIconTheme() {
+  const wbCfg = vscode.workspace.getConfiguration("workbench");
+  return wbCfg && typeof wbCfg.get === "function" ? wbCfg.get("iconTheme") : undefined;
+}
+
+function registerIconThemeSupport(ctx, logger) {
+  const markPrompted = () => {
+    if (ctx.globalState && typeof ctx.globalState.update === "function") {
+      Promise.resolve(ctx.globalState.update("holyphp.materialPromptDismissed", true)).catch(() => {});
+    }
+  };
+
+  ctx.subscriptions.push(
+    vscode.commands.registerCommand("holyphp.enableMaterialIconTheme", async () => {
+      let result;
+      try {
+        result = syncMaterialIconTheme({ extensionPath: ctx.extensionPath, vscode, force: true });
+      } catch (err) {
+        logger.log(`icon theme sync failed: ${err.message}`);
+        vscode.window.showWarningMessage(`HolyPHP: failed to sync Material Icon Theme (${err.message}).`);
+        return;
+      }
+
+      if (result.synced) {
+        await setWorkbenchIconTheme(HOLYPHP_THEME_ID);
+        markPrompted();
+        logger.log(`synced Material Icon Theme v${result.version} -> ${result.themePath}`);
+        if (typeof vscode.window.showInformationMessage === "function") {
+          vscode.window.showInformationMessage(
+            `HolyPHP: Enabled Material Icon Theme + HolyPHP (v${result.version}) for .hphp files.`
+          );
+        }
+        return;
+      }
+
+      const choice = typeof vscode.window.showInformationMessage === "function"
+        ? await vscode.window.showInformationMessage(
+            "HolyPHP: PKief.material-icon-theme was not found locally. Use the built-in HolyPHP icon theme or install Material Icon Theme first.",
+            "Enable Basic HolyPHP Icon",
+            "Install Material Icon Theme"
+          )
+        : undefined;
+      if (choice === "Enable Basic HolyPHP Icon") {
+        await setWorkbenchIconTheme(HOLYPHP_THEME_ID);
+        markPrompted();
+      } else if (choice === "Install Material Icon Theme") {
+        vscode.commands.executeCommand("extension.open", MATERIAL_EXT_ID);
+      }
+    })
+  );
+
+  const maybeSyncOrPrompt = () => {
+    const currentTheme = getWorkbenchIconTheme();
+    if (currentTheme === HOLYPHP_THEME_ID) {
+      try {
+        const res = syncMaterialIconTheme({ extensionPath: ctx.extensionPath, vscode });
+        if (res.synced && !res.upToDate) {
+          logger.log(`auto-resynced Material Icon Theme v${res.version} into ${res.themePath}`);
+        }
+      } catch (err) {
+        logger.log(`icon theme auto-resync failed: ${err.message}`);
+      }
+      return;
+    }
+
+    if (currentTheme === "material-icon-theme") {
+      const alreadyPrompted = ctx.globalState && typeof ctx.globalState.get === "function"
+        ? ctx.globalState.get("holyphp.materialPromptDismissed", false)
+        : true;
+      if (alreadyPrompted) return;
+      const found = findMaterialIconThemeExtension({ vscode });
+      if (!found) return;
+      if (typeof vscode.window.showInformationMessage !== "function") return;
+      Promise.resolve(
+        vscode.window.showInformationMessage(
+          "HolyPHP: Material Icon Theme is active. Enable the HolyPHP halo icon for .hphp files alongside Material icons?",
+          "Enable",
+          "Not now"
+        )
+      ).then((choice) => {
+        markPrompted();
+        if (choice === "Enable") {
+          vscode.commands.executeCommand("holyphp.enableMaterialIconTheme");
+        }
+      }, () => {});
+    }
+  };
+
+  maybeSyncOrPrompt();
+
+  if (vscode.extensions && typeof vscode.extensions.onDidChange === "function") {
+    ctx.subscriptions.push(
+      vscode.extensions.onDidChange(() => {
+        if (getWorkbenchIconTheme() === HOLYPHP_THEME_ID) {
+          maybeSyncOrPrompt();
+        }
+      })
+    );
+  }
+}
+
 /* ---------------- activation / deactivation ---------------- */
 
 function activate(ctx) {
@@ -853,6 +1010,7 @@ function activate(ctx) {
   };
 
   registerCommands(ctx, logger, restartLsp);
+  registerIconThemeSupport(ctx, logger);
   startLanguageClient(ctx, logger, checker);
 }
 
@@ -868,5 +1026,5 @@ function deactivate() {
 module.exports = {
   activate,
   deactivate,
-  _internals: { Checker, parseCompilerOutput, rangeFor, resolveCompilerPath, supportsNativeLsp },
+  _internals: { Checker, parseCompilerOutput, rangeFor, resolveCompilerPath, supportsNativeLsp, resolveRunTarget },
 };

@@ -15,6 +15,8 @@ test("manifest basics", () => {
   assert.match(pkg.version, /^\d+\.\d+\.\d+$/);
   assert.ok(pkg.engines && pkg.engines.vscode);
   assert.equal(pkg.main, "./extension.bundle.js");
+  assert.equal(pkg.icon, "icons/hphp-logo.png");
+  assert.ok(fs.existsSync(path.join(dir, pkg.icon)), pkg.icon);
   assert.ok(fs.existsSync(path.join(dir, "server.bundle.js")), "missing bundled language server");
 });
 
@@ -25,6 +27,13 @@ test("every contributed path exists", () => {
     if (lang.configuration) {
       assert.ok(fs.existsSync(path.join(dir, lang.configuration)), lang.configuration);
     }
+    if (lang.icon) {
+      assert.ok(fs.existsSync(path.join(dir, lang.icon.light)), lang.icon.light);
+      assert.ok(fs.existsSync(path.join(dir, lang.icon.dark)), lang.icon.dark);
+    }
+  }
+  for (const t of c.iconThemes || []) {
+    assert.ok(fs.existsSync(path.join(dir, t.path)), t.path);
   }
   for (const g of c.grammars || []) {
     assert.ok(fs.existsSync(path.join(dir, g.path)), g.path);
@@ -52,10 +61,33 @@ test("settings are documented and have defaults", () => {
 });
 
 test("commands are declared", () => {
-  const ids = (pkg.contributes.commands || []).map((c) => c.command);
+  const cmds = pkg.contributes.commands || [];
+  const ids = cmds.map((c) => c.command);
   assert.ok(ids.includes("holyphp.check"));
   assert.ok(ids.includes("holyphp.run"));
+  assert.ok(ids.includes("holyphp.runFile"));
   assert.ok(ids.includes("holyphp.builtins"));
+  assert.ok(ids.includes("holyphp.enableMaterialIconTheme"));
+
+  const runCmd = cmds.find((c) => c.command === "holyphp.run");
+  assert.equal(runCmd.icon, "$(play)");
+});
+
+test("editor/title play button and iconTheme are configured", () => {
+  const titleMenu = ((pkg.contributes.menus || {})["editor/title"]) || [];
+  const playEntry = titleMenu.find((m) => m.command === "holyphp.run");
+  assert.ok(playEntry, "missing editor/title play entry");
+  assert.equal(playEntry.group, "navigation");
+  assert.match(playEntry.when, /holyphp/);
+  assert.match(playEntry.when, /\.hphp/);
+
+  const theme = (pkg.contributes.iconThemes || []).find((t) => t.id === "material-icon-theme-holyphp");
+  assert.ok(theme, "missing material-icon-theme-holyphp iconTheme contribution");
+  assert.equal(theme.label, "Material Icon Theme + HolyPHP");
+  const themeJson = JSON.parse(fs.readFileSync(path.join(dir, theme.path), "utf8"));
+  assert.equal(themeJson.fileExtensions.hphp, "holyphp");
+  assert.equal(themeJson.languageIds.holyphp, "holyphp");
+  assert.ok(fs.existsSync(path.resolve(path.dirname(path.join(dir, theme.path)), themeJson.iconDefinitions.holyphp.iconPath)));
 });
 
 test("snippets are well formed and prefixes are unique", () => {
@@ -70,7 +102,7 @@ test("snippets are well formed and prefixes are unique", () => {
 });
 
 test("lib modules load without vscode", () => {
-  for (const f of ["data", "text", "symbols", "diagnostics", "complete", "hover", "signature", "format"]) {
+  for (const f of ["data", "text", "symbols", "diagnostics", "complete", "hover", "signature", "format", "icon-theme", "runner"]) {
     const mod = require(path.join(dir, "lib", f + ".js"));
     assert.ok(mod && typeof mod === "object", `${f}.js did not export`);
   }
