@@ -9,5 +9,6 @@ typedef struct Codegen Codegen;
 
 /* Emit complete C translation unit for the program into out. */
 void codegen_emit(Program *prog, Buf *out);
+void codegen_emit_ex(Program *prog, Buf *out, bool freestanding);
 
 #endif

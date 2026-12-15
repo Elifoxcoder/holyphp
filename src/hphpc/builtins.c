@@ -2,6 +2,7 @@
 #include "builtins.h"
 
 Type *ty_int, *ty_i8, *ty_i16, *ty_i32, *ty_i64, *ty_i128,
+    *ty_u8, *ty_u16, *ty_u32, *ty_u64, *ty_usize, *ty_isize,
     *ty_float, *ty_f32, *ty_f64, *ty_bool, *ty_string, *ty_void, *ty_mixed,
     *ty_null;
 
@@ -29,6 +30,9 @@ void builtins_init(void) {
     ty_i8 = type_new(TY_I8); ty_i16 = type_new(TY_I16);
     ty_i32 = type_new(TY_I32); ty_i64 = type_new(TY_I64);
     ty_i128 = type_new(TY_I128);
+    ty_u8 = type_new(TY_U8); ty_u16 = type_new(TY_U16);
+    ty_u32 = type_new(TY_U32); ty_u64 = type_new(TY_U64);
+    ty_usize = type_new(TY_USIZE); ty_isize = type_new(TY_ISIZE);
     ty_float = type_new(TY_FLOAT); ty_f32 = type_new(TY_F32); ty_f64 = type_new(TY_F64);
     ty_bool = type_new(TY_BOOL);
     ty_string = type_new(TY_STRING);
@@ -648,6 +652,50 @@ void builtins_init(void) {
     add("i64_at",                     B_MISC,  ty_int, true, false);
     add("str_i64_at",                 B_MISC,  ty_int, false, false);
     add("i64_set",                    B_MISC,  ty_int, true, false);
+
+    /* bare-metal / freestanding intrinsics (BuffyOS) */
+    add("u16_at",                     B_MISC,  ty_u16, true, false);
+    add("u16_set",                    B_MISC,  ty_u16, true, false);
+    add("u32_at",                     B_MISC,  ty_u32, true, false);
+    add("u32_set",                    B_MISC,  ty_u32, true, false);
+    add("u64_at",                     B_MISC,  ty_u64, true, false);
+    add("u64_set",                    B_MISC,  ty_u64, true, false);
+    add("volatile_read_u8",           B_MISC,  ty_u8,  true, false);
+    add("volatile_read_u16",          B_MISC,  ty_u16, true, false);
+    add("volatile_read_u32",          B_MISC,  ty_u32, true, false);
+    add("volatile_read_u64",          B_MISC,  ty_u64, true, false);
+    add("volatile_write_u8",          B_MISC,  ty_void, true, false);
+    add("volatile_write_u16",         B_MISC,  ty_void, true, false);
+    add("volatile_write_u32",         B_MISC,  ty_void, true, false);
+    add("volatile_write_u64",         B_MISC,  ty_void, true, false);
+    add("mmio_read8",                 B_MISC,  ty_u8,  true, false);
+    add("mmio_read16",                B_MISC,  ty_u16, true, false);
+    add("mmio_read32",                B_MISC,  ty_u32, true, false);
+    add("mmio_read64",                B_MISC,  ty_u64, true, false);
+    add("mmio_write8",                B_MISC,  ty_void, true, false);
+    add("mmio_write16",               B_MISC,  ty_void, true, false);
+    add("mmio_write32",               B_MISC,  ty_void, true, false);
+    add("mmio_write64",               B_MISC,  ty_void, true, false);
+    add("inb",                        B_MISC,  ty_u8,  true, false);
+    add("inw",                        B_MISC,  ty_u16, true, false);
+    add("inl",                        B_MISC,  ty_u32, true, false);
+    add("outb",                       B_MISC,  ty_void, true, false);
+    add("outw",                       B_MISC,  ty_void, true, false);
+    add("outl",                       B_MISC,  ty_void, true, false);
+    add("io_wait",                    B_MISC,  ty_void, true, false);
+    add("cli",                        B_MISC,  ty_void, true, false);
+    add("sti",                        B_MISC,  ty_void, true, false);
+    add("hlt",                        B_MISC,  ty_void, true, false);
+    add("rdtsc",                      B_MISC,  ty_u64, true, false);
+    add("read_cr0",                   B_MISC,  ty_u64, true, false);
+    add("read_cr2",                   B_MISC,  ty_u64, true, false);
+    add("read_cr3",                   B_MISC,  ty_u64, true, false);
+    add("write_cr3",                  B_MISC,  ty_void, true, false);
+    add("invlpg",                     B_MISC,  ty_void, true, false);
+    add("rdmsr",                      B_MISC,  ty_u64, true, false);
+    add("wrmsr",                      B_MISC,  ty_void, true, false);
+    add("Ok",                         B_MISC,  ty_mixed, false, false);
+    add("Err",                        B_MISC,  ty_mixed, false, false);
 
     /* PHP 8 standard library compatibility builtins */
     add("array_diff_key",             B_MISC,  ty_mixed,  false, true);

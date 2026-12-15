@@ -9,6 +9,7 @@ typedef struct Parser {
     const char *file;
     int loop_depth;
     bool enforce_memory_safety;
+    bool in_ternary_then;
     int depth;          /* recursive-descent depth, see MAX_PARSE_DEPTH */
 } Parser;
 

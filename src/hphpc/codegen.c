@@ -22,6 +22,7 @@
 struct Codegen {
     Buf *out;
     Program *prog;
+    bool freestanding;
     int depth;
     int tmp_id;
     int literal_id;
@@ -133,38 +134,127 @@ static const char *mangle_method(AstClass *c, const char *name) {
     return fmt("hpu_%s_%s", c->name, name);
 }
 
-static const char *ctype_of(const Type *t) {
-    if (!t) return "hval";
+static bool g_freestanding = false;
+static Program *g_cg_prog = NULL;
+
+static AstEnum *cg_find_enum(const char *name) {
+    if (!g_cg_prog || !name) return NULL;
+    for (size_t i = 0; i < g_cg_prog->decls.len; i++) {
+        Decl *d = g_cg_prog->decls.items[i];
+        if (d->kind == DK_ENUM && d->u.enm && strcmp(d->u.enm->name, name) == 0)
+            return d->u.enm;
+    }
+    return NULL;
+}
+
+static AstClass *cg_find_class(const char *name) {
+    if (!g_cg_prog || !name) return NULL;
+    for (size_t i = 0; i < g_cg_prog->decls.len; i++) {
+        Decl *d = g_cg_prog->decls.items[i];
+        if (d->kind == DK_CLASS && d->u.cls && strcmp(d->u.cls->name, name) == 0)
+            return d->u.cls;
+    }
+    return NULL;
+}
+
+static bool type_is_packed_value_struct(const Type *t) {
+    if (!g_freestanding || !t) return false;
+    if (t->kind != TY_CLASS && t->kind != TY_STRUCT) return false;
+    AstClass *c = t->decl ? t->decl : cg_find_class(t->name);
+    return c && c->is_packed;
+}
+
+static const char *ctype_of_mode(const Type *t, bool exact_widths);
+
+static void sanitize_ident_into(const char *s, Buf *b) {
+    for (; s && *s; s++) {
+        char c = *s;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+            (c >= '0' && c <= '9') || c == '_')
+            buf_putc(b, c);
+        else if (c == '*')
+            buf_puts(b, "_ptr");
+        else
+            buf_putc(b, '_');
+    }
+}
+
+static const char *hp_res_type_name(const Type *t) {
+    if (!t || t->kind != TY_RESULT) return "hval";
+    Buf b;
+    buf_init(&b);
+    buf_puts(&b, "hp_res_");
+    const char *ok_s = (t->ok && t->ok->kind != TY_VOID) ? ctype_of_mode(t->ok, true) : "void";
+    const char *err_s = (t->err && t->err->kind != TY_VOID) ? ctype_of_mode(t->err, true) : "void";
+    sanitize_ident_into(ok_s, &b);
+    buf_puts(&b, "__");
+    sanitize_ident_into(err_s, &b);
+    return intern(buf_take(&b));
+}
+
+static const char *ctype_of_mode(const Type *t, bool exact_widths) {
+    if (!t) return g_freestanding ? "intptr_t" : "hval";
     switch (t->kind) {
-    case TY_INT: case TY_I8: case TY_I16: case TY_I32: case TY_I64:
-        return "int64_t";
+    case TY_INT: return "int64_t";
+    case TY_I8: return exact_widths ? "int8_t" : "int64_t";
+    case TY_I16: return exact_widths ? "int16_t" : "int64_t";
+    case TY_I32: return exact_widths ? "int32_t" : "int64_t";
+    case TY_I64: return "int64_t";
+    case TY_U8: return exact_widths ? "uint8_t" : "int64_t";
+    case TY_U16: return exact_widths ? "uint16_t" : "int64_t";
+    case TY_U32: return exact_widths ? "uint32_t" : "int64_t";
+    case TY_U64: return exact_widths ? "uint64_t" : "int64_t";
+    case TY_USIZE: return exact_widths ? "size_t" : "int64_t";
+    case TY_ISIZE: return exact_widths ? "ptrdiff_t" : "int64_t";
     case TY_I128: return "hp_i128";
-    case TY_FLOAT: case TY_F32: case TY_F64: return "double";
+    case TY_FLOAT: case TY_F64: return "double";
+    case TY_F32: return exact_widths ? "float" : "double";
     case TY_BOOL: return "bool";
-    case TY_STRING: return "hstr*";
+    case TY_STRING: return g_freestanding ? "const char*" : "hstr*";
     case TY_VOID: return "void";
-    case TY_MIXED: case TY_TUPLE: case TY_OPTION: case TY_RESULT: return "hval";
+    case TY_RESULT: return g_freestanding ? hp_res_type_name(t) : "hval";
+    case TY_MIXED: case TY_TUPLE: case TY_OPTION:
+        return g_freestanding ? "intptr_t" : "hval";
     /* a nullable/union slot holds an hval: the tag says whether there is a
      * value, the payload carries it */
     case TY_NULL: case TY_NULLABLE: case TY_UNION: return "hval";
     case TY_ARRAY: case TY_VEC: case TY_MAP: case TY_SET: return "harr*";
-    case TY_REF: case TY_MUTREF: return fmt("%s*", ctype_of(t->elem));
-    case TY_PTR: return "void*";
+    case TY_REF: case TY_MUTREF: return fmt("%s*", ctype_of_mode(t->elem, exact_widths));
+    case TY_PTR:
+        if ((g_freestanding || exact_widths) && t->elem) {
+            if (t->elem->kind == TY_CLASS || t->elem->kind == TY_STRUCT)
+                return fmt("struct %s*", t->elem->name);
+            if (t->elem->kind != TY_VOID)
+                return fmt("%s*", ctype_of_mode(t->elem, exact_widths));
+        }
+        return "void*";
     case TY_OWN: case TY_RC: {
         const Type *e = t->elem;
         if (e && (e->kind == TY_CLASS || e->kind == TY_STRUCT))
             return fmt("struct %s*", e->name);
-        if (e && e->kind == TY_STRING) return "hstr*";
+        if (e && e->kind == TY_STRING) return g_freestanding ? "const char*" : "hstr*";
         if (e && e->kind == TY_ARRAY) return "harr*";
-        if (e && type_is_value(e->kind)) return ctype_of(e);
+        if (e && type_is_value(e->kind)) return ctype_of_mode(e, exact_widths);
         return "hval";
     }
-    case TY_CLASS: case TY_STRUCT: return fmt("struct %s*", t->name);
-    case TY_INTERFACE: return "hobj*";
-    case TY_ENUM: return "int64_t";
+    case TY_CLASS: case TY_STRUCT:
+        if (type_is_packed_value_struct(t)) return fmt("struct %s", t->name);
+        return fmt("struct %s*", t->name);
+    case TY_INTERFACE: return g_freestanding ? "void*" : "hobj*";
+    case TY_ENUM:
+        if (g_freestanding && t->name) {
+            AstEnum *en = cg_find_enum(t->name);
+            if (en && en->backing) return ctype_of_mode(en->backing, true);
+            return t->name;
+        }
+        return "int64_t";
     case TY_FN: return "hclosure*";
     default: return "hval";
     }
+}
+
+static const char *ctype_of(const Type *t) {
+    return ctype_of_mode(t, g_freestanding);
 }
 
 static bool type_is_move_pointer(const Type *t) {
@@ -231,7 +321,8 @@ static const char *s_json_pretty_print, *s_json_unescaped_slashes, *s_json_numer
 static bool type_is_hval_slot(const Type *t) {
     if (!t) return false;
     switch (t->kind) {
-    case TY_MIXED: case TY_OPTION: case TY_RESULT:
+    case TY_RESULT: return !g_freestanding;
+    case TY_MIXED: case TY_OPTION:
     case TY_NULL: case TY_NULLABLE: case TY_UNION:
         return true;
     default:
@@ -605,6 +696,10 @@ static void emit_c_string(const char *s, size_t n, Buf *dst) {
 
 static void emit_str_lit(Codegen *g, const char *s, Buf *dst) {
     size_t n = strlen(s);
+    if (g->freestanding) {
+        emit_c_string(s, n, dst);
+        return;
+    }
     int id = g->literal_id++;
     buf_printf(dst, "({ static _Atomic(hstr*) _hp_lit_%d; hp_str_lit_site(&_hp_lit_%d, ", id, id);
     emit_c_string(s, n, dst);
@@ -746,11 +841,14 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
     }
     const Type *lt = e->u.bin.l->type;
     const Type *rt = e->u.bin.r->type;
-    bool ln = type_is_numeric(lt ? lt->kind : TY_ERROR);
-    bool rn = type_is_numeric(rt ? rt->kind : TY_ERROR);
+    bool ln = type_is_numeric(lt ? lt->kind : TY_ERROR) || (g->freestanding && lt && lt->kind == TY_MIXED);
+    bool rn = type_is_numeric(rt ? rt->kind : TY_ERROR) || (g->freestanding && rt && rt->kind == TY_MIXED);
     bool lf = lt && (lt->kind == TY_FLOAT || lt->kind == TY_F32 || lt->kind == TY_F64);
     bool rf = rt && (rt->kind == TY_FLOAT || rt->kind == TY_F32 || rt->kind == TY_F64);
     bool numeric = ln && rn;
+    bool scalar_eq = lt && rt &&
+        ((lt->kind == TY_ENUM && rt->kind == TY_ENUM) ||
+         (lt->kind == TY_BOOL && rt->kind == TY_BOOL));
     bool strings = lt && rt && lt->kind == TY_STRING && rt->kind == TY_STRING;
     /* i128 wins over every other integer: C's usual arithmetic conversions
      * widen the int64_t side by themselves, so only the operators that go
@@ -826,6 +924,7 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
     switch (op) {
     case T_PLUS:
         if (widest) buf_printf(dst, "hp_i128_add_wrap((hp_i128)(%s), (hp_i128)(%s))", ls, rs);
+        else if (g->freestanding && numeric) buf_printf(dst, "((%s) + (%s))", ls, rs);
         else if (numeric && lt && rt && type_is_integral(lt->kind) && type_is_integral(rt->kind))
             buf_printf(dst, "hp_i64_add_wrap((int64_t)(%s), (int64_t)(%s))", ls, rs);
         else if (numeric) buf_printf(dst, "((%s) + (%s))", ls, rs);
@@ -838,6 +937,7 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
         break;
     case T_MINUS:
         if (widest) buf_printf(dst, "hp_i128_sub_wrap((hp_i128)(%s), (hp_i128)(%s))", ls, rs);
+        else if (g->freestanding && numeric) buf_printf(dst, "((%s) - (%s))", ls, rs);
         else if (numeric && lt && rt && type_is_integral(lt->kind) && type_is_integral(rt->kind))
             buf_printf(dst, "hp_i64_sub_wrap((int64_t)(%s), (int64_t)(%s))", ls, rs);
         else if (numeric) buf_printf(dst, "((%s) - (%s))", ls, rs);
@@ -845,6 +945,7 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
         break;
     case T_STAR:
         if (widest) buf_printf(dst, "hp_i128_mul_wrap((hp_i128)(%s), (hp_i128)(%s))", ls, rs);
+        else if (g->freestanding && numeric) buf_printf(dst, "((%s) * (%s))", ls, rs);
         else if (numeric && lt && rt && type_is_integral(lt->kind) && type_is_integral(rt->kind))
             buf_printf(dst, "hp_i64_mul_wrap((int64_t)(%s), (int64_t)(%s))", ls, rs);
         else if (numeric) buf_printf(dst, "((%s) * (%s))", ls, rs);
@@ -855,12 +956,16 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
     case T_SHL:
         if (widest)
             buf_printf(dst, "hp_i128_shl_wrap((hp_i128)(%s), (int)(%s))", ls, rs);
+        else if (g->freestanding && numeric)
+            buf_printf(dst, "((%s) << (%s))", ls, rs);
         else
             buf_printf(dst, "hp_i64_shl_wrap(hp_val_to_int(hv(%s)), (int)hp_val_to_int(hv(%s)))", ls, rs);
         break;
     case T_SHR:
         if (widest)
             buf_printf(dst, "hp_i128_shr_safe((hp_i128)(%s), (int)(%s))", ls, rs);
+        else if (g->freestanding && numeric)
+            buf_printf(dst, "((%s) >> (%s))", ls, rs);
         else
             buf_printf(dst, "hp_i64_shr_safe(hp_val_to_int(hv(%s)), (int)hp_val_to_int(hv(%s)))", ls, rs);
         break;
@@ -869,6 +974,13 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
          * PHP's float division */
         if (widest && lt && rt && type_is_integral(lt->kind) && type_is_integral(rt->kind)) {
             buf_printf(dst, "hp_i128_div((hp_i128)(%s), (hp_i128)(%s))", ls, rs);
+            break;
+        }
+        if (g->freestanding && lt && rt && type_is_numeric(lt->kind) && type_is_numeric(rt->kind)) {
+            if (type_is_integral(lt->kind) && type_is_integral(rt->kind))
+                buf_printf(dst, "((%s) / (%s))", ls, rs);
+            else
+                buf_printf(dst, "((%s) / (%s))", ls, rs);
             break;
         }
         /* the fast path is plain double division; a string operand has to go
@@ -891,6 +1003,7 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
         /* inline-native modulo keeps hot loops free of out-of-line calls;
          * hp_mod_i still throws PHP's "Modulo by zero" */
         if (widest) buf_printf(dst, "hp_i128_mod((hp_i128)(%s), (hp_i128)(%s))", ls, rs);
+        else if (g->freestanding && numeric) buf_printf(dst, "(((int64_t)(%s)) %% ((int64_t)(%s)))", ls, rs);
         else if (numeric) buf_printf(dst, "hp_mod_i(%s, %s)", ls, rs);
         else buf_printf(dst, "hp_mod(hp_val_to_int(hv(%s)), hp_val_to_int(hv(%s)))", ls, rs);
         break;
@@ -903,8 +1016,8 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
         buf_printf(dst, "hp_str_join_v(hv(%s), hv(%s))", ls, rs);
         break;
     case T_EQ:
-        if (numeric) buf_printf(dst, "((%s) == (%s))", ls, rs);
-        else if (strings) buf_printf(dst, "hp_str_eq(%s, %s)", ls, rs);
+        if (numeric || scalar_eq) buf_printf(dst, "((%s) == (%s))", ls, rs);
+        else if (strings) buf_printf(dst, "%s(%s, %s)", g->freestanding ? "hp_fs_streq" : "hp_str_eq", ls, rs);
         else {
             Buf bl, br;
             buf_init(&bl); buf_init(&br);
@@ -917,8 +1030,8 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
     case T_EQ2:
         /* identity: tag and value must both match */
         if (strings) {
-            buf_printf(dst, "hp_str_eq(%s, %s)", ls, rs);
-        } else if ((numeric && lt->kind == rt->kind) ||
+            buf_printf(dst, "%s(%s, %s)", g->freestanding ? "hp_fs_streq" : "hp_str_eq", ls, rs);
+        } else if ((numeric && lt->kind == rt->kind) || scalar_eq ||
                    (widest && lt && rt && type_is_integral(lt->kind) && type_is_integral(rt->kind))) {
             buf_printf(dst, "((%s) == (%s))", ls, rs);
         } else {
@@ -932,10 +1045,10 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
         break;
     case T_NEQ: case T_NEQ2:
         if (op == T_NEQ2 && strings) {
-            buf_printf(dst, "(!hp_str_eq(%s, %s))", ls, rs);
+            buf_printf(dst, "(!%s(%s, %s))", g->freestanding ? "hp_fs_streq" : "hp_str_eq", ls, rs);
             break;
         }
-        if (op == T_NEQ2 && numeric && lt->kind == rt->kind) {
+        if (op == T_NEQ2 && (scalar_eq || (numeric && lt->kind == rt->kind))) {
             buf_printf(dst, "((%s) != (%s))", ls, rs);
             break;
         }
@@ -945,8 +1058,8 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
             break;
         }
         if (op == T_NEQ) {
-            if (numeric) { buf_printf(dst, "((%s) != (%s))", ls, rs); break; }
-            if (strings) { buf_printf(dst, "(!hp_str_eq(%s, %s))", ls, rs); break; }
+            if (numeric || scalar_eq) { buf_printf(dst, "((%s) != (%s))", ls, rs); break; }
+            if (strings) { buf_printf(dst, "(!%s(%s, %s))", g->freestanding ? "hp_fs_streq" : "hp_str_eq", ls, rs); break; }
             Buf bl, br;
             buf_init(&bl); buf_init(&br);
             hv_operand(e->u.bin.l, ls, &bl);
@@ -965,25 +1078,25 @@ static void emit_binop(Codegen *g, Expr *e, Buf *dst) {
         }
         break;
     case T_LT:
-        if (widest) buf_printf(dst, "((%s) < (%s))", ls, rs);
+        if (widest || (g->freestanding && numeric)) buf_printf(dst, "((%s) < (%s))", ls, rs);
         else if (lf || rf) buf_printf(dst, "hp_lt_f((%s), (%s))", ls, rs);
         else if (numeric) buf_printf(dst, "hp_lt_i((%s), (%s))", ls, rs);
         else buf_printf(dst, "hp_lt(hv(%s), hv(%s))", ls, rs);
         break;
     case T_GT:
-        if (widest) buf_printf(dst, "((%s) > (%s))", ls, rs);
+        if (widest || (g->freestanding && numeric)) buf_printf(dst, "((%s) > (%s))", ls, rs);
         else if (lf || rf) buf_printf(dst, "hp_gt_f((%s), (%s))", ls, rs);
         else if (numeric) buf_printf(dst, "hp_gt_i((%s), (%s))", ls, rs);
         else buf_printf(dst, "hp_gt(hv(%s), hv(%s))", ls, rs);
         break;
     case T_LE:
-        if (widest) buf_printf(dst, "((%s) <= (%s))", ls, rs);
+        if (widest || (g->freestanding && numeric)) buf_printf(dst, "((%s) <= (%s))", ls, rs);
         else if (lf || rf) buf_printf(dst, "hp_le_f((%s), (%s))", ls, rs);
         else if (numeric) buf_printf(dst, "hp_le_i((%s), (%s))", ls, rs);
         else buf_printf(dst, "hp_le(hv(%s), hv(%s))", ls, rs);
         break;
     case T_GE:
-        if (widest) buf_printf(dst, "((%s) >= (%s))", ls, rs);
+        if (widest || (g->freestanding && numeric)) buf_printf(dst, "((%s) >= (%s))", ls, rs);
         else if (lf || rf) buf_printf(dst, "hp_ge_f((%s), (%s))", ls, rs);
         else if (numeric) buf_printf(dst, "hp_ge_i((%s), (%s))", ls, rs);
         else buf_printf(dst, "hp_ge(hv(%s), hv(%s))", ls, rs);
@@ -1484,6 +1597,104 @@ static void emit_builtin_call_body(Codegen *g, const char *name, PtrVec args,
             return;
         }
     }
+    /* Raw memory & freestanding bare-metal intrinsics */
+    if (g->freestanding) {
+        if ((strcmp(name, "Ok") == 0 || strcmp(name, "Err") == 0) && args.len == 1) {
+            bool is_ok = strcmp(name, "Ok") == 0;
+            Buf a0; buf_init(&a0);
+            emit_expr(g, args.items[0], &a0);
+            const char *v = buf_take(&a0);
+            const Type *vt = is_ok ? (ret && ret->kind == TY_RESULT ? ret->ok : NULL)
+                                   : (ret && ret->kind == TY_RESULT ? ret->err : NULL);
+            if (ret && ret->kind == TY_RESULT) {
+                buf_printf(dst, "((%s){ .is_ok = %s, .%s = (%s)(%s) })",
+                           ctype_of(ret), is_ok ? "true" : "false",
+                           is_ok ? "ok" : "err",
+                           vt ? ctype_of(vt) : "intptr_t", v);
+            } else {
+                buf_printf(dst, "(%s)", v);
+            }
+            free((void *)v);
+            return;
+        }
+        if (strcmp(name, "result_is_ok") == 0 && args.len == 1) {
+            Buf a0; buf_init(&a0); emit_expr(g, args.items[0], &a0);
+            buf_printf(dst, "((%s).is_ok)", buf_take(&a0)); free(a0.data); return;
+        }
+        if (strcmp(name, "result_is_err") == 0 && args.len == 1) {
+            Buf a0; buf_init(&a0); emit_expr(g, args.items[0], &a0);
+            buf_printf(dst, "(!(%s).is_ok)", buf_take(&a0)); free(a0.data); return;
+        }
+        if (strcmp(name, "result_unwrap") == 0 && args.len == 1) {
+            Buf a0; buf_init(&a0); emit_expr(g, args.items[0], &a0);
+            buf_printf(dst, "((%s).ok)", buf_take(&a0)); free(a0.data); return;
+        }
+        if (strcmp(name, "result_unwrap_err") == 0 && args.len == 1) {
+            Buf a0; buf_init(&a0); emit_expr(g, args.items[0], &a0);
+            buf_printf(dst, "((%s).err)", buf_take(&a0)); free(a0.data); return;
+        }
+        if (strcmp(name, "result_unwrap_or") == 0 && args.len == 2) {
+            Buf a0, a1; buf_init(&a0); buf_init(&a1);
+            emit_expr(g, args.items[0], &a0); emit_expr(g, args.items[1], &a1);
+            const char *s0 = buf_take(&a0), *s1 = buf_take(&a1);
+            buf_printf(dst, "((%s).is_ok ? (%s).ok : (%s))", s0, s0, s1);
+            free((void *)s0); free((void *)s1); return;
+        }
+        static const struct { const char *hp; const char *c; } fs_map[] = {
+            {"volatile_read_u8",  "buffy_mmio_read8"},  {"mmio_read8",  "buffy_mmio_read8"},
+            {"volatile_read_u16", "buffy_mmio_read16"}, {"mmio_read16", "buffy_mmio_read16"},
+            {"volatile_read_u32", "buffy_mmio_read32"}, {"mmio_read32", "buffy_mmio_read32"},
+            {"volatile_read_u64", "buffy_mmio_read64"}, {"mmio_read64", "buffy_mmio_read64"},
+            {"volatile_write_u8",  "buffy_mmio_write8"},  {"mmio_write8",  "buffy_mmio_write8"},
+            {"volatile_write_u16", "buffy_mmio_write16"}, {"mmio_write16", "buffy_mmio_write16"},
+            {"volatile_write_u32", "buffy_mmio_write32"}, {"mmio_write32", "buffy_mmio_write32"},
+            {"volatile_write_u64", "buffy_mmio_write64"}, {"mmio_write64", "buffy_mmio_write64"},
+            {"inb", "buffy_inb"}, {"inw", "buffy_inw"}, {"inl", "buffy_inl"},
+            {"outb", "buffy_outb"}, {"outw", "buffy_outw"}, {"outl", "buffy_outl"},
+            {"io_wait", "buffy_io_wait"}, {"cli", "buffy_cli"}, {"sti", "buffy_sti"},
+            {"hlt", "buffy_hlt"}, {"rdtsc", "buffy_rdtsc"},
+            {"read_cr0", "buffy_read_cr0"}, {"read_cr2", "buffy_read_cr2"},
+            {"read_cr3", "buffy_read_cr3"}, {"write_cr3", "buffy_write_cr3"},
+            {"invlpg", "buffy_invlpg"}, {"rdmsr", "buffy_rdmsr"}, {"wrmsr", "buffy_wrmsr"},
+            {"u8_at", "buffy_u8_at"}, {"u8_set", "buffy_u8_set"},
+            {"u16_at", "buffy_u16_at"}, {"u16_set", "buffy_u16_set"},
+            {"u32_at", "buffy_u32_at"}, {"u32_set", "buffy_u32_set"},
+            {"u64_at", "buffy_u64_at"}, {"u64_set", "buffy_u64_set"},
+            {"i64_at", "buffy_i64_at"}, {"i64_set", "buffy_i64_set"},
+            {NULL, NULL}
+        };
+        for (int k = 0; fs_map[k].hp; k++) {
+            if (strcmp(name, fs_map[k].hp) == 0) {
+                buf_printf(dst, "%s(", fs_map[k].c);
+                for (size_t i = 0; i < args.len; i++) {
+                    if (i) buf_puts(dst, ", ");
+                    emit_expr(g, args.items[i], dst);
+                }
+                buf_puts(dst, ")");
+                return;
+            }
+        }
+        if (strcmp(name, "strlen") == 0 && args.len == 1) {
+            Buf a0; buf_init(&a0); emit_expr(g, args.items[0], &a0);
+            buf_printf(dst, "((int64_t)buffy_strlen(%s))", buf_take(&a0));
+            free(a0.data); return;
+        }
+        if (strcmp(name, "ord") == 0 && args.len == 1) {
+            Expr *arg0 = args.items[0];
+            if (arg0->kind == EX_INDEX && arg0->u.index.obj &&
+                arg0->u.index.obj->type && arg0->u.index.obj->type->kind == TY_STRING) {
+                Buf o, ix; buf_init(&o); buf_init(&ix);
+                emit_expr(g, arg0->u.index.obj, &o);
+                if (arg0->u.index.idx) emit_expr(g, arg0->u.index.idx, &ix);
+                else buf_puts(&ix, "0");
+                buf_printf(dst, "((int64_t)(uint8_t)((%s)[%s]))", buf_take(&o), buf_take(&ix));
+                free(o.data); free(ix.data); return;
+            }
+            Buf a0; buf_init(&a0); emit_expr(g, arg0, &a0);
+            buf_printf(dst, "((int64_t)(uint8_t)((%s)[0]))", buf_take(&a0));
+            free(a0.data); return;
+        }
+    }
     /* Raw memory intrinsics: with int-typed operands, u8_at/u8_set/i64_at/
      * i64_set compile to the load or store itself instead of a runtime call
      * that boxes every operand (same null check as the runtime versions). */
@@ -1496,7 +1707,7 @@ static void emit_builtin_call_body(Codegen *g, const char *name, PtrVec args,
         bool all_int = intr != 0;
         for (size_t i = 0; all_int && i < args.len; i++) {
             const Type *t = ((Expr *)args.items[i])->type;
-            if (!t || t->kind != TY_INT) all_int = false;
+            if (!t || !type_is_integral(t->kind)) all_int = false;
         }
         if (all_int) {
             Buf a0, a1, a2;
@@ -1600,6 +1811,10 @@ static void emit_builtin_call_body(Codegen *g, const char *name, PtrVec args,
  * condition's static type is dynamic (mixed/hval): hp_val_to_bool does the
  * runtime conversion. Statically-typed bools stay untouched. */
 static void emit_cond(Codegen *g, Expr *cond, Buf *dst) {
+    if (g->freestanding) {
+        emit_expr(g, cond, dst);
+        return;
+    }
     const Type *ct = cond->type;
     /* a dynamic value is truthiness-tested: null, "" and 0 are falsy */
     bool boxed = !ct || ct->kind == TY_MIXED || ct->kind == TY_OPTION ||
@@ -1648,6 +1863,10 @@ static void emit_arg(Codegen *g, Expr *arg, const Type *pt, Buf *dst) {
 }
 
 static void emit_owned_call_arg(Codegen *g, Expr *arg, const Type *pt, Buf *dst) {
+    if (g->freestanding) {
+        emit_arg(g, arg, pt, dst);
+        return;
+    }
     const char *tag = managed_tag_for_type(pt);
     bool keep = expr_is_borrowed_heap(arg);
     if (type_can_own_heap(pt) && (!pt || type_is_hval_slot(pt))) {
@@ -1772,7 +1991,8 @@ static void emit_call(Codegen *g, Expr *e, Buf *dst) {
     }
     AstFn *fn = e->u.call.target;
     if (fn) {
-        buf_printf(dst, "%s(", mangle_fn(fn->name));
+        const char *cname = (fn->is_export || fn->is_extern) ? fn->name : mangle_fn(fn->name);
+        buf_printf(dst, "%s(", cname);
         for (size_t i = 0; i < e->u.call.args.len; i++) {
             if (i) buf_puts(dst, ", ");
             Expr *arg = e->u.call.args.items[i];
@@ -1947,16 +2167,29 @@ static void emit_static(Codegen *g, Expr *e, Buf *dst) {
 
 static void emit_field(Codegen *g, Expr *e, Buf *dst) {
     if (e->u.field.is_static && e->u.field.obj->kind == EX_VAR &&
-        e->u.field.case_index >= 0) {
-        buf_printf(dst, "(int64_t)%d", e->u.field.case_index);
+        e->u.field.has_case_ival) {
+        long long iv = e->u.field.case_ival;
+        if (g->freestanding && e->type)
+            buf_printf(dst, "((%s)%lldLL)", ctype_of(e->type), iv);
+        else
+            buf_printf(dst, "(int64_t)%lld", iv);
         return;
     }
     StructField *sf = e->u.field.sf;
+    if (sf && e->u.field.is_static && sf->is_static) {
+        AstClass *oc = e->u.field.vcls ? e->u.field.vcls : sf->cls;
+        if (oc) {
+            buf_printf(dst, "hpc_%s_%s", oc->name, sf->name);
+            return;
+        }
+    }
     if (sf) {
         Buf obj;
         buf_init(&obj);
         emit_expr(g, e->u.field.obj, &obj);
         char *obj_text = buf_take(&obj);
+        bool by_val = type_is_packed_value_struct(e->u.field.obj->type);
+        const char *op = by_val ? "." : "->";
         const char *lval;
         /* PHP inheritance: fields live in the *defining* class. The base is
          * embedded as the first member, so walk up to the defining class. */
@@ -1965,11 +2198,11 @@ static void emit_field(Codegen *g, Expr *e, Buf *dst) {
             for (AstClass *c = e->u.field.vcls; c && c != sf->cls; c = c->base)
                 depth++;
             if (depth > 0)
-                lval = fmt("(&(%s)->__base)->%s", obj_text, sf->name);
+                lval = fmt("(&(%s)%s__base)->%s", obj_text, op, sf->name);
             else
-                lval = fmt("(%s)->%s", obj_text, sf->name);
+                lval = fmt("(%s)%s%s", obj_text, op, sf->name);
         } else {
-            lval = fmt("(%s)->%s", obj_text, sf->name);
+            lval = fmt("(%s)%s%s", obj_text, op, sf->name);
         }
         if (sf->is_weak) buf_printf(dst, "hp_weak_get(%s)", lval);
         else buf_puts(dst, lval);
@@ -2601,6 +2834,14 @@ static void emit_managed_store(Codegen *g, const char *slot, const Type *tt,
                                Expr *value, Buf *dst, bool hval_slot) {
     Buf rhs;
     buf_init(&rhs);
+    if (g->freestanding) {
+        emit_to_type(g, value, tt, &rhs);
+        const char *rv = buf_take(&rhs);
+        buf_printf(dst, "(%s = %s)", slot, rv);
+        free((void *)rv);
+        free(rhs.data);
+        return;
+    }
     if (hval_slot && tt && (tt->kind == TY_NULLABLE || tt->kind == TY_UNION))
         emit_to_type(g, value, tt, &rhs);
     else if (hval_slot) to_hval(g, value, &rhs);
@@ -2694,7 +2935,7 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
         /* boxed hval slots (closure use(&$x) captures, global aliases);
          * by-ref params are typed pointers, not hval boxes */
         bool tgt_is_box = tvs && !is_refparam &&
-            (tvs->captured_byref || tvs->is_program_global);
+            (tvs->captured_byref || (!g->freestanding && tvs->is_program_global));
         if (tvs && (tvs->captured_byref || is_refparam))
             name = fmt("(*%s)", name);   /* write through the heap box / ref param */
         if (op == T_QQASSIGN) {
@@ -2725,7 +2966,11 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
             if (!e->u.assign.value) {
                 /* typed declaration without initializer: "$x: int;" */
                 const Type *zt = tgt->u.var.sym ? ((VarSym *)tgt->u.var.sym)->type : NULL;
-                buf_printf(dst, "(%s = %s)", name, zero_init_decl_of(zt));
+                if (g->freestanding && zt &&
+                    (zt->kind == TY_RESULT || type_is_packed_value_struct(zt)))
+                    buf_printf(dst, "(%s = ((%s){0}))", name, ctype_of(zt));
+                else
+                    buf_printf(dst, "(%s = %s)", name, zero_init_decl_of(zt));
                 return;
             }
             Buf v;
@@ -2779,6 +3024,9 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
             case T_PERCENTASSIGN: c_op = "%="; break;
             case T_SHLASSIGN: c_op = "<<="; break;
             case T_SHRASSIGN: c_op = ">>="; break;
+            case T_PIPEASSIGN: c_op = "|="; break;
+            case T_AMPASSIGN: c_op = "&="; break;
+            case T_CARETASSIGN: c_op = "^="; break;
             default: c_op = "+="; break;
             }
             Buf v;
@@ -2792,7 +3040,7 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
                           ((VarSym *)tgt->u.var.sym)->captured_byref;
             /* an untyped or mixed-typed local's C slot is an hval: run the
              * op in value space, exactly like a captured box */
-            bool hvalslot = !tgt->u.var.sym || !tt2 || tt2->kind == TY_MIXED;
+            bool hvalslot = !g->freestanding && (!tgt->u.var.sym || !tt2 || tt2->kind == TY_MIXED);
             if ((cboxed || hvalslot) && (op == T_PLUSASSIGN || op == T_MINUSASSIGN ||
                            op == T_STARASSIGN || op == T_SLASHASSIGN)) {
                 /* hval box: apply the op in value space, store the hval back */
@@ -2810,12 +3058,16 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
                  * valid C, let alone PHP. */
                 const char *iop = op == T_PERCENTASSIGN ? "%" :
                                   op == T_SHLASSIGN ? "<<" :
-                                  op == T_SHRASSIGN ? ">>" : "+";
+                                  op == T_SHRASSIGN ? ">>" :
+                                  op == T_PIPEASSIGN ? "|" :
+                                  op == T_AMPASSIGN ? "&" :
+                                  op == T_CARETASSIGN ? "^" : "+";
                 buf_printf(dst, "((%s) = hp_of_int(hp_val_to_int(%s) %s hp_val_to_int(hv(%s))))",
                            name, name, iop, buf_take(&v));
             }
-            else if (tt2 && (op == T_PLUSASSIGN || op == T_MINUSASSIGN ||
-                             op == T_STARASSIGN || op == T_SHLASSIGN) &&
+            else if (!g->freestanding && tt2 &&
+                     (op == T_PLUSASSIGN || op == T_MINUSASSIGN ||
+                      op == T_STARASSIGN || op == T_SHLASSIGN) &&
                      type_is_integral(tt2->kind)) {
                 const char *fn = tt2->kind == TY_I128 ?
                     (op == T_PLUSASSIGN ? "hp_i128_add_wrap" : op == T_MINUSASSIGN ? "hp_i128_sub_wrap" : op == T_STARASSIGN ? "hp_i128_mul_wrap" : "hp_i128_shl_wrap") :
@@ -2825,10 +3077,10 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
                 if (op == T_SHLASSIGN) right = fmt("(int)(%s)", right);
                 buf_printf(dst, "(%s = %s(%s, %s))", name, fn, name, right);
             }
-            else if (cvt && cvt->kind == TY_MIXED && tt2 &&
+            else if (!g->freestanding && cvt && cvt->kind == TY_MIXED && tt2 &&
                 (type_is_integral(tt2->kind) || tt2->kind == TY_BOOL))
                 buf_printf(dst, "(%s %s hp_val_to_int(%s))", name, c_op, buf_take(&v));
-            else if (cvt && cvt->kind == TY_MIXED && tt2 && type_is_numeric(tt2->kind))
+            else if (!g->freestanding && cvt && cvt->kind == TY_MIXED && tt2 && type_is_numeric(tt2->kind))
                 buf_printf(dst, "(%s %s hp_val_to_float(%s))", name, c_op, buf_take(&v));
             else
                 buf_printf(dst, "(%s %s %s)", name, c_op, buf_take(&v));
@@ -2852,6 +3104,9 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
                                 op == T_PERCENTASSIGN ? "%=" :
                                 op == T_SHLASSIGN ? "<<=" :
                                 op == T_SHRASSIGN ? ">>=" :
+                                op == T_PIPEASSIGN ? "|=" :
+                                op == T_AMPASSIGN ? "&=" :
+                                op == T_CARETASSIGN ? "^=" :
                                 op == T_DOTASSIGN ? "=" : "=";
         if (op == T_DOTASSIGN) {
             buf_printf(dst, "(%s = hp_str_append_v(hv(%s), hv(%s)))", ls, ls, vs);
@@ -3083,6 +3338,8 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
         buf_init(&o); buf_init(&v);
         emit_expr(g, tgt->u.field.obj, &o);
         const char *os = buf_take(&o);
+        bool by_val = type_is_packed_value_struct(tgt->u.field.obj->type);
+        const char *mem_op = by_val ? "." : "->";
         /* PHP inheritance: the field may live in a base class; walk up the
          * embedded __base chain exactly like emit_field does for reads. */
         const char *lval;
@@ -3090,10 +3347,10 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
             int depth = 0;
             for (AstClass *c = tgt->u.field.vcls; c && c != sf->cls; c = c->base)
                 depth++;
-            lval = depth > 0 ? fmt("(&(%s)->__base)->%s", os, sf->name)
-                             : fmt("(%s)->%s", os, sf->name);
+            lval = depth > 0 ? fmt("(&(%s)%s__base)->%s", os, mem_op, sf->name)
+                             : fmt("(%s)%s%s", os, mem_op, sf->name);
         } else {
-            lval = fmt("(%s)->%s", os, sf ? sf->name : "hp_missing_field");
+            lval = fmt("(%s)%s%s", os, mem_op, sf ? sf->name : "hp_missing_field");
         }
         free((void *)os);
         if (sf && sf->is_weak) {
@@ -3145,6 +3402,9 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
                 case T_PERCENTASSIGN: c_op = "%="; break;
                 case T_SHLASSIGN: c_op = "<<="; break;
                 case T_SHRASSIGN: c_op = ">>="; break;
+                case T_PIPEASSIGN: c_op = "|="; break;
+                case T_AMPASSIGN: c_op = "&="; break;
+                case T_CARETASSIGN: c_op = "^="; break;
                 default: c_op = "+="; break;
                 }
                 const char *rop = op == T_MINUSASSIGN ? "hpbi_scalar_sub" :
@@ -3153,16 +3413,16 @@ static void emit_assign(Codegen *g, Expr *e, Buf *dst) {
                 bool arith = op == T_PLUSASSIGN || op == T_MINUSASSIGN ||
                              op == T_STARASSIGN || op == T_SLASHASSIGN;
                 const Type *cvt2 = e->u.assign.value->type;
-                if (fboxed && arith) {
+                if (!g->freestanding && fboxed && arith) {
                     emit_expr(g, e->u.assign.value, &v);
                     buf_printf(dst, "((%s) = %s((%s), hv(%s)))",
                                lval, rop, lval, buf_take(&v));
-                } else if (cvt2 && cvt2->kind == TY_MIXED && ft &&
+                } else if (!g->freestanding && cvt2 && cvt2->kind == TY_MIXED && ft &&
                            (type_is_integral(ft->kind) || ft->kind == TY_BOOL)) {
                     emit_expr(g, e->u.assign.value, &v);
                     buf_printf(dst, "(%s %s hp_val_to_int(%s))",
                                lval, c_op, buf_take(&v));
-                } else if (cvt2 && cvt2->kind == TY_MIXED && ft &&
+                } else if (!g->freestanding && cvt2 && cvt2->kind == TY_MIXED && ft &&
                            type_is_numeric(ft->kind)) {
                     emit_expr(g, e->u.assign.value, &v);
                     buf_printf(dst, "(%s %s hp_val_to_float(%s))",
@@ -3196,6 +3456,29 @@ static void emit_cast(Codegen *g, Expr *e, Buf *dst) {
     const Type *from = e->u.cast.operand->type;
     bool from_i128 = from && from->kind == TY_I128;
     bool to_i128 = to->kind == TY_I128;
+    if (g->freestanding) {
+        if (to->kind == TY_PTR) {
+            if (type_is_packed_value_struct(from))
+                buf_printf(dst, "((%s)(uintptr_t)&(%s))", ctype_of(to), os);
+            else
+                buf_printf(dst, "((%s)(uintptr_t)(%s))", ctype_of(to), os);
+        } else if (type_is_integral(to->kind) || to->kind == TY_ENUM) {
+            if (type_is_packed_value_struct(from))
+                buf_printf(dst, "((%s)(uintptr_t)&(%s))", ctype_of(to), os);
+            else if (from && from->kind == TY_STRING)
+                buf_printf(dst, "((%s)(uintptr_t)(%s))", ctype_of(to), os);
+            else
+                buf_printf(dst, "((%s)(%s))", ctype_of(to), os);
+        } else if (to->kind == TY_BOOL) {
+            buf_printf(dst, "((bool)(%s))", os);
+        } else if (to->kind == TY_FLOAT || to->kind == TY_F32 || to->kind == TY_F64) {
+            buf_printf(dst, "((%s)(%s))", ctype_of(to), os);
+        } else {
+            buf_printf(dst, "((%s)(%s))", ctype_of(to), os);
+        }
+        free((void *)os);
+        return;
+    }
     if (to->kind == TY_STRING && from_i128) {
         buf_printf(dst, "hp_i128_to_str(%s)", os);
     } else if (to->kind == TY_STRING && from && type_is_numeric(from->kind)) {
@@ -3219,6 +3502,18 @@ static void emit_cast(Codegen *g, Expr *e, Buf *dst) {
         buf_printf(dst, "hp_val_to_float(hv(%s))", os);
     } else if (from && from->kind == TY_MIXED && to->kind == TY_BOOL) {
         buf_printf(dst, "hp_val_to_bool(hv(%s))", os);
+    } else if (g->freestanding && to->kind == TY_PTR) {
+        if (type_is_packed_value_struct(from))
+            buf_printf(dst, "((%s)(uintptr_t)&(%s))", ctype_of(to), os);
+        else
+            buf_printf(dst, "((%s)(uintptr_t)(%s))", ctype_of(to), os);
+    } else if (g->freestanding && (type_is_integral(to->kind) || to->kind == TY_ENUM)) {
+        if (type_is_packed_value_struct(from))
+            buf_printf(dst, "((%s)(uintptr_t)&(%s))", ctype_of(to), os);
+        else if (from && from->kind == TY_STRING)
+            buf_printf(dst, "((%s)(uintptr_t)(%s))", ctype_of(to), os);
+        else
+            buf_printf(dst, "((%s)(%s))", ctype_of(to), os);
     } else if (type_is_integral(to->kind) && from && from->kind == TY_STRING) {
         buf_printf(dst, "hp_str_to_int(%s)", os);
     } else if ((to->kind == TY_FLOAT || to->kind == TY_F32 || to->kind == TY_F64) &&
@@ -3245,7 +3540,10 @@ static void emit_expr(Codegen *g, Expr *e, Buf *dst) {
             unsigned __int128 u = (unsigned __int128)e->u.i.wide;
             unsigned long long hi = (unsigned long long)(u >> 64);
             unsigned long long lo = (unsigned long long)(u & 0xFFFFFFFFFFFFFFFFULL);
-            buf_printf(dst, "hp_i128_from_u(((hp_u128)0x%llxULL << 64) | (hp_u128)0x%llxULL)", hi, lo);
+            if (g->freestanding && hi == 0)
+                buf_printf(dst, "((uint64_t)0x%llxULL)", lo);
+            else
+                buf_printf(dst, "hp_i128_from_u(((hp_u128)0x%llxULL << 64) | (hp_u128)0x%llxULL)", hi, lo);
         } else {
             buf_printf(dst, "(int64_t)%lld", e->u.i.ival);
         }
@@ -3403,6 +3701,22 @@ static void emit_expr(Codegen *g, Expr *e, Buf *dst) {
             }
             break;
         }
+        if (g->freestanding) {
+            if (c->is_packed) {
+                buf_printf(dst, "((struct %s){0})", c->name);
+            } else {
+                buf_printf(dst, "%s_fs_new(", c->name);
+                AstFn *ctor = class_find_ctor(c);
+                for (size_t i = 0; i < e->u.newexpr.args.len; i++) {
+                    if (i) buf_puts(dst, ", ");
+                    Param *pm = (ctor && i < ctor->params.len) ? ctor->params.items[i] : NULL;
+                    if (pm) emit_arg(g, e->u.newexpr.args.items[i], pm->resolved, dst);
+                    else emit_expr(g, e->u.newexpr.args.items[i], dst);
+                }
+                buf_puts(dst, ")");
+            }
+            break;
+        }
         buf_printf(dst, "%s_new_args(\"%s\"", c->name, c->name);
         AstFn *ctor = class_find_ctor(c);
         for (size_t i = 0; i < e->u.newexpr.args.len; i++) {
@@ -3442,7 +3756,7 @@ static void emit_expr(Codegen *g, Expr *e, Buf *dst) {
                 buf_printf(dst, "(-(hp_val_to_float(hv(%s))))", os);
             else if (e->type && e->type->kind == TY_I128)
                 buf_printf(dst, "hp_i128_neg_wrap((hp_i128)(%s))", os);
-            else if (e->type && type_is_integral(e->type->kind))
+            else if (!g->freestanding && e->type && type_is_integral(e->type->kind))
                 buf_printf(dst, "hp_i64_neg_wrap((int64_t)(%s))", os);
             else
                 buf_printf(dst, "(-(%s))", os);
@@ -3470,6 +3784,12 @@ static void emit_expr(Codegen *g, Expr *e, Buf *dst) {
          * int, ...) needs projecting — C rejects mixed struct/scalar ?: */
         const Type *tt3 = e->u.tern.then->type, *et3 = e->u.tern.els->type;
         const Type *rest3 = e->type;
+        if (g->freestanding && (!tt3 || tt3->kind != TY_MIXED) &&
+            (!et3 || et3->kind != TY_MIXED)) {
+            buf_printf(dst, "((%s) ? (%s) : (%s))", buf_take(&c), buf_take(&a), buf_take(&b));
+            free(c.data); free(a.data); free(b.data);
+            break;
+        }
         bool box_a = tt3 && (tt3->kind == TY_MIXED || tt3->kind == TY_OPTION ||
                              tt3->kind == TY_RESULT ||
                              /* string/array/object branches cannot mix with
@@ -3685,13 +4005,50 @@ static void emit_expr(Codegen *g, Expr *e, Buf *dst) {
         free(o.data);
         break;
     }
+    case EX_ASM: {
+        buf_puts(dst, "__asm__ volatile (");
+        emit_c_string(e->u.asmx.tmpl ? e->u.asmx.tmpl : "",
+                      e->u.asmx.tmpl ? strlen(e->u.asmx.tmpl) : 0, dst);
+        if (e->u.asmx.out_e.len || e->u.asmx.in_e.len || e->u.asmx.clobbers.len) {
+            buf_puts(dst, " : ");
+            for (size_t i = 0; i < e->u.asmx.out_e.len; i++) {
+                if (i) buf_puts(dst, ", ");
+                const char *cs = e->u.asmx.out_c.items[i];
+                emit_c_string(cs, strlen(cs), dst);
+                buf_puts(dst, "(");
+                emit_expr(g, e->u.asmx.out_e.items[i], dst);
+                buf_puts(dst, ")");
+            }
+            if (e->u.asmx.in_e.len || e->u.asmx.clobbers.len) {
+                buf_puts(dst, " : ");
+                for (size_t i = 0; i < e->u.asmx.in_e.len; i++) {
+                    if (i) buf_puts(dst, ", ");
+                    const char *cs = e->u.asmx.in_c.items[i];
+                    emit_c_string(cs, strlen(cs), dst);
+                    buf_puts(dst, "(");
+                    emit_expr(g, e->u.asmx.in_e.items[i], dst);
+                    buf_puts(dst, ")");
+                }
+                if (e->u.asmx.clobbers.len) {
+                    buf_puts(dst, " : ");
+                    for (size_t i = 0; i < e->u.asmx.clobbers.len; i++) {
+                        if (i) buf_puts(dst, ", ");
+                        const char *cs = e->u.asmx.clobbers.items[i];
+                        emit_c_string(cs, strlen(cs), dst);
+                    }
+                }
+            }
+        }
+        buf_puts(dst, ")");
+        break;
+    }
     default: buf_puts(dst, "hp_null"); break;
     }
 }
 
 /* ---------------- statements ---------------- */
 static void emit_loop_region_open(Codegen *g, Stmt *loop, int lid) {
-    if (!loop || !loop->has_region_locals) return;
+    if (g->freestanding || !loop || !loop->has_region_locals) return;
     loop->region_id = lid + 1;
     line(g, "void *_hp_loop_region_mark_%d = hp_cleanup_mark();", lid);
     line(g, "hp_region _hp_iter_region_%d;", loop->region_id);
@@ -3700,12 +4057,12 @@ static void emit_loop_region_open(Codegen *g, Stmt *loop, int lid) {
 }
 
 static void emit_loop_region_close(Codegen *g, Stmt *loop, int lid) {
-    if (loop && loop->has_region_locals)
+    if (!g->freestanding && loop && loop->has_region_locals)
         line(g, "hp_cleanup_pop_to(_hp_loop_region_mark_%d);", lid);
 }
 
 static void emit_loop_region_reset(Codegen *g, Stmt *loop) {
-    if (loop && loop->has_region_locals)
+    if (!g->freestanding && loop && loop->has_region_locals)
         line(g, "hp_region_reset(&_hp_iter_region_%d);", loop->region_id);
 }
 
@@ -3714,6 +4071,15 @@ static void emit_block(Codegen *g, PtrVec stmts) {
 }
 
 static void emit_block_region(Codegen *g, PtrVec stmts, Stmt *iteration_loop) {
+    if (g->freestanding) {
+        line(g, "{");
+        g->depth++;
+        for (size_t i = 0; i < stmts.len; i++)
+            emit_stmt(g, stmts.items[i]);
+        g->depth--;
+        line(g, "}");
+        return;
+    }
     int sid = g->tmp_id++;
     const char *mark = fmt("_hp_scope_%d", sid);
     line(g, "{");
@@ -3885,6 +4251,24 @@ static const char *proj_hval_expr(const Type *t, const char *expr) {
  * `use (&$x)` capture box and a closure are all different, and each has to be
  * converted its own way. $want is what the *slot* needs. */
 static void emit_to_type(Codegen *g, Expr *val, const Type *want, Buf *dst) {
+    if (g->freestanding) {
+        if (val && val->kind == EX_NULL && want &&
+            (want->kind == TY_CLASS || want->kind == TY_STRUCT ||
+             want->kind == TY_PTR || want->kind == TY_INTERFACE || want->kind == TY_FN)) {
+            buf_puts(dst, "0");
+            return;
+        }
+        if (want && want->kind == TY_RESULT && val && val->kind == EX_CALL &&
+            val->builtin && (strcmp(val->builtin, "Ok") == 0 || strcmp(val->builtin, "Err") == 0)) {
+            const Type *saved = val->type;
+            val->type = want;
+            emit_expr(g, val, dst);
+            val->type = saved;
+            return;
+        }
+        emit_expr(g, val, dst);
+        return;
+    }
     bool want_scalar = want && (type_is_numeric(want->kind) || want->kind == TY_BOOL ||
                                 want->kind == TY_STRING);
     bool want_arr = want && (want->kind == TY_ARRAY || want->kind == TY_VEC ||
@@ -4157,6 +4541,7 @@ static bool prove_for_bounds(Stmt *s, void **array_out, void **index_out,
 /* Record the statement's source position so an uncaught runtime error can
  * point at it (hp_report_uncaught). One int store per statement. */
 static void emit_stmt_loc(Codegen *g, Stmt *s) {
+    if (g->freestanding) return;
     if (s->kind == ST_GLOBAL || s->kind == ST_BLOCK || s->kind == ST_UNSAFE_BLOCK) return;
     if (!s->tok.file || !s->tok.line) return;
     if (!g->loc_count) { buf_puts(&g->locs, "    {0, 0, 0},\n"); g->loc_count = 1; }
@@ -4275,11 +4660,11 @@ static void emit_stmt(Codegen *g, Stmt *s) {
          * in hv(); only emit a discard owner when sema provided a value type. */
         /* A borrowed result (an assignment's value, a variable) would only be
          * retained and released again: evaluate it for its effects. */
-        if (!expr_returns_void(s->u.expr.expr) && s->u.expr.expr->type &&
+        if (!g->freestanding && !expr_returns_void(s->u.expr.expr) && s->u.expr.expr->type &&
             type_can_own_heap(s->u.expr.expr->type) &&
             expr_is_borrowed_heap(s->u.expr.expr)) {
             line(g, "(void)(%s);", buf_take(&e));
-        } else if (!expr_returns_void(s->u.expr.expr) && s->u.expr.expr->type &&
+        } else if (!g->freestanding && !expr_returns_void(s->u.expr.expr) && s->u.expr.expr->type &&
             type_can_own_heap(s->u.expr.expr->type)) {
             int id = g->tmp_id++;
             line(g, "hval _hp_discard_%d = hp_arg_keep_hval(hv(%s), %s);", id,
@@ -4327,16 +4712,18 @@ static void emit_stmt(Codegen *g, Stmt *s) {
             int rid = g->tmp_id++;
             const char *rty = hval_ret ? "hval" : ctype_of(rt);
             line(g, "%s _hp_ret_%d = %s;", rty, rid, buf_take(&v));
-            if (type_can_own_heap(s->u.ret.value->type) &&
-                expr_is_borrowed_heap(s->u.ret.value)) {
-                if (hval_ret) line(g, "hp_val_rc_inc(_hp_ret_%d);", rid);
-                else line(g, "hp_val_rc_inc(hv(_hp_ret_%d));", rid);
+            if (!g->freestanding) {
+                if (type_can_own_heap(s->u.ret.value->type) &&
+                    expr_is_borrowed_heap(s->u.ret.value)) {
+                    if (hval_ret) line(g, "hp_val_rc_inc(_hp_ret_%d);", rid);
+                    else line(g, "hp_val_rc_inc(hv(_hp_ret_%d));", rid);
+                }
+                if (g->cur_fn) line(g, "hp_cleanup_pop_to(_hp_mark);");
             }
-            if (g->cur_fn) line(g, "hp_cleanup_pop_to(_hp_mark);");
             line(g, "return _hp_ret_%d;", rid);
             free(v.data);
         } else {
-            if (g->cur_fn) line(g, "hp_cleanup_pop_to(_hp_mark);");
+            if (!g->freestanding && g->cur_fn) line(g, "hp_cleanup_pop_to(_hp_mark);");
             line(g, "%s;", g->in_closure ? "return hp_null" : "return");
         }
         break;
@@ -4863,9 +5250,12 @@ static void emit_fn(Codegen *g, AstFn *fn) {
     const Type *ret = fn->ret ? fn->ret : type_new(TY_VOID);
     const char *retty = ctype_of(ret);
     const char *name = fn->is_method && fn->cls ? mangle_method(fn->cls, fn->name)
-                                                : mangle_fn(fn->name);
+                                                : ((fn->is_export || fn->is_extern) ? fn->name : mangle_fn(fn->name));
+    if (fn->is_extern && !fn->has_body && g_emit_bodies) return;
     Buf hdr;
     buf_init(&hdr);
+    if (fn->is_extern && !fn->has_body) buf_puts(&hdr, "extern ");
+    else if (!fn->is_export && g->freestanding) buf_puts(&hdr, "static ");
     buf_printf(&hdr, "%s %s(", retty, name);
     bool first = true;
     if (fn->is_method && !fn->is_static) {
@@ -4883,6 +5273,7 @@ static void emit_fn(Codegen *g, AstFn *fn) {
         }
         first = false;
     }
+    if (first && g->freestanding) buf_puts(&hdr, "void");
     buf_puts(&hdr, ")");
     if (!g_emit_bodies) {
         line(g, "%s;", buf_take(&hdr));
@@ -4892,6 +5283,7 @@ static void emit_fn(Codegen *g, AstFn *fn) {
     g->cur_fn = fn;
     /* body */
     buf_init(&hdr);
+    if (!fn->is_export && g->freestanding) buf_puts(&hdr, "static ");
     buf_printf(&hdr, "%s %s(", retty, name);
     first = true;
     if (fn->is_method && !fn->is_static) {
@@ -4908,6 +5300,7 @@ static void emit_fn(Codegen *g, AstFn *fn) {
         }
         first = false;
     }
+    if (first && g->freestanding) buf_puts(&hdr, "void");
     buf_puts(&hdr, ") {");
     line(g, "%s", buf_take(&hdr));
     g->depth++;
@@ -5105,9 +5498,12 @@ static void collect_syms_stmt(PtrVec *syms, Stmt *s) {
 }
 
 static const char *zero_init_of(const Type *t) {
-    if (!t) return "hp_null";
+    if (!t) return g_freestanding ? "0" : "hp_null";
+    if (g_freestanding && (t->kind == TY_RESULT || type_is_packed_value_struct(t)))
+        return "{0}";
     switch (t->kind) {
     case TY_INT: case TY_I8: case TY_I16: case TY_I32: case TY_I64: case TY_I128:
+    case TY_U8: case TY_U16: case TY_U32: case TY_U64: case TY_USIZE: case TY_ISIZE:
     case TY_ENUM:
         return "0";
     case TY_FLOAT: case TY_F32: case TY_F64:
@@ -5115,11 +5511,11 @@ static const char *zero_init_of(const Type *t) {
     case TY_BOOL:
         return "false";
     case TY_STRING:
-        return "hp_null_str()";
+        return g_freestanding ? "0" : "hp_null_str()";
     case TY_ARRAY: case TY_VEC: case TY_MAP: case TY_SET:
-        return "hp_null_arr()";
+        return g_freestanding ? "0" : "hp_null_arr()";
     case TY_MIXED:
-        return "hp_null";
+        return g_freestanding ? "0" : "hp_null";
     /* a nullable/union slot starts out empty: hp_null is the hval that says
      * "no value" (a zeroed hval would read as the integer 0) */
     case TY_NULL: case TY_NULLABLE: case TY_UNION:
@@ -5232,9 +5628,14 @@ static void emit_auto_decls(Codegen *g, AstFn *fn) {
             /* PHP by-ref capture: heap box shared with the closure env.
              * All frame accesses go through (*v). */
             line(g, "hval *%s = hp_box_new();", var_name(v));
+        } else if (g->freestanding && v->type &&
+                   (v->type->kind == TY_CLASS || v->type->kind == TY_STRUCT) &&
+                   !type_is_packed_value_struct(v->type)) {
+            line(g, "struct %s %s_buf = {0};", v->type->name, var_name(v));
+            line(g, "struct %s* %s = &%s_buf;", v->type->name, var_name(v), var_name(v));
         } else {
             line(g, "%s %s = %s;", ctype_of(v->type),
-                 var_name(v), zero_init_decl_of(v->type));
+                 var_name(v), g->freestanding ? zero_init_of(v->type) : zero_init_decl_of(v->type));
         }
     }
     /* A by-value parameter that a closure captured by reference under its own
@@ -5265,6 +5666,7 @@ static void emit_register_owner(Codegen *g, const char *slot, const Type *t,
 }
 
 static void emit_cleanup_setup(Codegen *g, AstFn *fn) {
+    if (g->freestanding) return;
     line(g, "void *_hp_mark = hp_cleanup_mark();");
     PtrVec syms = {0};
     for (size_t i = 0; i < fn->body.len; i++) collect_syms_stmt(&syms, fn->body.items[i]);
@@ -5331,9 +5733,19 @@ static void emit_fn_body(Codegen *g, AstFn *fn, const Type *self_type) {
     emit_block(g, fn->body);
     const Type *ret = fn->ret ? fn->ret : type_new(TY_VOID);
     if (ret->kind != TY_VOID) {
-        line(g, "hp_cleanup_pop_to(_hp_mark);");
+        if (!g->freestanding) line(g, "hp_cleanup_pop_to(_hp_mark);");
         /* zero value of return type (unreachable fallback) */
-        if (type_is_integral(ret->kind)) line(g, "return (int64_t)0;");
+        if (g->freestanding) {
+            if (ret->kind == TY_RESULT || type_is_packed_value_struct(ret))
+                line(g, "return (%s){0};", ctype_of(ret));
+            else if (type_is_numeric(ret->kind) || ret->kind == TY_ENUM ||
+                     ret->kind == TY_BOOL || ret->kind == TY_STRING ||
+                     ret->kind == TY_PTR || ret->kind == TY_REF || ret->kind == TY_MUTREF ||
+                     ret->kind == TY_CLASS || ret->kind == TY_STRUCT || ret->kind == TY_INTERFACE)
+                line(g, "return (%s)0;", ctype_of(ret));
+            else
+                line(g, "return 0;");
+        } else if (type_is_integral(ret->kind)) line(g, "return (int64_t)0;");
         else if (type_is_numeric(ret->kind)) line(g, "return (double)0;");
         else if (ret->kind == TY_BOOL) line(g, "return false;");
         else if (ret->kind == TY_STRING) line(g, "return hp_null_str();");
@@ -5348,10 +5760,57 @@ static void emit_fn_body(Codegen *g, AstFn *fn, const Type *self_type) {
                  (ret->elem->kind == TY_CLASS || ret->elem->kind == TY_STRUCT))
             line(g, "return 0;");
         else line(g, "return hp_null;");
-    } else line(g, "hp_cleanup_pop_to(_hp_mark);");
+    } else if (!g->freestanding) line(g, "hp_cleanup_pop_to(_hp_mark);");
+}
+
+static uint32_t cg_class_id(Program *prog, AstClass *c) {
+    if (!prog || !c || c->is_interface || c->is_packed) return 0;
+    uint32_t id = 1;
+    for (size_t i = 0; i < prog->decls.len; i++) {
+        Decl *d = prog->decls.items[i];
+        if ((d->kind == DK_CLASS || d->kind == DK_TRAIT) && !d->u.cls->is_interface && !d->u.cls->is_packed) {
+            if (d->u.cls == c) return id;
+            id++;
+        }
+    }
+    return 0;
+}
+
+static bool class_implements_iface(AstClass *c, AstClass *iface) {
+    for (AstClass *k = c; k; k = k->base) {
+        for (size_t i = 0; i < k->interfaces.len; i++) {
+            const char *inm = k->interfaces.items[i];
+            if (inm && strcmp(inm, iface->name) == 0) return true;
+        }
+    }
+    return false;
 }
 
 static void emit_struct(Codegen *g, AstClass *c) {
+    if (c->is_interface && g->freestanding) return;
+    if (c->is_packed || g->freestanding) {
+        line(g, "typedef struct%s %s {", c->is_packed ? " __attribute__((packed))" : "", c->name);
+        g->depth++;
+        bool any_field = false;
+        if (c->base) {
+            line(g, "struct %s __base;", c->base->name);
+            any_field = true;
+        } else if (!c->is_packed && !c->is_interface) {
+            line(g, "uint32_t __hp_cid;");
+            any_field = true;
+        }
+        for (size_t i = 0; i < c->fields.len; i++) {
+            StructField *f = c->fields.items[i];
+            if (f->is_static) continue;
+            line(g, "%s %s;", ctype_of_mode(f->type, true), f->name);
+            any_field = true;
+        }
+        if (!any_field) line(g, "uint8_t _unused;");
+        g->depth--;
+        line(g, "} %s;", c->name);
+        line(g, "");
+        return;
+    }
     line(g, "typedef struct %s {", c->name);
     g->depth++;
     /* embed the base struct FIRST so derived pointers convert implicitly */
@@ -5464,6 +5923,65 @@ static void emit_class_trace(Codegen *g, AstClass *c) {
 
 static void emit_class(Codegen *g, AstClass *c) {
     if (!g_structs_emitted) emit_struct(g, c);
+    if (g->freestanding) {
+        if (!c->is_interface && !c->is_packed) {
+            AstFn *ctor = class_find_ctor(c);
+            Buf hdr;
+            buf_init(&hdr);
+            buf_printf(&hdr, "static inline struct %s* %s_fs_new(", c->name, c->name);
+            if (!ctor || ctor->params.len == 0) {
+                buf_puts(&hdr, "void");
+            } else {
+                for (size_t i = 0; i < ctor->params.len; i++) {
+                    Param *pm = ctor->params.items[i];
+                    if (i) buf_puts(&hdr, ", ");
+                    buf_printf(&hdr, "%s _a%zu", ctype_of(pm->resolved), i);
+                }
+            }
+            buf_puts(&hdr, ") {");
+            line(g, "%s", buf_take(&hdr));
+            g->depth++;
+            line(g, "struct %s* self = (struct %s*)hp_fs_alloc(sizeof(struct %s));",
+                 c->name, c->name, c->name);
+            line(g, "if (!self) return 0;");
+            line(g, "self->__hp_cid = %uU;", cg_class_id(g->prog, c));
+            for (AstClass *k = c; k; k = k->base) {
+                int depth = 0;
+                for (AstClass *p = c; p && p != k; p = p->base) depth++;
+                for (size_t i = 0; i < k->fields.len; i++) {
+                    StructField *f = k->fields.items[i];
+                    if (f->is_static || !f->dflt) continue;
+                    if (f->cls && f->cls != k) continue;
+                    Buf dv; buf_init(&dv);
+                    emit_to_type(g, f->dflt, f->type, &dv);
+                    line(g, "%s = %s;", class_field_lval_depth(depth, f->name), buf_take(&dv));
+                    free(dv.data);
+                }
+            }
+            if (ctor) {
+                Buf args; buf_init(&args);
+                for (size_t i = 0; i < ctor->params.len; i++) {
+                    if (i) buf_puts(&args, ", ");
+                    buf_printf(&args, "_a%zu", i);
+                }
+                line(g, "%s((struct %s*)self%s%s);",
+                     mangle_method(ctor->cls, "__construct"),
+                     ctor->cls->name, ctor->params.len ? ", " : "", buf_take(&args));
+                free(args.data);
+            }
+            line(g, "return self;");
+            g->depth--;
+            line(g, "}");
+            line(g, "");
+        }
+        for (size_t i = 0; i < c->methods.len; i++) {
+            AstFn *m = c->methods.items[i];
+            if (m->is_abstract && m->name != intern("__construct")) continue;
+            if (!m->has_body) continue;
+            emit_fn(g, m);
+        }
+        return;
+    }
     line(g, "static void %s_drop(void *raw);", c->name);
     line(g, "static void %s_clear(void *raw);", c->name);
     line(g, "static void %s_trace(void *raw);", c->name);
@@ -5685,6 +6203,11 @@ static void emit_class(Codegen *g, AstClass *c) {
 
 /* ---------------- top level ---------------- */
 static void emit_prelude(Codegen *g) {
+    if (g->freestanding) {
+        buf_puts(g->out, "/* Generated by hphpc --freestanding — HolyPHP bare-metal C11 */\n");
+        buf_puts(g->out, "#include \"buffy_freestanding.h\"\n\n");
+        return;
+    }
     buf_puts(g->out, "/* Generated by hphpc — HolyPHP compiler */\n");
     buf_puts(g->out, "#include <stdint.h>\n#include <stdbool.h>\n#include <string.h>\n");
     buf_puts(g->out, "#include <stdio.h>\n#include <stdlib.h>\n#include <math.h>\n");
@@ -5866,10 +6389,249 @@ static void collect_closure_walk_fn(PtrVec *out, AstFn *fn) {
         cg_visit_stmt(out, fn->body.items[i]);
 }
 
+static void cg_collect_result_type(PtrVec *seen, PtrVec *types, const Type *t) {
+    if (!t) return;
+    if (t->kind == TY_RESULT) {
+        const char *nm = hp_res_type_name(t);
+        for (size_t i = 0; i < seen->len; i++)
+            if (seen->items[i] == nm) return;
+        ptrvec_push(seen, (void *)nm);
+        ptrvec_push(types, (void *)t);
+        return;
+    }
+    if (t->elem) cg_collect_result_type(seen, types, t->elem);
+}
+
+static void cg_collect_res_expr(PtrVec *seen, PtrVec *types, Expr *e);
+static void cg_collect_res_stmt(PtrVec *seen, PtrVec *types, Stmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+    case ST_EXPR: cg_collect_res_expr(seen, types, s->u.expr.expr); break;
+    case ST_LET:
+        cg_collect_result_type(seen, types, s->u.let.ann);
+        cg_collect_res_expr(seen, types, s->u.let.init);
+        break;
+    case ST_RETURN: cg_collect_res_expr(seen, types, s->u.ret.value); break;
+    case ST_IF:
+        cg_collect_res_expr(seen, types, s->u.if_.cond);
+        for (size_t i = 0; i < s->u.if_.then.len; i++) cg_collect_res_stmt(seen, types, s->u.if_.then.items[i]);
+        for (size_t i = 0; i < s->u.if_.els.len; i++) cg_collect_res_stmt(seen, types, s->u.if_.els.items[i]);
+        break;
+    case ST_WHILE:
+        cg_collect_res_expr(seen, types, s->u.while_.cond);
+        for (size_t i = 0; i < s->u.while_.body.len; i++) cg_collect_res_stmt(seen, types, s->u.while_.body.items[i]);
+        break;
+    case ST_DO:
+        for (size_t i = 0; i < s->u.do_.body.len; i++) cg_collect_res_stmt(seen, types, s->u.do_.body.items[i]);
+        cg_collect_res_expr(seen, types, s->u.do_.cond);
+        break;
+    case ST_FOR:
+        for (size_t i = 0; i < s->u.for_.init.len; i++) cg_collect_res_stmt(seen, types, s->u.for_.init.items[i]);
+        cg_collect_res_expr(seen, types, s->u.for_.cond);
+        for (size_t i = 0; i < s->u.for_.step.len; i++) cg_collect_res_stmt(seen, types, s->u.for_.step.items[i]);
+        for (size_t i = 0; i < s->u.for_.body.len; i++) cg_collect_res_stmt(seen, types, s->u.for_.body.items[i]);
+        break;
+    case ST_SWITCH:
+        cg_collect_res_expr(seen, types, s->u.switch_.cond);
+        for (size_t i = 0; i < s->u.switch_.cases.len; i++) {
+            SwitchCase *sc = s->u.switch_.cases.items[i];
+            for (size_t j = 0; j < sc->body.len; j++) cg_collect_res_stmt(seen, types, sc->body.items[j]);
+        }
+        break;
+    case ST_BLOCK:
+        for (size_t i = 0; i < s->u.block.stmts.len; i++) cg_collect_res_stmt(seen, types, s->u.block.stmts.items[i]);
+        break;
+    case ST_UNSAFE_BLOCK:
+        for (size_t i = 0; i < s->u.unsafe.stmts.len; i++) cg_collect_res_stmt(seen, types, s->u.unsafe.stmts.items[i]);
+        break;
+    default: break;
+    }
+}
+
+static void cg_collect_res_expr(PtrVec *seen, PtrVec *types, Expr *e) {
+    if (!e) return;
+    cg_collect_result_type(seen, types, e->type);
+    switch (e->kind) {
+    case EX_ASSIGN:
+        cg_collect_result_type(seen, types, e->u.assign.ann);
+        cg_collect_res_expr(seen, types, e->u.assign.target);
+        cg_collect_res_expr(seen, types, e->u.assign.value);
+        break;
+    case EX_CALL:
+        for (size_t i = 0; i < e->u.call.args.len; i++) cg_collect_res_expr(seen, types, e->u.call.args.items[i]);
+        break;
+    case EX_METHOD:
+        cg_collect_res_expr(seen, types, e->u.method.obj);
+        for (size_t i = 0; i < e->u.method.args.len; i++) cg_collect_res_expr(seen, types, e->u.method.args.items[i]);
+        break;
+    case EX_STATIC:
+        for (size_t i = 0; i < e->u.staticcall.args.len; i++) cg_collect_res_expr(seen, types, e->u.staticcall.args.items[i]);
+        break;
+    case EX_BIN:
+        cg_collect_res_expr(seen, types, e->u.bin.l);
+        cg_collect_res_expr(seen, types, e->u.bin.r);
+        break;
+    case EX_UN: cg_collect_res_expr(seen, types, e->u.un.operand); break;
+    case EX_TERNARY:
+        cg_collect_res_expr(seen, types, e->u.tern.cond);
+        cg_collect_res_expr(seen, types, e->u.tern.then);
+        cg_collect_res_expr(seen, types, e->u.tern.els);
+        break;
+    case EX_CAST: cg_collect_res_expr(seen, types, e->u.cast.operand); break;
+    default: break;
+    }
+}
+
+static void emit_static_const_defines(Codegen *g, Program *prog) {
+    bool any = false;
+    for (size_t i = 0; i < prog->decls.len; i++) {
+        Decl *d = prog->decls.items[i];
+        if (d->kind != DK_CLASS && d->kind != DK_STRUCT && d->kind != DK_INTERFACE) continue;
+        AstClass *c = d->u.cls;
+        for (size_t j = 0; j < c->fields.len; j++) {
+            StructField *f = c->fields.items[j];
+            if (!f->is_static || !f->dflt) continue;
+            Buf dv;
+            buf_init(&dv);
+            emit_expr(g, f->dflt, &dv);
+            const char *ct = f->type ? ctype_of_mode(f->type, g->freestanding) : "int64_t";
+            line(g, "#define hpc_%s_%s ((%s)(%s))", c->name, f->name, ct, buf_take(&dv));
+            free(dv.data);
+            any = true;
+        }
+    }
+    if (any) line(g, "");
+}
+
+static bool fs_is_const_expr(Expr *val) {
+    if (!val) return false;
+    switch (val->kind) {
+    case EX_INT: case EX_BOOL: case EX_FLOAT: case EX_STR: case EX_NULL:
+        return true;
+    case EX_UN:
+        return (val->u.un.op.kind == T_MINUS || val->u.un.op.kind == T_PLUS ||
+                val->u.un.op.kind == T_TILDE) && fs_is_const_expr(val->u.un.operand);
+    case EX_FIELD:
+        return val->u.field.has_case_ival || val->u.field.case_index >= 0 ||
+               (val->u.field.sf && ((StructField *)val->u.field.sf)->is_static);
+    case EX_CAST:
+        return fs_is_const_expr(val->u.cast.operand);
+    default:
+        return false;
+    }
+}
+
+static bool fs_decl_var_and_init(Stmt *st, VarSym **out_v, Expr **out_init) {
+    if (!st) return false;
+    if (st->kind == ST_LET && st->u.let.sym) {
+        VarSym *v = (VarSym *)st->u.let.sym;
+        if (v->is_program_global) {
+            if (out_v) *out_v = v;
+            if (out_init) *out_init = st->u.let.init;
+            return true;
+        }
+        return false;
+    }
+    if (st->kind == ST_EXPR && st->u.expr.expr) {
+        Expr *e = st->u.expr.expr;
+        if (e->kind == EX_ASSIGN && e->u.assign.op.kind == T_ASSIGN &&
+            e->u.assign.target && e->u.assign.target->kind == EX_VAR) {
+            VarSym *v = (VarSym *)e->u.assign.target->u.var.sym;
+            if (v && v->is_program_global) {
+                if (out_v) *out_v = v;
+                if (out_init) *out_init = e->u.assign.value;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool fs_is_simple_global_decl(Stmt *st, VarSym **out_v, Expr **out_init) {
+    VarSym *v = NULL;
+    Expr *val = NULL;
+    if (!fs_decl_var_and_init(st, &v, &val)) return false;
+    if (!val || fs_is_const_expr(val)) {
+        if (out_v) *out_v = v;
+        if (out_init) *out_init = val;
+        return true;
+    }
+    return false;
+}
+
+static void emit_iface_dispatchers_fs(Codegen *g, Program *prog) {
+    for (size_t i = 0; i < prog->decls.len; i++) {
+        Decl *d = prog->decls.items[i];
+        if (d->kind != DK_INTERFACE) continue;
+        AstClass *iface = d->u.cls;
+        for (size_t j = 0; j < iface->methods.len; j++) {
+            AstFn *m = iface->methods.items[j];
+            const Type *ret = m->ret ? m->ret : ty_void;
+            const char *retty = (ret->kind == TY_VOID) ? "void" : ctype_of(ret);
+            Buf hdr; buf_init(&hdr);
+            buf_printf(&hdr, "static inline %s %s(void* self", retty, mangle_method(iface, m->name));
+            for (size_t pi = 0; pi < m->params.len; pi++) {
+                Param *pm = m->params.items[pi];
+                buf_printf(&hdr, ", %s _a%zu", ctype_of(pm->resolved), pi);
+            }
+            buf_puts(&hdr, ") {");
+            line(g, "%s", buf_take(&hdr));
+            g->depth++;
+            line(g, "if (self) {");
+            g->depth++;
+            line(g, "switch (*(const uint32_t*)self) {");
+            for (size_t ci = 0; ci < prog->decls.len; ci++) {
+                Decl *cd = prog->decls.items[ci];
+                if (cd->kind != DK_CLASS && cd->kind != DK_TRAIT) continue;
+                AstClass *impl = cd->u.cls;
+                if (impl->is_interface || impl->is_packed || !class_implements_iface(impl, iface)) continue;
+                AstFn *im = NULL;
+                for (size_t mi = 0; mi < impl->methods.len; mi++) {
+                    AstFn *cand = impl->methods.items[mi];
+                    if (cand->name == m->name) { im = cand; break; }
+                }
+                if (!im) continue;
+                Buf call; buf_init(&call);
+                buf_printf(&call, "%s((struct %s*)self", mangle_method(impl, m->name), impl->name);
+                for (size_t pi = 0; pi < m->params.len; pi++)
+                    buf_printf(&call, ", _a%zu", pi);
+                buf_puts(&call, ")");
+                if (ret->kind == TY_VOID)
+                    line(g, "case %uU: %s; return;", cg_class_id(prog, impl), buf_take(&call));
+                else
+                    line(g, "case %uU: return %s;", cg_class_id(prog, impl), buf_take(&call));
+            }
+            line(g, "default: break;");
+            line(g, "}");
+            g->depth--;
+            line(g, "}");
+            if (ret->kind != TY_VOID) {
+                if (ret->kind == TY_RESULT || type_is_packed_value_struct(ret))
+                    line(g, "return ((%s){0});", retty);
+                else
+                    line(g, "return (%s)%s;", retty, zero_init_of(ret));
+            }
+            g->depth--;
+            line(g, "}");
+        }
+    }
+    line(g, "");
+}
+
 void codegen_emit(Program *prog, Buf *out) {
+    codegen_emit_ex(prog, out, false);
+}
+
+void codegen_emit_ex(Program *prog, Buf *out, bool freestanding) {
+    bool prev_fs = g_freestanding;
+    Program *prev_prog = g_cg_prog;
+    g_freestanding = freestanding;
+    g_cg_prog = prog;
+
     Codegen g = {0};
     g.out = out;
     g.prog = prog;
+    g.freestanding = freestanding;
     s_this = intern("this");
     s_argc = intern("argc");
     s_argv = intern("argv");
@@ -5944,6 +6706,189 @@ void codegen_emit(Program *prog, Buf *out) {
     }
 
     emit_prelude(&g);
+
+    if (g.freestanding) {
+        /* 1) enum typedefs and constants */
+        for (size_t i = 0; i < prog->decls.len; i++) {
+            Decl *d = prog->decls.items[i];
+            if (d->kind != DK_ENUM) continue;
+            AstEnum *en = d->u.enm;
+            const char *bct = en->backing ? ctype_of_mode(en->backing, true) : "int64_t";
+            line(&g, "typedef %s %s;", bct, en->name);
+            for (size_t ci = 0; ci < en->cases.len; ci++) {
+                EnumCase *ec = en->cases.items[ci];
+                line(&g, "#define hp_enum_%s_%s ((%s)%lldLL)",
+                     en->name, ec->name, en->name, ec->ival);
+            }
+            line(&g, "");
+        }
+        /* 2) class static constants */
+        emit_static_const_defines(&g, prog);
+        /* 3) forward decls + packed/freestanding struct definitions */
+        for (size_t i = 0; i < prog->decls.len; i++) {
+            Decl *d = prog->decls.items[i];
+            if ((d->kind == DK_CLASS || d->kind == DK_TRAIT) && !d->u.cls->is_interface)
+                line(&g, "struct %s;", d->u.cls->name);
+        }
+        line(&g, "");
+        g_structs_emitted = false;
+        for (size_t i = 0; i < prog->decls.len; i++) {
+            Decl *d = prog->decls.items[i];
+            if (d->kind == DK_CLASS || d->kind == DK_TRAIT)
+                emit_struct(&g, d->u.cls);
+        }
+        g_structs_emitted = true;
+        /* 4) Result<T, E> struct typedefs (after packed structs so by-value fields are complete) */
+        {
+            PtrVec seen = {0}, rtypes = {0};
+            for (size_t i = 0; i < prog->decls.len; i++) {
+                Decl *d = prog->decls.items[i];
+                if (d->kind == DK_FN) {
+                    AstFn *fn = d->u.fn;
+                    cg_collect_result_type(&seen, &rtypes, fn->ret);
+                    for (size_t p = 0; p < fn->params.len; p++)
+                        cg_collect_result_type(&seen, &rtypes, ((Param *)fn->params.items[p])->resolved);
+                    for (size_t b = 0; b < fn->body.len; b++)
+                        cg_collect_res_stmt(&seen, &rtypes, fn->body.items[b]);
+                } else if (d->kind == DK_CLASS || d->kind == DK_INTERFACE || d->kind == DK_TRAIT) {
+                    AstClass *c = d->u.cls;
+                    for (size_t f = 0; f < c->fields.len; f++)
+                        cg_collect_result_type(&seen, &rtypes, ((StructField *)c->fields.items[f])->type);
+                    for (size_t j = 0; j < c->methods.len; j++) {
+                        AstFn *m = c->methods.items[j];
+                        cg_collect_result_type(&seen, &rtypes, m->ret);
+                        for (size_t p = 0; p < m->params.len; p++)
+                            cg_collect_result_type(&seen, &rtypes, ((Param *)m->params.items[p])->resolved);
+                        for (size_t b = 0; b < m->body.len; b++)
+                            cg_collect_res_stmt(&seen, &rtypes, m->body.items[b]);
+                    }
+                }
+            }
+            for (size_t i = 0; i < prog->stmts.len; i++)
+                cg_collect_res_stmt(&seen, &rtypes, prog->stmts.items[i]);
+            for (size_t i = 0; i < rtypes.len; i++) {
+                const Type *rt = rtypes.items[i];
+                const char *rname = hp_res_type_name(rt);
+                const char *ok_ct = (rt->ok && rt->ok->kind != TY_VOID) ? ctype_of_mode(rt->ok, true) : "uint8_t";
+                const char *err_ct = (rt->err && rt->err->kind != TY_VOID) ? ctype_of_mode(rt->err, true) : "uint8_t";
+                line(&g, "typedef struct { bool is_ok; union { %s ok; %s err; }; } %s;",
+                     ok_ct, err_ct, rname);
+            }
+            if (rtypes.len) line(&g, "");
+            free(seen.items);
+            free(rtypes.items);
+        }
+        /* 5) file-scope top-level globals */
+        {
+            PtrVec emitted_g = {0};
+            for (size_t i = 0; i < prog->stmts.len; i++) {
+                VarSym *gv = NULL;
+                Expr *init = NULL;
+                if (!fs_decl_var_and_init(prog->stmts.items[i], &gv, &init)) continue;
+                bool dup = false;
+                for (size_t k = 0; k < emitted_g.len; k++) if (emitted_g.items[k] == gv) dup = true;
+                if (dup) continue;
+                ptrvec_push(&emitted_g, gv);
+                if (!init && gv->type && (gv->type->kind == TY_CLASS || gv->type->kind == TY_STRUCT) &&
+                    !type_is_packed_value_struct(gv->type)) {
+                    AstClass *gc = gv->type->decl ? gv->type->decl : cg_find_class(gv->type->name);
+                    line(&g, "static struct %s %s_buf = { .__hp_cid = %uU };",
+                         gv->type->name, var_name(gv), cg_class_id(prog, gc));
+                    line(&g, "static struct %s* %s = &%s_buf;", gv->type->name, var_name(gv), var_name(gv));
+                } else if (init && fs_is_const_expr(init)) {
+                    Buf iv; buf_init(&iv);
+                    emit_expr(&g, init, &iv);
+                    line(&g, "static %s %s = %s;", ctype_of(gv->type), var_name(gv), buf_take(&iv));
+                    free(iv.data);
+                } else {
+                    line(&g, "static %s %s = %s;", ctype_of(gv->type), var_name(gv), zero_init_of(gv->type));
+                }
+            }
+            PtrVec gsyms = {0};
+            for (size_t i = 0; i < prog->decls.len; i++) {
+                Decl *d = prog->decls.items[i];
+                if (d->kind == DK_FN)
+                    for (size_t b = 0; b < d->u.fn->body.len; b++)
+                        collect_globals_stmt(&gsyms, d->u.fn->body.items[b]);
+                else if (d->kind == DK_CLASS || d->kind == DK_TRAIT) {
+                    AstClass *c = d->u.cls;
+                    for (size_t j = 0; j < c->methods.len; j++) {
+                        AstFn *m = (AstFn *)c->methods.items[j];
+                        for (size_t b = 0; b < m->body.len; b++)
+                            collect_globals_stmt(&gsyms, m->body.items[b]);
+                    }
+                }
+            }
+            for (size_t i = 0; i < prog->stmts.len; i++)
+                collect_globals_stmt(&gsyms, prog->stmts.items[i]);
+            for (size_t i = 0; i < gsyms.len; i++) {
+                VarSym *gv = gsyms.items[i];
+                bool dup = false;
+                for (size_t k = 0; k < emitted_g.len; k++) if (emitted_g.items[k] == gv) dup = true;
+                if (dup) continue;
+                ptrvec_push(&emitted_g, gv);
+                line(&g, "static %s %s = %s;", ctype_of(gv->type), var_name(gv), zero_init_of(gv->type));
+            }
+            free(gsyms.items);
+            if (emitted_g.len) line(&g, "");
+            free(emitted_g.items);
+        }
+        /* 6) prototypes */
+        g_emit_bodies = false;
+        for (size_t i = 0; i < prog->decls.len; i++) {
+            Decl *d = prog->decls.items[i];
+            if (d->kind == DK_FN) emit_fn(&g, d->u.fn);
+        }
+        for (size_t i = 0; i < prog->decls.len; i++) {
+            Decl *d = prog->decls.items[i];
+            if (d->kind == DK_CLASS || d->kind == DK_TRAIT) {
+                AstClass *c = d->u.cls;
+                for (size_t j = 0; j < c->methods.len; j++) {
+                    AstFn *m = c->methods.items[j];
+                    if (m->is_abstract && m->name != intern("__construct")) continue;
+                    if (!m->has_body) continue;
+                    emit_fn(&g, m);
+                }
+            }
+        }
+        g_emit_bodies = true;
+        line(&g, "");
+        /* 6b) freestanding interface dispatch helpers */
+        emit_iface_dispatchers_fs(&g, prog);
+        /* 7) class helpers/methods and free functions */
+        for (size_t i = 0; i < prog->decls.len; i++) {
+            Decl *d = prog->decls.items[i];
+            if (d->kind == DK_CLASS || d->kind == DK_TRAIT)
+                emit_class(&g, d->u.cls);
+        }
+        for (size_t i = 0; i < prog->decls.len; i++) {
+            Decl *d = prog->decls.items[i];
+            if (d->kind == DK_FN) emit_fn(&g, d->u.fn);
+        }
+        /* 8) any non-trivial top-level statements */
+        bool has_extra_stmts = false;
+        for (size_t i = 0; i < prog->stmts.len; i++) {
+            if (!fs_is_simple_global_decl(prog->stmts.items[i], NULL, NULL)) {
+                has_extra_stmts = true;
+                break;
+            }
+        }
+        if (has_extra_stmts) {
+            line(&g, "void hp_freestanding_init(void) {");
+            g.depth++;
+            for (size_t i = 0; i < prog->stmts.len; i++) {
+                if (fs_is_simple_global_decl(prog->stmts.items[i], NULL, NULL)) continue;
+                emit_stmt(&g, prog->stmts.items[i]);
+            }
+            g.depth--;
+            line(&g, "}");
+        }
+        g_freestanding = prev_fs;
+        g_cg_prog = prev_prog;
+        return;
+    }
+
+    emit_static_const_defines(&g, prog);
 
     /* forward decls of structs so methods can reference classes mutually */
     for (size_t i = 0; i < prog->decls.len; i++) {
@@ -6171,4 +7116,6 @@ void codegen_emit(Program *prog, Buf *out) {
             buf_puts(out, "\n");
         }
     }
+    g_freestanding = prev_fs;
+    g_cg_prog = prev_prog;
 }

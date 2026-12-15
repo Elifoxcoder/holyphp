@@ -86,6 +86,9 @@ const char *tok_kind_name(TokKind k) {
         case T_CARET: return "'^'";
         case T_SHL: return "'<<'";
         case T_SHR: return "'>>'";
+        case T_PIPEASSIGN: return "'|='";
+        case T_AMPASSIGN: return "'&='";
+        case T_CARETASSIGN: return "'^='";
         case T_NOT: return "'!'";
         case T_QUESTION: return "'?'";
         case T_QUESTIONQUESTION: return "'??'";
@@ -542,13 +545,19 @@ bool lex_next(Lexer *lx, Token *out) {
         break;
     case '<' + 256: break; /* unreachable */
     case '&':
-        if (matchc(lx, '&')) k = T_ANDAND; else k = T_AMP;
+        if (matchc(lx, '&')) k = T_ANDAND;
+        else if (matchc(lx, '=')) k = T_AMPASSIGN;
+        else k = T_AMP;
         break;
     case '|':
         if (matchc(lx, '|')) k = T_OROR;
+        else if (matchc(lx, '=')) k = T_PIPEASSIGN;
         else k = T_PIPE;
         break;
-    case '^': k = T_CARET; break;
+    case '^':
+        if (matchc(lx, '=')) k = T_CARETASSIGN;
+        else k = T_CARET;
+        break;
     case '~': k = T_TILDE; break;
     case '.':
         if (matchc(lx, '=')) k = T_DOTASSIGN;

@@ -604,6 +604,7 @@ static char *embed_read(const char *self, const char *file) {
     if (strcmp(file, "hphp_rt.h") == 0) return xstrdup(hp_embed_rt_h);
     if (strcmp(file, "hphp_modules.h") == 0) return xstrdup(hp_embed_modules_h);
     if (strcmp(file, "hphp_ext.h") == 0) return xstrdup(hp_embed_ext_h);
+    if (strcmp(file, "hphp_sort.h") == 0) return xstrdup(hp_embed_sort_h);
     fatal("hphp: unknown runtime file '%s'", file);
     return NULL;
 }
@@ -622,11 +623,11 @@ static void extract_runtime(const char *wd, const char *self) {
     static const char *files[] = {"hphp_rt.c", "hphp_std.c", "hphp_thr.c", "hphp_ui.c",
                                   "hphp_wv2.c", "hphp_uring.c", "hphp_sqlite.c",
                                   "hphp_rt.h", "hphp_modules.h", "hphp_ext.h",
-                                  "sqlite3.h"};
+                                  "hphp_sort.h", "sqlite3.h"};
     mkdir_p(wd);
     char *rtdir = path_join(wd, "rt");
     mkdir_p(rtdir);
-    for (int i = 0; i < 11; i++) {
+    for (int i = 0; i < (int)(sizeof(files) / sizeof(files[0])); i++) {
         char *data = embed_read(self, files[i]);
         char *dest = fmt("%s/%s", rtdir, files[i]);
         FILE *f = fopen(dest, "wb");
@@ -1320,8 +1321,27 @@ static bool load_import(LoadCtx *ctx, const char *importer, const char *spec) {
     return false;
 }
 
+static const char *canonical_path_intern(const char *path) {
+    if (!path || path[0] == '<') return intern(path ? path : "");
+#ifdef _WIN32
+    char buf[4096];
+    if (_fullpath(buf, path, sizeof buf)) {
+        for (char *c = buf; *c; c++) if (*c == '\\') *c = '/';
+        return intern(buf);
+    }
+#else
+    char *rp = realpath(path, NULL);
+    if (rp) {
+        const char *res = intern(rp);
+        free(rp);
+        return res;
+    }
+#endif
+    return intern(path);
+}
+
 static Program *load_source_recursive(LoadCtx *ctx, const char *path, const char *src) {
-    const char *ipath = intern(path);
+    const char *ipath = canonical_path_intern(path);
     for (size_t i = 0; i < ctx->visited.len; i++)
         if (ctx->visited.items[i] == ipath) return NULL;   /* see load_once */
 
@@ -1348,12 +1368,20 @@ static Program *load_file_recursive(LoadCtx *ctx, const char *path) {
 
 static void collect_source_files(PtrVec *out, LoadCtx *ctx, const char *root_file){ ptrvec_push(out,(void*)root_file); for(size_t i=0;i<ctx->programs.len;i++){ Program *p=ctx->programs.items[i]; if(p->file) ptrvec_push(out,(void*)p->file); } }
 
-static void merge_programs(Program *out, PtrVec progs) {
+static void merge_programs(Program *out, PtrVec progs, bool merge_stmts) {
     for (size_t i = 0; i < progs.len; i++) {
         Program *p = progs.items[i];
         for (size_t k = 0; k < p->decls.len; k++)
             ptrvec_push(&out->decls, p->decls.items[k]);
-        /* top-level statements only from the root file (last one) */
+        if (merge_stmts && i + 1 < progs.len) {
+            for (size_t k = 0; k < p->stmts.len; k++)
+                ptrvec_push(&out->stmts, p->stmts.items[k]);
+        }
+    }
+    if (merge_stmts && progs.len > 0) {
+        Program *root = progs.items[progs.len - 1];
+        for (size_t k = 0; k < root->stmts.len; k++)
+            ptrvec_push(&out->stmts, root->stmts.items[k]);
     }
 }
 
@@ -1819,7 +1847,7 @@ int do_check_file(const char *path) {
     if (c.programs.len == 0) fatal("no programs loaded");
     Program *w = xcalloc(1, sizeof(Program));
     w->file = intern(path);
-    merge_programs(w, c.programs);
+    merge_programs(w, c.programs, false);
     Program *r = c.programs.items[c.programs.len - 1];
     w->stmts = r->stmts;
     w->enforce_memory_safety = r->enforce_memory_safety;
@@ -1865,6 +1893,7 @@ int main(int argc, char **argv) {
     const char *file = NULL;
     const char *outname = NULL;
     bool gui = false;
+    bool freestanding = false;
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0 ||
         strcmp(cmd, "-v") == 0) {
         printf("HolyPHP %s\n", HPHP_VERSION);
@@ -1913,6 +1942,7 @@ int main(int argc, char **argv) {
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) outname = argv[++i];
         else if (strcmp(argv[i], "--gui") == 0) gui = true;
+        else if (strcmp(argv[i], "--freestanding") == 0) freestanding = true;
         else if (!file) file = argv[i];
         else ptrvec_push(&prog_args, argv[i]);
     }
@@ -1934,13 +1964,14 @@ int main(int argc, char **argv) {
 
     Program *whole = xcalloc(1, sizeof(Program));
     whole->file = intern(file);
-    merge_programs(whole, ctx.programs);
+    merge_programs(whole, ctx.programs, freestanding);
     /* root file = last loaded (it imports its deps first) */
     Program *root = ctx.programs.items[ctx.programs.len - 1];
-    whole->stmts = root->stmts;
+    if (!freestanding) whole->stmts = root->stmts;
     whole->enforce_memory_safety = root->enforce_memory_safety;
 
     builtins_init();
+    sema_set_freestanding(freestanding);
     sema_run(whole);
     if (!sema_result_ok()) {
         diag_summary(file);
@@ -1953,9 +1984,16 @@ int main(int argc, char **argv) {
 
     Buf out;
     buf_init(&out);
-    codegen_emit(whole, &out);
+    codegen_emit_ex(whole, &out, freestanding);
     if (do_emit) {
-        fwrite(out.data, 1, out.len, stdout);
+        if (outname) {
+            FILE *ef = fopen(outname, "wb");
+            if (!ef) fatal("hphp: cannot write '%s'", outname);
+            fwrite(out.data, 1, out.len, ef);
+            fclose(ef);
+        } else {
+            fwrite(out.data, 1, out.len, stdout);
+        }
         return 0;
     }
 

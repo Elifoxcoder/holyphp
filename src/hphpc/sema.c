@@ -39,7 +39,10 @@ static FnSym *fns = NULL;
 static ClassSym *classes = NULL;
 static EnumSym *enums = NULL;
 static bool sema_ok = true;
+static bool g_sema_freestanding = false;
 static size_t var_uid = 0;
+
+void sema_set_freestanding(bool v) { g_sema_freestanding = v; }
 
 /* scopes */
 #define MAX_SCOPE 64
@@ -173,6 +176,7 @@ static bool thread_capture_is_sync(const Type *t) {
     if (!t) return false;
     switch (t->kind) {
     case TY_INT: case TY_I8: case TY_I16: case TY_I32: case TY_I64:
+    case TY_U8: case TY_U16: case TY_U32: case TY_U64: case TY_USIZE: case TY_ISIZE:
     case TY_FLOAT: case TY_F32: case TY_F64: case TY_BOOL: case TY_STRING:
     case TY_ENUM: case TY_NULL:
         return true;
@@ -531,9 +535,16 @@ static const Type *unify_numeric(const Type *a, const Type *b) {
      * them, so `$wide + 1` stays exact instead of dropping to 64 bits */
     if (type_is_integral(a->kind) && type_is_integral(b->kind)) {
         if (a->kind == TY_I128 || b->kind == TY_I128) return ty_i128;
+        if (a->kind == b->kind) return a;
+        if (a->kind == TY_U64 || b->kind == TY_U64) return ty_u64;
+        if (a->kind == TY_USIZE || b->kind == TY_USIZE) return ty_usize;
+        if (a->kind == TY_I64 || b->kind == TY_I64) return ty_i64;
+        if (a->kind == TY_U32 || b->kind == TY_U32) return ty_u32;
+        if (a->kind == TY_I32 || b->kind == TY_I32) return ty_i32;
+        if (a->kind == TY_U16 || b->kind == TY_U16) return ty_u16;
+        if (a->kind == TY_I16 || b->kind == TY_I16) return ty_i16;
+        if (a->kind == TY_U8 && b->kind == TY_U8) return ty_u8;
         if (a->kind == TY_I8 && b->kind == TY_I8) return ty_i8;
-        if (a->kind == TY_I16 && b->kind == TY_I16) return ty_i16;
-        if (a->kind == TY_I32 && b->kind == TY_I32) return ty_i32;
         return ty_i64;
     }
     return ty_mixed;
@@ -565,6 +576,7 @@ static void reject_i128_lossy(const Token *tok, const Type *want, const Type *go
     default:
         break;
     }
+    if (g_sema_freestanding && (want->kind == TY_U64 || want->kind == TY_USIZE)) return;
     if (type_is_integral(want->kind))
         sema_error(tok, "%s: cannot narrow i128 to %s implicitly; use an explicit cast",
                    what, type_to_string(want));
@@ -1110,6 +1122,8 @@ static bool expr_is_movable_place(const Expr *e) {
     return e && (e->kind == EX_VAR || e->kind == EX_FIELD || e->kind == EX_INDEX);
 }
 
+static AstClass *find_class(const char *name);
+
 static bool types_compatible(const Type *want, const Type *got) {
     if (!want) return true;
     if (!got) return true;
@@ -1172,8 +1186,23 @@ static bool types_compatible(const Type *want, const Type *got) {
     /* a union value never fits a single-typed slot */
     if (got->kind == TY_UNION) return false;
     if (types_equal(want, got)) return true;
-    /* numeric widening */
+    if (want->kind == TY_INTERFACE && (got->kind == TY_CLASS || got->kind == TY_STRUCT)) {
+        AstClass *gc = got->decl ? got->decl : find_class(got->name);
+        AstClass *wc = want->decl ? want->decl : find_class(want->name);
+        for (AstClass *k = gc; k; k = k->base) {
+            for (size_t i = 0; i < k->interfaces.len; i++)
+                if (wc && strcmp((const char *)k->interfaces.items[i], wc->name) == 0)
+                    return true;
+        }
+    }
+    /* numeric widening and enum explicit-to-int compatibility */
     if (type_is_numeric(want->kind) && type_is_numeric(got->kind)) return true;
+    if (want->kind == TY_PTR && got->kind == TY_PTR) {
+        if ((want->elem && want->elem->kind == TY_VOID) ||
+            (got->elem && got->elem->kind == TY_VOID))
+            return true;
+        return types_compatible(want->elem, got->elem);
+    }
     /* own<T> is linear. Do not erase it into a copyable T slot, or invent
      * ownership by wrapping a potentially aliased T pointer. Callers must
      * preserve the ownership type at every storage and call boundary. */
@@ -1426,7 +1455,8 @@ static void declare_decls(Program *prog) {
         if (fn->name == intern("main")) {
             if (fn->params.len != 0)
                 sema_error(&fn->name_tok, "main() takes no parameters");
-            if (fn->ret && fn->ret->kind != TY_VOID && fn->ret->kind != TY_INT)
+            if (fn->ret && fn->ret->kind != TY_VOID && fn->ret->kind != TY_INT &&
+                !(g_sema_freestanding && fn->ret->kind == TY_I32))
                 sema_error(&fn->name_tok, "main() returns void or int");
         }
         FnSym *sym = xcalloc(1, sizeof(FnSym));
@@ -1453,6 +1483,25 @@ static void declare_decls(Program *prog) {
         Decl *d = prog->decls.items[i];
         if (d->kind != DK_ENUM) continue;
         AstEnum *en = d->u.enm;
+        long long next_val = 0;
+        for (size_t ci = 0; ci < en->cases.len; ci++) {
+            EnumCase *ec = en->cases.items[ci];
+            if (ec->has_value && ec->value) {
+                if (ec->value->kind == EX_INT && !ec->value->u.i.is_wide) {
+                    ec->ival = ec->value->u.i.ival;
+                } else if (ec->value->kind == EX_UN &&
+                           ec->value->u.un.op.kind == T_MINUS &&
+                           ec->value->u.un.operand &&
+                           ec->value->u.un.operand->kind == EX_INT) {
+                    ec->ival = -ec->value->u.un.operand->u.i.ival;
+                } else {
+                    ec->ival = next_val;
+                }
+            } else {
+                ec->ival = next_val;
+            }
+            next_val = ec->ival + 1;
+        }
         EnumSym *sym = xcalloc(1, sizeof(EnumSym));
         sym->name = intern(en->name);
         sym->enm = en;
@@ -1973,7 +2022,9 @@ static const Type *check_bin(Scope *sc, Expr *e) {
         if (!lok || !rok)
             sema_error(&e->u.bin.op, "%s requires numeric operands, got %s and %s",
                        tok_kind_name(op), type_to_string(lt), type_to_string(rt));
-        e->type = (lt->kind == TY_I128 || rt->kind == TY_I128) ? ty_i128 : ty_int;
+        if (lt->kind == TY_I128 || rt->kind == TY_I128) e->type = ty_i128;
+        else if (lt->kind == TY_U64 || lt->kind == TY_USIZE) e->type = lt;
+        else e->type = ty_int;
         return e->type;
     }
     /* bitwise */
@@ -1996,7 +2047,9 @@ static const Type *check_bin(Scope *sc, Expr *e) {
             bool wide_div = op == T_SLASH &&
                 type_is_integral(lt->kind) && type_is_integral(rt->kind) &&
                 (lt->kind == TY_I128 || rt->kind == TY_I128);
-            e->type = (op == T_SLASH && !wide_div) ? ty_float : unify_numeric(lt, rt);
+            bool fs_int_div = g_sema_freestanding && op == T_SLASH &&
+                type_is_integral(lt->kind) && type_is_integral(rt->kind);
+            e->type = (op == T_SLASH && !wide_div && !fs_int_div) ? ty_float : unify_numeric(lt, rt);
             return e->type;
         }
         /* PHP numeric-string arithmetic: "1" + "2" is 3, "1.5" * 2 is
@@ -2057,6 +2110,31 @@ static const Type *check_method_call(Scope *sc, Expr *e) {
                              receiver_base->kind == TY_OWN ||
                              receiver_base->kind == TY_RC))
         receiver_base = receiver_base->elem;
+    /* Result<T, E> methods in freestanding / typed mode */
+    if (receiver_base && receiver_base->kind == TY_RESULT) {
+        for (size_t i = 0; i < e->u.method.args.len; i++)
+            check_expr(sc, e->u.method.args.items[i]);
+        if (strcmp(mname, "is_ok") == 0 || strcmp(mname, "is_err") == 0) {
+            e->builtin = strcmp(mname, "is_ok") == 0 ? "result_is_ok" : "result_is_err";
+            e->type = ty_bool;
+            return e->type;
+        }
+        if (strcmp(mname, "unwrap") == 0) {
+            e->builtin = "result_unwrap";
+            e->type = receiver_base->ok ? receiver_base->ok : ty_mixed;
+            return e->type;
+        }
+        if (strcmp(mname, "unwrap_err") == 0) {
+            e->builtin = "result_unwrap_err";
+            e->type = receiver_base->err ? receiver_base->err : ty_mixed;
+            return e->type;
+        }
+        if (strcmp(mname, "unwrap_or") == 0) {
+            e->builtin = "result_unwrap_or";
+            e->type = receiver_base->ok ? receiver_base->ok : ty_mixed;
+            return e->type;
+        }
+    }
     /* builtin Exception support: getMessage() */
     if (receiver_base && receiver_base->kind == TY_CLASS &&
         receiver_base->name == intern("Exception")) {
@@ -2355,6 +2433,20 @@ static const Type *check_builtin_call(Scope *sc, Expr *e, const Builtin *b) {
         e->type = b->ret;
         break;
     case B_MISC:
+        if (strcmp(b->name, "Ok") == 0 || strcmp(b->name, "Err") == 0) {
+            bool is_ok = strcmp(b->name, "Ok") == 0;
+            if (na != 1) sema_error(&e->tok, "%s() expects 1 argument, got %zu", b->name, na);
+            const Type *arg_t = na >= 1 ? ((Expr *)e->u.call.args.items[0])->type : ty_mixed;
+            if (sc->cur_fn && sc->cur_fn->ret && sc->cur_fn->ret->kind == TY_RESULT) {
+                e->type = resolve_type(sc, sc->cur_fn->ret, e->tok);
+            } else {
+                Type *rt = type_new(TY_RESULT);
+                rt->ok = is_ok ? arg_t : ty_mixed;
+                rt->err = is_ok ? ty_mixed : arg_t;
+                e->type = rt;
+            }
+            return e->type;
+        }
         /* compact("a", "b", ...): rewrite to a real map literal keyed by
          * the argument strings, pulling values from local scope. */
         if (strcmp(b->name, "compact") == 0) {
@@ -2451,7 +2543,7 @@ static const Type *check_call(Scope *sc, Expr *e) {
             if (b && !fn) {
                 if (b->unsafe && sc->enforce_memory_safety) {
                     sema_error(&e->tok, "unsafe builtin '%s' is forbidden by declare(enforce_memory_safety=1)", name);
-                } else if (b->unsafe && !sc->in_unsafe) {
+                } else if (b->unsafe && !sc->in_unsafe && !g_sema_freestanding) {
                     sema_error(&e->tok, "call to unsafe function '%s' requires an unsafe block", name);
                 }
                 return check_builtin_call(sc, e, b);
@@ -2688,6 +2780,11 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
             next_d:;
             }
         }
+        if (g_sema_freestanding && v->is_global_alias && (!v->type || v->type->kind == TY_MIXED)) {
+            VarSym *cgv = program_global_find(v->name);
+            if (cgv && cgv->type && cgv->type->kind != TY_MIXED)
+                v->type = cgv->type;
+        }
         e->u.var.sym = v;
         e->type = refined_type_of(v);
         return e->type;
@@ -2807,9 +2904,51 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
         e->type = ty_mixed;
         return e->type;
     }
+    case EX_ASM: {
+        for (size_t i = 0; i < e->u.asmx.out_e.len; i++) {
+            Expr *oe = e->u.asmx.out_e.items[i];
+            check_expr(sc, oe);
+        }
+        for (size_t i = 0; i < e->u.asmx.in_e.len; i++) {
+            Expr *ie = e->u.asmx.in_e.items[i];
+            check_expr(sc, ie);
+        }
+        e->type = ty_void;
+        return e->type;
+    }
     case EX_FIELD: {
+        if (e->u.field.is_static && e->u.field.obj->kind == EX_VAR) {
+            /* Cls::CONST or Enum::CASE */
+            AstEnum *en2 = find_enum(e->u.field.obj->u.var.name);
+            if (en2) {
+                for (size_t i = 0; i < en2->cases.len; i++) {
+                    EnumCase *ec = en2->cases.items[i];
+                    if (strcmp(ec->name, e->u.field.name) == 0) {
+                        e->type = sym_type_of_enum(en2);
+                        e->u.field.case_index = (int)ec->index;
+                        e->u.field.case_ival = ec->ival;
+                        e->u.field.has_case_ival = true;
+                        return e->type;
+                    }
+                }
+                sema_error(&e->tok, "enum %s has no case '%s'", en2->name, e->u.field.name);
+                e->type = ty_mixed;
+                return e->type;
+            }
+            AstClass *c = find_class(e->u.field.obj->u.var.name);
+            if (c) {
+                StructField *f = class_find_field(c, e->u.field.name);
+                if (f) {
+                    e->u.field.sf = f;
+                    e->u.field.vcls = c;
+                    e->type = f->type ? resolve_type(sc, f->type, f->name_tok) : ty_mixed;
+                    return e->type;
+                }
+            }
+        }
         const Type *ot = check_expr(sc, e->u.field.obj);
-        if (ot->kind == TY_OWN || ot->kind == TY_RC || ot->kind == TY_REF || ot->kind == TY_MUTREF)
+        if (ot->kind == TY_OWN || ot->kind == TY_RC || ot->kind == TY_REF ||
+            ot->kind == TY_MUTREF || ot->kind == TY_PTR)
             ot = ot->elem;
         if (ot->kind == TY_CLASS || ot->kind == TY_STRUCT) {
             AstClass *c = ot->decl;
@@ -2840,9 +2979,11 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
                 if (en2) {
                     for (size_t i = 0; i < en2->cases.len; i++) {
                         EnumCase *ec = en2->cases.items[i];
-                        if (ec->name == intern(e->u.field.name)) {
+                        if (strcmp(ec->name, e->u.field.name) == 0) {
                             e->type = sym_type_of_enum(en2);
                             e->u.field.case_index = (int)ec->index;
+                            e->u.field.case_ival = ec->ival;
+                            e->u.field.has_case_ival = true;
                             return e->type;
                         }
                     }
@@ -2856,7 +2997,8 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
                 StructField *f = class_find_field(c, e->u.field.name);
                 if (f) {
                     e->u.field.sf = f;
-                    e->type = resolve_type(sc, f->type, f->name_tok);
+                    e->u.field.vcls = c;
+                    e->type = f->type ? resolve_type(sc, f->type, f->name_tok) : ty_mixed;
                     return e->type;
                 }
             }
@@ -3085,8 +3227,8 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
         if (tgt->kind == EX_VAR) {
             VarSym *v = scope_find(sc, tgt->u.var.name);
             bool newly_declared = false;
-            if (!v && sc->cur_fn == NULL)
-                v = program_global_find(tgt->u.var.name);   /* `global $x;` seen earlier */
+            if (!v && (sc->cur_fn == NULL || g_sema_freestanding))
+                v = program_global_find(tgt->u.var.name);   /* `global $x;` or freestanding file-scope */
             if (!v) {
                 /* PHP-style: assignment declares the variable. Optional
                  * type annotation: "$x: int = 5". */
@@ -3109,8 +3251,10 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
                 v->is_auto = true;
                 /* register so later `global $x;` in functions binds THIS sym
                  * (is_program_global is set by the ST_GLOBAL binder itself) */
-                if (sc->cur_fn == NULL && !program_global_find(tgt->u.var.name))
+                if (sc->cur_fn == NULL && !program_global_find(tgt->u.var.name)) {
+                    if (g_sema_freestanding) v->is_program_global = true;
                     ptrvec_push(&g_program_globals, v);
+                }
                 tgt->u.var.sym = v;
                 tt = v->type;
             } else {
@@ -3122,6 +3266,18 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
                  * compound one writes a result of its own, so only the
                  * plain one can say what the slot holds now. */
                 refine_assign(v, e->u.assign.op.kind == T_ASSIGN ? vt : NULL);
+                if (g_sema_freestanding && v->is_program_global &&
+                    (!v->type || v->type->kind == TY_MIXED) &&
+                    e->u.assign.op.kind == T_ASSIGN &&
+                    vt && vt->kind != TY_MIXED && vt->kind != TY_NULL) {
+                    v->type = vt;
+                    tt = vt;
+                    if (v->is_global_alias) {
+                        VarSym *cgv = program_global_find(v->name);
+                        if (cgv && (!cgv->type || cgv->type->kind == TY_MIXED))
+                            cgv->type = vt;
+                    }
+                }
                 if (!v->is_mut)
                     sema_error(&tgt->tok, "cannot assign to immutable variable $%s (declare with let mut)", tgt->u.var.name);
                 if (v->type && (v->type->kind == TY_REF || v->type->kind == TY_MUTREF))
@@ -3269,7 +3425,8 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
                     sema_error(&e->u.assign.op, ".= requires string operands");
             } else if (type_is_numeric(tt ? tt->kind : TY_ERROR) && type_is_numeric(vt->kind)) {
                 /* ok */
-            } else if ((op == T_SHLASSIGN || op == T_SHRASSIGN) &&
+            } else if ((op == T_SHLASSIGN || op == T_SHRASSIGN ||
+                        op == T_PIPEASSIGN || op == T_AMPASSIGN || op == T_CARETASSIGN) &&
                        (vt->kind == TY_STRING || vt->kind == TY_MIXED || type_is_numeric(vt->kind)) &&
                        (!tt || tt->kind == TY_MIXED || tt->kind == TY_STRING ||
                         type_is_numeric(tt->kind))) {
@@ -3296,6 +3453,11 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
             (e->u.assign.value->kind == EX_VAR || e->u.assign.value->kind == EX_FIELD ||
              e->u.assign.value->kind == EX_INDEX))
             e->u.assign.value->is_move_source = true;
+        if (tt && tt->kind == TY_RESULT && e->u.assign.value &&
+            e->u.assign.value->kind == EX_CALL && e->u.assign.value->builtin &&
+            (strcmp(e->u.assign.value->builtin, "Ok") == 0 ||
+             strcmp(e->u.assign.value->builtin, "Err") == 0))
+            e->u.assign.value->type = tt;
         if (tt && !empty_lit && !value_fits_slot(tt, vt, e->u.assign.value) &&
             tt->kind != TY_MIXED && vt->kind != TY_MIXED)
             sema_error(&e->tok, "cannot assign %s to %s", type_to_string(vt), type_to_string(tt));
@@ -3610,7 +3772,7 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
             e->type = ty_mixed;
             return e->type;
         }
-        if (t->kind == TY_PTR && !sc->in_unsafe)
+        if (t->kind == TY_PTR && !sc->in_unsafe && !g_sema_freestanding)
             sema_error(&e->tok, "dereferencing a raw pointer requires an unsafe block");
         e->type = t->elem ? t->elem : ty_mixed;
         return e->type;
@@ -3624,15 +3786,16 @@ static const Type *check_expr_inner(Scope *sc, Expr *e) {
                        "casts cannot change an ownership type; use an explicit move with the same type");
         if (from && (from->kind == TY_REF || from->kind == TY_MUTREF))
             sema_error(&e->tok, "references cannot be cast because casts would bypass lifetime checking");
-        if (to->kind == TY_PTR && !sc->in_unsafe)
+        if (to->kind == TY_PTR && !sc->in_unsafe && !g_sema_freestanding)
             sema_error(&e->tok, "cast to raw pointer '%s' requires an unsafe block", type_to_string(to));
-        if (to->kind == TY_PTR && !type_is_pointerish(from->kind) && from->kind != TY_INT)
+        if (to->kind == TY_PTR && !type_is_pointerish(from->kind) && !type_is_integral(from->kind))
             sema_error(&e->tok, "cannot cast %s to raw pointer", type_to_string(from));
         /* i128 only converts to scalars (and to another i128); anything else
          * would have to go through an hval, which has 64 bits */
         if (from && from->kind == TY_I128) {
             switch (to->kind) {
             case TY_INT: case TY_I8: case TY_I16: case TY_I32: case TY_I64:
+            case TY_U8: case TY_U16: case TY_U32: case TY_U64: case TY_USIZE: case TY_ISIZE:
             case TY_I128: case TY_FLOAT: case TY_F32: case TY_F64:
             case TY_BOOL: case TY_STRING:
                 break;
@@ -3798,11 +3961,16 @@ static void promote_if_definite_assignments(Scope *sc, PtrVec then_stmts,
         /* Both arms certainly store the same scalar type: the slot gets that
          * type instead of a dynamic one (no boxing on every use). */
         const Type *slot = ty_mixed;
-        if (expr->u.assign.op.kind == T_ASSIGN && other->u.assign.op.kind == T_ASSIGN &&
-            !expr->u.assign.ann && !other->u.assign.ann) {
-            const Type *a = peek_scalar_type(sc, expr->u.assign.value);
-            const Type *b = peek_scalar_type(sc, other->u.assign.value);
-            if (a && a == b) slot = a;
+        if (expr->u.assign.op.kind == T_ASSIGN && other->u.assign.op.kind == T_ASSIGN) {
+            if (expr->u.assign.ann && other->u.assign.ann) {
+                const Type *ra = resolve_type(sc, expr->u.assign.ann, expr->tok);
+                const Type *rb = resolve_type(sc, other->u.assign.ann, other->tok);
+                if (ra && rb && types_equal(ra, rb)) slot = ra;
+            } else if (!expr->u.assign.ann && !other->u.assign.ann) {
+                const Type *a = peek_scalar_type(sc, expr->u.assign.value);
+                const Type *b = peek_scalar_type(sc, other->u.assign.value);
+                if (a && a == b) slot = a;
+            }
         }
         VarSym *v = scope_declare(sc, name, slot, expr->u.assign.target->tok, true);
         if (!v) continue;
@@ -4115,7 +4283,11 @@ static void check_stmt(Scope *sc, Stmt *s) {
         const Type *ct = check_expr(sc, s->u.switch_.cond);
         bool cond_num = ct->kind == TY_INT || ct->kind == TY_I8 ||
                         ct->kind == TY_I16 || ct->kind == TY_I32 ||
-                        ct->kind == TY_I64 || ct->kind == TY_FLOAT ||
+                        ct->kind == TY_I64 || ct->kind == TY_U8 ||
+                        ct->kind == TY_U16 || ct->kind == TY_U32 ||
+                        ct->kind == TY_U64 || ct->kind == TY_USIZE ||
+                        ct->kind == TY_ISIZE || ct->kind == TY_ENUM ||
+                        ct->kind == TY_FLOAT ||
                         ct->kind == TY_F32 || ct->kind == TY_F64;
         bool cond_str = ct->kind == TY_STRING || ct->kind == TY_MIXED;
         /* a nullable/union slot (or a mixed one) holds an hval: its cases
@@ -4151,7 +4323,11 @@ static void check_stmt(Scope *sc, Stmt *s) {
                 if (!cond_dyn) {
                     bool ok = (cond_num && (pt->kind == TY_INT || pt->kind == TY_I8 ||
                                             pt->kind == TY_I16 || pt->kind == TY_I32 ||
-                                            pt->kind == TY_I64 || pt->kind == TY_FLOAT ||
+                                            pt->kind == TY_I64 || pt->kind == TY_U8 ||
+                                            pt->kind == TY_U16 || pt->kind == TY_U32 ||
+                                            pt->kind == TY_U64 || pt->kind == TY_USIZE ||
+                                            pt->kind == TY_ISIZE || pt->kind == TY_ENUM ||
+                                            pt->kind == TY_FLOAT ||
                                             pt->kind == TY_F32 || pt->kind == TY_F64 ||
                                             pt->kind == TY_MIXED)) ||
                               (cond_str && (pt->kind == TY_STRING || pt->kind == TY_MIXED));
@@ -4346,7 +4522,8 @@ static void check_fn_body(Scope *parent, AstFn *fn, const Type *self_type) {
         Param *pm = fn->params.items[i];
         const Type *pt = pm->type ? resolve_type(&sc, pm->type, pm->name_tok) : ty_mixed;
         pm->resolved = pt;
-        VarSym *v = scope_declare(&sc, pm->name, pt, pm->name_tok, pm->is_mut);
+        bool pmut = pm->is_mut || (g_sema_freestanding && !pm->by_ref);
+        VarSym *v = scope_declare(&sc, pm->name, pt, pm->name_tok, pmut);
         v->is_param = true;
         v->owner_fn = fn;
         /* by-ref param: alias the caller's slot (see check_fn_body) */
@@ -4356,6 +4533,7 @@ static void check_fn_body(Scope *parent, AstFn *fn, const Type *self_type) {
         }
         pm->sym = v;
     }
+    if (fn->ret) fn->ret = (Type *)resolve_type(&sc, fn->ret, fn->name_tok);
     if (fn->is_method && self_type) {
         Type *receiver_ref = type_new(TY_MUTREF);
         receiver_ref->elem = self_type;
@@ -4371,8 +4549,9 @@ static void check_fn_body(Scope *parent, AstFn *fn, const Type *self_type) {
      * returned mixed when any statement returns a value (its type is then
      * inferred before any call site is checked). Only a fn with no value
      * returns at all behaves as void. */
-    if (fn && !fn->ret && fn_has_value_return(fn))
+    if (fn && !fn->ret && !fn->is_extern && fn_has_value_return(fn))
         fn->ret = ty_mixed;
+    if (fn && fn->is_extern && !fn->has_body) return;
     /* refinements do not outlive the function (fn bodies are walked
      * statement by statement, not through check_block) */
     int rmark = refine_mark();
@@ -5312,6 +5491,24 @@ void sema_run(Program *prog) {
     s_argv = intern("argv");
     declare_decls(prog);
 
+    /* In freestanding mode, pre-register top-level `$g_var: Type = ...;`
+     * declarations as file-scope globals BEFORE checking functions/methods. */
+    Scope top_sc;
+    scope_init(&top_sc, NULL);
+    top_sc.enforce_memory_safety = prog->enforce_memory_safety;
+    if (g_sema_freestanding) {
+        top_sc.in_unsafe = true;
+        for (size_t i = 0; i < prog->stmts.len; i++) {
+            Stmt *st = prog->stmts.items[i];
+            if (st && st->kind == ST_EXPR && st->u.expr.expr &&
+                st->u.expr.expr->kind == EX_ASSIGN &&
+                st->u.expr.expr->u.assign.target &&
+                st->u.expr.expr->u.assign.target->kind == EX_VAR) {
+                check_stmt(&top_sc, st);
+            }
+        }
+    }
+
     /* classes */
     for (size_t i = 0; i < prog->decls.len; i++) {
         Decl *d = prog->decls.items[i];
@@ -5325,10 +5522,22 @@ void sema_run(Program *prog) {
             check_fn_body(NULL, d->u.fn, NULL);
     }
     /* top-level statements (the script part) */
-    Scope sc;
-    scope_init(&sc, NULL);
-    sc.enforce_memory_safety = prog->enforce_memory_safety;
-    check_block(&sc, prog->stmts);
+    if (!g_sema_freestanding) {
+        check_block(&top_sc, prog->stmts);
+    } else {
+        int rmark = refine_mark();
+        for (size_t i = 0; i < prog->stmts.len; i++) {
+            Stmt *st = prog->stmts.items[i];
+            if (st && st->kind == ST_EXPR && st->u.expr.expr &&
+                st->u.expr.expr->kind == EX_ASSIGN &&
+                st->u.expr.expr->u.assign.target &&
+                st->u.expr.expr->u.assign.target->kind == EX_VAR &&
+                st->u.expr.expr->u.assign.target->u.var.sym)
+                continue; /* already checked in pre-pass */
+            check_stmt(&top_sc, st);
+        }
+        refine_restore(rmark);
+    }
     for (size_t pass = 0; pass <= g_borrow_fns.len; pass++) {
         bool changed = resolve_ref_calls_seq(prog->stmts);
         for (size_t i = 0; i < g_borrow_fns.len; i++) {

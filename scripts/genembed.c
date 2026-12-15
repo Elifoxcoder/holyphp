@@ -174,6 +174,8 @@ int main(int argc, char **argv) {
     emit(o, "hp_embed_modules_h", p);
     snprintf(p, sizeof p, "%s/hphp_ext.h", argv[2]);
     emit(o, "hp_embed_ext_h", p);
+    snprintf(p, sizeof p, "%s/hphp_sort.h", argv[2]);
+    emit(o, "hp_embed_sort_h", p);
     if (sqlite_embed) {
         FILE *s = fopen(sqlite_embed, "wb");
         if (!s) { perror(sqlite_embed); return 1; }

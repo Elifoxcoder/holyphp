@@ -56,6 +56,7 @@ typedef struct FnSig {
     bool is_unsafe;
 } FnSig;
 
+void sema_set_freestanding(bool v);
 void sema_run(Program *prog);
 Type *sema_typeof(Expr *e);                 /* returns e->type */
 const FnSig *sema_fn_sig(AstFn *fn);

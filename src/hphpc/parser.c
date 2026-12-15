@@ -210,7 +210,13 @@ Program *parse_program(const char *src, const char *filename) {
         if (ts_check(p->ts, T_KW_FN) || ts_check(p->ts, T_KW_FUNCTION) ||
             ts_check(p->ts, T_KW_CLASS) ||
             ts_check(p->ts, T_KW_INTERFACE) || ts_check(p->ts, T_KW_TRAIT) ||
-            ts_check(p->ts, T_KW_ENUM)) {
+            ts_check(p->ts, T_KW_ENUM) || ts_check(p->ts, T_ANNOTATION) ||
+            ts_check(p->ts, T_KW_EXPORT) ||
+            (ts_check(p->ts, T_AT) && ts_peek2(p->ts)->kind == T_IDENT &&
+             ((ts_peek2(p->ts)->len == 6 && memcmp(ts_peek2(p->ts)->text, "packed", 6) == 0) ||
+              (ts_peek2(p->ts)->len == 6 && memcmp(ts_peek2(p->ts)->text, "export", 6) == 0))) ||
+            (at_ident(p, "extern") && (ts_peek2(p->ts)->kind == T_KW_FN || ts_peek2(p->ts)->kind == T_KW_FUNCTION)) ||
+            (at_ident(p, "struct") && ts_peek2(p->ts)->kind == T_IDENT)) {
             Decl *d = parse_decl(p);
             ptrvec_push(&prog->decls, d);
             continue;
@@ -246,6 +252,15 @@ static bool cast_type_name(const Token *t) {
             return true;
     return false;
 }
+static bool is_member_name_tok(const Token *t) {
+    if (!t || !t->text || t->len == 0) return false;
+    return t->kind == T_IDENT || (t->kind >= T_KW_FN && t->kind <= T_HPHP_NULL);
+}
+static const Token *expect_member_name(Parser *p, const char *what) {
+    const Token *t = ts_peek(p->ts);
+    if (is_member_name_tok(t)) return ts_advance(p->ts);
+    return ts_expect(p->ts, T_IDENT, what);
+}
 /* contextual keyword: also accept the reserved keyword form (e.g. "extends"
  * lexed as T_KW_EXTENDS) so class headers read like PHP */
 static bool at_kw_ident(Parser *p, const char *kw, TokKind k) {
@@ -262,6 +277,33 @@ static bool eat_ident(Parser *p, const char *kw) {
 /* contextual keyword: IN for foreach, AS, MUT as ident are handled inline */
 
 static Decl *parse_decl(Parser *p) {
+    bool attr_packed = false, attr_export = false, attr_extern = false;
+    for (;;) {
+        skip_nl(p);
+        if (ts_match(p->ts, T_ANNOTATION)) {
+            while (!ts_check(p->ts, T_RBRACKET) && !ts_check(p->ts, T_EOF)) {
+                const Token *at = ts_peek(p->ts);
+                if (at->kind == T_IDENT && at->len == 6 && memcmp(at->text, "packed", 6) == 0)
+                    attr_packed = true;
+                else if (at->kind == T_IDENT && at->len == 6 && memcmp(at->text, "export", 6) == 0)
+                    attr_export = true;
+                ts_advance(p->ts);
+                ts_match(p->ts, T_COMMA);
+            }
+            ts_expect(p->ts, T_RBRACKET, "']' closing attribute");
+            continue;
+        }
+        if (ts_check(p->ts, T_AT) && ts_peek2(p->ts)->kind == T_IDENT) {
+            ts_advance(p->ts);
+            const Token *at = ts_advance(p->ts);
+            if (at->len == 6 && memcmp(at->text, "packed", 6) == 0) attr_packed = true;
+            else if (at->len == 6 && memcmp(at->text, "export", 6) == 0) attr_export = true;
+            continue;
+        }
+        if (ts_match(p->ts, T_KW_EXPORT)) { attr_export = true; continue; }
+        if (eat_ident(p, "extern")) { attr_extern = true; continue; }
+        break;
+    }
     Token start = *ts_peek(p->ts);
     Decl *d = xcalloc(1, sizeof(Decl));
     d->tok = start;
@@ -269,17 +311,21 @@ static Decl *parse_decl(Parser *p) {
         d->kind = DK_FN;
         const Token *nm = ts_expect(p->ts, T_IDENT, "function name");
         d->u.fn = parse_fn_after_name(p, nm, false, false);
+        d->u.fn->is_export = attr_export;
+        d->u.fn->is_extern = attr_extern;
         d->name = d->u.fn->name;
         expect_nl_or_semi(p);
         return d;
     }
-    if (ts_match(p->ts, T_KW_CLASS)) {
+    if (ts_match(p->ts, T_KW_CLASS) || eat_ident(p, "struct")) {
         d->kind = DK_CLASS;
         const Token *nm = ts_expect(p->ts, T_IDENT, "class name");
         d->name = dup_text(nm);
         AstClass *c = xcalloc(1, sizeof(AstClass));
         c->name = d->name;
         c->name_tok = *nm;
+        c->is_packed = attr_packed;
+        c->is_export = attr_export;
         if (eat_ident_or_kw(p, "extends", T_KW_EXTENDS)) {
             const Token *b = ts_expect(p->ts, T_IDENT, "base class");
             c->extends = dup_text(b);
@@ -433,15 +479,21 @@ static StructField *parse_field(Parser *p, Vis vis, bool is_const) {
     f->is_weak = ts_match(p->ts, T_KW_WEAK);
     f->is_mut = is_mut || is_const;
     f->is_static = is_static;
-    /* accepted forms:  $name: Type  |  Type $name  |  $name = expr  */
+    /* accepted forms:  $name: Type  |  Type $name  |  const [Type] NAME = expr */
     if (ts_check(p->ts, T_VAR)) {
         const Token *vn = ts_expect(p->ts, T_VAR, "field name");
         f->name = intern(dup_text(vn));
         f->name_tok = *vn;
         if (ts_match(p->ts, T_COLON)) f->type = parse_type(p);
+    } else if (is_const && ts_check(p->ts, T_IDENT) && ts_peek2(p->ts)->kind == T_ASSIGN) {
+        const Token *vn = ts_expect(p->ts, T_IDENT, "constant name");
+        f->name = intern(dup_text(vn));
+        f->name_tok = *vn;
     } else {
         f->type = parse_type(p);
-        const Token *vn = ts_expect(p->ts, T_VAR, "field name");
+        const Token *vn = (is_const && ts_check(p->ts, T_IDENT))
+            ? ts_advance(p->ts)
+            : ts_expect(p->ts, T_VAR, "field name");
         f->name = intern(dup_text(vn));
         f->name_tok = *vn;
     }
@@ -475,7 +527,7 @@ static void parse_class_body(Parser *p, AstClass *c) {
         ptrvec_push(&c->methods, m);
         continue;
     }
-    ts_expect(p->ts, T_IDENT, "method name");
+    nm = expect_member_name(p, "method name");
     AstFn *m = parse_fn_after_name(p, nm, true, is_static);
     m->vis = vis;
     ptrvec_push(&c->methods, m);
@@ -504,6 +556,7 @@ static void parse_class_body(Parser *p, AstClass *c) {
 /* ---- Types ---- */
 static Type *parse_type_base(Parser *p) {
     Type *t = NULL;
+    eat_ident(p, "volatile");
     /* `null` is a keyword, not an identifier: as a type it names the null
      * type ("$x is null", "string|null"). ts_match already advances. */
     if (ts_match(p->ts, T_HPHP_NULL)) {
@@ -544,8 +597,8 @@ static Type *parse_type_base(Parser *p) {
     (void)nm;
     static const struct { const char *n; TypeKind k; } prims[] = {
         {"int", TY_INT}, {"i8", TY_I8}, {"i16", TY_I16}, {"i32", TY_I32},
-        {"i64", TY_I64}, {"i128", TY_I128}, {"u8", TY_I8}, {"u16", TY_I16}, {"u32", TY_I32},
-        {"u64", TY_I64}, {"usize", TY_I64}, {"isize", TY_I64},
+        {"i64", TY_I64}, {"i128", TY_I128}, {"u8", TY_U8}, {"u16", TY_U16}, {"u32", TY_U32},
+        {"u64", TY_U64}, {"usize", TY_USIZE}, {"isize", TY_ISIZE},
         {"float", TY_FLOAT}, {"f32", TY_F32}, {"f64", TY_F64},
         {"double", TY_FLOAT},
         {"bool", TY_BOOL}, {"string", TY_STRING}, {"str", TY_STRING},
@@ -1070,7 +1123,8 @@ static bool tok_starts_type(TokKind k) {
 static Expr *parse_assign(Parser *p) {
     /* typed declaration FIRST: "$x: int = 5" or bare "$x: int;"
      * (colon comes before the '=' , like PHP 8 property types) */
-    if (ts_check(p->ts, T_VAR) && ts_peek2(p->ts)->kind == T_COLON &&
+    if (!p->in_ternary_then && ts_check(p->ts, T_VAR) &&
+        ts_peek2(p->ts)->kind == T_COLON &&
         tok_starts_type(ts_peek3(p->ts)->kind)) {
         const Token *vn = ts_advance(p->ts); /* $x */
         ts_advance(p->ts);                   /* : */
@@ -1094,7 +1148,8 @@ static Expr *parse_assign(Parser *p) {
     switch (t->kind) {
     case T_ASSIGN: case T_PLUSASSIGN: case T_MINUSASSIGN: case T_STARASSIGN:
     case T_SLASHASSIGN: case T_PERCENTASSIGN: case T_DOTASSIGN: case T_POWASSIGN:
-    case T_SHLASSIGN: case T_SHRASSIGN: case T_QQASSIGN: {
+    case T_SHLASSIGN: case T_SHRASSIGN: case T_PIPEASSIGN:
+    case T_AMPASSIGN: case T_CARETASSIGN: case T_QQASSIGN: {
         ts_advance(p->ts);
         /* PHP: ??= / ?? are non-associative; the lazy short-circuit for ??=
          * is applied in codegen (target is evaluated only once, and only
@@ -1158,7 +1213,10 @@ static Expr *parse_ternary(Parser *p) {
         return e;
     }
     if (ts_match(p->ts, T_QUESTION)) {
+        bool prev_tern = p->in_ternary_then;
+        p->in_ternary_then = true;
         Expr *then = parse_assign(p);
+        p->in_ternary_then = prev_tern;
         ts_expect(p->ts, T_COLON, "':' in ternary");
         Expr *els = parse_ternary(p);
         Expr *e = expr_new(EX_TERNARY, cond->tok);
@@ -1244,16 +1302,38 @@ static Expr *parse_unary_inner(Parser *p) {
      * `($x)` is untouched. */
     if (t->kind == T_LPAREN) {
         const Token *n1 = ts_peek2(p->ts), *n2 = ts_peek3(p->ts);
-        if (n1 && n1->kind == T_IDENT && n2 && n2->kind == T_RPAREN &&
-            cast_type_name(n1)) {
-            Token lp = *ts_advance(p->ts);          /* ( */
+        if (n1 && n1->kind == T_IDENT && n2 && n2->kind == T_RPAREN) {
+            bool is_cast = cast_type_name(n1);
+            if (!is_cast && p->ts->idx + 3 < p->ts->toks.len) {
+                const Token *n3 = (const Token *)p->ts->toks.items[p->ts->idx + 3];
+                if (n3 && (n3->kind == T_VAR || n3->kind == T_INT || n3->kind == T_FLOAT ||
+                           n3->kind == T_NOT || n3->kind == T_TILDE || n3->kind == T_MINUS ||
+                           n3->kind == T_LPAREN || n3->kind == T_KW_NEW))
+                    is_cast = true;
+            }
+            if (is_cast) {
+                Token lp = *ts_advance(p->ts);          /* ( */
+                const Type *to = parse_type(p);
+                ts_expect(p->ts, T_RPAREN, "')' after cast type");
+                Expr *operand = parse_unary(p);
+                Expr *e = expr_new(EX_CAST, lp);
+                e->u.cast.to = to;
+                e->u.cast.operand = operand;
+                e->u.cast.ty_tok = *n1;
+                return e;
+            }
+        }
+        if (n1 && n1->kind == T_STAR && n2 && n2->kind == T_IDENT &&
+            p->ts->idx + 3 < p->ts->toks.len &&
+            ((const Token *)p->ts->toks.items[p->ts->idx + 3])->kind == T_RPAREN) {
+            Token lp = *ts_advance(p->ts);
             const Type *to = parse_type(p);
-            ts_expect(p->ts, T_RPAREN, "')' after cast type");
+            ts_expect(p->ts, T_RPAREN, "')' after pointer cast type");
             Expr *operand = parse_unary(p);
             Expr *e = expr_new(EX_CAST, lp);
             e->u.cast.to = to;
             e->u.cast.operand = operand;
-            e->u.cast.ty_tok = *n1;
+            e->u.cast.ty_tok = *n2;
             return e;
         }
     }
@@ -1306,6 +1386,21 @@ static Expr *parse_call_args(Parser *p, PtrVec *args) {
     return NULL;
 }
 
+static bool is_php_builtin_const_tok(const Token *t) {
+    if (!t || t->kind != T_IDENT || !t->text) return false;
+    if (t->len >= 4 && memcmp(t->text, "PHP_", 4) == 0) return true;
+    if (t->len >= 5 && memcmp(t->text, "JSON_", 5) == 0) return true;
+    if (t->len >= 7 && memcmp(t->text, "BRIGHT_", 7) == 0) return true;
+    static const char *consts[] = {
+        "M_PI", "M_E", "RESET", "BLACK", "RED", "GREEN",
+        "YELLOW", "BLUE", "MAGENTA", "CYAN", "WHITE", NULL
+    };
+    for (int i = 0; consts[i]; i++)
+        if (t->len == strlen(consts[i]) && memcmp(t->text, consts[i], t->len) == 0)
+            return true;
+    return false;
+}
+
 static Expr *parse_postfix(Parser *p) {
     Expr *e = parse_primary(p);
     for (;;) {
@@ -1338,7 +1433,7 @@ static Expr *parse_postfix(Parser *p) {
         }
         if (t->kind == T_ARROW) {
             ts_advance(p->ts);
-            const Token *nm = ts_expect(p->ts, T_IDENT, "member name after '->'");
+            const Token *nm = expect_member_name(p, "member name after '->'");
             if (ts_check(p->ts, T_LPAREN)) {
                 Expr *m = expr_new(EX_METHOD, *t);
                 m->u.method.obj = e;
@@ -1355,9 +1450,40 @@ static Expr *parse_postfix(Parser *p) {
             }
             continue;
         }
+        if (t->kind == T_DOT && e->kind != EX_STR && e->kind != EX_TPL &&
+            (ts_peek2(p->ts)->kind == T_IDENT ||
+             (is_member_name_tok(ts_peek2(p->ts)) && ts_peek3(p->ts)->kind == T_LPAREN)) &&
+            ts_peek3(p->ts)->kind != T_COLONCOLON &&
+            !is_php_builtin_const_tok(ts_peek2(p->ts))) {
+            const Token *nm2 = ts_peek2(p->ts);
+            const Token *tok3 = ts_peek3(p->ts);
+            if (tok3->kind == T_LPAREN) {
+                /* `$res.is_ok()` (no whitespace after `.`) vs `$a . fn()` (PHP concat) */
+                if (nm2->line == t->line && nm2->col == t->col + 1) {
+                    ts_advance(p->ts);
+                    const Token *nm = ts_advance(p->ts);
+                    Expr *m = expr_new(EX_METHOD, *t);
+                    m->u.method.obj = e;
+                    m->u.method.name = dup_text(nm);
+                    m->u.method.name_tok = *nm;
+                    parse_call_args(p, &m->u.method.args);
+                    e = m;
+                    continue;
+                }
+            } else {
+                ts_advance(p->ts);
+                const Token *nm = ts_advance(p->ts);
+                Expr *f = expr_new(EX_FIELD, *t);
+                f->u.field.obj = e;
+                f->u.field.name = dup_text(nm);
+                f->u.field.name_tok = *nm;
+                e = f;
+                continue;
+            }
+        }
         if (t->kind == T_COLONCOLON) {
             ts_advance(p->ts);
-            const Token *nm = ts_expect(p->ts, T_IDENT, "member after '::'");
+            const Token *nm = expect_member_name(p, "member after '::'");
             if (ts_check(p->ts, T_LPAREN)) {
                 Expr *m = expr_new(EX_STATIC, *t);
                 m->u.staticcall.cls = e->kind == EX_VAR ? e->u.var.name : dup_text(nm);
@@ -1559,6 +1685,79 @@ static Expr *parse_array_items(Parser *p, TokKind close) {
     return e;
 }
 
+static Expr *parse_asm_expr(Parser *p, const Token *kw) {
+    ts_expect(p->ts, T_LPAREN, "'(' after 'asm'");
+    skip_nl(p);
+    const Token *tmpl = ts_expect(p->ts, T_STR, "asm template string");
+    Buf tb;
+    buf_init(&tb);
+    buf_puts(&tb, dup_text(tmpl));
+    skip_nl(p);
+    while (ts_check(p->ts, T_STR)) {
+        const Token *more = ts_advance(p->ts);
+        buf_puts(&tb, dup_text(more));
+        skip_nl(p);
+    }
+    Expr *e = expr_new(EX_ASM, *kw);
+    e->u.asmx.tmpl = buf_take(&tb);
+    bool need_inputs = false, need_clobbers = false;
+    if (ts_match(p->ts, T_COLONCOLON)) {
+        /* empty outputs (`:: ...` or `::: clobbers`) */
+        need_inputs = true;
+    } else if (ts_match(p->ts, T_COLON)) {
+        skip_nl(p);
+        while (!ts_check(p->ts, T_COLON) && !ts_check(p->ts, T_COLONCOLON) &&
+               !ts_check(p->ts, T_RPAREN) && !ts_check(p->ts, T_EOF)) {
+            const Token *c = ts_expect(p->ts, T_STR, "asm output constraint");
+            skip_nl(p);
+            ts_expect(p->ts, T_LPAREN, "'(' before asm output operand");
+            Expr *op = parse_expr(p);
+            ts_expect(p->ts, T_RPAREN, "')' after asm output operand");
+            ptrvec_push(&e->u.asmx.out_c, (void *)dup_text(c));
+            ptrvec_push(&e->u.asmx.out_e, op);
+            skip_nl(p);
+            if (!ts_match(p->ts, T_COMMA)) break;
+            skip_nl(p);
+        }
+        if (ts_match(p->ts, T_COLONCOLON)) need_clobbers = true;
+        else if (ts_match(p->ts, T_COLON)) need_inputs = true;
+    }
+    if (need_inputs) {
+        if (ts_match(p->ts, T_COLON)) {
+            /* `:::` -> empty outputs and empty inputs -> clobbers follow */
+            need_clobbers = true;
+        } else {
+            skip_nl(p);
+            while (!ts_check(p->ts, T_COLON) && !ts_check(p->ts, T_RPAREN) && !ts_check(p->ts, T_EOF)) {
+                const Token *c = ts_expect(p->ts, T_STR, "asm input constraint");
+                skip_nl(p);
+                ts_expect(p->ts, T_LPAREN, "'(' before asm input operand");
+                Expr *op = parse_expr(p);
+                ts_expect(p->ts, T_RPAREN, "')' after asm input operand");
+                ptrvec_push(&e->u.asmx.in_c, (void *)dup_text(c));
+                ptrvec_push(&e->u.asmx.in_e, op);
+                skip_nl(p);
+                if (!ts_match(p->ts, T_COMMA)) break;
+                skip_nl(p);
+            }
+            if (ts_match(p->ts, T_COLON)) need_clobbers = true;
+        }
+    }
+    if (need_clobbers) {
+        skip_nl(p);
+        while (!ts_check(p->ts, T_RPAREN) && !ts_check(p->ts, T_EOF)) {
+            const Token *c = ts_expect(p->ts, T_STR, "asm clobber string");
+            ptrvec_push(&e->u.asmx.clobbers, (void *)dup_text(c));
+            skip_nl(p);
+            if (!ts_match(p->ts, T_COMMA)) break;
+            skip_nl(p);
+        }
+    }
+    skip_nl(p);
+    ts_expect(p->ts, T_RPAREN, "')' closing asm");
+    return e;
+}
+
 static Expr *parse_primary(Parser *p) {
     const Token *t = ts_peek(p->ts);
     switch (t->kind) {
@@ -1665,6 +1864,8 @@ static Expr *parse_primary(Parser *p) {
     }
     case T_LPAREN: {
         ts_advance(p->ts);
+        bool prev_tern = p->in_ternary_then;
+        p->in_ternary_then = false;
         /* tuple (a, b, c)? only if comma follows first element */
         if (!ts_check(p->ts, T_RPAREN)) {
             Expr *first = parse_expr(p);
@@ -1675,14 +1876,17 @@ static Expr *parse_primary(Parser *p) {
                     if (ts_check(p->ts, T_RPAREN)) break;
                     ptrvec_push(&elems, parse_expr(p));
                 }
+                p->in_ternary_then = prev_tern;
                 ts_expect(p->ts, T_RPAREN, "')' to close tuple");
                 Expr *e = expr_new(EX_TUPLE_LIT, *t);
                 e->u.tuple.elems = elems;
                 return e;
             }
+            p->in_ternary_then = prev_tern;
             ts_expect(p->ts, T_RPAREN, "')'");
             return first;
         }
+        p->in_ternary_then = prev_tern;
         ts_expect(p->ts, T_RPAREN, "')'");
         Expr *e = expr_new(EX_TUPLE_LIT, *t); /* empty () — should not happen */
         return e;
@@ -1691,6 +1895,11 @@ static Expr *parse_primary(Parser *p) {
         return parse_array_items(p, T_RBRACKET);
     case T_IDENT: {
         /* function call, class name, or plain identifier */
+        if (t->len == 3 && memcmp(t->text, "asm", 3) == 0 &&
+            ts_peek2(p->ts)->kind == T_LPAREN) {
+            const Token *kw = ts_advance(p->ts);
+            return parse_asm_expr(p, kw);
+        }
         /* PHP's long array syntax: array(1, "k" => 2) is the literal [1, "k" => 2] */
         if (t->len == 5 && !strncmp(t->text, "array", 5) &&
             ts_peek2(p->ts)->kind == T_LPAREN) {

@@ -20,6 +20,7 @@ typedef struct AstClass AstClass;
 typedef enum {
     TY_ERROR = 0,
     TY_INT, TY_I8, TY_I16, TY_I32, TY_I64, TY_I128,
+    TY_U8, TY_U16, TY_U32, TY_U64, TY_USIZE, TY_ISIZE,
     TY_FLOAT, TY_F32, TY_F64,
     TY_BOOL, TY_STRING, TY_VOID, TY_MIXED,
     TY_ARRAY,      /* .elem   : value array (COW), PHP-like */
@@ -89,7 +90,7 @@ typedef enum {
     EX_NEW, EX_BIN, EX_UN, EX_ASSIGN, EX_TERNARY, EX_MATCH, EX_CLOSURE,
     EX_ARRAY_LIT, EX_MAP_LIT, EX_TUPLE_LIT,
     EX_BORROW, EX_MUTBORROW, EX_DEREF,
-    EX_CAST, EX_IS, EX_ELLIPSIS,
+    EX_CAST, EX_IS, EX_ELLIPSIS, EX_ASM,
 } ExprKind;
 
 typedef struct Expr Expr;
@@ -110,7 +111,7 @@ struct Expr {
         struct { bool b; } boolean;
         struct { const char *name; void *sym; bool is_global; bool bare_name; } var;
         struct { Expr *obj; Expr *idx; } index;
-        struct { Expr *obj; const char *name; Token name_tok; void *sf; AstClass *vcls; const Type *owner; int case_index; bool is_static; } field;
+        struct { Expr *obj; const char *name; Token name_tok; void *sf; AstClass *vcls; const Type *owner; int case_index; long long case_ival; bool has_case_ival; bool is_static; } field;
         struct { Expr *fn; PtrVec args; AstFn *target; } call;
         struct { Expr *obj; const char *name; Token name_tok; PtrVec args; AstFn *target; void *msig; void *sf; } method;
         struct { const char *cls; const char *name; PtrVec args; AstFn *target; AstClass *cls_res; } staticcall;
@@ -129,6 +130,12 @@ struct Expr {
         struct { const Type *to; Expr *operand; Token ty_tok; } cast;
         struct { const Type *to; Expr *operand; Token ty_tok; } ischeck;
         struct { Expr *inner; } ellipsis;            /* spread in calls */
+        struct {
+            const char *tmpl;
+            PtrVec out_c, out_e;   /* const char*, Expr* */
+            PtrVec in_c, in_e;     /* const char*, Expr* */
+            PtrVec clobbers;       /* const char* */
+        } asmx;
     } u;
     /* expression-external flags */
     bool is_slice;        /* EX_BIN used as slice a[lo..hi] */
@@ -233,6 +240,7 @@ struct AstFn {
     bool ret_inferred;         /* sema: no return type written, inferred */
     PtrVec body;               /* Stmt* */
     bool is_method, is_static, is_abstract, is_pub;
+    bool is_export, is_extern;
     bool has_body;             /* distinguishes an empty definition from a prototype */
     bool is_closure, is_unsafe, is_ctor;
     bool thread_worker;        /* checker verified this closure for a worker */
@@ -263,7 +271,7 @@ typedef struct AstClass {
     PtrVec interfaces;         /* const char* */
     PtrVec fields;             /* StructField* */
     PtrVec methods;            /* AstFn* */
-    bool is_interface, is_trait, is_struct;
+    bool is_interface, is_trait, is_struct, is_packed, is_export;
     AstClass *base;            /* resolved */
 } AstClass;
 
