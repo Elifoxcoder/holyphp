@@ -3692,9 +3692,16 @@ fn sema_check_builtin_shape(SemaCtx $ctx, SemaScope $sc, AstExpr $e, BuiltinDef 
         $e->type = $b->ret;
         return $e->type;
     }
-    if ($sh == BI_SHAPE_PRINTF_COLOR() || $sh == BI_SHAPE_PRINTLN_COLOR() || $sh == BI_SHAPE_READLINE_COLOR()) {
+    if ($sh == BI_SHAPE_PRINTF_COLOR() || $sh == BI_SHAPE_PRINTLN_COLOR()) {
         if ($na < 1 || $na > 2) {
             sema_error($ctx, $e->tok, $b->name . "() expects 1 or 2 arguments, got " . $na);
+        }
+        $e->type = $b->ret;
+        return $e->type;
+    }
+    if ($sh == BI_SHAPE_READLINE_COLOR()) {
+        if ($na > 2) {
+            sema_error($ctx, $e->tok, $b->name . "() expects 0 to 2 arguments, got " . $na);
         }
         $e->type = $b->ret;
         return $e->type;
@@ -3728,6 +3735,9 @@ fn sema_check_builtin_shape(SemaCtx $ctx, SemaScope $sc, AstExpr $e, BuiltinDef 
         return $e->type;
     }
     if ($sh == BI_SHAPE_MISC()) {
+        if ($b->name === "readline" && $na > 1) {
+            sema_error($ctx, $e->tok, "readline() expects 0 or 1 arguments, got " . $na);
+        }
         if ($b->name === "compact") {
             return sema_check_builtin_compact($ctx, $sc, $e);
         }

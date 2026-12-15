@@ -1958,9 +1958,9 @@ fn proj_ask(bool $interactive, string $question, string $def): string {
         return $def;
     }
     if (strlen($def) > 0) {
-        echo $question . " [" . $def . "]: ";
+        print($question . " [" . $def . "]: ");
     } else {
-        echo $question . ": ";
+        print($question . ": ");
     }
     $res = proj_read_stdin_line();
     if ($res->eof) {
