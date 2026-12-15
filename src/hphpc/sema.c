@@ -45,7 +45,7 @@ static size_t var_uid = 0;
 void sema_set_freestanding(bool v) { g_sema_freestanding = v; }
 
 /* scopes */
-#define MAX_SCOPE 64
+#define MAX_SCOPE 1024
 typedef struct Scope {
     VarSym *vars[MAX_SCOPE];
     size_t nvars;
