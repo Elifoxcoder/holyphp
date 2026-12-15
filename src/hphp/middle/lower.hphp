@@ -2728,7 +2728,7 @@ fn lower_builtin_min_args(string $name): int {
         case "mktime": return 6;
         case "print": return 1;
         case "println": return 1;
-        case "input": return 1;
+        case "input": return 0;
         case "array_diff_key": return 1;
         case "array_intersect_key": return 1;
         case "array_diff_assoc": return 1;
@@ -2809,6 +2809,7 @@ fn lower_builtin_max_args(string $name): int {
         case "print": return 2;
         case "println": return 2;
         case "input": return 2;
+        case "readline": return 1;
         case "array_diff_key": return 4;
         case "array_intersect_key": return 4;
         case "array_diff_assoc": return 4;

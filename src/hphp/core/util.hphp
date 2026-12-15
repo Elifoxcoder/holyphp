@@ -690,45 +690,32 @@ fn util_exec_capture(string $cmd, string $cwd = "."): Map<string, mixed> {
     ];
 }
 
-// Run command forwarding stdout & stderr live and returning the exact exit code.
-// Note on HolyPHP runtime builtins: passthru() discards exit status and
-// proc_start() uses pipes for stdin/stdout/stderr; therefore this helper pumps
-// stdout/stderr live while preserving exact exit codes (Stage 1+ can optionally
-// call a runtime system() wrapper when interactive TTY stdin is required).
+// Execute a shell command with direct inherited stdin/stdout/stderr and exact exit code.
 fn util_exec_inherit(string $cmd, string $cwd = "."): int {
-    $p = proc_start($cmd, $cwd);
-    if ($p == 0) {
+    $run_cmd = $cmd;
+    if (strlen($cwd) > 0 && $cwd !== ".") {
+        $run_cmd = "cd " . util_shell_quote($cwd) . " && ( " . $cmd . " )";
+    }
+    $tmp = getenv("TMPDIR");
+    if (strlen($tmp) == 0) {
+        $tmp = "/tmp";
+    }
+    $tag = dechex(time() & 0xFFFFF) . "_" . dechex((hrtime(true) ^ rand(100000, 999999)) & 0xFFFFFF);
+    $rcfile = util_path_join($tmp, "hphp_rc_" . $tag . ".txt");
+    $full_cmd = "( " . $run_cmd . " ); printf '%d' \$? > " . util_shell_quote($rcfile);
+    passthru($full_cmd);
+    $raw = util_read_file_soft($rcfile);
+    if (file_exists($rcfile)) {
+        unlink($rcfile);
+    }
+    if ($raw === null) {
         return 127;
     }
-    while (proc_alive($p)) {
-        $o = proc_read($p, 65536);
-        $e = proc_read_err($p, 65536);
-        if (strlen($o) > 0) {
-            echo $o;
-        }
-        if (strlen($e) > 0) {
-            util_eprint($e);
-        }
-        if (strlen($o) == 0 && strlen($e) == 0) {
-            usleep(1000);
-        }
+    $s = trim(strval($raw));
+    if (strlen($s) == 0) {
+        return 127;
     }
-    for ($k = 0; $k < 64; $k++) {
-        $o = proc_read($p, 65536);
-        $e = proc_read_err($p, 65536);
-        if (strlen($o) > 0) {
-            echo $o;
-        }
-        if (strlen($e) > 0) {
-            util_eprint($e);
-        }
-        if (strlen($o) == 0 && strlen($e) == 0) {
-            break;
-        }
-    }
-    $rc = proc_exit($p);
-    proc_close($p);
-    return $rc;
+    return intval($s);
 }
 
 // =====================================================================

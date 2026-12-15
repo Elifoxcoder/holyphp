@@ -35,7 +35,7 @@ static hstr *hp_str_take_buf(Buf *b) {
 }
 
 #ifndef HPHP_VERSION
-#define HPHP_VERSION "2.1.0"
+#define HPHP_VERSION "2.2.0"
 #endif
 
 static void hbuf_json_r(hval v, Buf *b);
@@ -65,6 +65,7 @@ static bool hp_num_like(hval v) {
 #include <windows.h>
 #include <winhttp.h>
 #include <direct.h>
+#include <io.h>
 #define mkdir(p) _mkdir(p)
 typedef SOCKET hp_sock;
 #define HP_SOCK_BAD INVALID_SOCKET
@@ -699,7 +700,9 @@ static hval jp_value(JsonP *j) {
             jp_ws(j);
             if (j->pos < j->len && j->p[j->pos] == ':') j->pos++;
             hval v = jp_value(j);
-            hp_arr_set(m, hp_of_str(k), v);
+            hval kv = hp_of_str(k);
+            hp_arr_set_take(m, kv, v);
+            hp_val_rc_dec(kv);
             jp_ws(j);
             if (j->pos < j->len && j->p[j->pos] == ',') { j->pos++; continue; }
             if (j->pos < j->len && j->p[j->pos] == '}') { j->pos++; }
@@ -714,7 +717,7 @@ static hval jp_value(JsonP *j) {
         if (j->pos < j->len && j->p[j->pos] == ']') { j->pos++; return hp_of_arr(a); }
         for (;;) {
             hval v = jp_value(j);
-            hp_arr_push(a, v);
+            hp_arr_push_take(a, v);
             jp_ws(j);
             if (j->pos < j->len && j->p[j->pos] == ',') { j->pos++; continue; }
             if (j->pos < j->len && j->p[j->pos] == ']') { j->pos++; }
@@ -1896,14 +1899,37 @@ static const char *ansi_for_color(int color_code) {
     }
 }
 
+/* Read one interactive/unbuffered line from a stream, flushing stdout first so
+ * any preceding prompt is always visible before waiting for user input. */
+static hval hp_read_stream_line(FILE *f, bool eof_false, bool *out_eof) {
+    fflush(stdout);
+    char buf[4096];
+    if (!fgets(buf, sizeof buf, f)) {
+        if (out_eof) *out_eof = true;
+        if (eof_false) RETB(false);
+        RETS(hp_str_lit(""));
+    }
+    size_t n = strlen(buf);
+    if ((n > 0 && buf[n - 1] == '\n') || feof(f)) {
+        while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
+        RETS(hp_str_new(buf, n));
+    }
+    Buf b;
+    buf_init(&b);
+    buf_write(&b, buf, n);
+    while (fgets(buf, sizeof buf, f)) {
+        size_t cn = strlen(buf);
+        buf_write(&b, buf, cn);
+        if (cn > 0 && buf[cn - 1] == '\n') break;
+    }
+    while (b.len && (b.data[b.len - 1] == '\n' || b.data[b.len - 1] == '\r')) b.len--;
+    RETS(hp_str_take_buf(&b));
+}
+
 hval hpbi_readline(hval prompt) {
     if (prompt.tag == HV_STR && prompt.u.s->len)
         fwrite(prompt.u.s->data, 1, prompt.u.s->len, stdout);
-    char buf[4096];
-    if (!fgets(buf, sizeof buf, stdin)) RETS(hp_str_lit(""));
-    size_t n = strlen(buf);
-    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
-    RETS(hp_str_new(buf, n));
+    return hp_read_stream_line(stdin, false, NULL);
 }
 
 /* The second argument of print/println/input is either an ANSI color code
@@ -1925,11 +1951,7 @@ hval hpbi_readline_color(hval prompt, hval color) {
         fwrite(p->data, 1, p->len, stdout);
         if (ansi) fwrite(HP_ANSI_RESET, 1, strlen(HP_ANSI_RESET), stdout);
     }
-    char buf[4096];
-    if (!fgets(buf, sizeof buf, stdin)) RETS(hp_str_lit(""));
-    size_t n = strlen(buf);
-    while (n && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) n--;
-    RETS(hp_str_new(buf, n));
+    return hp_read_stream_line(stdin, false, NULL);
 }
 
 /* color-aware print() builtin: print(text, color_code?) */
@@ -2292,6 +2314,7 @@ typedef struct {
     size_t pos;
     size_t end;
     bool eof;
+    bool unbuffered;
 } HpFileBuf;
 static FILE *g_files[HP_MAX_FILES];
 static bool g_file_open[HP_MAX_FILES];
@@ -2303,12 +2326,32 @@ hval hpbi_fopen(hval path, hval mode) {
     if (!f) RETB(false);
     for (int i = 1; i < HP_MAX_FILES; i++) {
         if (!g_file_open[i]) {
+            bool unbuf = false;
+#if defined(_WIN32)
+            int fd = _fileno(f);
+            if (fd >= 0) {
+                if (_isatty(fd)) unbuf = true;
+                else {
+                    HANDLE h = (HANDLE)_get_osfhandle(fd);
+                    if (h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK)
+                        unbuf = true;
+                }
+            }
+#else
+            int fd = fileno(f);
+            if (fd >= 0) {
+                struct stat st;
+                if (isatty(fd) || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+                    unbuf = true;
+            }
+#endif
             g_files[i] = f;
             g_file_open[i] = true;
             g_fbuf[i].buf = NULL;
             g_fbuf[i].pos = 0;
             g_fbuf[i].end = 0;
             g_fbuf[i].eof = false;
+            g_fbuf[i].unbuffered = unbuf;
             RETI(i);
         }
     }
@@ -2325,6 +2368,10 @@ __attribute__((noinline))
 static hval hp_fgets_slow(int idx) {
     FILE *f = g_files[idx];
     HpFileBuf *fb = &g_fbuf[idx];
+    if (__builtin_expect(fb->unbuffered, 0)) {
+        if (fb->eof) RETB(false);
+        return hp_read_stream_line(f, true, &fb->eof);
+    }
     if (__builtin_expect(!fb->buf, 0)) {
         fb->buf = (char *)malloc(HP_FBUF_CAP + 16u);
         if (!fb->buf) {
@@ -2482,11 +2529,13 @@ hval hpbi_fgetc(hval fh) {
             RETS(hp_str_new(&b, 1));
         }
         if (fb->eof) RETB(false);
+        if (fb->unbuffered) fflush(stdout);
         int c = fgetc(g_files[fh.u.i]);
         if (c == EOF) { fb->eof = true; RETB(false); }
         char b = (char)c;
         RETS(hp_str_new(&b, 1));
     }
+    fflush(stdout);
     int c = fgetc(stdin);
     if (c == EOF) RETB(false);
     char b[1] = { (char)c };
@@ -2528,10 +2577,28 @@ hval hpbi_fread(hval fh, hval n) {
         got = take;
     }
     if (got < (size_t)want && !fb->eof) {
-        size_t more = fread(buf + got, 1, (size_t)want - got, g_files[fh.u.i]);
-        got += more;
-        if (more < (size_t)want - (got - more) && feof(g_files[fh.u.i]))
-            fb->eof = true;
+        if (fb->unbuffered) {
+            fflush(stdout);
+#if defined(_WIN32)
+            int fd = _fileno(g_files[fh.u.i]);
+            int mr = fd >= 0 ? _read(fd, buf + got, (unsigned int)((size_t)want - got)) : -1;
+            if (mr <= 0) fb->eof = true;
+            else got += (size_t)mr;
+#else
+            int fd = fileno(g_files[fh.u.i]);
+            ssize_t mr;
+            do {
+                mr = fd >= 0 ? read(fd, buf + got, (size_t)want - got) : -1;
+            } while (mr < 0 && errno == EINTR);
+            if (mr <= 0) fb->eof = true;
+            else got += (size_t)mr;
+#endif
+        } else {
+            size_t more = fread(buf + got, 1, (size_t)want - got, g_files[fh.u.i]);
+            got += more;
+            if (more < (size_t)want - (got - more) && feof(g_files[fh.u.i]))
+                fb->eof = true;
+        }
     }
     hstr *r = hp_str_new(buf, got);
     free(buf);
@@ -2550,6 +2617,7 @@ hval hpbi_fclose(hval fh) {
     fb->buf = NULL;
     fb->pos = fb->end = 0;
     fb->eof = false;
+    fb->unbuffered = false;
     fclose(g_files[fh.u.i]);
     g_file_open[fh.u.i] = false;
     g_files[fh.u.i] = NULL;
@@ -2602,24 +2670,10 @@ hval hpbi_exec_call(hval command, ...) {
 
 hval hpbi_passthru(hval command) {
     hstr *cmd = hp_val_to_str(command);
-#if defined(_WIN32)
-    FILE *pipe = _popen(cmd->data, "rb");
-#else
-    FILE *pipe = popen(cmd->data, "r");
-#endif
-    if (!pipe) return hp_null;
-
-    char chunk[4096];
-    size_t got;
-    while ((got = fread(chunk, 1, sizeof chunk, pipe)) != 0) {
-        if (fwrite(chunk, 1, got, stdout) != got) break;
-    }
     fflush(stdout);
-#if defined(_WIN32)
-    _pclose(pipe);
-#else
-    pclose(pipe);
-#endif
+    fflush(stderr);
+    int rc = system(cmd->data);
+    (void)rc;
     return hp_null;
 }
 

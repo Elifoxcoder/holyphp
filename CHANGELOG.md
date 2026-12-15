@@ -7,8 +7,36 @@ newest first. Work that is not released yet goes under `## Unreleased`;
 Write entries for users, not for the commit log: what they can do now, what
 behaves differently, what they have to change.
 
-## Unreleased
+## 2.2.0 — 2026-12-15
 
+- **Live interactive terminal I/O (`input()`, `readline()`, `hphp run`):**
+  Fixed `hpbi_passthru()` buffering child stdout through a 4 KB pipe (`popen`
+  + `fread`) inside `cli_spawn_wait()` and `util_exec_inherit()`, which
+  previously hid all prompts printed before `input()` / `readline()` until the
+  program exited. Programs run via `hphp run`, `hphp dev`, `hphp <file>`, and
+  `hphp test` now inherit the terminal's `stdin`/`stdout`/`stderr` directly with
+  immediate prompt output and full PTY fidelity.
+- **Interactive `hphp create` & `/dev/stdin` `fgets()` fix:**
+  Added non-regular-file / TTY / pipe detection (`unbuffered` flag via
+  `isatty()` / `fstat()` on POSIX and `_isatty()` / `GetFileType()` on Windows)
+  in `hpbi_fopen()`, bypassing the 64 KB `fread()` block reader on interactive
+  streams so `fgets()` returns immediately on every newline instead of hanging
+  on `/dev/stdin` or pipes (`fread()` on unbuffered streams also uses a single
+  non-blocking read chunk instead of looping for the full byte count).
+- **`fflush(stdout)` & arbitrarily long line input before stdin reads:**
+  Flushed `stdout` unconditionally before every stdin read in `hpbi_readline()`,
+  `hpbi_readline_color()`, `hpbi_fgetc()`, and unbuffered `hp_fgets_slow()` /
+  `hpbi_fread()`, and added dynamic buffer fallback for interactive lines over
+  4 KB. Also updated `proj_ask()` in `hphp create` to print prompts inline.
+- **Zero-argument `input()` and `readline()`:**
+  Allowed calling `input()` (0–2 arguments) and `readline()` (0–1 arguments)
+  after `print()`/`echo`, matching expected CLI and PHP ergonomics.
+- **JSON decode memory-leak fix & Linux installer cleanup:**
+  Switched `jp_value()` in `json_decode()` to transfer ownership cleanly with
+  `hp_arr_set_take()` / `hp_arr_push_take()` (eliminating container/key leaks
+  with flat RSS across 100k nested decodes), updated `packaging/linux/common-install-wizard.sh`
+  to check `ld` (`binutils`) and `libc6-dev` instead of GCC, and added the
+  real-PTY interactive regression suite (`scripts/test-interactive.py`).
 - **Size-class object freelists & lazy/ephemeral cycle GC:** Added bounded
   size-class LIFO freelists (`<=64B` to `<=256B`, ST globals and thread-local
   MT slabs with automatic thread-exit drain) behind `hp_obj_new_fast()`, and
