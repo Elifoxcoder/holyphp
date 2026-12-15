@@ -121,24 +121,63 @@ static void set_text(Token *t, Lexer *lx, size_t start) {
     t->len = lx->pos - start;
 }
 
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+    if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+    return -1;
+}
+
+/* Consume one double-quoted backslash escape starting at s[*idx] == '\\'.
+ * Appends decoded byte(s) to b and updates *idx to the last consumed index. */
+static void append_dq_escape(Buf *b, const char *s, size_t n, size_t *idx) {
+    size_t i = *idx;
+    if (i + 1 >= n) { buf_putc(b, '\\'); return; }
+    char e = s[i + 1];
+    switch (e) {
+    case 'n': buf_putc(b, '\n'); *idx = i + 1; break;
+    case 't': buf_putc(b, '\t'); *idx = i + 1; break;
+    case 'r': buf_putc(b, '\r'); *idx = i + 1; break;
+    case 'e': buf_putc(b, '\x1b'); *idx = i + 1; break;
+    case 'v': buf_putc(b, '\v'); *idx = i + 1; break;
+    case 'f': buf_putc(b, '\f'); *idx = i + 1; break;
+    case '0': buf_putc(b, '\0'); *idx = i + 1; break;
+    case '\\': buf_putc(b, '\\'); *idx = i + 1; break;
+    case '"': buf_putc(b, '"'); *idx = i + 1; break;
+    case '\'': buf_putc(b, '\''); *idx = i + 1; break;
+    case '$': buf_putc(b, '$'); *idx = i + 1; break;
+    case 'x': {
+        int d1 = (i + 2 < n) ? hex_val(s[i + 2]) : -1;
+        if (d1 < 0) {
+            buf_putc(b, '\\'); buf_putc(b, 'x');
+            *idx = i + 1;
+        } else {
+            int val = d1;
+            size_t end = i + 2;
+            int d2 = (i + 3 < n) ? hex_val(s[i + 3]) : -1;
+            if (d2 >= 0) {
+                val = (val << 4) | d2;
+                end = i + 3;
+            }
+            buf_putc(b, (char)(unsigned char)val);
+            *idx = end;
+        }
+        break;
+    }
+    default:
+        buf_putc(b, '\\'); buf_putc(b, e);
+        *idx = i + 1;
+        break;
+    }
+}
+
 /* Unescape a string body (no interpolation) into a fresh string. */
 static char *unescape(const char *s, size_t n) {
     Buf b; buf_init(&b);
     for (size_t i = 0; i < n; i++) {
         char c = s[i];
         if (c == '\\' && i + 1 < n) {
-            char e = s[++i];
-            switch (e) {
-            case 'n': buf_putc(&b, '\n'); break;
-            case 't': buf_putc(&b, '\t'); break;
-            case 'r': buf_putc(&b, '\r'); break;
-            case '0': buf_putc(&b, '\0'); break;
-            case '\\': buf_putc(&b, '\\'); break;
-            case '"': buf_putc(&b, '"'); break;
-            case '\'': buf_putc(&b, '\''); break;
-            case '$': buf_putc(&b, '$'); break;
-            default: buf_putc(&b, '\\'); buf_putc(&b, e); break;
-            }
+            append_dq_escape(&b, s, n, &i);
         } else buf_putc(&b, c);
     }
     return buf_take(&b);
@@ -156,18 +195,8 @@ static void lex_template_parts(Lexer *lx, Token *t, size_t body_start) {
     while (i < blen) {
         char c = b[i];
         if (c == '\\' && i + 1 < blen) {
-            char e = b[i + 1];
-            switch (e) {
-            case 'n': buf_putc(&chunk, '\n'); break;
-            case 't': buf_putc(&chunk, '\t'); break;
-            case 'r': buf_putc(&chunk, '\r'); break;
-            case '0': buf_putc(&chunk, '\0'); break;
-            case '"': buf_putc(&chunk, '"'); break;
-            case '\\': buf_putc(&chunk, '\\'); break;
-            case '$': buf_putc(&chunk, '$'); break;
-            default: buf_putc(&chunk, '\\'); buf_putc(&chunk, e); break;
-            }
-            i += 2;
+            append_dq_escape(&chunk, b, blen, &i);
+            i++;
             continue;
         }
         if (c == '$' && i + 1 < blen &&

@@ -687,7 +687,7 @@ static void emit_c_string(const char *s, size_t n, Buf *dst) {
         case '\t': buf_puts(dst, "\\t"); break;
         case '\r': buf_puts(dst, "\\r"); break;
         default:
-            if (c < 32 || c == 127) buf_printf(dst, "\\x%02x", c);
+            if (c < 32 || c == 127) buf_printf(dst, "\\%03o", c);
             else buf_putc(dst, (char)c);
         }
     }
