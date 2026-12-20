@@ -5003,8 +5003,9 @@ int64_t hpui_on_event(int64_t id,int64_t ev,hval cb) {
 }
 int64_t hpui_client_size(int64_t id,int64_t *w,int64_t *h) {
     NODE(id);
-    *w=gtk_widget_get_allocated_width(n->host);
-    *h=gtk_widget_get_allocated_height(n->host);
+    Widget target = (n->kind == HPUI_WINDOW && n->layout) ? n->layout : n->host;
+    *w=gtk_widget_get_allocated_width(target);
+    *h=gtk_widget_get_allocated_height(target);
     return 0;
 }
 int64_t hpui_canvas_size(int64_t id,int64_t *w,int64_t *h) { return hpui_client_size(id,w,h); }
