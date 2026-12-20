@@ -16,7 +16,6 @@
   <p>The window holds a single canvas. Everything inside it is a box the engine
   laid out; the script only reacts to the events the view hands back.</p>
 <pre><code class="hphp">import "html";
-import "ui";
 
 $win = ui_window("Hello, HolyHTML", -1, -1, 640, 360);
 $cv  = ui_add($win, 18, "", 0, 0, 640, 360);      // 18 = canvas
@@ -35,7 +34,6 @@ ui_run_main();</code></pre>
   <p>The window holds a single canvas. Everything inside it is a box the engine
   laid out; the script only reacts to the events the view hands back.</p>
 <pre><code class="hphp">import "html";
-import "ui";
 
 $win = ui_window("Hello, HolyHTML", -1, -1, 640, 360);
 $cv  = ui_add($win, 18, "", 0, 0, 640, 360);      // 18 = canvas
@@ -141,10 +139,6 @@ $th->fontPx = 14;
 $view = new HtmlView(0, 400, 200, $th);
 $view->load("<div class='card'>red accent</div>", ".card { padding: 8px; }");</code></pre>
 
-  <p class="note"><b>Naming:</b> the layout engine is <code>HtmlLayout</code>, not
-  <code>Layout</code> — the <a href="lib-ui.html">ui</a> library has a
-  <code>Layout</code> of its own (the box a widget stacks in), and a HolyPHP
-  program has one namespace. An HTML view inside a desktop window imports both.</p>
 </section>
 
 <section data-tab="examples">

@@ -18,7 +18,7 @@
   <div>
     <h1>mathx</h1>
     <p class="lib-tagline">Small integer math helpers (clampi, sqi).</p>
-    <div class="lib-meta"><span>v1.0.0</span><span>Math, time &amp; IDs</span><span class="lib-badge lib-badge-community">community registry</span><code>hphp install mathx</code></div>
+    <div class="lib-meta"><span>v1.0.0</span><span>Math, time &amp; IDs</span><span class="lib-badge lib-badge-official">official</span><code>hphp install mathx</code></div>
   </div>
 </header>
 <div class="tab-bar" role="tablist">
@@ -46,7 +46,7 @@ echo "squared: " . sqi(7);             // 49</code></pre>
 <h2>In a project</h2>
 <p>Inside a project (a folder with <code>hphp.yaml</code>, see <a href="../../pkg.html">Projects &amp; packages</a>):</p>
 <pre><code class="bash">hphp install mathx</code></pre>
-<p>This downloads <code>mathx</code> from the community registry (<code>http://hphp.ch:8930</code>), shows a permission summary for review, adds it to <code>hphp.yaml</code>, installs it into <code>.hphp/packages/mathx/</code> and pins its checksum in <code>hphp.lock</code>:</p>
+<p>This downloads the official <code>mathx</code> library from the HolyPHP registry (<code>http://hphp.ch:8930</code>) without a community-trust prompt, adds it to <code>hphp.yaml</code>, installs it into <code>.hphp/packages/mathx/</code> and pins its checksum in <code>hphp.lock</code>:</p>
 <pre><code class="yaml">require:
   mathx: "^1.0"</code></pre>
 
@@ -55,12 +55,13 @@ echo "squared: " . sqi(7);             // 49</code></pre>
 hphp create myapp                 # or start a project, then: hphp install mathx</code></pre>
 <h2>Use it</h2>
 <pre><code class="hphp">import "mathx";</code></pre>
-<p>In non-interactive environments (CI), pass <code>--trust</code> to accept a community package without prompting (<code>hphp install --trust</code>). See <a href="../../pkg.html">Official and community packages</a>.</p>
+<p>mathx is a first-party <b>official</b> library maintained with HolyPHP. Its name is reserved on the registry so community packages cannot replace it.</p>
 <table>
   <tr><th>Package</th><td><code>mathx</code></td></tr>
   <tr><th>Version</th><td>1.0.0</td></tr>
-  <tr><th>Source</th><td>Community registry (<code>http://hphp.ch:8930</code>)</td></tr>
+  <tr><th>Source</th><td>Official HolyPHP registry (<code>http://hphp.ch:8930</code>)</td></tr>
   <tr><th>Entry file</th><td><code>mathx.hphp</code></td></tr>
+  <tr><th>Repository</th><td><a href="https://github.com/Elifoxcoder/holyphp/tree/main/packages/lib/mathx" target="_blank" rel="noopener">packages/lib/mathx ↗</a></td></tr>
 </table>
 </section>
 <section class="tab-panel" data-tab-panel="documentation" role="tabpanel" aria-label="Documentation">

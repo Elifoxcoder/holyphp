@@ -1,0 +1,27 @@
+<section data-tab="overview">
+<p class="lead">HolyUI builds native Linux and Windows interfaces from a JavaFX-inspired scene graph. Compose controls in boxes, attach a scene to a stage and react to changes in HolyPHP. No JVM is required.</p>
+<h2>Your first window</h2>
+<pre><code class="hphp">import "holyui";
+
+$app = new Application();
+$app->launch(function(Stage $stage) {
+    $root = new VBox(12);
+    $root->setPadding(24);
+    $root->add(new Label("Welcome to HolyUI"));
+    $stage->setScene(new Scene($root, 420, 180));
+    $stage->show();
+});</code></pre>
+<p>Install with <code>hphp install holyui</code>. Older compilers can show a community review prompt because they predate this package. For native Linux windows use HolyPHP 2.3.0 or newer, GTK 3 and a graphical Wayland or X11 session. The Debian package recommends GTK 3. Windows uses Win32. Layout and event logic also run headlessly.</p>
+</section>
+<section data-tab="documentation">
+<h2>From ui to HolyUI</h2>
+<p>Replace <code>import "ui"</code> with <code>import "holyui"</code> after installation. The old App factories are gone. Create controls individually, call <code>add</code> on their parent and finish the tree before <code>show()</code>. A node belongs to one parent or scene. Legacy Win32 menus, browser views and dialogs are Windows-only.</p>
+<h2>Window lifecycle</h2>
+<p><code>Application.launch(callback)</code> gives the callback a Stage and starts the event loop when the window is shown. Use <code>setTitle</code>, <code>setScene</code>, <code>show</code> and <code>close</code>. Use one stage per launch. Scene dimensions specify the initial outer window size in logical pixels.</p>
+<h2>Layout</h2>
+<p><code>VBox(gap)</code> stacks children vertically. <code>HBox(gap)</code> places them in a row. Both accept <code>setPadding(px)</code>. Children stretch across the other axis. Use <code>setPrefSize(w,h)</code> on controls and <code>setGrow(true)</code> to share spare space. Text fields grow by default. Under pressure the boxes shrink children proportionally. Call <code>scene->layout(w,h)</code> for headless tests or after changing preferences. Window resizing triggers layout automatically.</p>
+<h2>Controls and callbacks</h2>
+<p>Label, Button, TextField and CheckBox accept text. Use <code>getText()</code>, <code>setText(value)</code> and <code>setDisable(bool)</code>. CheckBox uses <code>setSelected(bool)</code> and <code>$source->selected</code>. ProgressBar takes a percentage, clamped to 0–100 by <code>setProgress</code>.</p>
+<p><code>setOnAction</code> handles a button click, checkbox toggle or Enter in a text field. <code>setOnChange</code> observes text or selection changes. Each handler receives the source node. Use <code>fire()</code> to invoke an enabled node’s action in a test.</p>
+</section>
+<section data-tab="examples"><p>Run these programs locally on Linux or Windows.</p></section>

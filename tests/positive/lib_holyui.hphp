@@ -1,0 +1,42 @@
+import "holyui";
+
+function expectUI(bool $ok, string $message) {
+    if (!$ok) { throw new Exception($message); }
+}
+$root = new VBox(10);
+$root->setPadding(12);
+$status = new Label("Ready");
+$row = new HBox(8);
+$field = new TextField("Ada");
+$button = new Button("Greet");
+$row->add($field);
+$row->add($button);
+$root->add($status);
+$root->add($row);
+$scene = new Scene($root, 480, 160);
+expectUI($field->x == 12 && $field->y == 48, "nested offset");
+expectUI($field->width == 328 && $button->x == 348, "growth");
+$scene->layout(220, 120);
+expectUI($field->width == 94 && $button->width == 94, "shrink");
+$scene->layout(1, 1);
+expectUI($field->width == 0 && $button->height == 0, "tiny window");
+$button->setOnAction(function(Node $source) use ($status, $field) {
+    $status->setText("Hello " . $field->getText());
+});
+$button->setDisable(true);
+$button->fire();
+expectUI($status->getText() == "Ready", "disabled");
+$button->setDisable(false);
+$button->fire();
+expectUI($status->getText() == "Hello Ada", "action");
+$check = new CheckBox("Done");
+$bar = new ProgressBar(-1);
+$check->setOnChange(function(Node $source) use ($bar) {
+    $bar->setProgress($source->selected ? 110 : 0);
+});
+$check->setSelected(true);
+expectUI($bar->progress == 100, "change and clamp");
+$invalid = false;
+try { $row->add($field); } catch (Exception $e) { $invalid = true; }
+expectUI($invalid, "duplicate parent");
+println("HolyUI OK");

@@ -194,7 +194,7 @@
           <div class="example-item" onclick="loadExample('match')"><svg class="ico" aria-hidden="true"><use href="#i-target"></use></svg>Match Expressions</div>
           <div class="example-item" onclick="loadExample('colors')"><svg class="ico" aria-hidden="true"><use href="#i-zap"></use></svg>Colors (print / println)</div>
           <div class="example-item" onclick="loadExample('inputdemo')"><svg class="ico" aria-hidden="true"><use href="#i-send"></use></svg>Input (input)</div>
-          <div class="example-item" onclick="loadExample('ui')"><svg class="ico" aria-hidden="true"><use href="#i-image"></use></svg>GUI Demo (ui)</div>
+          <a class="example-item" href="libraries/holyui/#examples">HolyUI examples (Linux and Windows)</a>
         </div>
         <div class="sidebar-section">
           <div class="sidebar-title">Quick Reference</div>
@@ -380,21 +380,7 @@ $city = input("Which city? ");
 println("You are in " . $city . ".");
 
 // press Run, then answer each input() in the "Live input" box below —
-// you type while the program is already running.`,
-      ui: `import "ui";
-
-\$app = new App("HolyPHP GUI");
-\$app->theme("midnight")->pad(20)->gap(10);
-
-\$app->heading("Hello from HolyPHP!");
-\$app->sub("Native desktop GUI");
-
-\$name = \$app->input("World");
-\$app->button("Say Hello", "primary", function() use (\$app, \$name) {
-    \$app->msg("Hello, " . \$name->content() . "!");
-});
-
-\$app->run();`
+// you type while the program is already running.`
     };
     
     const refs = {
@@ -432,11 +418,11 @@ function inc(int &$x): void { $x++; }
 <code>Rc&lt;T&gt;</code> - reference counted<br>
 <code>*T</code> - raw pointer (unsafe only)</p>`,
       imports: `<h4>Imports</h4>
-<pre><code class="hphp">import "ui";        // embedded library
+<pre><code class="hphp">import "html";      // embedded library
 import "async";     // embedded library
 import "helpers";   // helpers.hphp in same dir
-import "ui";        // embedded library</code></pre>
-<p>Libraries ship embedded in the compiler binary.</p>`
+import "holyui";    // hphp install holyui</code></pre>
+<p>Install official packages separately.</p>`
     };
     
     // HolyPHP mode for CodeMirror.

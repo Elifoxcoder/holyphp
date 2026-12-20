@@ -20,7 +20,7 @@ const LIB_DIR = path.join(ROOT, "packages", "lib");
 const TEST_DIR = path.join(ROOT, "tests", "positive");
 const TMP_ROOT = path.join(ROOT, "scratch", "cov_tmp");
 
-const ORIGINAL_OFFICIAL = new Set(["async", "cli", "dotenv", "html", "http", "ide", "testing", "thread", "ui", "websocket"]);
+const ORIGINAL_OFFICIAL = new Set(["async", "cli", "dotenv", "html", "http", "ide", "testing", "thread", "holyui", "websocket"]);
 
 /* Tokenize HolyPHP source preserving exact character offsets & 1-based lines */
 function tokenize(src) {

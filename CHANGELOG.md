@@ -7,6 +7,14 @@ newest first. Work that is not released yet goes under `## Unreleased`;
 Write entries for users, not for the commit log: what they can do now, what
 behaves differently, what they have to change.
 
+## Unreleased
+
+## 2.3.0 — 2026-12-20
+
+- HolyUI 1.1.0 brings native GTK 3 windows to Linux alongside Win32. Run `hphp install holyui` to use Stage, Scene, VBox, HBox, Button, Label, TextField, CheckBox and ProgressBar.
+- The old ui package has been removed. Applications using App factories need to migrate to the new scene graph. See [the migration guide](https://hphp.ch/libraries/holyui/#documentation).
+- The standalone Linux compiler recognizes the reviewed HolyUI 1.1.0 archive as official. Layout and event tests run without a display.
+
 ## 2.2.0 — 2026-12-15
 
 - **Live interactive terminal I/O (`input()`, `readline()`, `hphp run`):**

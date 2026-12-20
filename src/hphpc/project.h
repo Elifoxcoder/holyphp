@@ -24,11 +24,15 @@
 #define PROJECT_LOCK   "hphp.lock"
 #define PROJECT_VENDOR ".hphp/packages"
 
-/* Implemented in main.c: obtain a package archive for `name` (registry,
- * falling back to the libraries bundled in the compiler). Returns the path
- * of a .hpx file and sets *source ("registry <url>" or "bundled"), or NULL. */
+/* Implemented in main.c: obtain a package archive for `name` (bundled
+ * libraries from the compiler binary, otherwise from the registry). Returns
+ * the path of a .hpx file and sets *source ("bundled", "official <url>", or
+ * "registry <url>"), or NULL. */
 char *pkg_fetch_hpx(const char *name, char **source);
-/* Implemented in main.c: true for a library bundled with hphp (official). */
+/* Implemented in main.c: true for a library embedded in the hphp binary. */
+bool pkg_is_bundled(const char *name);
+/* Implemented in main.c: true for any official HolyPHP library (bundled or
+ * registry-hosted official). */
 bool pkg_is_official(const char *name);
 
 /* Show what a community package in `dir` can do (shell commands, files,

@@ -1,0 +1,16 @@
+import "holyui";
+
+$root = new VBox(12);
+$root->setPadding(20);
+$done = new CheckBox("Review complete");
+$bar = new ProgressBar(0);
+$done->setOnChange(function(Node $source) use ($bar) {
+    $bar->setProgress($source->selected ? 100 : 0);
+});
+$root->add($done);
+$root->add($bar);
+$stage = new Stage();
+$stage->setTitle("Checklist");
+$stage->setScene(new Scene($root, 360, 160));
+$stage->show();
+ui_run_main();

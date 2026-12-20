@@ -94,11 +94,38 @@ mkdir -p build
 rm -f build/genembed build/genembed.exe
 $CC -O2 -std=c11 scripts/genembed.c -o "$GE" || { echo "genembed build failed"; exit 1; }
 mkdir -p src/hphpc
-# bundled libraries: every package folder in packages/lib/ ships inside the
-# compiler, so imports such as "html" work without files on disk.
-libs=(packages/lib/*/*.hphp)
-[ -e "${libs[0]}" ] || libs=()
+# bundled libraries: only the essential packages listed in packages/lib/bundled.txt
+# ship inside the compiler binary. All other packages/lib/<name>/ folders are
+# official first-party libraries hosted on the registry; their names are still
+# recorded in hp_official_libs[] so community packages cannot squat them.
+shopt -s nullglob
+libs=()
+if [ -f packages/lib/bundled.txt ]; then
+  while IFS= read -r bname || [ -n "$bname" ]; do
+    bname="${bname//$'\r'/}"
+    bname="${bname%%#*}"
+    bname="${bname#"${bname%%[![:space:]]*}"}"
+    bname="${bname%"${bname##*[![:space:]]}"}"
+    [ -z "$bname" ] && continue
+    for f in "packages/lib/$bname"/*.hphp; do
+      libs+=("$f")
+    done
+  done < packages/lib/bundled.txt
+fi
+official_names=()
+for mf in packages/lib/*/hphp.json; do
+  d="$(basename "$(dirname "$mf")")"
+  official_names+=("$d")
+done
+shopt -u nullglob
+OFFICIAL_LIBS=""
+if [ ${#official_names[@]} -gt 0 ]; then
+  IFS=$'\n' official_names=($(printf '%s\n' "${official_names[@]}" | sort -u))
+  unset IFS
+  OFFICIAL_LIBS="$(IFS=,; echo "${official_names[*]}")"
+fi
 "$GE" src/hphpc/runtime_embed.h src/hphpc/runtime "${libs[@]}" \
+      --official-libs "$OFFICIAL_LIBS" \
       --sqlite-h "$SQLITE_H" --sqlite-lib "$SQLITE_LIB" \
       --sqlite-embed src/hphpc/sqlite_embed.h \
   || { echo "embed failed"; exit 1; }

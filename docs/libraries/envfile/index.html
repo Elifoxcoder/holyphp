@@ -18,7 +18,7 @@
   <div>
     <h1>envfile</h1>
     <p class="lib-tagline">.env parser, validator and config container with interpolation and typed getters.</p>
-    <div class="lib-meta"><span>v1.0.0</span><span>Data formats</span><span class="lib-badge lib-badge-bundled">bundled</span><code>import &quot;envfile&quot;;</code></div>
+    <div class="lib-meta"><span>v1.0.0</span><span>Data formats</span><span class="lib-badge lib-badge-official">official</span><code>hphp install envfile</code></div>
   </div>
 </header>
 <div class="tab-bar" role="tablist">
@@ -62,21 +62,22 @@ println($env-&gt;getBool(&quot;DEBUG&quot;, false));   // true</code></pre>
 <h2>In a project</h2>
 <p>Inside a project (a folder with <code>hphp.yaml</code>, see <a href="../../pkg.html">Projects &amp; packages</a>):</p>
 <pre><code class="bash">hphp install envfile</code></pre>
-<p>This adds the library to <code>hphp.yaml</code>, installs it into <code>.hphp/packages/envfile/</code> and pins the exact version in <code>hphp.lock</code>:</p>
+<p>This downloads the official <code>envfile</code> library from the HolyPHP registry (<code>http://hphp.ch:8930</code>) without a community-trust prompt, adds it to <code>hphp.yaml</code>, installs it into <code>.hphp/packages/envfile/</code> and pins its checksum in <code>hphp.lock</code>:</p>
 <pre><code class="yaml">require:
   envfile: "^1.0"</code></pre>
 
+<h2>Outside a project</h2>
+<pre><code class="bash">hphp pkg install envfile      # install globally into $HPHP_HOME/packages
+hphp create myapp                 # or start a project, then: hphp install envfile</code></pre>
 <h2>Use it</h2>
 <pre><code class="hphp">import "envfile";</code></pre>
-<p>envfile is bundled with the compiler, so <code>import "envfile";</code> also works in a single file without installing anything, and <code>hphp install</code> works offline.</p>
-<h2>Outside a project</h2>
-<pre><code class="bash">hphp install envfile          # for your user, shared by all scripts
-hphp create myapp                 # or start a project, then: hphp install envfile</code></pre>
+<p>envfile is a first-party <b>official</b> library maintained with HolyPHP. Its name is reserved on the registry so community packages cannot replace it.</p>
 <table>
   <tr><th>Package</th><td><code>envfile</code></td></tr>
-  <tr><th>Version</th><td>1.0.0 (follows the compiler)</td></tr>
+  <tr><th>Version</th><td>1.0.0</td></tr>
+  <tr><th>Source</th><td>Official HolyPHP registry (<code>http://hphp.ch:8930</code>)</td></tr>
   <tr><th>Entry file</th><td><code>envfile.hphp</code></td></tr>
-  <tr><th>Source</th><td><a href="https://github.com/Elifoxcoder/holyphp/tree/main/packages/lib/envfile" target="_blank" rel="noopener">packages/lib/envfile ↗</a></td></tr>
+  <tr><th>Repository</th><td><a href="https://github.com/Elifoxcoder/holyphp/tree/main/packages/lib/envfile" target="_blank" rel="noopener">packages/lib/envfile ↗</a></td></tr>
 </table>
 </section>
 <section class="tab-panel" data-tab-panel="documentation" role="tabpanel" aria-label="Documentation">

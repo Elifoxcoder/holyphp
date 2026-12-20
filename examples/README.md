@@ -11,8 +11,7 @@ hphp run examples/hello.hphp
 |---|---|
 | `hello.hphp` | the classic one-liner |
 | `demo.hphp` | the language tour: functions, arrays, classes, closures, match, exceptions |
-| `ui_demo.hphp` | UI 2.0: themes, cards, forms, lists, meters, menus, timers |
-| `ui_gallery.hphp` | every theme and every control |
+| `holyui_demo.hphp` | HolyUI greeting form (Linux and Windows, hphp install holyui) |
 | `canvas_demo.hphp` | a raw canvas: draw calls, pointer and keyboard events as numbers |
 | `holyhtml_demo.hphp` | an HTML/CSS surface painted by HolyPHP, verified by pixel probes |
 | `ws_chat.hphp` + `ws_chat.html` | a browser chat server over RFC 6455 |

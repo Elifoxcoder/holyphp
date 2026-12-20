@@ -3,8 +3,7 @@
 //   hphp run   examples/holybrowser.hphp
 //   hphp build examples/holybrowser.hphp -o holybrowser.exe
 //
-// The chrome — tab strip, toolbar, omnibox — is drawn by HolyPHP's own ui
-// library, exactly like every other app in examples/. The page is genuine
+// The chrome — tab strip, toolbar, omnibox — is drawn by private browser controls. The page is genuine
 // Chromium: the runtime hosts a CEF browser as a child window of the app
 // window, underneath the toolbar (src/hphpc/runtime/hphp_wv2.c). Nothing is
 // shelled out to Edge or Chrome, and nothing depends on a Microsoft runtime
@@ -15,7 +14,7 @@
 // icudtl.dat and locales) beside the executable. If the engine is missing, the
 // app says so instead of starting blank.
 
-import "ui";
+import "browser_chrome.hphp";
 
 // ---------------------------------------------------------------------
 // One tab: a CEF browser and its tab-strip button. The browser keeps its own
@@ -101,7 +100,7 @@ class HolyBrowser {
     public App $app = null;
     public int $win = 0;
 
-    /* geometry, in the logical pixels lib/ui/ui.hphp uses. $W is the live client
+    /* geometry, in the logical pixels browser_chrome.hphp uses. $W is the live client
        width, refreshed from the window on every layout tick, so resizing the
        window stretches the tab strip and the toolbar instead of leaving a
        2/3-wide browser with a dead margin down the right. */
@@ -1294,13 +1293,9 @@ class HolyBrowser {
            real drag target, not a decoration: the panel is unusable at a fixed
            size on a wide screen and unusable on a narrow one. ---- */
         $this->devW = intval($this->cfg["devwidth"]);
-        $hb3 = $this;
         $this->splitter = $this->app->button("", "ghost", null,
             $this->WIN_W, $this->CHROME_H, $this->SPLIT_W, $this->WIN_H - $this->CHROME_H);
         $this->splitter->radius(3);
-        $this->splitter->onDrag(function($dx, $dy, $phase) use ($hb3) {
-            $hb3->dragSplitter($dx, $dy, $phase);
-        });
         $this->splitter->hide();
 
         /* ---- new tab button; layoutTabs() places it after the strip ---- */
@@ -1471,6 +1466,7 @@ class HolyBrowser {
 
     pub function run() {
         $this->build();
+        if (!$this->engineFailed) { hb_bind_splitter($this->splitter, $this); }
         $this->app->run();
     }
 }
@@ -1500,4 +1496,10 @@ if (ui_browser_ready()) {
     $browser->run();
 } else {
     hb_boot_message();
+}
+// Bind outside build() so the drag closure only captures its own argument.
+function hb_bind_splitter(Button $splitter, HolyBrowser $browser) {
+    $splitter->onDrag(function($dx, $dy, $phase) use ($browser) {
+        $browser->dragSplitter($dx, $dy, $phase);
+    });
 }

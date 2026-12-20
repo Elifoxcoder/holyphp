@@ -23,6 +23,15 @@ const DOCS = path.join(ROOT, "docs");
 const LIBDIR = path.join(ROOT, "packages", "lib");
 const SRC = path.join(DOCS, "libraries", "src");
 const COMMUNITY_FILE = path.join(DOCS, "libraries", "community.json");
+const BUNDLED_FILE = path.join(LIBDIR, "bundled.txt");
+const BUNDLED_SET = new Set(
+  fs.existsSync(BUNDLED_FILE)
+    ? fs.readFileSync(BUNDLED_FILE, "utf8")
+        .split(/\r?\n/)
+        .map((l) => l.replace(/#.*/, "").trim())
+        .filter(Boolean)
+    : []
+);
 
 /* Libraries that are not part of the language core. `rank` orders the
  * "Popular" row (lower first). Built-in modules such as SQLite are language
@@ -35,7 +44,7 @@ const LIBS = {
   thread:    { rank: 5,  cat: "Concurrency",      glyph: "∥",  tagline: "OS threads, channels, mutexes and a worker pool.", tags: ["threads", "parallel", "channels", "pool", "mutex"] },
   dotenv:    { rank: 6,  cat: "Tooling & CLI",    glyph: "⚙",  tagline: "Configuration from .env files and the environment.", tags: ["config", "environment", "settings", ".env"] },
   websocket: { rank: 7,  cat: "Web & networking", glyph: "⇄",  tagline: "WebSocket servers: handshake, frames, chat-style broadcasting.", tags: ["websocket", "realtime", "chat", "push"] },
-  ui:        { rank: 8,  cat: "Desktop",          glyph: "▣",  tagline: "Native windows, widgets, menus, dialogs and themes.", tags: ["gui", "desktop", "windows", "widgets"] },
+  holyui:    { rank: 8,  cat: "Desktop",          glyph: "▣",  tagline: "JavaFX-inspired scenes and controls for Linux and Windows.", tags: ["gui", "desktop", "linux", "gtk", "windows", "widgets"] },
   html:      { rank: 9,  cat: "Desktop",          glyph: "</>", tagline: "Parse HTML and CSS, lay out and paint documents.", tags: ["html", "css", "layout", "dom", "render"] },
   ansi:        { rank: 10, cat: "Tooling & CLI",       glyph: ">_",  tagline: "Terminal ANSI colors, 256-color & RGB styling, stripping and progress bars.", tags: ["terminal", "color", "rgb", "progress", "styling", "escape"] },
   base32:      { rank: 11, cat: "Security & encoding", glyph: "B32", tagline: "RFC 4648 Base32, Crockford Base32 and Base58 encoders and decoders.", tags: ["encode", "decode", "base58", "crockford", "rfc4648"] },
@@ -87,8 +96,9 @@ const LIBS = {
   validate:    { rank: 57, cat: "Application & logic", glyph: "✔",   tagline: "Declarative schema and input validator with structured per-field error messages.", tags: ["schema", "rules", "form", "input", "email", "check"] },
   xml:         { rank: 58, cat: "Data formats",        glyph: "<x>", tagline: "Lightweight XML parser, DOM builder, serializer and query helper with entity escaping.", tags: ["dom", "markup", "parse", "serialize", "rss", "svg"] },
   yaml:        { rank: 59, cat: "Data formats",        glyph: "y:",  tagline: "YAML subset parser and emitter with nested mappings, sequences and syntax errors.", tags: ["config", "parse", "emit", "mappings", "sequences"] },
+  mathx:       { rank: 60, cat: "Math, time & IDs",    glyph: "∑",   tagline: "Small integer math helpers (clampi, sqi).", tags: ["math", "clamp", "square", "integer"] },
 };
-const LEGACY_REDIRECTS = new Set(["http", "async", "testing", "cli", "thread", "dotenv", "websocket", "ui", "html"]);
+const LEGACY_REDIRECTS = new Set(["http", "async", "testing", "cli", "thread", "dotenv", "websocket", "html"]);
 /* Folders in packages/lib that are programs, not libraries: they ship with
  * the compiler but are documented as tools. name -> where their docs live. */
 const NOT_LIBRARIES = {
@@ -178,15 +188,15 @@ function loadTabs(src) {
 }
 
 function loadLibraries() {
-  const bundled = [];
+  const firstParty = [];
   for (const name of Object.keys(LIBS)) {
     const mf = path.join(LIBDIR, name, "hphp.json");
     const src = path.join(SRC, `${name}.html`);
     if (!fs.existsSync(mf)) throw new Error(`gensite: ${mf} missing`);
     const manifest = JSON.parse(read(mf));
-    bundled.push({
+    firstParty.push({
       name,
-      source: "bundled",
+      source: BUNDLED_SET.has(name) ? "bundled" : "official",
       ...LIBS[name],
       version: manifest.version,
       description: manifest.description || "",
@@ -196,12 +206,12 @@ function loadLibraries() {
       tabs: loadTabs(src),
     });
   }
-  /* every bundled library needs an entry above, so none is left without a page */
+  /* every first-party library needs an entry above, so none is left without a page */
   for (const d of fs.readdirSync(LIBDIR)) {
     if (fs.existsSync(path.join(LIBDIR, d, "hphp.json")) && !LIBS[d] && !NOT_LIBRARIES[d])
       throw new Error(`gensite: packages/lib/${d} has no entry in LIBS or NOT_LIBRARIES (scripts/gensite.js)`);
   }
-  bundled.sort((a, b) => a.rank - b.rank);
+  firstParty.sort((a, b) => a.rank - b.rank);
 
   const community = [];
   if (fs.existsSync(COMMUNITY_FILE)) {
@@ -228,7 +238,7 @@ function loadLibraries() {
     community.sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  return [...bundled, ...community];
+  return [...firstParty, ...community];
 }
 
 function installTab(lib) {
@@ -256,6 +266,28 @@ hphp create myapp                 # or start a project, then: hphp install ${lib
   <tr><th>Version</th><td>${esc(lib.version)}</td></tr>
   <tr><th>Source</th><td>Community registry (<code>http://hphp.ch:8930</code>)</td></tr>${authorRow}
   <tr><th>Entry file</th><td><code>${esc(lib.entry || lib.name + ".hphp")}</code></td></tr>
+</table>`;
+  }
+  if (lib.source === "official") {
+    return `<h2>In a project</h2>
+<p>Inside a project (a folder with <code>hphp.yaml</code>, see <a href="../../pkg.html">Projects &amp; packages</a>):</p>
+<pre><code class="bash">hphp install ${lib.name}</code></pre>
+<p>This downloads the official <code>${esc(lib.name)}</code> library from the HolyPHP registry (<code>http://hphp.ch:8930</code>) ${lib.name === "holyui" ? "(older compilers may ask for review)," : "without a community-trust prompt,"} adds it to <code>hphp.yaml</code>, installs it into <code>.hphp/packages/${lib.name}/</code> and pins its checksum in <code>hphp.lock</code>:</p>
+<pre><code class="yaml">require:
+  ${lib.name}: "^${lib.version.split(".").slice(0, 2).join(".")}"</code></pre>
+${depNote}
+<h2>Outside a project</h2>
+<pre><code class="bash">hphp pkg install ${lib.name}      # install globally into $HPHP_HOME/packages
+hphp create myapp                 # or start a project, then: hphp install ${lib.name}</code></pre>
+<h2>Use it</h2>
+<pre><code class="hphp">import "${lib.name}";</code></pre>
+<p>${esc(lib.name)} is a first-party <b>official</b> library maintained with HolyPHP. Its name is reserved on the registry so community packages cannot replace it.</p>
+<table>
+  <tr><th>Package</th><td><code>${lib.name}</code></td></tr>
+  <tr><th>Version</th><td>${esc(lib.version)}</td></tr>
+  <tr><th>Source</th><td>Official HolyPHP registry (<code>http://hphp.ch:8930</code>)</td></tr>
+  <tr><th>Entry file</th><td><code>${esc(lib.entry || lib.name + ".hphp")}</code></td></tr>
+  <tr><th>Repository</th><td><a href="https://github.com/Elifoxcoder/holyphp/tree/main/packages/lib/${lib.name}" target="_blank" rel="noopener">packages/lib/${lib.name} ↗</a></td></tr>
 </table>`;
   }
   return `<h2>In a project</h2>
@@ -341,7 +373,7 @@ function libraryPage(lib, all) {
     ["examples", "Examples", examplesOf(lib.name) || lib.tabs.examples],
   ];
   const related = all.filter((l) => l.cat === lib.cat && l.name !== lib.name).slice(0, 3);
-  const srcLabel = lib.source === "bundled" ? "bundled" : "community registry";
+  const srcLabel = lib.source === "bundled" ? "bundled" : (lib.source === "official" ? "official" : "community");
   const quickCmd = lib.source === "bundled" ? `import "${lib.name}";` : `hphp install ${lib.name}`;
   const body = `<main class="site-page lib-page" data-tabs>
 <nav class="crumbs"><a href="../">Libraries</a> <span>/</span> ${esc(lib.name)}</nav>
@@ -374,7 +406,7 @@ ${related.length ? `<aside class="lib-related"><h3>Related libraries</h3><div cl
 
 function libraryCard(lib) {
   const hay = [lib.name, lib.tagline, lib.description, lib.cat, lib.source, ...lib.tags].join(" ").toLowerCase();
-  const srcTag = lib.source === "bundled" ? "bundled" : "community";
+  const srcTag = lib.source === "bundled" ? "bundled" : (lib.source === "official" ? "official" : "community");
   return `<a class="lib-card" href="${lib.name}/" data-search="${esc(hay)}" data-cat="${esc(lib.cat)}" data-source="${lib.source}">
   <span class="lib-glyph" aria-hidden="true">${esc(lib.glyph)}</span>
   <span class="lib-card-body"><b>${esc(lib.name)}</b><span>${esc(lib.tagline)}</span>
@@ -384,6 +416,7 @@ function libraryCard(lib) {
 
 function libraryIndex(libs) {
   const bundledCount = libs.filter((l) => l.source === "bundled").length;
+  const officialCount = libs.filter((l) => l.source === "official").length;
   const communityCount = libs.filter((l) => l.source === "community").length;
   const catOrder = [
     "Web & networking",
@@ -396,6 +429,7 @@ function libraryIndex(libs) {
     "Math, time & IDs",
     "Concurrency",
     "Desktop",
+    "Community",
   ];
   const seenCats = [...new Set(libs.map((l) => l.cat))];
   const cats = [
@@ -406,14 +440,15 @@ function libraryIndex(libs) {
 <section class="libs-hero">
   <div class="section-kicker">Libraries</div>
   <h1>Add what your program needs.</h1>
-  <p class="lead">${libs.length} libraries for the web, data formats, data structures, security, CLI tools, threads and desktop apps. ${bundledCount} official libraries ship bundled with the compiler; ${communityCount} more are available from the community registry with <code>hphp install &lt;name&gt;</code>.</p>
+  <p class="lead">${bundledCount} essential libraries ship bundled with the compiler, ${officialCount} official first-party libraries install from the registry with <code>hphp install &lt;name&gt;</code>, and community packages published via <code>hphp pkg publish</code> appear live below.</p>
   <label class="libs-search"><span class="sr-only">Search libraries</span>
-    <input id="lib-q" type="search" placeholder="Search ${libs.length} libraries — e.g. router, jwt, yaml, csv, graph, cron, uuid" autocomplete="off">
+    <input id="lib-q" type="search" placeholder="Search libraries — e.g. router, jwt, yaml, csv, graph, cron, uuid" autocomplete="off">
   </label>
   <div class="libs-sources" role="group" aria-label="Filter by source">
-    <button class="src-chip active" data-source="">All <small>${libs.length}</small></button>
-    <button class="src-chip" data-source="bundled">Bundled <small>${bundledCount}</small></button>
-    <button class="src-chip" data-source="community">Community registry <small>${communityCount}</small></button>
+    <button class="src-chip active" data-source="">All <small id="cnt-all">${libs.length}</small></button>
+    <button class="src-chip" data-source="bundled">Bundled <small id="cnt-bundled">${bundledCount}</small></button>
+    <button class="src-chip" data-source="official">Official <small id="cnt-official">${officialCount}</small></button>
+    <button class="src-chip" data-source="community">Community <small id="cnt-community">${communityCount}</small></button>
   </div>
   <div class="libs-chips" role="group" aria-label="Filter by category">
     <button class="chip active" data-cat="">All topics</button>${cats.map((c) => `<button class="chip" data-cat="${esc(c)}">${esc(c)}</button>`).join("")}
@@ -429,8 +464,8 @@ function libraryIndex(libs) {
   <p class="libs-empty" id="lib-empty" hidden>No library matches. Try another word, or <a href="../pkg.html">search the package registry</a> with <code>hphp pkg search</code>.</p>
 </section>
 <section class="libs-section libs-note">
-  <h2>Bundled vs. community registry</h2>
-  <p><b>Bundled</b> libraries ship inside the compiler binary so <code>import "&lt;name&gt;";</code> works offline. <b>Community registry</b> packages are hosted at <code>http://hphp.ch:8930</code> — add them to a project with <code>hphp install &lt;name&gt;</code> or globally with <code>hphp pkg install &lt;name&gt;</code>.</p>
+  <h2>Bundled vs. official vs. community</h2>
+  <p><b>Bundled</b> libraries (${bundledCount}) ship inside the compiler binary so <code>import "&lt;name&gt;";</code> works offline. <b>Official</b> libraries (${officialCount}) are maintained with HolyPHP and hosted at <code>http://hphp.ch:8930</code> — <code>hphp install &lt;name&gt;</code> installs them without a community review prompt, and their names are reserved. <b>Community</b> packages are published by anyone using <code>hphp pkg publish</code>; they are always reviewed before installing and listed live from the registry.</p>
   <h2>Built into the language</h2>
   <p>Some features need no library at all: strings, arrays, math, JSON, regular expressions, files, dates, hashing and SQLite are built-in functions. See the <a href="../docs.html">documentation</a>.</p>
   <h2>Publish your own</h2>
@@ -440,9 +475,13 @@ function libraryIndex(libs) {
   const script = `
 <script>
 (function () {
-  var q = document.getElementById("lib-q"), cat = "", src = "", cards = document.querySelectorAll("#lib-all .lib-card");
+  var q = document.getElementById("lib-q"), cat = "", src = "";
+  var grid = document.getElementById("lib-all");
   var popular = document.getElementById("popular"), count = document.getElementById("lib-count"), empty = document.getElementById("lib-empty");
+  var cntAll = document.getElementById("cnt-all"), cntCommunity = document.getElementById("cnt-community");
+  function getCards() { return grid.querySelectorAll(".lib-card"); }
   function apply() {
+    var cards = getCards();
     var words = q.value.toLowerCase().split(/\\s+/).filter(Boolean), shown = 0;
     cards.forEach(function (c) {
       var ok = (!cat || c.getAttribute("data-cat") === cat) &&
@@ -453,6 +492,9 @@ function libraryIndex(libs) {
     popular.hidden = words.length > 0 || cat !== "" || src !== "";
     count.textContent = "(" + shown + ")";
     empty.hidden = shown > 0;
+  }
+  function escHtml(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   }
   q.addEventListener("input", apply);
   document.querySelectorAll(".chip").forEach(function (b) {
@@ -473,18 +515,153 @@ function libraryIndex(libs) {
   var initial = params.get("q");
   if (initial) { q.value = initial; }
   var initialSrc = params.get("source");
-  if (initialSrc === "bundled" || initialSrc === "community") {
+  if (initialSrc === "bundled" || initialSrc === "official" || initialSrc === "community") {
     src = initialSrc;
     document.querySelectorAll(".src-chip").forEach(function (x) { x.classList.toggle("active", x.getAttribute("data-source") === src); });
   }
   apply();
+  fetch("/api/registry/packages.json").then(function (r) {
+    if (!r.ok) return null;
+    return r.json();
+  }).then(function (items) {
+    if (!Array.isArray(items)) return;
+    var existing = {};
+    getCards().forEach(function (c) {
+      var b = c.querySelector("b");
+      if (b) existing[b.textContent.trim()] = true;
+    });
+    var added = 0;
+    items.forEach(function (p) {
+      if (!p || p.tier !== "community" || !p.name || existing[p.name]) return;
+      existing[p.name] = true;
+      var desc = p.description || "Community package from the HolyPHP registry.";
+      var ver = p.version || "1.0.0";
+      var glyph = p.name.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "PK";
+      var hay = [p.name, desc, "community", p.author || ""].join(" ").toLowerCase();
+      var a = document.createElement("a");
+      a.className = "lib-card";
+      a.href = "community/?pkg=" + encodeURIComponent(p.name);
+      a.setAttribute("data-search", hay);
+      a.setAttribute("data-cat", "Community");
+      a.setAttribute("data-source", "community");
+      a.innerHTML = '<span class="lib-glyph" aria-hidden="true">' + escHtml(glyph) + '</span>' +
+        '<span class="lib-card-body"><b>' + escHtml(p.name) + '</b><span>' + escHtml(desc) + '</span>' +
+        '<small>Community · v' + escHtml(ver) + ' · <em class="src-tag community">community</em></small></span>';
+      grid.appendChild(a);
+      added++;
+    });
+    if (added > 0) {
+      var allTotal = getCards().length;
+      var commTotal = grid.querySelectorAll('.lib-card[data-source="community"]').length;
+      if (cntAll) cntAll.textContent = String(allTotal);
+      if (cntCommunity) cntCommunity.textContent = String(commTotal);
+      apply();
+    }
+  }).catch(function () {});
 })();
 </script>`;
   return page({
     title: "Libraries — HolyPHP",
-    description: "HolyPHP bundled and community registry libraries: HTTP, data formats (YAML, TOML, CSV, XML, Markdown), data structures, security (JWT, TOTP), CLI tools, testing, threads and desktop UI.",
+    description: "HolyPHP bundled, official, and community registry libraries: HTTP, async, data formats (YAML, TOML, CSV, XML, Markdown), data structures, security (JWT, TOTP), CLI tools, testing, threads and desktop UI.",
     base: "../",
     canonical: "libraries/",
+    body,
+    script,
+  });
+}
+
+function communityPackagePage() {
+  const body = `<main class="site-page lib-page" data-tabs id="comm-root">
+<nav class="crumbs"><a href="../?source=community">Libraries</a> <span>/</span> <span id="comm-crumb">Community package</span></nav>
+<header class="lib-head">
+  <span class="lib-glyph" id="comm-glyph" aria-hidden="true">PK</span>
+  <div>
+    <h1 id="comm-name">Loading…</h1>
+    <p class="lib-tagline" id="comm-desc">Fetching package details from the HolyPHP registry.</p>
+    <div class="lib-meta">
+      <span id="comm-ver">v—</span>
+      <span>Community</span>
+      <span class="lib-badge lib-badge-community">community</span>
+      <code id="comm-cmd">hphp install …</code>
+    </div>
+  </div>
+</header>
+<div class="tab-bar" role="tablist">
+  <a href="#overview" role="tab" data-tab-button="overview">Overview</a>
+  <a href="#installation" role="tab" data-tab-button="installation">Installation</a>
+</div>
+<section class="tab-panel" data-tab-panel="overview" role="tabpanel" aria-label="Overview">
+  <h2 class="tab-title">Overview</h2>
+  <p id="comm-overview-text">This package was published to the HolyPHP registry using <code>hphp pkg publish</code>.</p>
+  <p>Community packages are written by third-party authors. When installing, <code>hphp</code> prints a capability review summary and asks for confirmation before adding the package.</p>
+  <table>
+    <tr><th>Package</th><td><code id="comm-tbl-name">—</code></td></tr>
+    <tr><th>Version</th><td id="comm-tbl-ver">—</td></tr>
+    <tr><th>Tier</th><td>community</td></tr>
+    <tr><th>Author</th><td id="comm-tbl-author">—</td></tr>
+    <tr><th>Entry file</th><td><code id="comm-tbl-entry">—</code></td></tr>
+    <tr><th>Registry</th><td><code>http://hphp.ch:8930</code></td></tr>
+  </table>
+</section>
+<section class="tab-panel" data-tab-panel="installation" role="tabpanel" aria-label="Installation">
+  <h2 class="tab-title">Installation</h2>
+  <h2>In a project</h2>
+  <pre><code class="bash" id="comm-install-proj">hphp install &lt;name&gt;</code></pre>
+  <h2>Outside a project</h2>
+  <pre><code class="bash" id="comm-install-global">hphp pkg install &lt;name&gt;</code></pre>
+  <h2>Use it</h2>
+  <pre><code class="hphp" id="comm-import">import "&lt;name&gt;";</code></pre>
+  <p>In non-interactive environments (CI), pass <code>--trust</code> (<code>hphp install --trust</code>). See <a href="../../pkg.html">Bundled, official and community packages</a>.</p>
+</section>
+</main>`;
+  const script = TABS_JS + `
+<script>
+(function () {
+  var pkg = new URLSearchParams(location.search).get("pkg") || "";
+  function setText(id, val) { var el = document.getElementById(id); if (el) el.textContent = val; }
+  if (!pkg) {
+    setText("comm-name", "Community package");
+    setText("comm-desc", "No package specified. Browse all community packages from the library hub.");
+    return;
+  }
+  setText("comm-crumb", pkg);
+  setText("comm-name", pkg);
+  setText("comm-glyph", pkg.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "PK");
+  setText("comm-cmd", "hphp install " + pkg);
+  setText("comm-install-proj", "hphp install " + pkg);
+  setText("comm-install-global", "hphp pkg install " + pkg);
+  setText("comm-import", 'import "' + pkg + '";');
+  document.title = pkg + " — HolyPHP community package";
+  fetch("/api/registry/packages.json").then(function (r) {
+    if (!r.ok) throw new Error("http " + r.status);
+    return r.json();
+  }).then(function (items) {
+    var hit = Array.isArray(items) && items.find(function (p) { return p && p.name === pkg && p.tier === "community"; });
+    if (!hit) {
+      setText("comm-desc", 'Community package "' + pkg + '" was not found in the registry.');
+      return;
+    }
+    var desc = hit.description || "Community package from the HolyPHP registry.";
+    var ver = hit.version || "1.0.0";
+    var author = hit.author || "(not specified)";
+    var entry = hit.entry || (hit.name + ".hphp");
+    setText("comm-desc", desc);
+    setText("comm-overview-text", desc);
+    setText("comm-ver", "v" + ver);
+    setText("comm-tbl-name", hit.name);
+    setText("comm-tbl-ver", ver);
+    setText("comm-tbl-author", author);
+    setText("comm-tbl-entry", entry);
+  }).catch(function () {
+    setText("comm-desc", "Could not reach the registry API. Try again later or run: hphp pkg search " + pkg);
+  });
+})();
+</script>`;
+  return page({
+    title: "Community package — HolyPHP",
+    description: "Details and install instructions for a community package published to the HolyPHP registry.",
+    base: "../../",
+    canonical: "libraries/community/",
     body,
     script,
   });
@@ -609,7 +786,10 @@ ${t.html}
 /* ---------------- main ---------------- */
 
 const libs = loadLibraries();
+write(path.join(DOCS, "lib-ui.html"), redirectPage("libraries/holyui/", "HolyUI"));
+write(path.join(DOCS, "libraries", "ui", "index.html"), redirectPage("/libraries/holyui/", "HolyUI"));
 write(path.join(DOCS, "libraries", "index.html"), libraryIndex(libs));
+write(path.join(DOCS, "libraries", "community", "index.html"), communityPackagePage());
 for (const lib of libs) write(path.join(DOCS, "libraries", lib.name, "index.html"), libraryPage(lib, libs));
 for (const lib of libs) {
   if (!LEGACY_REDIRECTS.has(lib.name)) continue;

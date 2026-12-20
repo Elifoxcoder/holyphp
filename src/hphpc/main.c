@@ -34,7 +34,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 
-#define HPHP_VERSION "2.2.0"
+#define HPHP_VERSION "2.3.0"
 
 /* Used by install/search/publish when the user has not configured a registry
  * (no registry_url file, no $HPHP_REGISTRY). Hosted alongside the project;
@@ -1236,10 +1236,11 @@ static bool upwards_lib(LoadCtx *ctx, const char *start_dir, const char *spec) {
     return hit;
 }
 
+bool pkg_is_bundled(const char *name);
 bool pkg_is_official(const char *name);
 
-/* "thread.hphp" / "thread/x.hphp" -> is "thread" an official library? */
-static bool import_names_official(const char *spec) {
+/* "thread.hphp" / "thread/x.hphp" -> is "thread" a bundled library? */
+static bool import_names_bundled(const char *spec) {
     char pkg[128];
     const char *slash = strchr(spec, '/');
     size_t n = slash ? (size_t)(slash - spec) : strlen(spec);
@@ -1247,7 +1248,7 @@ static bool import_names_official(const char *spec) {
     if (n == 0 || n >= sizeof pkg) return false;
     memcpy(pkg, spec, n);
     pkg[n] = 0;
-    return pkg_is_official(pkg);
+    return pkg_is_bundled(pkg);
 }
 
 static bool load_import(LoadCtx *ctx, const char *importer, const char *spec) {
@@ -1290,10 +1291,12 @@ static bool load_import(LoadCtx *ctx, const char *importer, const char *spec) {
         if (vend && load_candidate(ctx, vend)) { free(idir); return true; }
         cands[0] = fmt("src/hphpc/std/%s", spec);
         cands[1] = fmt("%s/%s", idir, spec);
-        /* installed packages - but never for an official library: a copy
+        /* installed packages - but never for a bundled library: a copy
          * installed for the user goes stale when the compiler is updated,
-         * and the official one is always the compiler's own (see below) */
-        cands[2] = import_names_official(spec) ? NULL : pkg_import_candidate(spec);
+         * and the bundled one is always the compiler's own (see below).
+         * Non-bundled official libraries (e.g. yaml, mathx) are installed
+         * from the official registry and loaded from here. */
+        cands[2] = import_names_bundled(spec) ? NULL : pkg_import_candidate(spec);
         free(idir);
         for (int i = 0; i < 3; i++) {
             if (load_candidate(ctx, cands[i])) return true;
@@ -1422,8 +1425,8 @@ static int pkg_cmd_pack(int argc, char **argv) {
 }
 
 /* Install from a local .hpx file (no network needed). */
-/* project.h hook: is `name` one of the libraries bundled with hphp? */
-bool pkg_is_official(const char *name) {
+/* project.h hook: is `name` one of the libraries embedded in the hphp binary? */
+bool pkg_is_bundled(const char *name) {
     char *entry = fmt("%s/%s.hphp", name, name);
     bool known = false;
     for (size_t i = 0; i < hp_embed_libs_len; i++)
@@ -1432,9 +1435,27 @@ bool pkg_is_official(const char *name) {
     return known;
 }
 
-/* Install an archive for the user. `source` is "bundled", "registry <url>"
- * or "file <path>"; anything but bundled is a community package and is
- * shown for review first (skipped with --trust). */
+/* project.h hook: is `name` an official HolyPHP library (bundled OR official registry)? */
+bool pkg_is_official(const char *name) {
+    if (pkg_is_bundled(name)) return true;
+    for (size_t i = 0; i < hp_official_libs_len; i++)
+        if (hp_official_libs[i] && strcmp(hp_official_libs[i], name) == 0) return true;
+    return false;
+}
+
+/* Compare a registry URL against PKG_DEFAULT_REGISTRY, ignoring trailing '/'. */
+static bool pkg_is_official_registry_url(const char *url) {
+    if (!url || !*url) return false;
+    size_t a = strlen(url);
+    size_t b = strlen(PKG_DEFAULT_REGISTRY);
+    while (a > 0 && url[a - 1] == '/') a--;
+    while (b > 0 && PKG_DEFAULT_REGISTRY[b - 1] == '/') b--;
+    return a == b && strncmp(url, PKG_DEFAULT_REGISTRY, a) == 0;
+}
+
+/* Install an archive for the user. `source` is "bundled", "official <url>",
+ * "registry <url>" or "file <path>"; anything else is a community package and
+ * is shown for review first (skipped with --trust). */
 static int pkg_install_file_from(const char *hpx_path, const char *source, bool trust) {
     /* peek the manifest: extract to a temp pkg dir then read it */
     char *tmp = pkg_home_file("cache/.tmp-install");
@@ -1442,7 +1463,9 @@ static int pkg_install_file_from(const char *hpx_path, const char *source, bool 
     pkg_extract(hpx_path, tmp);
     PkgManifest m;
     pkg_read_manifest_of(tmp, &m);
-    bool official = !strcmp(source, "bundled");
+    bool is_bundled = !strcmp(source, "bundled");
+    bool is_official_reg = !strncmp(source, "official ", 9);
+    bool official = is_bundled || is_official_reg;
     if (!official && pkg_is_official(m.name))
         fatal("\"%s\" is the name of an official HolyPHP library; a community package\n"
               "  may not replace it (%s)", m.name, source);
@@ -1514,7 +1537,18 @@ static int pkg_install_registry(const char *name, bool trust) {
         return 2;
     }
     char *base = pkg_registry_url_or_default();
-    char *source = fmt("registry %s", base);
+    char *source;
+    if (pkg_is_official(name)) {
+        if (pkg_is_official_registry_url(base)) {
+            source = fmt("official %s", base);
+        } else {
+            free(base);
+            fatal("\"%s\" is the name of an official HolyPHP library; only the official registry (%s) may serve it",
+                  name, PKG_DEFAULT_REGISTRY);
+        }
+    } else {
+        source = fmt("registry %s", base);
+    }
     int rc = pkg_install_file_from(hpx, source, trust);
     free(source);
     free(base);
@@ -1525,7 +1559,7 @@ static char *pkg_embedded_hpx(const char *name);
 
 /* project.h hook: an archive for `name` without installing it anywhere. */
 char *pkg_fetch_hpx(const char *name, char **source) {
-    /* official libraries always come from the compiler itself: a registry
+    /* bundled libraries always come from the compiler itself: a registry
      * package with the same name can never replace them */
     char *hpx = pkg_embedded_hpx(name);
     if (hpx) {
@@ -1536,7 +1570,17 @@ char *pkg_fetch_hpx(const char *name, char **source) {
     hpx = pkg_registry_hpx(name, &why);
     if (hpx) {
         char *base = pkg_registry_url_or_default();
-        *source = fmt("registry %s", base);
+        if (pkg_is_official(name)) {
+            if (pkg_is_official_registry_url(base)) {
+                *source = fmt("official %s", base);
+            } else {
+                free(base);
+                fatal("\"%s\" is the name of an official HolyPHP library; only the official registry (%s) may serve it",
+                      name, PKG_DEFAULT_REGISTRY);
+            }
+        } else {
+            *source = fmt("registry %s", base);
+        }
         free(base);
         return hpx;
     }

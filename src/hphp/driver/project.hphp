@@ -1222,7 +1222,7 @@ fn proj_trust_of(string $source): string {
     if (strlen($source) == 0) {
         return "community";
     }
-    if ($source === "bundled") {
+    if ($source === "bundled" || $source === "official " . pkg_default_registry()) {
         return "official";
     }
     if (str_starts_with($source, "path:")) {

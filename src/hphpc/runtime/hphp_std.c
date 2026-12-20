@@ -35,7 +35,7 @@ static hstr *hp_str_take_buf(Buf *b) {
 }
 
 #ifndef HPHP_VERSION
-#define HPHP_VERSION "2.2.0"
+#define HPHP_VERSION "2.3.0"
 #endif
 
 static void hbuf_json_r(hval v, Buf *b);
@@ -3347,6 +3347,12 @@ hval hpbi_ui_rect(hval h) {
         return hp_null;
     const hval v[4] = { hp_of_int(x), hp_of_int(y), hp_of_int(w), hp_of_int(ht) };
     return hp_of_arr(hp_arr_of(4, v));
+}
+hval hpbi_ui_client_size(hval win) {
+    int64_t w = 0, h = 0;
+    if (hpui_client_size(hp_val_to_int(win), &w, &h) != 0) return hp_null;
+    const hval size[2] = { hp_of_int(w), hp_of_int(h) };
+    return hp_of_arr(hp_arr_of(2, size));
 }
 hval hpbi_ui_text_px(hval s, hval pt, hval bold) {
     hstr *t = hp_val_to_str(s);

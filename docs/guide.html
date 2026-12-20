@@ -395,12 +395,17 @@ echo "Read gives: {$result}";</textarea>
         <h3>Built-in Libraries</h3>
         <div class="concept-grid">
           <div class="concept-card">
-            <h4><a href="libraries/ui/">ui</a> - Desktop GUI</h4>
-            <p>Native Win32 GUI with themes, widgets, and auto-layout</p>
-            <pre><code class="hphp">import "ui";
-$app = new App("Hello");
-$app->button("Click", "primary", function(){ echo "Hi!"; });
-$app->run();</code></pre>
+            <h4><a href="libraries/holyui/">HolyUI</a> - Desktop GUI</h4>
+            <p>Linux and Windows · hphp install holyui</p>
+            <pre><code class="hphp">import "holyui";
+
+$root = new VBox(10);
+$root->setPadding(20);
+$root->add(new Label("Welcome to HolyUI"));
+$stage = new Stage();
+$stage->setScene(new Scene($root, 420, 180));
+$stage->show();
+ui_run_main();</code></pre>
           </div>
           <div class="concept-card">
             <h4><a href="libraries/html/">html</a> - HolyHTML Engine</h4>

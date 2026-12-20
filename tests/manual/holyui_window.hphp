@@ -1,0 +1,24 @@
+import "holyui";
+
+$root = new VBox(10);
+$root->setPadding(16);
+$label = new Label("Before");
+$button = new Button("Run");
+$button->setOnAction(function(Node $source) use ($label) { $label->setText("After"); });
+$root->add($label);
+$root->add($button);
+$stage = new Stage();
+$stage->setScene(new Scene($root, 360, 200));
+$stage->show();
+$button->fire();
+ui_dispatch(40);
+$rect = ui_rect($button->handle);
+if (ui_get($label->handle) != "After" || $rect[1] != 52) {
+    throw new Exception("HolyUI: native controls");
+}
+$before = $button->width;
+ui_size($stage->handle, 600, 280);
+ui_dispatch(150);
+if ($button->width <= $before) { throw new Exception("HolyUI: resize"); }
+$stage->close();
+println("HolyUI window OK");

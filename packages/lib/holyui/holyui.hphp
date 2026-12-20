@@ -1,0 +1,292 @@
+// HolyUI. The scene graph can be built and laid out without a native window.
+class Node {
+    public int $kind = 0;
+    public int $handle = 0;
+    public int $x = 0;
+    public int $y = 0;
+    public int $width = 0;
+    public int $height = 0;
+    public int $prefWidth = 120;
+    public int $prefHeight = 34;
+    public bool $grow = false;
+    public bool $disabled = false;
+    public bool $selected = false;
+    public int $progress = 0;
+    public string $text = "";
+    public $action = null;
+    public $change = null;
+    public bool $horizontal = false;
+    public int $spacing = 0;
+    public int $padding = 0;
+    public array $children = [];
+    public bool $attached = false;
+    public bool $sealed = false;
+
+    public function setPadding(int $pixels) { $this->padding = max(0, $pixels); }
+    public function add($value) {
+        $child = holyui_node($value);
+        if ($this->kind != 0 || $this->sealed || $child->attached || $child->containsNode($this)) {
+            throw new Exception("HolyUI: add an unparented node before show()");
+        }
+        $child->attached = true;
+        $this->children[] = $child;
+    }
+    public function setPrefSize(int $w, int $h) {
+        $this->prefWidth = max(0, $w);
+        $this->prefHeight = max(0, $h);
+    }
+    public function setGrow(bool $value) { $this->grow = $value; }
+    public function setDisable(bool $value) {
+        $this->disabled = $value;
+        if ($this->handle > 0) { ui_enable($this->handle, !$value); }
+    }
+    public function getText(): string { return $this->text; }
+    public function setText(string $value) {
+        if ($value === $this->text) { return; }
+        $this->text = $value;
+        if ($this->handle > 0) { ui_set($this->handle, $value); }
+        $this->notifyChange();
+    }
+    public function setSelected(bool $value) {
+        if ($this->selected === $value) { return; }
+        $this->selected = $value;
+        if ($this->handle > 0) { ui_check_set($this->handle, $value ? 1 : 0); }
+        $this->notifyChange();
+    }
+    public function setProgress(int $percent) {
+        $this->progress = max(0, min(100, $percent));
+        if ($this->handle > 0) { ui_progress($this->handle, $this->progress); }
+    }
+    public function setOnAction($handler) { $this->action = $handler; }
+    public function setOnChange($handler) { $this->change = $handler; }
+    public function fire() {
+        $fn = $this->action;
+        if (!$this->disabled && $fn != null) { ($fn)($this); }
+    }
+    public function notifyChange() {
+        $fn = $this->change;
+        if ($fn != null) { ($fn)($this); }
+    }
+    public function containsNode($target): bool {
+        if ($this === $target) { return true; }
+        foreach ($this->children as $item) {
+            $child = holyui_node($item);
+            if ($child->containsNode($target)) { return true; }
+        }
+        return false;
+    }
+    // Bottom-up measurement, followed by a top-down placement pass.
+    public function measure() {
+        if ($this->kind != 0) { return; }
+        $main = 0;
+        $cross = 0;
+        foreach ($this->children as $item) {
+            $child = holyui_node($item);
+            $child->measure();
+            if ($this->horizontal) {
+                $main += $child->prefWidth;
+                $cross = max($cross, $child->prefHeight);
+            } else {
+                $main += $child->prefHeight;
+                $cross = max($cross, $child->prefWidth);
+            }
+        }
+        $main += max(0, count($this->children) - 1) * $this->spacing;
+        $this->prefWidth = 2 * $this->padding + ($this->horizontal ? $main : $cross);
+        $this->prefHeight = 2 * $this->padding + ($this->horizontal ? $cross : $main);
+    }
+    public function place(int $x, int $y, int $w, int $h) {
+        $this->x = $x;
+        $this->y = $y;
+        $this->width = $w;
+        $this->height = $h;
+        if ($this->kind != 0) {
+            if ($this->handle > 0) { ui_move($this->handle, $x, $y, $w, $h); }
+            return;
+        }
+        $row = $this->horizontal;
+        $p = $this->padding;
+        $available = max(0, ($row ? $w : $h) - 2 * $p);
+        $cross = max(0, ($row ? $h : $w) - 2 * $p);
+        $gaps = max(0, count($this->children) - 1);
+        $gap = min($this->spacing, intdiv($available, max(1, $gaps)));
+        $room = $available - $gaps * $gap;
+        $need = 0;
+        $flex = 0;
+        foreach ($this->children as $item) {
+            $child = holyui_node($item);
+            $need += $row ? $child->prefWidth : $child->prefHeight;
+            if ($child->grow) { $flex++; }
+        }
+        $offset = 0;
+        foreach ($this->children as $item) {
+            $child = holyui_node($item);
+            $pref = $row ? $child->prefWidth : $child->prefHeight;
+            $size = $pref;
+            if ($room < $need) {
+                $size = intdiv($pref * $room, $need);
+            } else if ($child->grow) {
+                $size += intdiv($room - $need, $flex);
+            }
+            if ($child->grow) { $flex--; }
+            if ($row) {
+                $child->place($x + $p + $offset, $y + $p, $size, $cross);
+            } else {
+                $child->place($x + $p, $y + $p + $offset, $cross, $size);
+            }
+            $room -= $size;
+            $need -= $pref;
+            $offset += $size + $gap;
+        }
+    }
+    public function mount(int $window) {
+        $this->sealed = true;
+        if ($this->kind == 0) {
+            foreach ($this->children as $item) {
+                $child = holyui_node($item);
+                $child->mount($window);
+            }
+            return;
+        }
+        $id = ui_add($window, $this->kind, $this->text, $this->x, $this->y, $this->width, $this->height);
+        if ($id <= 0) { throw new Exception("HolyUI: control creation failed"); }
+        $this->handle = $id;
+        ui_enable($id, !$this->disabled);
+        $node = $this;
+        if ($this->kind == 2) {
+            ui_style($id, 1);
+            ui_on($id, 1, function() use ($node) { $node->fire(); });
+        }
+        if ($this->kind == 4) {
+            ui_on($id, 2, function() use ($node) {
+                $value = ui_get($node->handle);
+                if ($node->text !== $value) {
+                    $node->text = $value;
+                    $node->notifyChange();
+                }
+            });
+            ui_on($id, 4, function($key, $ch, $mods) use ($node) {
+                if ($key == 13) { $node->fire(); }
+            });
+        }
+        if ($this->kind == 5) {
+            ui_check_set($id, $this->selected ? 1 : 0);
+            ui_on($id, 2, function() use ($node) {
+                $node->selected = ui_check_get($node->handle) == 1;
+                $node->notifyChange();
+                $node->fire();
+            });
+        }
+        if ($this->kind == 8) { ui_progress($id, $this->progress); }
+    }
+}
+
+// HolyPHP 2.2 checks subclass arguments more strictly than return values.
+function holyui_node($value): Node { return $value; }
+
+class VBox extends Node {
+    public function __construct(int $gap = 8) { $this->spacing = max(0, $gap); }
+
+}
+class HBox extends Node {
+    public function __construct(int $gap = 8) {
+        $this->horizontal = true;
+        $this->spacing = max(0, $gap);
+    }
+}
+class Label extends Node {
+    public function __construct(string $title = "") {
+        $this->kind = 3;
+        $this->text = $title;
+        $this->prefHeight = 26;
+    }
+}
+class Button extends Node {
+    public function __construct(string $title) {
+        $this->kind = 2;
+        $this->text = $title;
+    }
+}
+class TextField extends Node {
+    public function __construct(string $value = "") {
+        $this->kind = 4;
+        $this->text = $value;
+        $this->grow = true;
+    }
+}
+class CheckBox extends Node {
+    public function __construct(string $title) {
+        $this->kind = 5;
+        $this->text = $title;
+    }
+}
+class ProgressBar extends Node {
+    public function __construct(int $percent = 0) {
+        $this->kind = 8;
+        $this->prefHeight = 16;
+        $this->setProgress($percent);
+    }
+}
+
+class Scene {
+    public Node $root;
+    public int $width;
+    public int $height;
+    public function __construct($value, int $width = 640, int $height = 400) {
+        $root = holyui_node($value);
+        if ($root->attached) { throw new Exception("HolyUI: scene root already in use"); }
+        $root->attached = true;
+        $this->root = $root;
+        $this->layout($width, $height);
+    }
+    public function layout(int $width, int $height) {
+        $this->width = max(1, $width);
+        $this->height = max(1, $height);
+        $this->root->measure();
+        $this->root->place(0, 0, $this->width, $this->height);
+    }
+}
+
+class Stage {
+    public string $title = "HolyUI";
+    public Scene $scene = null;
+    public int $handle = 0;
+    public function setTitle(string $title) {
+        $this->title = $title;
+        if ($this->handle > 0) { ui_title($this->handle, $title); }
+    }
+    public function setScene(Scene $scene) {
+        if ($this->handle > 0) { throw new Exception("HolyUI: setScene before show"); }
+        $this->scene = $scene;
+    }
+    public function show() {
+        $scene = $this->scene;
+        if ($scene == null) { throw new Exception("HolyUI: missing scene"); }
+        if ($scene->root->sealed) { throw new Exception("HolyUI: scene already mounted"); }
+        $win = ui_window($this->title, -32000, -32000, $scene->width, $scene->height);
+        if ($win <= 0) { throw new Exception("HolyUI: native windows require Windows or Linux with GTK 3 and a graphical session"); }
+        $this->handle = $win;
+        $this->resizeContent();
+        $scene->root->mount($win);
+        $stage = $this;
+        ui_timer(40, function() use ($stage) { $stage->resizeContent(); });
+    }
+    public function resizeContent() {
+        if (!ui_alive($this->handle)) { return; }
+        $size = ui_canvas_size($this->handle);
+        $scene = $this->scene;
+        if ($size[0] > 0 && $size[1] > 0 && ($size[0] != $scene->width || $size[1] != $scene->height)) {
+            $scene->layout($size[0], $size[1]);
+        }
+    }
+    public function close() {
+        if ($this->handle > 0) { ui_close($this->handle); }
+    }
+}
+class Application {
+    public function launch($start) {
+        $stage = new Stage();
+        ($start)($stage);
+        if ($stage->handle > 0) { ui_run_main(); }
+    }
+}

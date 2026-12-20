@@ -45,6 +45,35 @@
 #include <string.h>
 #include <stdio.h>
 
+typedef struct CbJob {
+    hval cb;
+    hval args[3];
+    int  nargs;
+} CbJob;
+
+static hval cb_body(void *env, hval exv) {
+    (void)exv;
+    CbJob *j = (CbJob *)env;
+    return hp_call_value(j->cb, j->nargs, j->args);
+}
+
+static void ui_call_guarded(hval cb, hval *args, int nargs) {
+    CbJob j;
+    j.cb = cb;
+    j.args[0] = args[0];
+    j.args[1] = args[1];
+    j.args[2] = nargs > 2 ? args[2] : hp_null;
+    j.nargs = nargs;
+    hval r = hp_try_run(cb_body, NULL, &j);
+    if (r.tag != HV_NULL) {
+        hstr *m = (r.tag == HV_STR) ? r.u.s : hp_val_to_str(r);
+        hstr *full = hp_str_concat2(hp_str_lit("[hphp ui] uncaught in event handler: "),
+                                    m ? m : hp_str_lit(""));
+        fprintf(stderr, "%s\n", full ? full->data : "");
+        fflush(stderr);
+    }
+}
+
 #ifdef _WIN32
 
 /* Set once from HPHP_UI_DEBUG; declared up here because the paint
@@ -1090,35 +1119,6 @@ static void call_cb(hval cb, int64_t arg1, int64_t arg2) {
     args[0] = hp_of_int(arg1);
     args[1] = hp_of_int(arg2);
     ui_call_guarded(cb, args, 2);
-}
-
-typedef struct CbJob {
-    hval cb;
-    hval args[3];
-    int  nargs;
-} CbJob;
-
-static hval cb_body(void *env, hval exv) {
-    (void)exv;
-    CbJob *j = (CbJob *)env;
-    return hp_call_value(j->cb, j->nargs, j->args);
-}
-
-static void ui_call_guarded(hval cb, hval *args, int nargs) {
-    CbJob j;
-    j.cb = cb;
-    j.args[0] = args[0];
-    j.args[1] = args[1];
-    j.args[2] = nargs > 2 ? args[2] : hp_null;
-    j.nargs = nargs;
-    hval r = hp_try_run(cb_body, NULL, &j);
-    if (r.tag != HV_NULL) {
-        hstr *m = (r.tag == HV_STR) ? r.u.s : hp_val_to_str(r);
-        hstr *full = hp_str_concat2(hp_str_lit("[hphp ui] uncaught in event handler: "),
-                                    m ? m : hp_str_lit(""));
-        fprintf(stderr, "%s\n", full ? full->data : "");
-        fflush(stderr);
-    }
 }
 
 static void fire(UiEntry *e, hval *slot, int64_t a1, int64_t a2) {
@@ -4157,8 +4157,306 @@ static LRESULT CALLBACK canvas_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) 
 
 #endif /* _WIN32 */
 
-/* ================= non-Windows stubs (API-complete, inert) ================= */
-#ifndef _WIN32
+/* GTK 3 is optional. Resolve it only when opening a window, so the compiler,
+ * headless programs and the static runtime need no GTK development files. */
+#ifdef __linux__
+#include <dlfcn.h>
+typedef void *Widget;
+typedef void (*Signal)(void);
+typedef int (*Timeout)(void *);
+#define GTK_API(F) \
+ F(int,gtk_init_check,int*,char***) \
+ F(Widget,gtk_window_new,int) \
+ F(void,gtk_window_set_title,Widget,const char*) \
+ F(void,gtk_window_set_default_size,Widget,int,int) \
+ F(void,gtk_window_resize,Widget,int,int) \
+ F(void,gtk_window_move,Widget,int,int) \
+ F(void,gtk_window_set_position,Widget,int) \
+ F(Widget,gtk_layout_new,void*,void*) \
+ F(void,gtk_container_add,Widget,Widget) \
+ F(void,gtk_layout_put,Widget,Widget,int,int) \
+ F(void,gtk_layout_move,Widget,Widget,int,int) \
+ F(void,gtk_widget_set_size_request,Widget,int,int) \
+ F(void,gtk_widget_set_visible,Widget,int) \
+ F(void,gtk_widget_set_sensitive,Widget,int) \
+ F(int,gtk_widget_get_sensitive,Widget) \
+ F(void,gtk_widget_grab_focus,Widget) \
+ F(void,gtk_widget_destroy,Widget) \
+ F(int,gtk_widget_get_allocated_width,Widget) \
+ F(int,gtk_widget_get_allocated_height,Widget) \
+ F(Widget,gtk_button_new_with_label,const char*) \
+ F(void,gtk_button_set_label,Widget,const char*) \
+ F(const char*,gtk_button_get_label,Widget) \
+ F(Widget,gtk_label_new,const char*) \
+ F(void,gtk_label_set_xalign,Widget,float) \
+ F(void,gtk_label_set_ellipsize,Widget,int) \
+ F(void,gtk_label_set_text,Widget,const char*) \
+ F(const char*,gtk_label_get_text,Widget) \
+ F(Widget,gtk_entry_new,void) \
+ F(void,gtk_entry_set_text,Widget,const char*) \
+ F(const char*,gtk_entry_get_text,Widget) \
+ F(void,gtk_editable_select_region,Widget,int,int) \
+ F(Widget,gtk_check_button_new_with_label,const char*) \
+ F(int,gtk_toggle_button_get_active,Widget) \
+ F(void,gtk_toggle_button_set_active,Widget,int) \
+ F(Widget,gtk_progress_bar_new,void) \
+ F(void,gtk_progress_bar_set_fraction,Widget,double) \
+ F(double,gtk_progress_bar_get_fraction,Widget) \
+ F(Widget,gtk_widget_get_style_context,Widget) \
+ F(void,gtk_style_context_add_class,Widget,const char*) \
+ F(unsigned long,g_signal_connect_data,Widget,const char*,Signal,void*,void*,int) \
+ F(unsigned,g_timeout_add,unsigned,Timeout,void*) \
+ F(int,g_source_remove,unsigned) \
+ F(int64_t,g_get_monotonic_time,void) \
+ F(void,g_usleep,unsigned long) \
+ F(int,gtk_main_iteration_do,int) \
+ F(int,gtk_events_pending,void)
+#define GTK_DECL(ret,name,...) static ret (*name)(__VA_ARGS__);
+GTK_API(GTK_DECL)
+#undef GTK_DECL
+static int gtk_ready;
+void hpui_init(void) {
+    if (gtk_ready) return;
+    gtk_ready = -1;
+    void *lib = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return;
+#define GTK_RESOLVE(ret,name,...) if (!(name = dlsym(lib, #name))) return;
+    GTK_API(GTK_RESOLVE)
+#undef GTK_RESOLVE
+    if (gtk_init_check(NULL, NULL)) gtk_ready = 1;
+}
+#undef GTK_API
+
+/* IDs stay unique even when a slot is reused. GTK callbacks carry the ID,
+ * never a pointer into the growable table. */
+typedef struct {
+    int64_t id, parent;
+    int kind, x, y, width, height;
+    Widget widget, layout;
+    unsigned timer;
+    bool changing;
+    hval events[5];
+} GtkNode;
+static GtkNode *nodes;
+static size_t capacity;
+static int64_t next_node;
+static int windows;
+static bool quitting;
+
+static GtkNode *lookup(int64_t id) {
+    if (id > 0) for (size_t i=0; i<capacity; ++i)
+        if (nodes[i].id == id) return &nodes[i];
+    return NULL;
+}
+static GtkNode *allocate_node(int kind, Widget widget, int64_t parent) {
+    size_t i=0;
+    while (i<capacity && nodes[i].id) ++i;
+    if (i == capacity) {
+        GtkNode *more = realloc(nodes, (capacity+32)*sizeof(*nodes));
+        if (!more) return NULL;
+        nodes = more;
+        memset(nodes+capacity, 0, 32*sizeof(*nodes));
+        capacity += 32;
+    }
+    nodes[i] = (GtkNode){.id=++next_node,.kind=kind,.widget=widget,.parent=parent};
+    return &nodes[i];
+}
+#define NODE(h) GtkNode *n=lookup(h); if (!n || !n->widget) return -1
+#define WINDOW(h) NODE(h); if (n->kind!=HPUI_WINDOW) return -1
+#define CONNECT(n,event,fn) g_signal_connect_data((n)->widget,event,(Signal)fn,(void*)(intptr_t)(n)->id,NULL,0)
+static void emit_event(int64_t id, int event) {
+    GtkNode *n = lookup(id);
+    if (!n || n->changing || n->events[event].tag != HV_CLO) return;
+    hval args[3] = {hp_of_int(event==4 ? 13 : id),hp_of_int(0),hp_of_int(0)};
+    ui_call_guarded(n->events[event],args,event==4 ? 3 : 2);
+}
+static void clicked(Widget w, void *id) { emit_event((intptr_t)id,1); }
+static void changed(Widget w, void *id) { emit_event((intptr_t)id,2); }
+static void activated(Widget w, void *id) { emit_event((intptr_t)id,4); }
+static int deleting(Widget w, void *event, void *id) {
+    GtkNode *n=lookup((intptr_t)id);
+    if (!n || n->events[3].tag!=HV_CLO) return 0;
+    emit_event((intptr_t)id,3);
+    return 1;
+}
+static void destroyed(Widget w, void *data) {
+    int64_t id=(intptr_t)data;
+    for (size_t i=0; i<capacity; ++i) {
+        GtkNode *n=&nodes[i];
+        if (n->id==id || n->parent==id) {
+            if (n->timer) g_source_remove(n->timer);
+            *n=(GtkNode){0};
+        }
+    }
+    --windows;
+}
+int64_t hpui_dpi_scale(void) { return 96; }
+int64_t hpui_dispatch(int ms) {
+    if (gtk_ready!=1 || !windows) return 0;
+    int64_t end=g_get_monotonic_time()+(int64_t)ms*1000;
+    do {
+        if (!windows || quitting) break;
+        if (gtk_events_pending() || ms<=0) gtk_main_iteration_do(ms<=0);
+        else g_usleep(1000);
+    } while (ms>0 && g_get_monotonic_time()<end);
+    return windows && !quitting;
+}
+void hpui_run_main(void) { while (windows && !quitting) gtk_main_iteration_do(1); }
+void hpui_quit(void) { quitting=true; }
+int64_t hpui_window_new(const char *title,int x,int y,int w,int h) {
+    hpui_init();
+    if (gtk_ready!=1) return -1;
+    Widget win=gtk_window_new(0);
+    GtkNode *n=allocate_node(HPUI_WINDOW,win,0);
+    if (!n) { gtk_widget_destroy(win); return -1; }
+    quitting=false;
+    ++windows;
+    n->layout=gtk_layout_new(NULL,NULL);
+    gtk_container_add(win,n->layout);
+    gtk_window_set_title(win,title);
+    gtk_window_set_default_size(win,w,h);
+    if (x==-32000) gtk_window_set_position(win,1);
+    else gtk_window_move(win,x,y);
+    CONNECT(n,"delete-event",deleting);
+    CONNECT(n,"destroy",destroyed);
+    gtk_widget_set_visible(n->layout,1);
+    gtk_widget_set_visible(win,1);
+    return n->id;
+}
+int64_t hpui_window_show(int64_t id,bool v) { WINDOW(id); gtk_widget_set_visible(n->widget,v); return 0; }
+int64_t hpui_window_title(int64_t id,const char *t) { WINDOW(id); gtk_window_set_title(n->widget,t); return 0; }
+int64_t hpui_window_size(int64_t id,int w,int h) { WINDOW(id); gtk_window_resize(n->widget,w,h); return 0; }
+int64_t hpui_window_pos(int64_t id,int x,int y) { WINDOW(id); gtk_window_move(n->widget,x,y); return 0; }
+int64_t hpui_window_close(int64_t id) { WINDOW(id); gtk_widget_destroy(n->widget); return 0; }
+bool hpui_window_alive(int64_t id) { GtkNode *n=lookup(id); return n && n->kind==HPUI_WINDOW; }
+int64_t hpui_ctrl_new(int64_t kind,int64_t parent,const char *text,int x,int y,int w,int h) {
+    GtkNode *p=lookup(parent);
+    if (!p || !p->layout) return -1;
+    Widget layout=p->layout, widget;
+    switch (kind) {
+    case HPUI_LABEL:
+        widget=gtk_label_new(text);
+        gtk_label_set_xalign(widget,0.0f);
+        gtk_label_set_ellipsize(widget,3);
+        break;
+    case HPUI_BUTTON: widget=gtk_button_new_with_label(text); break;
+    case HPUI_INPUT: widget=gtk_entry_new(); gtk_entry_set_text(widget,text); break;
+    case HPUI_CHECKBOX: widget=gtk_check_button_new_with_label(text); break;
+    case HPUI_PROGRESS: widget=gtk_progress_bar_new(); break;
+    default: return -1;
+    }
+    GtkNode *n=allocate_node(kind,widget,parent);
+    if (!n) { gtk_widget_destroy(widget); return -1; }
+    n->x=x; n->y=y; n->width=w; n->height=h;
+    gtk_layout_put(layout,widget,x,y);
+    gtk_widget_set_size_request(widget,w,h);
+    if (kind==HPUI_BUTTON) CONNECT(n,"clicked",clicked);
+    if (kind==HPUI_INPUT) { CONNECT(n,"changed",changed); CONNECT(n,"activate",activated); }
+    if (kind==HPUI_CHECKBOX) CONNECT(n,"toggled",changed);
+    gtk_widget_set_visible(widget,1);
+    return n->id;
+}
+int64_t hpui_ctrl_set_text(int64_t id,const char *t) {
+    NODE(id);
+    switch (n->kind) {
+    case HPUI_INPUT: gtk_entry_set_text(n->widget,t); break;
+    case HPUI_LABEL: gtk_label_set_text(n->widget,t); break;
+    case HPUI_BUTTON: case HPUI_CHECKBOX: gtk_button_set_label(n->widget,t); break;
+    default: return -1;
+    }
+    return 0;
+}
+int64_t hpui_ctrl_text(int64_t id,hstr **out) {
+    NODE(id);
+    const char *s;
+    switch (n->kind) {
+    case HPUI_INPUT: s=gtk_entry_get_text(n->widget); break;
+    case HPUI_LABEL: s=gtk_label_get_text(n->widget); break;
+    case HPUI_BUTTON: case HPUI_CHECKBOX: s=gtk_button_get_label(n->widget); break;
+    default: return -1;
+    }
+    *out=hp_str_new(s,strlen(s));
+    return 0;
+}
+int64_t hpui_ctrl_show(int64_t id,bool v) { NODE(id); gtk_widget_set_visible(n->widget,v); return 0; }
+int64_t hpui_ctrl_enable(int64_t id,bool v) { NODE(id); gtk_widget_set_sensitive(n->widget,v); return 0; }
+int64_t hpui_ctrl_enabled(int64_t id) { NODE(id); return gtk_widget_get_sensitive(n->widget); }
+int64_t hpui_ctrl_move(int64_t id,int x,int y,int w,int h) {
+    NODE(id);
+    GtkNode *p=lookup(n->parent);
+    if (!p || !p->layout) return -1;
+    n->x=x; n->y=y; n->width=w; n->height=h;
+    gtk_layout_move(p->layout,n->widget,x,y);
+    gtk_widget_set_size_request(n->widget,w,h);
+    return 0;
+}
+int64_t hpui_ctrl_rect(int64_t id,int64_t *x,int64_t *y,int64_t *w,int64_t *h) {
+    NODE(id);
+    *x=n->x; *y=n->y; *w=n->width; *h=n->height;
+    return 0;
+}
+int64_t hpui_ctrl_focus(int64_t id) { NODE(id); gtk_widget_grab_focus(n->widget); return 0; }
+int64_t hpui_ctrl_select_all(int64_t id) {
+    NODE(id); if (n->kind!=HPUI_INPUT) return -1;
+    gtk_editable_select_region(n->widget,0,-1); return 0;
+}
+int64_t hpui_check_get(int64_t id,bool *v) {
+    NODE(id); if (n->kind!=HPUI_CHECKBOX) return -1;
+    *v=gtk_toggle_button_get_active(n->widget); return 0;
+}
+int64_t hpui_check_set(int64_t id,bool v) {
+    NODE(id); if (n->kind!=HPUI_CHECKBOX) return -1;
+    n->changing=true;
+    gtk_toggle_button_set_active(n->widget,v);
+    n->changing=false;
+    return 0;
+}
+int64_t hpui_ctrl_checked(int64_t id) { bool v=false; hpui_check_get(id,&v); return v; }
+int64_t hpui_progress_set(int64_t id,int64_t percent) {
+    NODE(id); if (n->kind!=HPUI_PROGRESS) return -1;
+    gtk_progress_bar_set_fraction(n->widget,percent/100.0); return 0;
+}
+int64_t hpui_progress_get(int64_t id) {
+    NODE(id); if (n->kind!=HPUI_PROGRESS) return -1;
+    return (int64_t)(gtk_progress_bar_get_fraction(n->widget)*100+0.5);
+}
+int64_t hpui_ctrl_style(int64_t id,int64_t role) {
+    NODE(id); if (role!=1) return -1;
+    gtk_style_context_add_class(gtk_widget_get_style_context(n->widget),"suggested-action");
+    return 0;
+}
+int64_t hpui_on_event(int64_t id,int64_t ev,hval cb) {
+    NODE(id); if (ev<1 || ev>4) return -1;
+    n->events[ev]=cb; return 0;
+}
+int64_t hpui_client_size(int64_t id,int64_t *w,int64_t *h) {
+    NODE(id);
+    *w=gtk_widget_get_allocated_width(n->widget);
+    *h=gtk_widget_get_allocated_height(n->widget);
+    return 0;
+}
+int64_t hpui_canvas_size(int64_t id,int64_t *w,int64_t *h) { return hpui_client_size(id,w,h); }
+static int tick(void *data) {
+    emit_event((intptr_t)data,1);
+    return lookup((intptr_t)data)!=NULL;
+}
+int64_t hpui_timer(int64_t ms,hval cb) {
+    if (ms<=0 || !windows) return -1;
+    for (size_t i=0; i<capacity; ++i) if (nodes[i].kind==HPUI_WINDOW) {
+        GtkNode *n=allocate_node(HPUI_TIMER,NULL,nodes[i].id);
+        if (!n) return -1;
+        n->events[1]=cb;
+        n->timer=g_timeout_add(ms,tick,(void*)(intptr_t)n->id);
+        return n->id;
+    }
+    return -1;
+}
+#undef NODE
+#undef WINDOW
+#undef CONNECT
+#endif
+
+#if !defined(_WIN32) && !defined(__linux__)
 void hpui_init(void) {}
 int64_t hpui_dpi_scale(void) { return 96; }
 int64_t hpui_dispatch(int ms) { (void)ms; return 0; }
@@ -4172,9 +4470,6 @@ int64_t hpui_window_title(int64_t w, const char *t) { (void)w; (void)t; return -
 int64_t hpui_window_size(int64_t w, int a, int b) { (void)w; (void)a; (void)b; return -1; }
 int64_t hpui_window_pos(int64_t w, int a, int b) { (void)w; (void)a; (void)b; return -1; }
 int64_t hpui_window_close(int64_t w) { (void)w; return -1; }
-int64_t hpui_window_scroll(int64_t w, int a, int b, int64_t *s, int64_t *c) {
-    (void)w; (void)a; (void)b; if (s) *s = 0; if (c) *c = 0; return -1;
-}
 bool hpui_window_alive(int64_t w) { (void)w; return false; }
 int64_t hpui_ctrl_new(int64_t k, int64_t p, const char *t, int x, int y, int w, int h) {
     (void)k; (void)p; (void)t; (void)x; (void)y; (void)w; (void)h; return -1;
@@ -4191,6 +4486,27 @@ int64_t hpui_ctrl_rect(int64_t h, int64_t *x, int64_t *y, int64_t *w, int64_t *h
 }
 int64_t hpui_ctrl_focus(int64_t h) { (void)h; return -1; }
 int64_t hpui_ctrl_select_all(int64_t h) { (void)h; return -1; }
+int64_t hpui_check_get(int64_t h, bool *o) { (void)h; (void)o; return -1; }
+int64_t hpui_check_set(int64_t h, bool v) { (void)h; (void)v; return -1; }
+int64_t hpui_progress_set(int64_t h, int64_t p) { (void)h; (void)p; return -1; }
+int64_t hpui_progress_get(int64_t h) { (void)h; return 0; }
+int64_t hpui_ctrl_enabled(int64_t h) { (void)h; return 0; }
+int64_t hpui_ctrl_checked(int64_t h) { (void)h; return 0; }
+int64_t hpui_ctrl_style(int64_t h, int64_t r) { (void)h; (void)r; return -1; }
+int64_t hpui_on_event(int64_t h, int64_t e, hval c) { (void)h; (void)e; (void)c; return -1; }
+int64_t hpui_client_size(int64_t win, int64_t *a, int64_t *b) {
+    (void)win; if (a) *a = 0; if (b) *b = 0; return -1;
+}
+int64_t hpui_timer(int64_t ms, hval c) { (void)ms; (void)c; return -1; }
+int64_t hpui_canvas_size(int64_t h, int64_t *w, int64_t *ht) {
+    (void)h; if (w) *w = 0; if (ht) *ht = 0; return -1;
+}
+#endif
+/* ================= Remaining non-Windows stubs ================= */
+#ifndef _WIN32
+int64_t hpui_window_scroll(int64_t w, int a, int b, int64_t *s, int64_t *c) {
+    (void)w; (void)a; (void)b; if (s) *s = 0; if (c) *c = 0; return -1;
+}
 int64_t hpui_list_add(int64_t h, const char *i) { (void)h; (void)i; return -1; }
 int64_t hpui_list_clear(int64_t h) { (void)h; return -1; }
 int64_t hpui_list_remove(int64_t h, int64_t i) { (void)h; (void)i; return -1; }
@@ -4198,15 +4514,9 @@ int64_t hpui_list_count(int64_t h, int64_t *o) { (void)h; (void)o; return -1; }
 int64_t hpui_list_selected(int64_t h, int64_t *o) { (void)h; (void)o; return -1; }
 int64_t hpui_list_select(int64_t h, int64_t i) { (void)h; (void)i; return -1; }
 int64_t hpui_list_text(int64_t h, int64_t i, hstr **o) { (void)h; (void)i; (void)o; return -1; }
-int64_t hpui_check_get(int64_t h, bool *o) { (void)h; (void)o; return -1; }
-int64_t hpui_check_set(int64_t h, bool v) { (void)h; (void)v; return -1; }
-int64_t hpui_progress_set(int64_t h, int64_t p) { (void)h; (void)p; return -1; }
-int64_t hpui_progress_get(int64_t h) { (void)h; return 0; }
 int64_t hpui_slider_get(int64_t h, int64_t *o) { (void)h; (void)o; return -1; }
 int64_t hpui_slider_set(int64_t h, int64_t p) { (void)h; (void)p; return -1; }
 int64_t hpui_range_set(int64_t h, int64_t a, int64_t b) { (void)h; (void)a; (void)b; return -1; }
-int64_t hpui_ctrl_enabled(int64_t h) { (void)h; return 0; }
-int64_t hpui_ctrl_checked(int64_t h) { (void)h; return 0; }
 int64_t hpui_menu_new(int64_t w, const char *l) { (void)w; (void)l; return -1; }
 int64_t hpui_menu_item(int64_t m, const char *l, int64_t i) { (void)m; (void)l; (void)i; return -1; }
 int64_t hpui_menu_sep(int64_t m) { (void)m; return -1; }
@@ -4217,7 +4527,6 @@ int64_t hpui_ctrl_radius(int64_t h, int64_t r) { (void)h; (void)r; return -1; }
 int64_t hpui_input_margin(int64_t h, int64_t l, int64_t r) {
     (void)h; (void)l; (void)r; return -1;
 }
-int64_t hpui_ctrl_style(int64_t h, int64_t r) { (void)h; (void)r; return -1; }
 int64_t hpui_ctrl_font(int64_t h, int64_t s, bool b) { (void)h; (void)s; (void)b; return -1; }
 int64_t hpui_picture_load(int64_t h, const char *p) { (void)h; (void)p; return -1; }
 int64_t hpui_ctrl_pic(int64_t h, const char *p) { (void)h; (void)p; return -1; }
@@ -4225,12 +4534,7 @@ int64_t hpui_theme_set(int64_t w, const int64_t *v, int n) { (void)w; (void)v; (
 int64_t hpui_repaint(int64_t h) { (void)h; return -1; }
 int64_t hpui_ctrl_svg(int64_t h, const char *s) { (void)h; (void)s; return -1; }
 int64_t hpui_ctrl_raise(int64_t h) { (void)h; return -1; }
-int64_t hpui_on_event(int64_t h, int64_t e, hval c) { (void)h; (void)e; (void)c; return -1; }
-int64_t hpui_client_size(int64_t win, int64_t *a, int64_t *b) {
-    (void)win; if (a) *a = 0; if (b) *b = 0; return -1;
-}
 int64_t hpui_hwnd(int64_t win) { (void)win; return 0; }
-int64_t hpui_timer(int64_t ms, hval c) { (void)ms; (void)c; return -1; }
 int64_t hpui_msgbox(int64_t w, const char *t, const char *x, int ty) {
     (void)w; (void)t; (void)x; (void)ty; return 0;
 }
@@ -4288,8 +4592,5 @@ int64_t hpui_canvas_pixel(int64_t h, int x, int y) {
 }
 int64_t hpui_canvas_invalidate(int64_t h) { (void)h; return -1; }
 int64_t hpui_canvas_flush(int64_t h) { (void)h; return -1; }
-int64_t hpui_canvas_size(int64_t h, int64_t *w, int64_t *ht) {
-    (void)h; if (w) *w = 0; if (ht) *ht = 0; return -1;
-}
 int64_t hpui_cursor_set(int64_t h, int64_t shape) { (void)h; (void)shape; return -1; }
 #endif

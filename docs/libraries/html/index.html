@@ -45,7 +45,6 @@
   <p>The window holds a single canvas. Everything inside it is a box the engine
   laid out; the script only reacts to the events the view hands back.</p>
 <pre><code class="hphp">import "html";
-import "ui";
 
 $win = ui_window("Hello, HolyHTML", -1, -1, 640, 360);
 $cv  = ui_add($win, 18, "", 0, 0, 640, 360);      // 18 = canvas
@@ -86,7 +85,6 @@ hphp create myapp                 # or start a project, then: hphp install html<
   <p>The window holds a single canvas. Everything inside it is a box the engine
   laid out; the script only reacts to the events the view hands back.</p>
 <pre><code class="hphp">import "html";
-import "ui";
 
 $win = ui_window("Hello, HolyHTML", -1, -1, 640, 360);
 $cv  = ui_add($win, 18, "", 0, 0, 640, 360);      // 18 = canvas
@@ -191,11 +189,6 @@ $th->fontPx = 14;
 
 $view = new HtmlView(0, 400, 200, $th);
 $view->load("<div class='card'>red accent</div>", ".card { padding: 8px; }");</code></pre>
-
-  <p class="note"><b>Naming:</b> the layout engine is <code>HtmlLayout</code>, not
-  <code>Layout</code> — the <a href="lib-ui.html">ui</a> library has a
-  <code>Layout</code> of its own (the box a widget stacks in), and a HolyPHP
-  program has one namespace. An HTML view inside a desktop window imports both.</p>
 </section>
 <section class="tab-panel" data-tab-panel="examples" role="tabpanel" aria-label="Examples">
 <h2 class="tab-title">Examples</h2>
@@ -479,7 +472,7 @@ expect(&quot;the frame paints something (&quot; . count($commands) . &quot; draw
 <div class="example-try"><span>Try it</span><pre><code class="bash">hphp run 05-test-without-a-window.hphp</code></pre></div>
 </article>
 </section>
-<aside class="lib-related"><h3>Related libraries</h3><div class="lib-mini-grid"><a href="../ui/"><b>ui</b><span>Native windows, widgets, menus, dialogs and themes.</span></a></div></aside>
+<aside class="lib-related"><h3>Related libraries</h3><div class="lib-mini-grid"><a href="../holyui/"><b>holyui</b><span>JavaFX-inspired scenes and controls for Linux and Windows.</span></a></div></aside>
 </main>
 <footer class="site-footer">HolyPHP · Open source language and toolchain · <a href="../../development.html">Development</a> · <a href="https://github.com/Elifoxcoder/holyphp" target="_blank" rel="noopener">GitHub</a></footer>
 <script src="../../assets/site.js?v=4"></script><script src="../../assets/theme.js?v=1"></script>

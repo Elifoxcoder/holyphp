@@ -995,10 +995,11 @@ static void restore_manifest(void) {
     }
 }
 
-/* official | community | local, from where a package came */
+/* bundled | official | community | local, from where a package came */
 static const char *trust_of(const char *source) {
     if (!source || !*source) return "community";
-    if (!strcmp(source, "bundled")) return "official";
+    if (!strcmp(source, "bundled")) return "bundled";
+    if (!strncmp(source, "official ", 9)) return "official";
     if (!strncmp(source, "path:", 5)) return "local";
     return "community";
 }
@@ -1026,7 +1027,7 @@ static void fetch_one(const Resolve *r, const Dep *d, const Locked *lk, Locked *
     } else {
         hpx = pkg_fetch_hpx(d->name, &source);
         if (!hpx)
-            fatal("cannot install \"%s\": not on the registry and not bundled with hphp\n"
+            fatal("cannot install \"%s\": not bundled with hphp and not found on the registry\n"
                   "  (check the name with: hphp pkg search %s)", d->name, d->name);
     }
     size_t n = 0;

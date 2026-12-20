@@ -19,8 +19,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."          # repo root
 
-VERSION=2.2.0
-STAGE=/tmp/holyphp-deb-stage
+VERSION=2.3.0
+STAGE=build/holyphp-deb-stage
 OUT=packaging/linux/out/holyphp_${VERSION}_amd64.deb
 
 # Rebuild unless ./hphp is a standalone Linux build of exactly this version

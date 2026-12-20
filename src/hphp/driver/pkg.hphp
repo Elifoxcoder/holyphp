@@ -180,7 +180,7 @@ fn pkg_is_known_official_name(string $stem): bool {
         . "color|cron|csv|datetime|di|diff|dotenv|envfile|event|format|fsm|fuzzy|"
         . "glob|graph|heap|html|http|ide|ini|jwt|lexer|logger|lru|markdown|password|"
         . "plural|ratelimit|retry|ringbuffer|router|sanitize|semver|set|stats|str|"
-        . "table|template|test|testing|thread|toml|totp|trie|ui|url|uuid|validate|"
+        . "table|template|test|testing|thread|toml|totp|trie|holyui|url|uuid|validate|"
         . "websocket|xml|yaml|";
     return str_contains($known, "|" . $stem . "|");
 }
@@ -818,6 +818,12 @@ fn pkg_registry_hpx(string $name): PkgFetchResult {
     $res->ok = true;
     $res->hpx = $out;
     $res->source = "registry " . $base;
+    // The default registry uses plain HTTP. Only the reviewed HolyUI archive
+    // shipped alongside this compiler release can skip interactive review.
+    if ($name === "holyui" && $base === pkg_default_registry()
+        && sha256($http->body) === "23b890785c6c4583b11729777aec7ed8cc06a35b77c2ec6d8a12f57c10820d7d") {
+        $res->source = "official " . $base;
+    }
     return $res;
 }
 
@@ -887,7 +893,7 @@ fn pkg_install_file_from(string $hpx_path, string $source, bool $trust): int {
     pkg_remove_tree($tmp);
     pkg_extract($hpx_path, $tmp);
     $m = pkg_read_manifest_of($tmp);
-    $official = ($source === "bundled");
+    $official = ($source === "bundled" || $source === "official " . pkg_default_registry());
     if (!$official && pkg_is_official($m->name)) {
         pkg_remove_tree($tmp);
         diag_fatal_plain("\"" . $m->name . "\" is the name of an official HolyPHP library; a community package\n  may not replace it (" . $source . ")");

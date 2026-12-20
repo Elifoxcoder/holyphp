@@ -299,10 +299,10 @@ echo laenge($w);        // owner keeps $w
   <a href="guide/memory-model.md">memory model guide</a> for the proof limits.</p>
 
   <h2 id="imports">Imports &amp; the stdlib</h2>
-  <p>Libraries ship inside the compiler binary — <code>import</code> finds them with no files
+  <p>Bundled libraries ship inside the compiler binary — <code>import</code> finds them with no files
   on disk. A spec without an extension names a library or package; with <code>.hphp</code>
   it means a file next to the importing source.</p>
-<pre><code class="hphp">import "ui";        // desktop GUI toolkit (embedded)
+<pre><code class="hphp">import "holyui";    // after hphp install holyui
 import "websocket"; // RFC 6455 server (embedded)
 import "async";     // event loop + HTTP (embedded)
 import "thread";    // OS threads + channels (embedded)

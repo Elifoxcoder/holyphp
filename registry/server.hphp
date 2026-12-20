@@ -1,15 +1,17 @@
 /* server.hphp — HolyPHP package registry.
  *
  * A tiny HTTP/1.1 server over raw TCP sockets that:
- *   GET  /                 -> index of published packages
- *   GET  /search?q=word    -> plain-text search listing
+ *   GET  /                 -> plain-text index of published packages
+ *   GET  /packages.json    -> JSON listing (official + community) with tier field
+ *   GET  /api/packages.json-> alias for /packages.json
+ *   GET  /search?q=word    -> plain-text search listing (name + description)
  *   GET  /pkg/<name>       -> the .hpx binary
- *   POST /publish          -> body is an .hpx; stored in the package store
+ *   POST /publish          -> body is an .hpx; always stored as tier=community
  *
  * Storage is the ./store folder next to this file:
  *   store/<name>-<version>.hpx   (versioned payload)
  *   store/<name>.hpx             (latest)
- *   store/<name>.json            {"name","version","description"}
+ *   store/<name>.json            {"name","version","description","author","entry","tier"}
  *
  * Run:  hphp run registry/server.hphp        (default port 8930)
  */
@@ -31,33 +33,103 @@ if (!is_dir($store)) {
 
 /* ---------- helpers ---------- */
 
-function send_response($client, int $code, string $status, string $ctype, string $body): void {
+function send_response_extra($client, int $code, string $status, string $ctype, string $extra_headers, string $body): void {
     $head = "HTTP/1.1 " . $code . " " . $status . "\r\n"
           . "Content-Type: " . $ctype . "\r\n"
+          . $extra_headers
           . "Content-Length: " . strlen($body) . "\r\n"
           . "Connection: close\r\n\r\n";
     stream_send($client, $head . $body);
     stream_close($client);
 }
 
-/* scan store/*.json into a list of metadata arrays */
+function send_response($client, int $code, string $status, string $ctype, string $body): void {
+    send_response_extra($client, $code, $status, $ctype, "", $body);
+}
+
+/* Essential libraries embedded directly inside the hphp compiler binary.
+ * Keep in step with packages/lib/bundled.txt. */
+function is_bundled_name(string $name): bool {
+    $bundled = [
+        "async", "cli", "dotenv", "html", "http",
+        "ide", "testing", "thread", "websocket"
+    ];
+    return in_array($name, $bundled);
+}
+
+/* First-party official libraries hosted on this registry (not embedded).
+ * Keep in step with packages/lib minus packages/lib/bundled.txt. */
+function is_official_name(string $name): bool {
+    $official = [
+        "ansi", "base32", "bitset", "bloom", "checksum", "cipher",
+        "cliargs", "collections", "color", "cron", "csv", "datetime",
+        "di", "diff", "envfile", "event", "format", "fsm", "fuzzy",
+        "glob", "graph", "heap", "holyui", "ini", "jwt", "lexer", "logger",
+        "lru", "markdown", "mathx", "password", "plural", "ratelimit",
+        "retry", "ringbuffer", "router", "sanitize", "semver", "set",
+        "stats", "str", "table", "template", "test", "toml", "totp",
+        "trie", "url", "uuid", "validate", "xml", "yaml"
+    ];
+    return in_array($name, $official);
+}
+
+function is_reserved_name(string $name): bool {
+    if (is_bundled_name($name)) { return true; }
+    if (is_official_name($name)) { return true; }
+    $core = ["ui", "std", "core", "hphp", "holyphp"];
+    if (in_array($name, $core)) { return true; }
+    return strpos($name, "hphp_") === 0 || strpos($name, "holyphp") === 0;
+}
+
+function tier_of(string $name): string {
+    if (is_bundled_name($name)) { return "bundled"; }
+    if (is_official_name($name)) { return "official"; }
+    return "community";
+}
+
+/* scan store/*.json into a sorted list of metadata maps (official + community) */
 function load_packages() {
     global $store;
     $out = [];
     $files = scandir($store);
     foreach ($files as $f) {
         if (substr($f, -5) != ".json") { continue; }
-        $m = json_decode(file_get_contents($store . "/" . $f));
-        if ($m == null || $m["name"] == "") { continue; }
-        $pkg = ["name" => $m["name"], "version" => $m["version"]];
-        $pkg["description"] = isset($m["description"]) ? $m["description"] : "";
+        $raw = file_get_contents($store . "/" . $f);
+        $m = json_decode($raw);
+        if ($m == null || !isset($m["name"]) || $m["name"] == "") { continue; }
+        $name = $m["name"];
+        if (is_bundled_name($name)) { continue; }
+        $ver = isset($m["version"]) ? $m["version"] : "1.0.0";
+        $desc = isset($m["description"]) ? $m["description"] : "";
+        $author = isset($m["author"]) ? $m["author"] : "";
+        $entry = isset($m["entry"]) && $m["entry"] != "" ? $m["entry"] : ($name . ".hphp");
+        $pkg = [
+            "name" => $name,
+            "version" => $ver,
+            "description" => $desc,
+            "author" => $author,
+            "entry" => $entry,
+            "tier" => tier_of($name)
+        ];
         array_push($out, $pkg);
+    }
+    /* insertion sort by name for deterministic output */
+    $n = count($out);
+    for ($i = 1; $i < $n; $i++) {
+        $key = $out[$i];
+        $kname = $key["name"];
+        $j = $i - 1;
+        while ($j >= 0 && strcmp($out[$j]["name"], $kname) > 0) {
+            $out[$j + 1] = $out[$j];
+            $j = $j - 1;
+        }
+        $out[$j + 1] = $key;
     }
     return $out;
 }
 
 function format_package($p): string {
-    return $p["name"] . " " . $p["version"] . "  -  " . $p["description"] . "\n";
+    return $p["name"] . " " . $p["version"] . "  [" . $p["tier"] . "]  -  " . $p["description"] . "\n";
 }
 
 function send_index($client): void {
@@ -69,11 +141,23 @@ function send_index($client): void {
         "HolyPHP registry - " . count($pkgs) . " package(s)\n\n" . $rows);
 }
 
+function send_packages_json($client): void {
+    $pkgs = load_packages();
+    $body = json_encode($pkgs);
+    send_response_extra($client, 200, "OK", "application/json; charset=utf-8",
+        "Access-Control-Allow-Origin: *\r\n", $body);
+}
+
 function send_search($client, string $q): void {
     $pkgs = load_packages();
+    $ql = strtolower($q);
     $rows = "";
     foreach ($pkgs as $p) {
-        if ($q != "" && strpos($p["name"], $q) === false) { continue; }
+        if ($ql != "") {
+            $nm = strtolower($p["name"]);
+            $ds = strtolower($p["description"]);
+            if (strpos($nm, $ql) === false && strpos($ds, $ql) === false) { continue; }
+        }
         $rows = $rows . format_package($p);
     }
     if ($rows == "") { $rows = "(no matches)\n"; }
@@ -131,24 +215,6 @@ function hpx_files(string $hpx) {
     return $files;
 }
 
-/* Names of the official libraries (packages/lib in the compiler repo) and
- * the hphp_ / holyphp prefixes. Keep in step with packages/lib. */
-function is_reserved_name(string $name): bool {
-    $official = [
-        "ansi", "async", "base32", "bitset", "bloom", "checksum", "cipher",
-        "cli", "cliargs", "collections", "color", "cron", "csv", "datetime",
-        "di", "diff", "dotenv", "envfile", "event", "format", "fsm", "fuzzy",
-        "glob", "graph", "heap", "html", "http", "ide", "ini", "jwt", "lexer",
-        "logger", "lru", "markdown", "password", "plural", "ratelimit", "retry",
-        "ringbuffer", "router", "sanitize", "semver", "set", "stats", "str",
-        "table", "template", "test", "testing", "thread", "toml", "totp",
-        "trie", "ui", "url", "uuid", "validate", "websocket", "xml", "yaml",
-        "std", "core", "hphp", "holyphp"
-    ];
-    if (in_array($name, $official)) { return true; }
-    return strpos($name, "hphp_") === 0 || strpos($name, "holyphp") === 0;
-}
-
 function handle_publish($client, string $hpx): void {
     global $store;
     if (strlen($hpx) > 33554432) {
@@ -170,8 +236,8 @@ function handle_publish($client, string $hpx): void {
         send_response($client, 400, "Bad Request", "text/plain", "invalid package name (use [a-z0-9_-])\n");
         return;
     }
-    /* official names belong to the libraries bundled with hphp; clients
-     * never fetch them from here, and nobody may publish look-alikes */
+    /* bundled and official names are reserved; nobody using the CLI tool
+     * may publish or overwrite them */
     if (is_reserved_name($safe)) {
         send_response($client, 403, "Forbidden", "text/plain",
             "\"" . $safe . "\" is reserved for an official HolyPHP library\n");
@@ -179,13 +245,21 @@ function handle_publish($client, string $hpx): void {
     }
     file_put_contents($store . "/" . $safe . "-" . $m["version"] . ".hpx", $hpx);
     file_put_contents($store . "/" . $safe . ".hpx", $hpx);
-    $desc = "";
-    if (isset($m["description"])) { $desc = $m["description"]; }
-    $meta = ["name" => $safe, "version" => $m["version"], "description" => $desc];
+    $desc = isset($m["description"]) ? $m["description"] : "";
+    $author = isset($m["author"]) ? $m["author"] : "";
+    $entry = isset($m["entry"]) && $m["entry"] != "" ? $m["entry"] : ($safe . ".hphp");
+    $meta = [
+        "name" => $safe,
+        "version" => $m["version"],
+        "description" => $desc,
+        "author" => $author,
+        "entry" => $entry,
+        "tier" => "community"
+    ];
     file_put_contents($store . "/" . $safe . ".json", json_encode($meta));
     send_response($client, 200, "OK", "text/plain",
-        "published " . $safe . " " . $m["version"] . " (" . strlen($hpx) . " bytes)\n");
-    echo "published: " . $safe . " " . $m["version"] . "\n";
+        "published community package " . $safe . " " . $m["version"] . " (" . strlen($hpx) . " bytes)\n");
+    echo "published community: " . $safe . " " . $m["version"] . "\n";
 }
 
 /* ---------- main loop ---------- */
@@ -195,10 +269,16 @@ while (true) {
     if (!$client) { continue; }
 
     $req = "";
+    $idle = 0;
     while (strlen($req) < 33554432) {
         if (stream_eof($client)) { break; }
         $ready = stream_ready([$client], 1000);
-        if (count($ready) == 0) { continue; }
+        if (count($ready) == 0) {
+            $idle = $idle + 1;
+            if ($idle >= 5) { break; }
+            continue;
+        }
+        $idle = 0;
         $chunk = stream_recv($client, 65536);
         if ($chunk === false || $chunk == "") {
             if (!stream_eof($client)) { continue; }
@@ -250,6 +330,8 @@ while (true) {
 
     if ($method == "GET" && ($target == "/" || $target == "/index")) {
         send_index($client);
+    } elseif ($method == "GET" && ($target == "/packages.json" || $target == "/api/packages.json")) {
+        send_packages_json($client);
     } elseif ($method == "GET" && strpos($target, "/search") === 0) {
         $q = "";
         $qm = strpos($target, "q=");

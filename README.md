@@ -31,7 +31,6 @@ Website, documentation and an online playground: **[hphp.ch](https://hphp.ch)**
 - **Native binaries.** `hphp build` produces a standalone executable. The runtime is linked in, so the target machine needs nothing else.
 - **One-file toolchain.** The compiler embeds the whole runtime and the standard libraries.
 - **Batteries included:**
-  - `ui`: native desktop GUI with themes, cards, forms and lists, laid out automatically.
   - `websocket`: an RFC 6455 server; browsers connect out of the box.
   - `thread`: OS threads with Go-style channels, atomics and barriers.
   - `async`: a cooperative event loop with timers, sockets and HTTP.
@@ -46,11 +45,7 @@ Website, documentation and an online playground: **[hphp.ch](https://hphp.ch)**
 | Debian / Ubuntu | `.deb` from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest): `sudo apt install ./holyphp_<version>_amd64.deb` |
 | Other Linux | AppImage from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) |
 
-HolyPHP uses a C compiler as its backend, so `hphp run` and `hphp build` need **gcc**:
-- Linux: `sudo apt install build-essential`
-- Windows: MinGW, for example via MSYS2
-
-The installers check for gcc and tell you how to get it.
+The Linux x86-64 compiler needs binutils and libc development files. Desktop applications also need GTK 3 and a graphical session. On Windows, install MinGW with GCC, for example via MSYS2.
 
 ## Usage
 
@@ -59,7 +54,7 @@ hphp check app.hphp               # type + borrow check only (fast feedback)
 hphp run   app.hphp               # compile and run
 hphp build app.hphp -o app.exe    # standalone executable
 hphp emit  app.hphp               # print the generated C
-hphp pkg install ui               # fetch a library from the registry
+hphp pkg install holyui               # fetch a library from the registry
 ```
 
 All commands and environment variables are listed on the [CLI page](https://hphp.ch/cli.html).
@@ -79,18 +74,18 @@ unsafe {                                     // raw pointers only in here
 }
 ```
 
-**A desktop GUI** in a few lines:
+**A Linux or Windows desktop GUI** after `hphp install holyui`:
 
 ```php
-import "ui";
+import "holyui";
 
-$app = new App("My App", 560, 300);
-$app->theme("midnight")->pad(24)->gap(10)->radius(12);
-$name = $app->input("world");
-$app->button("Click me", "primary", function() use ($app, $name) {
-    $app->msg("Hello, " . $name->content() . "!");
-});
-$app->run();
+$root = new VBox(10);
+$root->setPadding(20);
+$root->add(new Label("Welcome to HolyUI"));
+$stage = new Stage();
+$stage->setScene(new Scene($root, 420, 180));
+$stage->show();
+ui_run_main();
 ```
 
 More examples are in [`examples/`](examples/). The full language guide is at [hphp.ch](https://hphp.ch/lang.html).
@@ -110,7 +105,7 @@ The pipeline is lexer → recursive-descent parser → semantic analysis (types,
 |---|---|
 | `src/hphpc/` | Compiler (lexer, parser, sema, codegen) |
 | `src/hphpc/runtime/` | Runtime library embedded into every program |
-| `lib/` | Standard libraries (`ui`, `websocket`, `thread`, `async`) |
+| `lib/` | Standard libraries (`websocket`, `thread`, `async`) |
 | `extension/` | VS Code extension |
 | `docs/` | Website and documentation (hphp.ch) |
 | `examples/` | Example programs |

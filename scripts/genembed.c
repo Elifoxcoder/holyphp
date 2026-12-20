@@ -137,12 +137,14 @@ int main(int argc, char **argv) {
         return 1;
     }
     const char *sqlite_h = NULL, *sqlite_lib = NULL, *sqlite_embed = NULL;
+    const char *official_libs = NULL;
     const char **libs = calloc((size_t)argc, sizeof *libs);
     int nlibs = 0;
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "--sqlite-h") && i + 1 < argc) sqlite_h = argv[++i];
         else if (!strcmp(argv[i], "--sqlite-lib") && i + 1 < argc) sqlite_lib = argv[++i];
         else if (!strcmp(argv[i], "--sqlite-embed") && i + 1 < argc) sqlite_embed = argv[++i];
+        else if (!strcmp(argv[i], "--official-libs") && i + 1 < argc) official_libs = argv[++i];
         else libs[nlibs++] = argv[i];
     }
 
@@ -213,7 +215,26 @@ int main(int argc, char **argv) {
     for (int i = 0; i < nlibs; i++)
         fprintf(o, "    { \"%s\", hp_embed_lib_%d },\n", lib_rel(libs[i]), i);
     fprintf(o, "    { NULL, NULL }\n};\n");
-    fprintf(o, "static const size_t hp_embed_libs_len = %d;\n", nlibs);
+    fprintf(o, "static const size_t hp_embed_libs_len = %d;\n\n", nlibs);
+
+    /* all official library package names (bundled + registry-hosted official) */
+    fprintf(o, "/* all official library package names (bundled + registry-hosted official) */\n"
+               "static const char *hp_official_libs[] = {\n");
+    int nofficial = 0;
+    if (official_libs && *official_libs) {
+        const char *p = official_libs;
+        while (*p) {
+            while (*p == ',' || *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (!*p) break;
+            const char *start = p;
+            while (*p && *p != ',' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+            size_t len = (size_t)(p - start);
+            fprintf(o, "    \"%.*s\",\n", (int)len, start);
+            nofficial++;
+        }
+    }
+    fprintf(o, "    NULL\n};\n");
+    fprintf(o, "static const size_t hp_official_libs_len = %d;\n", nofficial);
     fprintf(o, "#endif\n");
     fclose(o);
     free(libs);

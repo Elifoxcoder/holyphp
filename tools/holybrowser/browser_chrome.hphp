@@ -1,177 +1,4 @@
-// =====================================================================
-//  HolyPHP UI 2.0 — a small, beautiful desktop toolkit for HolyPHP
-// =====================================================================
-//
-//  The whole library in one import:
-//
-//      import "ui";
-//
-//      $app = new App("Hello");
-//      $app->heading("Hello, world");
-//      $app->sub("This is HolyPHP UI 2.0.");
-//      $app->button("Click me", "primary", function() {
-//          $app->msg("It works.");
-//      });
-//      $app->run();
-//
-//  No pixel coordinates unless you ask for them: widgets stack themselves
-//  in a column or flow left to right in a row, and every one of them
-//  inherits a single theme — colours, corner radius, type size, all of it.
-//
-//  ---------------------------------------------------------------------
-//  1. THE WINDOW
-//  ---------------------------------------------------------------------
-//      new App($title, $width, $height)
-//      $app->run()                     start the event loop and block
-//      $app->tick()                    pump events ~15 ms (for `hphp run`)
-//      $app->close()  $app->quit()
-//      $app->title("New")  $app->size(800, 600)  $app->pos(40, 60)
-//
-//  ---------------------------------------------------------------------
-//  2. THEMES — one line restyles the whole app
-//  ---------------------------------------------------------------------
-//      $app->theme("dark");      // dark (default), light, midnight,
-//                                 // ocean, forest, rose, mono
-//      $app->theme("dark", ["accent" => 0xFF5722]);   // override one key
-//      $app->theme(["bg" => 0x101014, "accent" => 0x7C5CFF, "dark" => 1]);
-//
-//  Keys: bg, surface, elevated, text, muted, accent, onAccent, border,
-//        radius, font, title, row, dark.
-//
-//  A theme is a *universal style*. Every control follows it, and you can
-//  swap it at any time — later widgets pick it up immediately. Anything
-//  you set on a single widget always wins over the theme.
-//
-//      $app->radius(12);            // universal corner radius
-//      $app->font(11);              // universal body size, in points
-//      $app->pad(28);  $app->gap(14);    // universal layout rhythm
-//      $app->style("primary");      // universal button role (see below)
-//
-//  ---------------------------------------------------------------------
-//  3. ROLES — six ready-made button styles
-//  ---------------------------------------------------------------------
-//      $app->style("primary");      // every button from here on is accent
-//
-//      $app->button("Save");            // subtle  (the default)
-//      $app->button("Save", "primary"); // filled with the accent colour
-//      $app->button("Save", "ghost");   // no fill until you hover
-//      $app->button("Delete", "danger");
-//      $app->button("Done", "success");
-//      $app->link("Read the docs");     // a text link
-//
-//  Any widget takes a role, radius, colour and font too:
-//
-//      $btn->style("ghost")->radius(20)->accent(0xE040FB)->font(12, true);
-//
-//  ---------------------------------------------------------------------
-//  4. LAYOUT — coordinates are optional
-//  ---------------------------------------------------------------------
-//  Leave out x/y and widgets place themselves. Four containers exist:
-//
-//      $form = $app->column(420);   // vertical box, 420 px wide
-//      $form->label("Email");
-//      $form->input("you@example.com");
-//      $form->button("Sign in", "primary", function() { ... });
-//
-//      $bar = $app->row();          // flows left to right, wraps when full
-//      $bar->button("Yes")->button("No")->button("Cancel");
-//
-//      $card = $app->card(420);     // rounded surface, auto height
-//      $card->label("Inside a card");
-//
-//      $sec = $app->section("Details", 420);   // captioned outline
-//      $sec->checkbox("Show hidden files");
-//
-//  The window stacks its children top to bottom. To put things SIDE BY SIDE,
-//  put them inside a row() — a row lays its children out across and wraps:
-//
-//      $cols = $app->row();
-//      $left  = $cols->column(400);
-//      $right = $cols->column(400);
-//      $left->heading("Left");
-//      $right->heading("Right");
-//
-//  Containers nest freely, and each one grows to fit what you put in it:
-//
-//      $app->card(460)->row(420)->button("Yes")->button("No");
-//
-//  Absolute placement also works, and never disturbs the flow:
-//
-//      $app->button("Reset", "ghost")->move(20, 20, 90, 0);
-//      $app->label("top right", 480, 24);
-//
-//  ---------------------------------------------------------------------
-//  5. WIDGETS
-//  ---------------------------------------------------------------------
-//  Text
-//      $app->heading("Big title")      $app->sub("quiet subtitle")
-//      $app->label("plain text")       $app->divider()
-//  Buttons
-//      $app->button($text, $role = "", $onClick = null)
-//      $app->button("Save", "primary", function() { ... });
-//      $app->link($text, $onClick = null)
-//  Input
-//      $app->input("initial text")     $app->checkbox("Remember me", true)
-//  Collections
-//      $app->list(["a", "b", "c"])     $app->combo(["a", "b", "c"])
-//  Meters
-//      $app->progress(35)              $app->slider(50)
-//  Menus
-//      $m = $app->menu("File");
-//      $m->item("Open", function() { ... });
-//      $m->separator();
-//      $m->item("Quit", function() { ... });
-//
-//  Every widget shares the same methods, and all of them chain:
-//
-//      ->text($t)    set the text       ->content()  read it back
-//      ->setValue($t)  alias of text()
-//      ->show()      ->hide()
-//      ->enable()    ->disable()         ->enabled()   ->disabled()
-//      ->move($x, $y, $w, $h)            ->size($w, $h) ->focus()
-//      ->font($pt, $bold = false)        ->color($rgb) ->bg($rgb)
-//      ->accent($rgb) ->radius($px)      ->style($role)  ->repaint()
-//      ->onClick($fn) ->onChange($fn)    ->onKey($fn)
-//
-//  Widget-specific extras:
-//      input     ->setValue($v) ->content()
-//      checkbox  ->checked() ->setChecked($b) ->toggle()
-//      list      ->add($s) ->addAll([...]) ->items() ->count() ->clear()
-//                ->remove($i) ->selected() ->select($i) ->selectedText()
-//      combo     the same as list
-//      slider    ->value($v) ->current() ->range($lo, $hi)
-//      progress  ->progress($pct) ->percent()
-//
-//  ---------------------------------------------------------------------
-//  6. DIALOGS
-//  ---------------------------------------------------------------------
-//      $app->msg("Saved.");           $app->warn("Careful.");
-//      $app->error("That failed.");    $app->ask("Quit?");   // bool
-//      $app->openFile("Text|*.txt")    $app->saveFile("Text|*.txt")
-//      $app->folder()                  $app->color()      // 0xRRGGBB|null
-//      $app->clip("copied text")       $app->paste()
-//
-//  ---------------------------------------------------------------------
-//  7. TIMERS
-//  ---------------------------------------------------------------------
-//      $app->every(1000, function() use (&$n) { $n += 1; });
-//
-//  ---------------------------------------------------------------------
-//  8. COLOURS are plain 0xRRGGBB integers
-//  ---------------------------------------------------------------------
-//      $app->button("Paint", "", 20, 20)->bg(0x1E88E5)->color(0xFFFFFF);
-//
-//  Two run modes: $app->run() blocks like a normal desktop app (best with
-//  `hphp build`); $app->tick() returns every ~15 ms so your script keeps
-//  control and console output stays alive (best with `hphp run`).
-// =====================================================================
-
-
-// ---------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------
-
-/** Pack 0-255 channels into a 0xRRGGBB integer. */
+// Private HolyBrowser chrome retained for its fixed-coordinate CEF host.
 function ui_rgb(int $r, int $g, int $b): int {
     return ($r << 16) | ($g << 8) | $b;
 }
@@ -532,18 +359,6 @@ class Label extends UIObject {
 }
 class Input extends UIObject {
 }
-class Checkbox extends UIObject {
-    pub function checked(): bool { return ui_check_get($this->h) == 1; }
-    pub function setChecked(bool $on) {
-        ui_check_set($this->h, $on ? 1 : 0);
-        return $this;
-    }
-    pub function toggle(): bool {
-        $now = !$this->checked();
-        $this->setChecked($now);
-        return $now;
-    }
-}
 class ListBox extends UIObject {
     pub function add(string $item): int { return ui_items($this->h, $item); }
     pub function addAll($items): ListBox {
@@ -576,65 +391,8 @@ class ListBox extends UIObject {
         return $out;
     }
 }
-// A combo box is a ListBox that opens a popup; it deliberately does not
-// inherit from ListBox so every method it exposes is visible on the type.
-class ComboBox extends UIObject {
-    pub function add(string $text) { ui_items($this->h, $text); return $this; }
-    pub function addAll($items) {
-        if ($items == null) { return $this; }
-        $n = count($items);
-        for ($i = 0; $i < $n; $i++) { ui_items($this->h, $items[$i]); }
-        return $this;
-    }
-    pub function count(): int { return ui_count($this->h); }
-    pub function clear() { ui_clear($this->h); return $this; }
-    pub function selected(): int { return ui_selected($this->h); }
-    pub function select(int $index) {
-        ui_select($this->h, $index);
-        return $this;
-    }
-    pub function selectedText(): string {
-        $i = $this->selected();
-        if ($i < 0) { return ""; }
-        return ui_item_text($this->h, $i);
-    }
-    pub function items(): array {
-        $out = [];
-        $n = $this->count();
-        for ($i = 0; $i < $n; $i++) { $out[] = ui_item_text($this->h, $i); }
-        return $out;
-    }
-}
-class ProgressBar extends UIObject {
-    /** progress() sets the fill percentage; percent() reads it back. */
-    pub function progress(int $pct) { ui_progress($this->h, $pct); return $this; }
-    pub function percent(): int { return ui_progress_get($this->h); }
-}
-class Slider extends UIObject {
-    /** value() sets the position; current() reads it back. */
-    pub function value(int $v) { ui_slider_set($this->h, $v); return $this; }
-    pub function current(): int { return ui_slider_get($this->h); }
-    pub function range(int $lo, int $hi) {
-        ui_range($this->h, $lo, $hi);
-        return $this;
-    }
-}
-class Panel extends UIObject {
-}
 class Divider extends UIObject {
 }
-class Link extends UIObject {
-}
-
-// ---------------------------------------------------------------------
-// Widgets: the factory methods shared by App and every Layout.
-//   $this->h    window handle
-//   $this->flow layout cursor
-//   $this->app  owning App (null on the App itself)
-// `_placed()` is a no-op on the App; a nested Layout overrides it so it can
-// resize its own card and tell its parent how much taller it just got.
-// ---------------------------------------------------------------------
-
 class Widgets {
     pub int $h = 0;
     pub Flow $flow = null;
@@ -656,24 +414,6 @@ class Widgets {
     pub function _init(int $win, Flow $flow) {
         $this->h = $win;
         $this->flow = $flow;
-    }
-
-    /** Build a child Layout that inherits this container's metrics. */
-    pub function _child(int $win, string $dir, int $x, int $y, int $w): Layout {
-        $lay = new Layout($win, $dir, $x, $y, $w);
-        $lay->fontPt = $this->fontPt;
-        $lay->titlePt = $this->titlePt;
-        $lay->padX = $this->padX;
-        $lay->hButton = $this->hButton;
-        $lay->hInput = $this->hInput;
-        $lay->hCheck = $this->hCheck;
-        $lay->hLabel = $this->hLabel;
-        $lay->hRow = $this->hRow;
-        $lay->defRole = $this->defRole;
-        $lay->mutedColor = $this->mutedColor;
-        $lay->growInto = $this->flow;
-        $lay->up = $this;
-        return $lay;
     }
 
     /** No-op on the App; nested layouts override it. */
@@ -792,21 +532,6 @@ class Widgets {
         return $b;
     }
 
-    pub function link(string $text, $onClick = null, int $x = -1, int $y = -1,
-                      int $w = 0): Link {
-        $nat = ui_textw($text, $this->fontPt) + 10;
-        $box = $this->flow->take($nat, 26, false);
-        $l = new Link(ui_add($this->h, 2, $text,
-                             $x >= 0 ? $x : $box[0],
-                             $y >= 0 ? $y : $box[1],
-                             $w > 0 ? $w : ($nat < 24 ? 24 : $nat), 26));
-        ui_style($l->h, ui_role_id("link"));
-        if ($onClick != null) { $l->onClick = $onClick; }
-        ui_on($l->h, 1, function() use ($l) { $l->_clicked(); });
-        $this->_placed();
-        return $l;
-    }
-
     // ---- input -------------------------------------------------------
     pub function input(string $text = "", int $x = -1, int $y = -1, int $w = 0,
                        int $hgt = 0): Input {
@@ -822,22 +547,6 @@ class Widgets {
         ui_on($i->h, 4, function($vk, $ch, $mods) use ($i) { $i->_keyed($vk, $ch, $mods); });
         $this->_placed();
         return $i;
-    }
-
-    pub function checkbox(string $text, bool $on = false, int $x = -1, int $y = -1,
-                          int $w = 0): Checkbox {
-        $nat = ui_textw($text, $this->fontPt) + 52;
-        $box = $this->flow->take($nat, $this->hCheck, false);
-        $c = new Checkbox(ui_add($this->h, 5, $text,
-                                 $x >= 0 ? $x : $box[0],
-                                 $y >= 0 ? $y : $box[1],
-                                 $w > 0 ? $w : $nat, $this->hCheck));
-        if ($on) { $c->setChecked(true); }
-        ui_on($c->h, 2, function() use ($c) {
-            if ($c->onChange) { ($c->onChange)($c->checked()); }
-        });
-        $this->_placed();
-        return $c;
     }
 
     // ---- collections -------------------------------------------------
@@ -857,208 +566,7 @@ class Widgets {
         return $l;
     }
 
-    pub function combo($items = null, int $x = -1, int $y = -1, int $w = 0,
-                       int $hgt = 0): ComboBox {
-        $hh = $hgt > 0 ? $hgt : $this->hInput;
-        $box = $this->flow->take(240, $hh, true);
-        $c = new ComboBox(ui_add($this->h, 7, "",
-                                 $x >= 0 ? $x : $box[0],
-                                 $y >= 0 ? $y : $box[1],
-                                 $w > 0 ? $w : $box[2], $hh));
-        $c->addAll($items);
-        ui_on($c->h, 2, function() use ($c) {
-            if ($c->onChange) { ($c->onChange)($c->selected(), $c->selectedText()); }
-        });
-        $this->_placed();
-        return $c;
-    }
-
-    // ---- meters ------------------------------------------------------
-    pub function progress(int $pct = 0, int $x = -1, int $y = -1, int $w = 0,
-                          int $hgt = 0): ProgressBar {
-        $hh = $hgt > 0 ? $hgt : 10;
-        $box = $this->flow->take(260, $hh, true);
-        $p = new ProgressBar(ui_add($this->h, 8, "",
-                                    $x >= 0 ? $x : $box[0],
-                                    $y >= 0 ? $y : $box[1],
-                                    $w > 0 ? $w : $box[2], $hh));
-        if ($pct != 0) { $p->progress($pct); }
-        $this->_placed();
-        return $p;
-    }
-
-    pub function slider(int $value = 0, int $x = -1, int $y = -1, int $w = 0,
-                        int $hgt = 0): Slider {
-        $hh = $hgt > 0 ? $hgt : 30;
-        $box = $this->flow->take(260, $hh, true);
-        $s = new Slider(ui_add($this->h, 9, "",
-                               $x >= 0 ? $x : $box[0],
-                               $y >= 0 ? $y : $box[1],
-                               $w > 0 ? $w : $box[2], $hh));
-        ui_on($s->h, 2, function($id, int $v) use ($s) {
-            if ($s->onChange) { ($s->onChange)($v); }
-        });
-        if ($value != 0) { $s->value($value); }
-        $this->_placed();
-        return $s;
-    }
-
-    // ---- containers --------------------------------------------------
-    /**
-     * A vertical box $w px wide (0 = as wide as the parent allows).
-     * It reserves a single pixel now and grows the parent flow as widgets
-     * are added, so siblings never overlap it.
-     */
-    pub function column(int $w = 0): Layout {
-        $box = $this->flow->take($w > 0 ? $w : 240, 1, true);
-        return $this->_child($this->h, "v", $box[0], $box[1],
-                             $w > 0 ? $w : $box[2]);
-    }
-
-    /** A horizontal box $w px wide; widgets flow across and wrap. */
-    pub function row(int $w = 0): Layout {
-        $box = $this->flow->take($w > 0 ? $w : 240, 1, true);
-        return $this->_child($this->h, "h", $box[0], $box[1],
-                             $w > 0 ? $w : $box[2]);
-    }
-
-    /** A rounded surface that grows to fit whatever you put inside. */
-    pub function card(int $w = 0, int $hgt = 0): Layout {
-        $pad = 18;
-        $box = $this->flow->take($w > 0 ? $w : 320, 1, true);
-        $lay = $this->_child($this->h, "v", $box[0] + $pad, $box[1] + $pad,
-                             $box[2] - $pad * 2);
-        $lay->_frame(ui_add($this->h, 12, "", $box[0], $box[1], $box[2], 1),
-                     $box[0], $box[1], $box[2], $pad);
-        if ($hgt > 0) { $lay->fixHeight($hgt); }
-        return $lay;
-    }
-
-    /** A captioned outline, the modern take on a fieldset. */
-    pub function section(string $text, int $w = 0, int $hgt = 0): Layout {
-        $pad = 18;
-        $cap = 14;
-        $box = $this->flow->take($w > 0 ? $w : 320, 1, true);
-        $lay = $this->_child($this->h, "v", $box[0] + $pad,
-                             $box[1] + $pad + $cap, $box[2] - $pad * 2);
-        $lay->captionSpace = $cap;
-        $lay->_frame(ui_add($this->h, 10, $text, $box[0], $box[1], $box[2], 1),
-                     $box[0], $box[1], $box[2], $pad);
-        if ($hgt > 0) { $lay->fixHeight($hgt); }
-        return $lay;
-    }
-
-    /** A free-form panel at explicit coordinates (outside the flow). */
-    pub function panel(int $x, int $y, int $w, int $hgt): Panel {
-        return new Panel(ui_add($this->h, 12, "", $x, $y, $w, $hgt));
-    }
 }
-
-// ---------------------------------------------------------------------
-// Layout: a box inside a window. It has every Widgets factory method; the
-// only extra job is resizing its own card and telling the parent flow how
-// much taller it has become.
-// ---------------------------------------------------------------------
-
-class Layout extends Widgets {
-    public $frameHandle = 0;    // the card/section behind us, 0 if none
-    public $framePad = 18;
-    public $frameX = 0;
-    public $frameY = 0;
-    public $frameW = 0;
-    public $captionSpace = 0;
-    public $fixedH = 0;         // explicit height, 0 = auto
-    public $lastH = 0;
-
-    pub function __construct(int $win, string $dir, int $x, int $y, int $w) {
-        $this->_init($win, new Flow($dir, $x, $y, $w, 10));
-    }
-
-    /** Attach the panel drawn behind this layout. */
-    pub function _frame(int $handle, int $x, int $y, int $w, int $pad) {
-        $this->frameHandle = $handle;
-        $this->frameX = $x;
-        $this->frameY = $y;
-        $this->frameW = $w;
-        $this->framePad = $pad;
-    }
-
-    /** Pin the frame to an explicit height instead of auto-growing. */
-    pub function fixHeight(int $hgt) {
-        $this->fixedH = $hgt;
-        if ($this->frameHandle != 0) {
-            ui_move($this->frameHandle, $this->frameX, $this->frameY,
-                    $this->frameW, $hgt);
-        }
-        $this->_report($hgt);
-    }
-
-    /** Push a new height up to the parent flow. */
-    pub function _report(int $hgt) {
-        $d = $hgt - $this->lastH;
-        $this->lastH = $hgt;
-        if ($d <= 0 || $this->growInto == null) { return; }
-        $this->growInto->grow($d, $hgt);
-        /* Carry it further up. A column only bumps the row's flow, so without
-         * this the row itself never learns it got taller and whatever the app
-         * places after the row lands on top of it. Heights only ever grow, so
-         * the recursion stops as soon as an ancestor is unchanged. */
-        if ($this->up != null) { $this->up->_placed(); }
-    }
-
-    pub function _placed() {
-        $total = $this->flow->measure() + $this->captionSpace;
-        if ($this->fixedH > 0) { $total = $this->fixedH; }
-        elseif ($this->frameHandle != 0) {
-            $total = $total + $this->framePad * 2;
-            ui_move($this->frameHandle, $this->frameX, $this->frameY,
-                    $this->frameW, $total);
-        }
-        $this->_report($total);
-    }
-}
-
-// ---------------------------------------------------------------------
-// Menus
-// ---------------------------------------------------------------------
-
-class Menu {
-    pub int $h = 0;
-    pub int $seq = 0;
-
-    pub function __construct(int $handle) {
-        $this->h = $handle;
-    }
-
-    pub function item(string $label, $handler = null): MenuItem {
-        $this->seq = $this->seq + 1;
-        $id = 5000 + $this->seq;
-        $h = ui_menu_item($this->h, $label, $id);
-        ui_on($h, 1, function() use ($handler) {
-            if ($handler) { ($handler)(); }
-        });
-        return new MenuItem($h, $id);
-    }
-
-    pub function separator(): Menu {
-        ui_menu_sep($this->h);
-        return $this;
-    }
-}
-
-class MenuItem {
-    pub int $h = 0;
-    pub int $id = 0;
-    pub function __construct(int $handle, int $id) {
-        $this->h = $handle;
-        $this->id = $id;
-    }
-}
-
-// ---------------------------------------------------------------------
-// App: the window
-// ---------------------------------------------------------------------
-
 class App extends Widgets {
     pub int $winW = 720;
     public $winPad = 24;
@@ -1206,13 +714,6 @@ class App extends Widgets {
     }
 
     // ---- extras ------------------------------------------------------
-    pub function menu(string $label): Menu {
-        return new Menu(ui_menu($this->h, $label));
-    }
-    pub function _nextMenuId(): int {
-        $this->menuSeq = $this->menuSeq + 1;
-        return 5000 + $this->menuSeq;
-    }
     pub function every(int $ms, $handler) { ui_timer($ms, $handler); }
 
     // ---- dialogs -----------------------------------------------------
@@ -1225,43 +726,6 @@ class App extends Widgets {
     pub function error(string $text, string $title = "Error") {
         ui_msg($this->h, $title, $text, 2);
     }
-    pub function ask(string $text, string $title = "Question"): bool {
-        return ui_msg($this->h, $title, $text, 3) == 1;
-    }
-    pub function openFile(string $patterns = "All files|*.*"): string {
-        $r = ui_open_file($this->h, $patterns);
-        return $r === null ? "" : $r;
-    }
-    pub function saveFile(string $patterns = "All files|*.*"): string {
-        $r = ui_save_file($this->h, $patterns);
-        return $r === null ? "" : $r;
-    }
-    pub function folder(): string {
-        $r = ui_pick_folder($this->h);
-        return $r === null ? "" : $r;
-    }
-    pub function color(int $initial = 0x4C7DFF) {
-        return ui_pick_color($this->h, $initial);
-    }
-    pub function clip(string $text) { ui_clip_set($text); }
-    pub function paste(): string { return ui_clip_get(); }
-
-    // ---- scrolling ----------------------------------------------------
-    /** Scroll state of the window: [offset, contentHeight, viewportHeight].
-     * The wheel, PageUp/PageDown and Ctrl+Home/End all move this. */
-    pub function scroll(): array { return ui_scroll($this->h, 0, -1); }
-    /** Scroll by $dy pixels, or to an absolute offset when $to >= 0. */
-    pub function scrollBy(int $dy): App {
-        ui_scroll($this->h, $dy, -1);
-        return $this;
-    }
-    pub function scrollTo(int $y): App {
-        ui_scroll($this->h, 0, $y);
-        return $this;
-    }
-    pub function contentHeight(): int { $s = $this->scroll(); return $s[1]; }
-    pub function scrollOffset(): int { $s = $this->scroll(); return $s[0]; }
-
     // ---- run ---------------------------------------------------------
     /** Blocking desktop loop. Best with `hphp build`. */
     pub function run() { ui_run_main(); }
