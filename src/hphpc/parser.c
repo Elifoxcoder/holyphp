@@ -485,13 +485,13 @@ static StructField *parse_field(Parser *p, Vis vis, bool is_const) {
         f->name = intern(dup_text(vn));
         f->name_tok = *vn;
         if (ts_match(p->ts, T_COLON)) f->type = parse_type(p);
-    } else if (is_const && ts_check(p->ts, T_IDENT) && ts_peek2(p->ts)->kind == T_ASSIGN) {
-        const Token *vn = ts_expect(p->ts, T_IDENT, "constant name");
+    } else if (is_const && is_member_name_tok(ts_peek(p->ts)) && ts_peek2(p->ts)->kind == T_ASSIGN) {
+        const Token *vn = ts_advance(p->ts);
         f->name = intern(dup_text(vn));
         f->name_tok = *vn;
     } else {
         f->type = parse_type(p);
-        const Token *vn = (is_const && ts_check(p->ts, T_IDENT))
+        const Token *vn = (is_const && is_member_name_tok(ts_peek(p->ts)))
             ? ts_advance(p->ts)
             : ts_expect(p->ts, T_VAR, "field name");
         f->name = intern(dup_text(vn));

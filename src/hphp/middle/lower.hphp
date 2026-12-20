@@ -3596,6 +3596,7 @@ fn lower_expr_field(LowerCtx $c, AstExpr $e): LowerVal {
         if (array_key_exists($sfk, $c->static_fields)) {
             $gp = lower_emit_global_addr($c, strval($c->static_fields[$sfk]));
             $fty = lower_ast_to_ir_ty($e->field_res->type);
+            if ($fty == ir_ty_void()) { $fty = ir_ty_hval(); }
             return lower_val(lower_emit_load($c, $fty, $gp, 0), $fty);
         }
     }
@@ -6036,6 +6037,30 @@ fn lower_emit_fn_with_body(LowerCtx $c, AstFn $fn, array $body): void {
     lower_add_func($irfn);
 }
 
+fn lower_init_static_fields(LowerCtx $c): void {
+    $prog = lower_prog();
+    $nd = count($prog->decls);
+    for ($di = 0; $di < $nd; $di++) {
+        $d: AstDecl = $prog->decls[$di];
+        if ($d->kind != DK_CLASS() || $d->cls_decl == null) { continue; }
+        $cls = $d->cls_decl;
+        $nf = count($cls->fields);
+        for ($fi = 0; $fi < $nf; $fi++) {
+            $f: AstField = $cls->fields[$fi];
+            if (!$f->is_static || $f->dflt == null) { continue; }
+            $sfk = "sf:" . $cls->name . "::" . $f->name;
+            if (!array_key_exists($sfk, $c->static_fields)) { continue; }
+            $gsym = strval($c->static_fields[$sfk]);
+            $fty = lower_ast_to_ir_ty($f->type);
+            if ($fty == ir_ty_void()) { $fty = ir_ty_hval(); }
+            $gp = lower_emit_global_addr($c, $gsym);
+            $dv = lower_expr($c, $f->dflt);
+            $cv = lower_coerce_val($c, $dv, $f->dflt->type, $f->type);
+            lower_emit_store($c, $fty, $gp, 0, $cv->vreg);
+        }
+    }
+}
+
 fn lower_emit_hp_main(LowerCtx $c): void {
     $mfn = ir_func_new("hp_main", ir_ty_i64(), false);
     $eb = ir_func_new_block($mfn, "entry");
@@ -6066,6 +6091,7 @@ fn lower_emit_hp_main(LowerCtx $c): void {
         $zv = lower_zero_init_val($c, $gast, true);
         lower_emit_store($c, $gty, $gp, 0, $zv->vreg);
     }
+    lower_init_static_fields($c);
 
     $prog = lower_prog();
     lower_hoist_auto_vars($c, $prog->stmts, null);

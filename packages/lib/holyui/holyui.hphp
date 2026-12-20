@@ -1,7 +1,527 @@
-// HolyUI. The scene graph can be built and laid out without a native window.
+// HolyUI 1.2.0 - Cross-platform scene graph, cursors, themes and CSS engine.
+// The scene graph, layout and CSS cascade run both natively (GTK 3 / Win32) and headlessly.
+
+class Cursor {
+    public const int AUTO        = -1;
+    public const int DEFAULT     = 0;
+    public const int TEXT        = 1;
+    public const int HAND        = 2;
+    public const int POINTER     = 2;
+    public const int EW_RESIZE   = 3;
+    public const int COL_RESIZE  = 3;
+    public const int E_RESIZE    = 3;
+    public const int W_RESIZE    = 3;
+    public const int NS_RESIZE   = 4;
+    public const int ROW_RESIZE  = 4;
+    public const int N_RESIZE    = 4;
+    public const int S_RESIZE    = 4;
+    public const int MOVE        = 5;
+    public const int CROSSHAIR   = 6;
+    public const int NOT_ALLOWED = 7;
+    public const int WAIT        = 8;
+    public const int PROGRESS    = 9;
+    public const int NESW_RESIZE = 10;
+    public const int NE_RESIZE   = 10;
+    public const int SW_RESIZE   = 10;
+    public const int NWSE_RESIZE = 11;
+    public const int NW_RESIZE   = 11;
+    public const int SE_RESIZE   = 11;
+
+    public static function fromCss(string $name): int {
+        $n = strtolower(trim($name));
+        if ($n === "pointer" || $n === "hand") { return Cursor::HAND; }
+        if ($n === "text") { return Cursor::TEXT; }
+        if ($n === "default") { return Cursor::DEFAULT; }
+        if ($n === "wait") { return Cursor::WAIT; }
+        if ($n === "progress") { return Cursor::PROGRESS; }
+        if ($n === "crosshair") { return Cursor::CROSSHAIR; }
+        if ($n === "move") { return Cursor::MOVE; }
+        if ($n === "not-allowed") { return Cursor::NOT_ALLOWED; }
+        if ($n === "ew-resize" || $n === "col-resize" || $n === "e-resize" || $n === "w-resize") { return Cursor::EW_RESIZE; }
+        if ($n === "ns-resize" || $n === "row-resize" || $n === "n-resize" || $n === "s-resize") { return Cursor::NS_RESIZE; }
+        if ($n === "nesw-resize" || $n === "ne-resize" || $n === "sw-resize") { return Cursor::NESW_RESIZE; }
+        if ($n === "nwse-resize" || $n === "nw-resize" || $n === "se-resize") { return Cursor::NWSE_RESIZE; }
+        if ($n === "auto") { return Cursor::AUTO; }
+        return -2;
+    }
+
+    public static function toCss(int $cursor): string {
+        if ($cursor == Cursor::DEFAULT) { return "default"; }
+        if ($cursor == Cursor::TEXT) { return "text"; }
+        if ($cursor == Cursor::HAND) { return "pointer"; }
+        if ($cursor == Cursor::EW_RESIZE) { return "ew-resize"; }
+        if ($cursor == Cursor::NS_RESIZE) { return "ns-resize"; }
+        if ($cursor == Cursor::MOVE) { return "move"; }
+        if ($cursor == Cursor::CROSSHAIR) { return "crosshair"; }
+        if ($cursor == Cursor::NOT_ALLOWED) { return "not-allowed"; }
+        if ($cursor == Cursor::WAIT) { return "wait"; }
+        if ($cursor == Cursor::PROGRESS) { return "progress"; }
+        if ($cursor == Cursor::NESW_RESIZE) { return "nesw-resize"; }
+        if ($cursor == Cursor::NWSE_RESIZE) { return "nwse-resize"; }
+        return "auto";
+    }
+}
+
+class Theme {
+    public const string BAREBONES = "barebones";
+    public const string NATIVE    = "native";
+    public const string STUDIO    = "studio";
+    public const string LIGHT     = "light";
+    public const string DARK      = "dark";
+
+    public static function normalize(string $name): string {
+        $n = strtolower(trim($name));
+        if ($n === "barebones" || $n === "native" || $n === "studio" || $n === "light" || $n === "dark") {
+            return $n;
+        }
+        throw new Exception("HolyUI: unknown theme '" . $name . "'");
+    }
+
+    public static function cssFor(string $theme): string {
+        $t = Theme::normalize($theme);
+        if ($t === Theme::NATIVE) {
+            return "";
+        }
+        if ($t === Theme::BAREBONES) {
+            $css = "window { background-color: #f6f6f6; color: #1f1f1f; font-size: 14px; }\n";
+            $css .= "label { background-color: transparent; color: #1f1f1f; }\n";
+            $css .= "button { background-color: #e8e8e8; color: #1f1f1f; border: 1px solid #c6c6c6; border-radius: 4px; padding: 6px 12px; cursor: pointer; }\n";
+            $css .= "button:hover { background-color: #dcdcdc; }\n";
+            $css .= "button:active { background-color: #cfcfcf; }\n";
+            $css .= "button:focus { border-color: #666666; }\n";
+            $css .= "button:disabled { opacity: 0.5; cursor: not-allowed; }\n";
+            $css .= "textfield { background-color: #ffffff; color: #1f1f1f; border: 1px solid #c6c6c6; border-radius: 4px; padding: 4px 8px; cursor: text; }\n";
+            $css .= "textfield:focus { border-color: #666666; }\n";
+            $css .= "textfield:disabled { opacity: 0.5; }\n";
+            $css .= "checkbox { color: #1f1f1f; cursor: pointer; }\n";
+            $css .= "checkbox:disabled { opacity: 0.5; cursor: not-allowed; }\n";
+            $css .= "progressbar { background-color: #e2e2e2; color: #4a4a4a; border-radius: 4px; }\n";
+            return $css;
+        }
+        if ($t === Theme::STUDIO) {
+            $css = "window { background-color: #f4f7f5; color: #182822; font-family: Lato, \"Noto Sans\", sans-serif; font-size: 14px; }\n";
+            $css .= "label { background-color: transparent; color: #182822; }\n";
+            $css .= "button { background-color: #147d5d; color: #ffffff; border: 0; border-radius: 9px; padding: 8px 16px; font-weight: 700; cursor: pointer; }\n";
+            $css .= "button:hover { background-color: #0d6248; }\n";
+            $css .= "button:active { background-color: #094a36; }\n";
+            $css .= "button:focus { outline: 2px solid #58ac91; }\n";
+            $css .= "button:disabled { background-color: #e1e9e5; color: #81948b; cursor: not-allowed; }\n";
+            $css .= "textfield { background-color: #ffffff; color: #182822; border: 1px solid #cedbd3; border-radius: 9px; padding: 6px 13px; cursor: text; }\n";
+            $css .= "textfield:focus { border-color: #11835e; }\n";
+            $css .= "textfield:disabled { background-color: #eef3f0; color: #81948b; }\n";
+            $css .= "checkbox { color: #182822; font-weight: 500; cursor: pointer; }\n";
+            $css .= "checkbox:checked { color: #13815f; }\n";
+            $css .= "checkbox:disabled { opacity: 0.5; cursor: not-allowed; }\n";
+            $css .= "progressbar { background-color: #e6eee9; color: #159469; border-radius: 8px; }\n";
+            $css .= ".secondary { background-color: #ffffff; color: #293e35; border: 1px solid #d7e1db; }\n";
+            $css .= ".secondary:hover { background-color: #e4f3eb; color: #106d50; }\n";
+            $css .= ".ghost { background-color: transparent; color: #107b59; border: 0; }\n";
+            $css .= ".ghost:hover { background-color: #e4f3eb; color: #106d50; }\n";
+            $css .= ".card { background-color: #ffffff; border: 1px solid #dde6e0; border-radius: 16px; }\n";
+            $css .= ".muted { color: #697971; }\n";
+            return $css;
+        }
+        if ($t === Theme::LIGHT) {
+            $css = "window { background-color: #f8fafc; color: #0f172a; font-family: \"Inter\", \"Segoe UI\", \"Noto Sans\", sans-serif; font-size: 14px; }\n";
+            $css .= "label { background-color: transparent; color: #0f172a; }\n";
+            $css .= "button { background-color: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 16px; font-weight: 600; cursor: pointer; }\n";
+            $css .= "button:hover { background-color: #f1f5f9; border-color: #94a3b8; }\n";
+            $css .= "button:active { background-color: #e2e8f0; }\n";
+            $css .= "button:focus { border-color: #2563eb; }\n";
+            $css .= "button:disabled { opacity: 0.5; cursor: not-allowed; }\n";
+            $css .= "textfield { background-color: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 8px; padding: 6px 12px; cursor: text; }\n";
+            $css .= "textfield:focus { border-color: #2563eb; }\n";
+            $css .= "textfield:disabled { background-color: #f1f5f9; color: #94a3b8; }\n";
+            $css .= "checkbox { color: #0f172a; cursor: pointer; }\n";
+            $css .= "checkbox:disabled { opacity: 0.5; cursor: not-allowed; }\n";
+            $css .= "progressbar { background-color: #e2e8f0; color: #2563eb; border-radius: 8px; }\n";
+            $css .= ".primary { background-color: #2563eb; color: #ffffff; border: 0; }\n";
+            $css .= ".primary:hover { background-color: #1d4ed8; }\n";
+            $css .= ".primary:active { background-color: #1e40af; }\n";
+            $css .= ".danger { background-color: #dc2626; color: #ffffff; border: 0; }\n";
+            $css .= ".danger:hover { background-color: #b91c1c; }\n";
+            $css .= ".muted { color: #64748b; }\n";
+            return $css;
+        }
+        // Theme::DARK
+        $css = "window { background-color: #0f172a; color: #f1f5f9; font-family: \"Inter\", \"Segoe UI\", \"Noto Sans\", sans-serif; font-size: 14px; }\n";
+        $css .= "label { background-color: transparent; color: #f1f5f9; }\n";
+        $css .= "button { background-color: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 8px; padding: 8px 16px; font-weight: 600; cursor: pointer; }\n";
+        $css .= "button:hover { background-color: #334155; border-color: #475569; }\n";
+        $css .= "button:active { background-color: #475569; }\n";
+        $css .= "button:focus { border-color: #3b82f6; }\n";
+        $css .= "button:disabled { opacity: 0.45; cursor: not-allowed; }\n";
+        $css .= "textfield { background-color: #1e293b; color: #f1f5f9; border: 1px solid #334155; border-radius: 8px; padding: 6px 12px; cursor: text; }\n";
+        $css .= "textfield:focus { border-color: #3b82f6; }\n";
+        $css .= "textfield:disabled { background-color: #0f172a; color: #64748b; }\n";
+        $css .= "checkbox { color: #f1f5f9; cursor: pointer; }\n";
+        $css .= "checkbox:disabled { opacity: 0.45; cursor: not-allowed; }\n";
+        $css .= "progressbar { background-color: #1e293b; color: #3b82f6; border-radius: 8px; }\n";
+        $css .= ".primary { background-color: #3b82f6; color: #ffffff; border: 0; }\n";
+        $css .= ".primary:hover { background-color: #2563eb; }\n";
+        $css .= ".primary:active { background-color: #1d4ed8; }\n";
+        $css .= ".danger { background-color: #ef4444; color: #ffffff; border: 0; }\n";
+        $css .= ".danger:hover { background-color: #dc2626; }\n";
+        $css .= ".muted { color: #94a3b8; }\n";
+        return $css;
+    }
+}
+
+// =====================================================================
+// Cross-platform CSS parser, selector engine and cascade resolver
+// =====================================================================
+
+class CssSimpleSelector {
+    public string $tag = "";
+    public string $id = "";
+    public array $classes = [];
+    public array $pseudos = [];
+    public bool $universal = false;
+    public bool $directChild = false;
+}
+
+class CssRule {
+    public array $chain = [];       // array of CssSimpleSelector, root-to-subject
+    public array $declarations = []; // prop => value
+    public int $specificity = 0;
+    public int $order = 0;
+}
+
+function holyui_css_simple($v): CssSimpleSelector { return $v; }
+function holyui_css_rule($v): CssRule { return $v; }
+
+function holyui_css_norm_tag(string $tag): string {
+    $t = strtolower(trim($tag));
+    if ($t === "input" || $t === "entry" || $t === "text-field") { return "textfield"; }
+    if ($t === "checkbutton" || $t === "check-box") { return "checkbox"; }
+    if ($t === "progress" || $t === "progress-bar") { return "progressbar"; }
+    return $t;
+}
+
+function holyui_css_strip_comments(string $css): string {
+    $out = "";
+    $len = strlen($css);
+    $i = 0;
+    while ($i < $len) {
+        if ($i + 1 < $len && substr($css, $i, 2) === "/*") {
+            $end = strpos($css, "*/", $i + 2);
+            if ($end === false) { break; }
+            $i = intval($end) + 2;
+        } else {
+            $out .= substr($css, $i, 1);
+            $i++;
+        }
+    }
+    return $out;
+}
+
+function holyui_css_parse_declarations(string $body): array {
+    $decls = [];
+    $parts = explode(";", $body);
+    foreach ($parts as $raw) {
+        $entry = trim($raw);
+        if ($entry === "") { continue; }
+        $colon = strpos($entry, ":");
+        if ($colon === false) { continue; }
+        $ci = intval($colon);
+        $prop = strtolower(trim(substr($entry, 0, $ci)));
+        $val = trim(substr($entry, $ci + 1));
+        if ($prop === "" || $val === "") { continue; }
+        if ($prop === "background" && !str_contains(strtolower($val), "gradient") && !str_contains(strtolower($val), "url(")) {
+            $decls["background-color"] = $val;
+        } else {
+            $decls[$prop] = $val;
+        }
+    }
+    return $decls;
+}
+
+function holyui_css_parse_simple(string $token, bool $directChild): CssSimpleSelector {
+    $sel = new CssSimpleSelector();
+    $sel->directChild = $directChild;
+    $len = strlen($token);
+    $i = 0;
+    while ($i < $len) {
+        $ch = substr($token, $i, 1);
+        if ($ch === "*") {
+            $sel->universal = true;
+            $i++;
+        } elseif ($ch === "#" || $ch === "." || $ch === ":") {
+            $i++;
+            if ($ch === ":" && $i < $len && substr($token, $i, 1) === ":") { $i++; }
+            $start = $i;
+            while ($i < $len) {
+                $c = substr($token, $i, 1);
+                if ($c === "#" || $c === "." || $c === ":" || $c === "*") { break; }
+                $i++;
+            }
+            $name = substr($token, $start, $i - $start);
+            if ($name !== "") {
+                if ($ch === "#") { $sel->id = $name; }
+                elseif ($ch === ".") { $sel->classes[] = $name; }
+                else { $sel->pseudos[] = strtolower($name); }
+            }
+        } else {
+            $start = $i;
+            while ($i < $len) {
+                $c = substr($token, $i, 1);
+                if ($c === "#" || $c === "." || $c === ":" || $c === "*") { break; }
+                $i++;
+            }
+            $name = substr($token, $start, $i - $start);
+            if ($name !== "") {
+                $sel->tag = holyui_css_norm_tag($name);
+            }
+        }
+    }
+    return $sel;
+}
+
+function holyui_css_parse_selector_chain(string $raw): array {
+    $s = trim($raw);
+    if ($s === "") { return []; }
+    $s = str_replace(">", " > ", $s);
+    $s = str_replace("\t", " ", $s);
+    $s = str_replace("\n", " ", $s);
+    $s = str_replace("\r", " ", $s);
+    $pieces = explode(" ", $s);
+    $chain = [];
+    $nextDirect = false;
+    foreach ($pieces as $piece) {
+        $tok = trim($piece);
+        if ($tok === "") { continue; }
+        if ($tok === ">") {
+            $nextDirect = true;
+            continue;
+        }
+        $chain[] = holyui_css_parse_simple($tok, $nextDirect);
+        $nextDirect = false;
+    }
+    return $chain;
+}
+
+function holyui_css_specificity(array $chain): int {
+    $ids = 0;
+    $cls = 0;
+    $tags = 0;
+    foreach ($chain as $item) {
+        $s = holyui_css_simple($item);
+        if ($s->id !== "") { $ids++; }
+        $cls += count($s->classes) + count($s->pseudos);
+        if ($s->tag !== "") { $tags++; }
+    }
+    return $ids * 10000 + $cls * 100 + $tags;
+}
+
+function holyui_css_parse(string $css, int $startOrder = 0): array {
+    $clean = holyui_css_strip_comments($css);
+    $rules = [];
+    $order = $startOrder;
+    $len = strlen($clean);
+    $pos = 0;
+    while ($pos < $len) {
+        $open = strpos($clean, "{", $pos);
+        if ($open === false) { break; }
+        $oi = intval($open);
+        $close = strpos($clean, "}", $oi + 1);
+        if ($close === false) { break; }
+        $ci = intval($close);
+        $selText = trim(substr($clean, $pos, $oi - $pos));
+        $bodyText = trim(substr($clean, $oi + 1, $ci - $oi - 1));
+        $pos = $ci + 1;
+        if ($selText === "" || $bodyText === "") { continue; }
+        $decls = holyui_css_parse_declarations($bodyText);
+        if (count($decls) == 0) { continue; }
+        $selectors = explode(",", $selText);
+        foreach ($selectors as $oneSel) {
+            $chain = holyui_css_parse_selector_chain($oneSel);
+            if (count($chain) == 0) { continue; }
+            $rule = new CssRule();
+            $rule->chain = $chain;
+            $rule->declarations = $decls;
+            $rule->specificity = holyui_css_specificity($chain);
+            $rule->order = $order;
+            $order++;
+            $rules[] = $rule;
+        }
+    }
+    return $rules;
+}
+
+function holyui_css_match_simple_node(CssSimpleSelector $s, Node $node, string $pseudo): bool {
+    if ($s->tag !== "" && $s->tag !== $node->getTypeName()) { return false; }
+    if ($s->id !== "" && $s->id !== $node->id) { return false; }
+    foreach ($s->classes as $cls) {
+        if (!$node->hasStyleClass(strval($cls))) { return false; }
+    }
+    if (count($s->pseudos) > 0) {
+        foreach ($s->pseudos as $ps) {
+            $p = strval($ps);
+            if ($pseudo === "") { return false; }
+            if ($p !== $pseudo) { return false; }
+        }
+    }
+    return true;
+}
+
+function holyui_css_match_chain_at(array $chain, int $idx, Node $node, string $pseudo): bool {
+    $s = holyui_css_simple($chain[$idx]);
+    if (!holyui_css_match_simple_node($s, $node, $idx == count($chain) - 1 ? $pseudo : "")) {
+        return false;
+    }
+    if ($idx == 0) { return true; }
+    if ($s->directChild) {
+        if ($node->parentNode != null) {
+            return holyui_css_match_chain_at($chain, $idx - 1, $node->parentNode, "");
+        }
+        if ($idx == 1) {
+            $prev = holyui_css_simple($chain[0]);
+            return ($prev->tag === "window" || $prev->universal) && $prev->id === "" && count($prev->classes) == 0 && count($prev->pseudos) == 0;
+        }
+        return false;
+    }
+    $anc = $node->parentNode;
+    while ($anc != null) {
+        if (holyui_css_match_chain_at($chain, $idx - 1, $anc, "")) { return true; }
+        $anc = $anc->parentNode;
+    }
+    if ($idx == 1) {
+        $prev = holyui_css_simple($chain[0]);
+        return ($prev->tag === "window" || $prev->universal) && $prev->id === "" && count($prev->classes) == 0 && count($prev->pseudos) == 0;
+    }
+    return false;
+}
+
+function holyui_css_match_window(CssRule $rule): bool {
+    if (count($rule->chain) != 1) { return false; }
+    $s = holyui_css_simple($rule->chain[0]);
+    if ($s->id !== "" || count($s->classes) > 0 || count($s->pseudos) > 0) { return false; }
+    return $s->tag === "window" || $s->universal;
+}
+
+function holyui_css_sort_rules(array $matched): array {
+    $n = count($matched);
+    for ($i = 1; $i < $n; $i++) {
+        $key = holyui_css_rule($matched[$i]);
+        $j = $i - 1;
+        while ($j >= 0) {
+            $cur = holyui_css_rule($matched[$j]);
+            if ($cur->specificity > $key->specificity ||
+                ($cur->specificity == $key->specificity && $cur->order > $key->order)) {
+                $matched[$j + 1] = $cur;
+                $j--;
+            } else {
+                break;
+            }
+        }
+        $matched[$j + 1] = $key;
+    }
+    return $matched;
+}
+
+function holyui_css_resolve_node(array $rules, Node $node, string $pseudo = ""): array {
+    $matched = [];
+    $ps = strtolower(trim($pseudo));
+    if (str_starts_with($ps, ":")) { $ps = substr($ps, 1); }
+    foreach ($rules as $item) {
+        $rule = holyui_css_rule($item);
+        $last = count($rule->chain) - 1;
+        if ($last >= 0 && holyui_css_match_chain_at($rule->chain, $last, $node, $ps)) {
+            $matched[] = $rule;
+        }
+    }
+    $sorted = holyui_css_sort_rules($matched);
+    $props = [];
+    foreach ($sorted as $item) {
+        $rule = holyui_css_rule($item);
+        foreach ($rule->declarations as $k => $v) {
+            $props[strval($k)] = strval($v);
+        }
+    }
+    if ($node->inlineStyle !== "") {
+        $inline = holyui_css_parse_declarations($node->inlineStyle);
+        foreach ($inline as $k => $v) {
+            $props[strval($k)] = strval($v);
+        }
+    }
+    return $props;
+}
+
+function holyui_css_resolve_window(array $rules): array {
+    $matched = [];
+    foreach ($rules as $item) {
+        $rule = holyui_css_rule($item);
+        if (holyui_css_match_window($rule)) { $matched[] = $rule; }
+    }
+    $sorted = holyui_css_sort_rules($matched);
+    $props = [];
+    foreach ($sorted as $item) {
+        $rule = holyui_css_rule($item);
+        foreach ($rule->declarations as $k => $v) {
+            $props[strval($k)] = strval($v);
+        }
+    }
+    return $props;
+}
+
+function holyui_css_diff(array $base, array $state): array {
+    $diff = [];
+    foreach ($state as $k => $v) {
+        $ks = strval($k);
+        $vs = strval($v);
+        if (!array_key_exists($ks, $base) || strval($base[$ks]) !== $vs) {
+            $diff[$ks] = $vs;
+        }
+    }
+    return $diff;
+}
+
+function holyui_gtk_tag_for_kind(int $kind): string {
+    if ($kind == 2) { return "button"; }
+    if ($kind == 3) { return "label"; }
+    if ($kind == 4) { return "entry"; }
+    if ($kind == 5) { return "checkbutton"; }
+    if ($kind == 8) { return "progressbar"; }
+    return "";
+}
+
+function holyui_format_gtk_decls(array $props, int $kind): string {
+    $out = "";
+    foreach ($props as $k => $v) {
+        $prop = strval($k);
+        $val = strval($v);
+        if ($prop === "cursor") { continue; }
+        if ($kind == 8 && ($prop === "background-color" || $prop === "color")) { continue; }
+        if ($prop === "background-color" && $kind == 2) {
+            $out .= "background-image: none; background-color: " . $val . "; ";
+        } elseif ($prop === "border" && ($val === "0" || $val === "none")) {
+            $out .= "border: 0; box-shadow: none; ";
+        } else {
+            $out .= $prop . ": " . $val . "; ";
+        }
+    }
+    if ($kind == 2 || $kind == 4) {
+        $out .= "min-height: 0; min-width: 0; ";
+    }
+    return trim($out);
+}
+
+function holyui_format_win_decls(array $props): string {
+    $out = "";
+    foreach ($props as $k => $v) {
+        $out .= strval($k) . ": " . strval($v) . "; ";
+    }
+    return trim($out);
+}
+
+// =====================================================================
+// Scene Graph Nodes
+// =====================================================================
+
 class Node {
     public int $kind = 0;
     public int $handle = 0;
+    public int $nodeUid = 0;
     public int $x = 0;
     public int $y = 0;
     public int $width = 0;
@@ -13,14 +533,141 @@ class Node {
     public bool $selected = false;
     public int $progress = 0;
     public string $text = "";
+    public string $id = "";
+    public array $styleClasses = [];
+    public string $inlineStyle = "";
+    public int $cursor = -1;
     public $action = null;
     public $change = null;
     public bool $horizontal = false;
     public int $spacing = 0;
     public int $padding = 0;
     public array $children = [];
+    public Node $parentNode = null;
+    public Scene $scene = null;
     public bool $attached = false;
     public bool $sealed = false;
+
+    public function getTypeName(): string {
+        if ($this->kind == 2) { return "button"; }
+        if ($this->kind == 3) { return "label"; }
+        if ($this->kind == 4) { return "textfield"; }
+        if ($this->kind == 5) { return "checkbox"; }
+        if ($this->kind == 8) { return "progressbar"; }
+        return $this->horizontal ? "hbox" : "vbox";
+    }
+
+    public function setId(string $id) {
+        $this->id = trim($id);
+        $this->refreshStyles();
+    }
+    public function getId(): string { return $this->id; }
+
+    public function addStyleClass(string $class) {
+        $parts = explode(" ", trim($class));
+        $changed = false;
+        foreach ($parts as $p) {
+            $c = trim($p);
+            if ($c === "" || $this->hasStyleClass($c)) { continue; }
+            $this->styleClasses[] = $c;
+            $changed = true;
+        }
+        if ($changed) { $this->refreshStyles(); }
+    }
+
+    public function removeStyleClass(string $class) {
+        $target = trim($class);
+        if ($target === "") { return; }
+        $next = [];
+        $changed = false;
+        foreach ($this->styleClasses as $c) {
+            if (strval($c) === $target) {
+                $changed = true;
+            } else {
+                $next[] = strval($c);
+            }
+        }
+        if ($changed) {
+            $this->styleClasses = $next;
+            $this->refreshStyles();
+        }
+    }
+
+    public function hasStyleClass(string $class): bool {
+        $target = trim($class);
+        foreach ($this->styleClasses as $c) {
+            if (strval($c) === $target) { return true; }
+        }
+        return false;
+    }
+
+    public function getStyleClasses(): array { return $this->styleClasses; }
+
+    public function setStyle(string $css) {
+        $this->inlineStyle = trim($css);
+        $this->refreshStyles();
+    }
+    public function getStyle(): string { return $this->inlineStyle; }
+
+    public function setCursor(int $cursor) {
+        $this->cursor = $cursor;
+        $this->applyNativeCursor();
+    }
+    public function getCursor(): int { return $this->cursor; }
+
+    public function getComputedStyle(string $pseudo = ""): array {
+        $rules = ($this->scene != null) ? $this->scene->compiledRules() : holyui_css_parse(Theme::cssFor(Theme::BAREBONES));
+        return holyui_css_resolve_node($rules, $this, $pseudo);
+    }
+
+    public function getEffectiveCursor(): int {
+        if ($this->cursor >= 0) { return $this->cursor; }
+        $base = $this->getComputedStyle("");
+        $cur = Cursor::AUTO;
+        if (array_key_exists("cursor", $base)) {
+            $c = Cursor::fromCss(strval($base["cursor"]));
+            if ($c >= -1) { $cur = $c; }
+        }
+        if (!$this->disabled) {
+            $hov = $this->getComputedStyle("hover");
+            if (array_key_exists("cursor", $hov)) {
+                $c = Cursor::fromCss(strval($hov["cursor"]));
+                if ($c >= -1) { $cur = $c; }
+            }
+        } else {
+            $dis = $this->getComputedStyle("disabled");
+            if (array_key_exists("cursor", $dis)) {
+                $c = Cursor::fromCss(strval($dis["cursor"]));
+                if ($c >= -1) { $cur = $c; }
+            }
+        }
+        return $cur;
+    }
+
+    public function applyNativeCursor() {
+        if ($this->handle > 0) {
+            ui_cursor($this->handle, $this->getEffectiveCursor());
+        }
+    }
+
+    public function refreshStyles() {
+        if ($this->scene != null) {
+            $this->scene->syncNativeStyles();
+        } else {
+            $this->applyNativeCursor();
+        }
+    }
+
+    public function bindScene(Scene $scene) {
+        $this->scene = $scene;
+        if ($this->nodeUid == 0) {
+            $this->nodeUid = $scene->nextNodeUid();
+        }
+        foreach ($this->children as $item) {
+            $child = holyui_node($item);
+            $child->bindScene($scene);
+        }
+    }
 
     public function setPadding(int $pixels) { $this->padding = max(0, $pixels); }
     public function add($value) {
@@ -29,7 +676,11 @@ class Node {
             throw new Exception("HolyUI: add an unparented node before show()");
         }
         $child->attached = true;
+        $child->parentNode = $this;
         $this->children[] = $child;
+        if ($this->scene != null) {
+            $child->bindScene($this->scene);
+        }
     }
     public function setPrefSize(int $w, int $h) {
         $this->prefWidth = max(0, $w);
@@ -38,7 +689,10 @@ class Node {
     public function setGrow(bool $value) { $this->grow = $value; }
     public function setDisable(bool $value) {
         $this->disabled = $value;
-        if ($this->handle > 0) { ui_enable($this->handle, !$value); }
+        if ($this->handle > 0) {
+            ui_enable($this->handle, !$value);
+            $this->applyNativeCursor();
+        }
     }
     public function getText(): string { return $this->text; }
     public function setText(string $value) {
@@ -154,7 +808,6 @@ class Node {
         ui_enable($id, !$this->disabled);
         $node = $this;
         if ($this->kind == 2) {
-            ui_style($id, 1);
             ui_on($id, 1, function() use ($node) { $node->fire(); });
         }
         if ($this->kind == 4) {
@@ -179,14 +832,24 @@ class Node {
         }
         if ($this->kind == 8) { ui_progress($id, $this->progress); }
     }
+
+    public function collectControls(array &$out) {
+        if ($this->kind != 0) {
+            $out[] = $this;
+            return;
+        }
+        foreach ($this->children as $item) {
+            $child = holyui_node($item);
+            $child->collectControls($out);
+        }
+    }
 }
 
-// HolyPHP 2.2 checks subclass arguments more strictly than return values.
+// HolyPHP checks subclass arguments more strictly than return values.
 function holyui_node($value): Node { return $value; }
 
 class VBox extends Node {
     public function __construct(int $gap = 8) { $this->spacing = max(0, $gap); }
-
 }
 class HBox extends Node {
     public function __construct(int $gap = 8) {
@@ -232,18 +895,238 @@ class Scene {
     public Node $root;
     public int $width;
     public int $height;
+    public string $theme = "barebones";
+    public array $stylesheets = [];
+    public int $windowHandle = 0;
+    public int $uidSeq = 0;
+    public bool $rulesDirty = true;
+    public array $cachedRules = [];
+
     public function __construct($value, int $width = 640, int $height = 400) {
         $root = holyui_node($value);
         if ($root->attached) { throw new Exception("HolyUI: scene root already in use"); }
         $root->attached = true;
         $this->root = $root;
+        $this->root->bindScene($this);
         $this->layout($width, $height);
     }
+
+    public function nextNodeUid(): int {
+        $this->uidSeq++;
+        return $this->uidSeq;
+    }
+
+    public function setTheme(string $theme) {
+        $this->theme = Theme::normalize($theme);
+        $this->rulesDirty = true;
+        $this->syncNativeStyles();
+    }
+    public function getTheme(): string { return $this->theme; }
+
+    public function addCss(string $css) {
+        if (trim($css) === "") { return; }
+        $this->stylesheets[] = $css;
+        $this->rulesDirty = true;
+        $this->syncNativeStyles();
+    }
+
+    public function addStylesheet(string $path) {
+        if (!file_exists($path)) {
+            throw new Exception("HolyUI: stylesheet not found: " . $path);
+        }
+        $content = file_get_contents($path);
+        if ($content === false) {
+            throw new Exception("HolyUI: failed to read stylesheet: " . $path);
+        }
+        $this->addCss(strval($content));
+    }
+
+    public function clearStylesheets() {
+        $this->stylesheets = [];
+        $this->rulesDirty = true;
+        $this->syncNativeStyles();
+    }
+
+    public function compiledRules(): array {
+        if (!$this->rulesDirty) { return $this->cachedRules; }
+        $all = [];
+        $order = 0;
+        $themeCss = Theme::cssFor($this->theme);
+        if ($themeCss !== "") {
+            $tr = holyui_css_parse($themeCss, $order);
+            foreach ($tr as $r) {
+                $all[] = $r;
+                $order++;
+            }
+        }
+        foreach ($this->stylesheets as $sheet) {
+            $sr = holyui_css_parse(strval($sheet), $order);
+            foreach ($sr as $r) {
+                $all[] = $r;
+                $order++;
+            }
+        }
+        $this->cachedRules = $all;
+        $this->rulesDirty = false;
+        return $all;
+    }
+
     public function layout(int $width, int $height) {
         $this->width = max(1, $width);
         $this->height = max(1, $height);
         $this->root->measure();
         $this->root->place(0, 0, $this->width, $this->height);
+    }
+
+    public function buildGtkStylesheet(): string {
+        $controls = [];
+        $this->root->collectControls($controls);
+        $hasInline = false;
+        foreach ($controls as $item) {
+            $n = holyui_node($item);
+            if ($n->inlineStyle !== "") { $hasInline = true; break; }
+        }
+        if ($this->theme === Theme::NATIVE && count($this->stylesheets) == 0 && !$hasInline) {
+            return "";
+        }
+        $rules = $this->compiledRules();
+        $out = "";
+        $winProps = holyui_css_resolve_window($rules);
+        if (count($winProps) > 0) {
+            $wd = holyui_format_gtk_decls($winProps, 0);
+            if ($wd !== "") {
+                $out .= "window { " . $wd . " }\n";
+            }
+            if (array_key_exists("font-family", $winProps) || array_key_exists("font-size", $winProps)) {
+                $gd = "";
+                if (array_key_exists("font-family", $winProps)) {
+                    $gd .= "font-family: " . strval($winProps["font-family"]) . "; ";
+                }
+                if (array_key_exists("font-size", $winProps)) {
+                    $gd .= "font-size: " . strval($winProps["font-size"]) . "; ";
+                }
+                $out .= "* { " . $gd . "text-shadow: none; -gtk-icon-shadow: none; }\n";
+            }
+        }
+        if ($this->theme === Theme::STUDIO) {
+            $out .= "checkbutton check { min-height: 16px; min-width: 16px; margin-right: 9px; border: 1px solid #bccdc3; border-radius: 5px; background: white; }\n";
+            $out .= "checkbutton check:checked { background: #13815f; color: white; border-color: #13815f; }\n";
+        }
+        $states = ["hover", "focus", "active", "disabled", "checked"];
+        foreach ($controls as $item) {
+            $node = holyui_node($item);
+            $tag = holyui_gtk_tag_for_kind($node->kind);
+            if ($tag === "") { continue; }
+            $cls = "holyui-n" . strval($node->nodeUid);
+            $base = holyui_css_resolve_node($rules, $node, "");
+            $bd = holyui_format_gtk_decls($base, $node->kind);
+            if ($bd !== "") {
+                $out .= $tag . "." . $cls . " { " . $bd . " }\n";
+            }
+            if ($node->kind == 2 || $node->kind == 5) {
+                $out .= $tag . "." . $cls . " label { color: inherit; font: inherit; }\n";
+            }
+            if ($node->kind == 8) {
+                if (array_key_exists("background-color", $base) || array_key_exists("border-radius", $base)) {
+                    $td = "min-height: 9px; border: 0; ";
+                    if (array_key_exists("background-color", $base)) {
+                        $td .= "background-color: " . strval($base["background-color"]) . "; ";
+                    }
+                    if (array_key_exists("border-radius", $base)) {
+                        $td .= "border-radius: " . strval($base["border-radius"]) . "; ";
+                    }
+                    $out .= "progressbar." . $cls . " trough { " . $td . "}\n";
+                }
+                if (array_key_exists("color", $base) || array_key_exists("border-radius", $base)) {
+                    $pd = "min-height: 9px; border: 0; ";
+                    if (array_key_exists("color", $base)) {
+                        $pd .= "background-color: " . strval($base["color"]) . "; ";
+                    }
+                    if (array_key_exists("border-radius", $base)) {
+                        $pd .= "border-radius: " . strval($base["border-radius"]) . "; ";
+                    }
+                    $out .= "progressbar." . $cls . " progress { " . $pd . "}\n";
+                }
+            }
+            foreach ($states as $st) {
+                $stProps = holyui_css_resolve_node($rules, $node, $st);
+                $diff = holyui_css_diff($base, $stProps);
+                if (count($diff) == 0) { continue; }
+                $sd = holyui_format_gtk_decls($diff, $node->kind);
+                if ($sd !== "") {
+                    $out .= $tag . "." . $cls . ":" . $st . " { " . $sd . " }\n";
+                }
+            }
+        }
+        return $out;
+    }
+
+    public function buildWinNodeCss($value): string {
+        $node = holyui_node($value);
+        $rules = $this->compiledRules();
+        $base = holyui_css_resolve_node($rules, $node, "");
+        $out = "";
+        $bd = holyui_format_win_decls($base);
+        if ($bd !== "") {
+            $out .= "{ " . $bd . " }\n";
+        }
+        $states = ["hover", "focus", "active", "disabled", "checked"];
+        foreach ($states as $st) {
+            $stProps = holyui_css_resolve_node($rules, $node, $st);
+            $diff = holyui_css_diff($base, $stProps);
+            if (count($diff) == 0) { continue; }
+            $sd = holyui_format_win_decls($diff);
+            if ($sd !== "") {
+                $out .= ":" . $st . " { " . $sd . " }\n";
+            }
+        }
+        return $out;
+    }
+
+    public function applyWinBaseTheme(int $win) {
+        $t = $this->theme;
+        if ($t === Theme::STUDIO) {
+            ui_theme($win, 0xF4F7F5, 0xFFFFFF, 0xE6EEE9, 0x182822, 0x697971, 0x147D5D, 0xFFFFFF, 0xCEDBD3, 9, 10, 16, 28, 0);
+        } elseif ($t === Theme::DARK) {
+            ui_theme($win, 0x0F172A, 0x1E293B, 0x334155, 0xF1F5F9, 0x94A3B8, 0x3B82F6, 0xFFFFFF, 0x334155, 8, 10, 16, 28, 1);
+        } elseif ($t === Theme::LIGHT) {
+            ui_theme($win, 0xF8FAFC, 0xFFFFFF, 0xF1F5F9, 0x0F172A, 0x64748B, 0x2563EB, 0xFFFFFF, 0xCBD5E1, 8, 10, 16, 28, 0);
+        } else {
+            ui_theme($win, 0xF6F6F6, 0xE8E8E8, 0xFFFFFF, 0x1F1F1F, 0x666666, 0x4A4A4A, 0xFFFFFF, 0xC6C6C6, 4, 10, 16, 26, 0);
+        }
+    }
+
+    public function syncNativeStyles() {
+        $win = $this->windowHandle;
+        if ($win <= 0 || !ui_alive($win)) { return; }
+        $controls = [];
+        $this->root->collectControls($controls);
+        $isWin32 = ui_hwnd($win) != 0;
+        if ($isWin32) {
+            $this->applyWinBaseTheme($win);
+            $winProps = holyui_css_resolve_window($this->compiledRules());
+            $wd = holyui_format_win_decls($winProps);
+            if ($wd !== "") { ui_css($win, "{ " . $wd . " }"); }
+            foreach ($controls as $item) {
+                $node = holyui_node($item);
+                if ($node->handle <= 0) { continue; }
+                ui_css($node->handle, $this->buildWinNodeCss($node));
+                $node->applyNativeCursor();
+            }
+            return;
+        }
+        foreach ($controls as $item) {
+            $node = holyui_node($item);
+            if ($node->handle <= 0) { continue; }
+            $tokens = "holyui-n" . strval($node->nodeUid);
+            if ($node->id !== "") { $tokens .= " #" . $node->id; }
+            foreach ($node->styleClasses as $cls) {
+                $tokens .= " " . strval($cls);
+            }
+            ui_class($node->handle, $tokens);
+            $node->applyNativeCursor();
+        }
+        ui_css($win, $this->buildGtkStylesheet());
     }
 }
 
@@ -251,13 +1134,63 @@ class Stage {
     public string $title = "HolyUI";
     public Scene $scene = null;
     public int $handle = 0;
+    public string $theme = "barebones";
+    public bool $themeSet = false;
+    public array $stylesheets = [];
+    public int $cursor = -1;
+
     public function setTitle(string $title) {
         $this->title = $title;
         if ($this->handle > 0) { ui_title($this->handle, $title); }
     }
+    public function setTheme(string $theme) {
+        $this->theme = Theme::normalize($theme);
+        $this->themeSet = true;
+        if ($this->scene != null) {
+            $this->scene->setTheme($this->theme);
+        }
+    }
+    public function getTheme(): string { return $this->theme; }
+    public function addStylesheet(string $path) {
+        if (!file_exists($path)) {
+            throw new Exception("HolyUI: stylesheet not found: " . $path);
+        }
+        $content = file_get_contents($path);
+        if ($content === false) {
+            throw new Exception("HolyUI: failed to read stylesheet: " . $path);
+        }
+        $this->addCss(strval($content));
+    }
+    public function addCss(string $css) {
+        if (trim($css) === "") { return; }
+        $this->stylesheets[] = $css;
+        if ($this->scene != null) {
+            $this->scene->addCss($css);
+        }
+    }
+    public function clearStylesheets() {
+        $this->stylesheets = [];
+        if ($this->scene != null) {
+            $this->scene->clearStylesheets();
+        }
+    }
+    public function setCursor(int $cursor) {
+        $this->cursor = $cursor;
+        if ($this->handle > 0) { ui_cursor($this->handle, $cursor); }
+    }
     public function setScene(Scene $scene) {
         if ($this->handle > 0) { throw new Exception("HolyUI: setScene before show"); }
         $this->scene = $scene;
+        if ($this->themeSet) {
+            $scene->theme = $this->theme;
+        }
+        if (count($this->stylesheets) > 0) {
+            $merged = [];
+            foreach ($this->stylesheets as $s) { $merged[] = strval($s); }
+            foreach ($scene->stylesheets as $s) { $merged[] = strval($s); }
+            $scene->stylesheets = $merged;
+        }
+        $scene->rulesDirty = true;
     }
     public function show() {
         $scene = $this->scene;
@@ -266,8 +1199,11 @@ class Stage {
         $win = ui_window($this->title, -32000, -32000, $scene->width, $scene->height);
         if ($win <= 0) { throw new Exception("HolyUI: native windows require Windows or Linux with GTK 3 and a graphical session"); }
         $this->handle = $win;
+        $scene->windowHandle = $win;
+        if ($this->cursor >= 0) { ui_cursor($win, $this->cursor); }
         $this->resizeContent();
         $scene->root->mount($win);
+        $scene->syncNativeStyles();
         $stage = $this;
         ui_timer(40, function() use ($stage) { $stage->resizeContent(); });
     }
@@ -283,9 +1219,58 @@ class Stage {
         if ($this->handle > 0) { ui_close($this->handle); }
     }
 }
+
 class Application {
+    public string $theme = "barebones";
+    public bool $themeSet = false;
+    public array $stylesheets = [];
+    public Stage $stage = null;
+
+    public function setTheme(string $theme) {
+        $this->theme = Theme::normalize($theme);
+        $this->themeSet = true;
+        if ($this->stage != null) {
+            $this->stage->setTheme($this->theme);
+        }
+    }
+    public function getTheme(): string { return $this->theme; }
+
+    public function addStylesheet(string $path) {
+        if (!file_exists($path)) {
+            throw new Exception("HolyUI: stylesheet not found: " . $path);
+        }
+        $content = file_get_contents($path);
+        if ($content === false) {
+            throw new Exception("HolyUI: failed to read stylesheet: " . $path);
+        }
+        $this->addCss(strval($content));
+    }
+
+    public function addCss(string $css) {
+        if (trim($css) === "") { return; }
+        $this->stylesheets[] = $css;
+        if ($this->stage != null) {
+            $this->stage->addCss($css);
+        }
+    }
+
+    public function clearStylesheets() {
+        $this->stylesheets = [];
+        if ($this->stage != null) {
+            $this->stage->clearStylesheets();
+        }
+    }
+
     public function launch($start) {
         $stage = new Stage();
+        if ($this->themeSet) {
+            $stage->theme = $this->theme;
+            $stage->themeSet = true;
+        }
+        foreach ($this->stylesheets as $sheet) {
+            $stage->stylesheets[] = strval($sheet);
+        }
+        $this->stage = $stage;
         ($start)($stage);
         if ($stage->handle > 0) { ui_run_main(); }
     }

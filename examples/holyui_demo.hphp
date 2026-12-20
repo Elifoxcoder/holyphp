@@ -1,13 +1,25 @@
 import "holyui";
 
 $app = new Application();
+$app->setTheme(Theme::STUDIO);
+$app->addCss(
+    ".primary { background-color: #16835f; color: white; border-radius: 10px; padding: 10px 20px; cursor: pointer; }\n" .
+    ".primary:hover { background-color: #106348; }\n" .
+    ".primary:disabled { opacity: 0.5; cursor: not-allowed; }\n"
+);
+
 $app->launch(function(Stage $stage) {
     $root = new VBox(12);
     $root->setPadding(24);
     $message = new Label("Who should we greet?");
+    $message->setCursor(Cursor::DEFAULT);
     $row = new HBox(8);
     $name = new TextField("Ada");
+    $name->setCursor(Cursor::TEXT);
     $greet = new Button("Greet");
+    $greet->setId("greet");
+    $greet->addStyleClass("primary");
+    $greet->setCursor(Cursor::HAND);
     $submit = function(Node $source) use ($message, $name) {
         $message->setText("Hello, " . trim($name->getText()) . "!");
     };

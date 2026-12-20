@@ -18,7 +18,7 @@
   <div>
     <h1>holyui</h1>
     <p class="lib-tagline">JavaFX-inspired scenes and controls for Linux and Windows.</p>
-    <div class="lib-meta"><span>v1.1.0</span><span>Desktop</span><span class="lib-badge lib-badge-official">official</span><code>hphp install holyui</code></div>
+    <div class="lib-meta"><span>v1.2.0</span><span>Desktop</span><span class="lib-badge lib-badge-official">official</span><code>hphp install holyui</code></div>
   </div>
 </header>
 <div class="tab-bar" role="tablist">
@@ -29,19 +29,28 @@
 </div>
 <section class="tab-panel" data-tab-panel="overview" role="tabpanel" aria-label="Overview">
 <h2 class="tab-title">Overview</h2>
-<p class="lead">HolyUI builds native Linux and Windows interfaces from a JavaFX-inspired scene graph. Compose controls in boxes, attach a scene to a stage and react to changes in HolyPHP. No JVM is required.</p>
-<h2>Your first window</h2>
+<p class="lead">HolyUI 1.2.0 builds native Linux and Windows interfaces from a JavaFX-inspired scene graph with cross-platform cursors, built-in themes, and a CSS styling engine. Compose controls in boxes, style them with CSS selectors and pseudo-classes, and run natively on GTK 3 or Win32 without a JVM.</p>
+<h2>Your first styled window</h2>
 <pre><code class="hphp">import "holyui";
 
 $app = new Application();
+$app->setTheme(Theme::STUDIO);
+$app->addStylesheet("style.css");
+
 $app->launch(function(Stage $stage) {
     $root = new VBox(12);
     $root->setPadding(24);
-    $root->add(new Label("Welcome to HolyUI"));
+    $title = new Label("Welcome to HolyUI 1.2.0");
+    $save = new Button("Speichern");
+    $save->setId("save");
+    $save->addStyleClass("primary");
+    $save->setCursor(Cursor::HAND);
+    $root->add($title);
+    $root->add($save);
     $stage->setScene(new Scene($root, 420, 180));
     $stage->show();
 });</code></pre>
-<p>Install with <code>hphp install holyui</code>. Older compilers can show a community review prompt because they predate this package. For native Linux windows use HolyPHP 2.3.0 or newer, GTK 3 and a graphical Wayland or X11 session. The Debian package recommends GTK 3. Windows uses Win32. Layout and event logic also run headlessly.</p>
+<p>Install with <code>hphp install holyui</code>. Native Linux windows use GTK 3 on Wayland or X11; Windows uses Win32. Scene layout, cursor resolution, and the CSS cascade also run headlessly for automated tests.</p>
 </section>
 <section class="tab-panel" data-tab-panel="installation" role="tabpanel" aria-label="Installation">
 <h2 class="tab-title">Installation</h2>
@@ -50,7 +59,7 @@ $app->launch(function(Stage $stage) {
 <pre><code class="bash">hphp install holyui</code></pre>
 <p>This downloads the official <code>holyui</code> library from the HolyPHP registry (<code>http://hphp.ch:8930</code>) (older compilers may ask for review), adds it to <code>hphp.yaml</code>, installs it into <code>.hphp/packages/holyui/</code> and pins its checksum in <code>hphp.lock</code>:</p>
 <pre><code class="yaml">require:
-  holyui: "^1.1"</code></pre>
+  holyui: "^1.2"</code></pre>
 
 <h2>Outside a project</h2>
 <pre><code class="bash">hphp pkg install holyui      # install globally into $HPHP_HOME/packages
@@ -60,7 +69,7 @@ hphp create myapp                 # or start a project, then: hphp install holyu
 <p>holyui is a first-party <b>official</b> library maintained with HolyPHP. Its name is reserved on the registry so community packages cannot replace it.</p>
 <table>
   <tr><th>Package</th><td><code>holyui</code></td></tr>
-  <tr><th>Version</th><td>1.1.0</td></tr>
+  <tr><th>Version</th><td>1.2.0</td></tr>
   <tr><th>Source</th><td>Official HolyPHP registry (<code>http://hphp.ch:8930</code>)</td></tr>
   <tr><th>Entry file</th><td><code>holyui.hphp</code></td></tr>
   <tr><th>Repository</th><td><a href="https://github.com/Elifoxcoder/holyphp/tree/main/packages/lib/holyui" target="_blank" rel="noopener">packages/lib/holyui ↗</a></td></tr>
@@ -68,15 +77,32 @@ hphp create myapp                 # or start a project, then: hphp install holyu
 </section>
 <section class="tab-panel" data-tab-panel="documentation" role="tabpanel" aria-label="Documentation">
 <h2 class="tab-title">Documentation</h2>
-<h2>From ui to HolyUI</h2>
-<p>Replace <code>import "ui"</code> with <code>import "holyui"</code> after installation. The old App factories are gone. Create controls individually, call <code>add</code> on their parent and finish the tree before <code>show()</code>. A node belongs to one parent or scene. Legacy Win32 menus, browser views and dialogs are Windows-only.</p>
-<h2>Window lifecycle</h2>
-<p><code>Application.launch(callback)</code> gives the callback a Stage and starts the event loop when the window is shown. Use <code>setTitle</code>, <code>setScene</code>, <code>show</code> and <code>close</code>. Use one stage per launch. Scene dimensions specify the initial outer window size in logical pixels.</p>
-<h2>Layout</h2>
-<p><code>VBox(gap)</code> stacks children vertically. <code>HBox(gap)</code> places them in a row. Both accept <code>setPadding(px)</code>. Children stretch across the other axis. Use <code>setPrefSize(w,h)</code> on controls and <code>setGrow(true)</code> to share spare space. Text fields grow by default. Under pressure the boxes shrink children proportionally. Call <code>scene->layout(w,h)</code> for headless tests or after changing preferences. Window resizing triggers layout automatically.</p>
-<h2>Controls and callbacks</h2>
-<p>Label, Button, TextField and CheckBox accept text. Use <code>getText()</code>, <code>setText(value)</code> and <code>setDisable(bool)</code>. CheckBox uses <code>setSelected(bool)</code> and <code>$source->selected</code>. ProgressBar takes a percentage, clamped to 0–100 by <code>setProgress</code>.</p>
-<p><code>setOnAction</code> handles a button click, checkbox toggle or Enter in a text field. <code>setOnChange</code> observes text or selection changes. Each handler receives the source node. Use <code>fire()</code> to invoke an enabled node’s action in a test.</p>
+<h2>Three-layer styling</h2>
+<p>HolyUI separates structure from appearance across three layers:</p>
+<ul>
+<li><strong>Barebones (default)</strong> — Minimal, neutral controls without forced branding. Buttons no longer receive an automatic highlighted style.</li>
+<li><strong>Themes</strong> — Optional built-in designs selectable via <code>$app->setTheme(...)</code>:
+  <code>Theme::BAREBONES</code> (default), <code>Theme::NATIVE</code> (OS native look), <code>Theme::STUDIO</code> (the HolyUI Studio emerald dashboard design), <code>Theme::LIGHT</code> (modern light), and <code>Theme::DARK</code> (modern dark).</li>
+<li><strong>Custom CSS</strong> — Full customization with <code>$app->addStylesheet("style.css")</code>, <code>$app->addCss($css)</code>, and per-node <code>$node->setStyle("...")</code>.</li>
+</ul>
+<h2>CSS selectors, IDs, classes &amp; pseudo-classes</h2>
+<p>Assign IDs and classes like JavaFX with <code>setId("save")</code>, <code>addStyleClass("primary")</code>, <code>removeStyleClass("primary")</code>, <code>hasStyleClass("primary")</code>, and <code>setStyle("...")</code>. HolyUI resolves standard CSS specificity across type selectors (<code>button</code>, <code>label</code>, <code>textfield</code>, <code>checkbox</code>, <code>progressbar</code>, <code>window</code>, <code>vbox</code>, <code>hbox</code>), <code>#id</code>, <code>.class</code>, compound selectors, descendant and direct child (<code>&gt;</code>) combinators, and pseudo-classes <code>:hover</code>, <code>:focus</code>, <code>:active</code>, <code>:disabled</code>, and <code>:checked</code>.</p>
+<pre><code class="css">.primary {
+    background-color: #16835f;
+    color: white;
+    border-radius: 10px;
+    padding: 12px 24px;
+    cursor: pointer;
+}
+.primary:hover { background-color: #106348; }
+.primary:disabled { opacity: 0.5; }</code></pre>
+<p>Inspect resolved properties headlessly with <code>$node->getComputedStyle()</code> or <code>$node->getComputedStyle("hover")</code>.</p>
+<h2>Cross-platform cursors</h2>
+<p>Set cursors per node with <code>$node->setCursor(Cursor::...)</code> or via CSS <code>cursor: pointer;</code> on both Linux (GTK 3) and Windows (Win32). Supported constants: <code>Cursor::DEFAULT</code>, <code>Cursor::HAND</code> (<code>POINTER</code>), <code>Cursor::TEXT</code>, <code>Cursor::WAIT</code>, <code>Cursor::PROGRESS</code>, <code>Cursor::CROSSHAIR</code>, <code>Cursor::MOVE</code>, <code>Cursor::NOT_ALLOWED</code>, <code>Cursor::EW_RESIZE</code> (<code>COL_RESIZE</code>), <code>Cursor::NS_RESIZE</code> (<code>ROW_RESIZE</code>), <code>Cursor::NESW_RESIZE</code>, <code>Cursor::NWSE_RESIZE</code>, and <code>Cursor::AUTO</code>.</p>
+<h2>Window lifecycle &amp; layout</h2>
+<p><code>Application.launch(callback)</code> passes a configured <code>Stage</code> and starts the event loop when shown. <code>VBox(gap)</code> and <code>HBox(gap)</code> arrange children with <code>setPadding(px)</code>, <code>setPrefSize(w, h)</code>, and <code>setGrow(bool)</code>. Call <code>scene->layout(w, h)</code> for headless tests; resizing updates layout automatically.</p>
+<h2>Controls &amp; callbacks</h2>
+<p><code>Label</code>, <code>Button</code>, <code>TextField</code>, <code>CheckBox</code>, and <code>ProgressBar</code> support <code>getText()</code>, <code>setText()</code>, <code>setDisable()</code>, <code>setSelected()</code>, <code>setProgress()</code>, <code>setOnAction()</code>, <code>setOnChange()</code>, and <code>fire()</code>.</p>
 </section>
 <section class="tab-panel" data-tab-panel="examples" role="tabpanel" aria-label="Examples">
 <h2 class="tab-title">Examples</h2>

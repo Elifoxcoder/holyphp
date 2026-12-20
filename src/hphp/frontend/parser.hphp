@@ -484,6 +484,11 @@ fn parse_fn_after_name(Parser $p, Token $name_tok, bool $is_method, bool $is_sta
     return $fn;
 }
 
+fn parse_is_member_name(Token $t): bool {
+    if ($t == null || strlen($t->text) == 0) { return false; }
+    return $t->kind == TOK_IDENT() || ($t->kind >= TOK_KW_FN() && $t->kind <= TOK_NULL());
+}
+
 fn parse_field(Parser $p, int $vis, bool $is_const): AstField {
     $is_static = $is_const;
     if ($p->eat_ident("static") || $p->match_tok(TOK_KW_STATIC())) {
@@ -499,11 +504,15 @@ fn parse_field(Parser $p, int $vis, bool $is_const): AstField {
         if ($p->match_tok(TOK_COLON())) {
             $ft = parse_type($p);
         }
-    } elseif ($is_const && $p->check(TOK_IDENT()) && $p->peek2()->kind == TOK_ASSIGN()) {
+    } elseif ($is_const && parse_is_member_name($p->peek()) && $p->peek2()->kind == TOK_ASSIGN()) {
         $vn = $p->adv();
     } else {
         $ft = parse_type($p);
-        $vn = $p->expect(TOK_VAR(), "field name");
+        if ($is_const && parse_is_member_name($p->peek())) {
+            $vn = $p->adv();
+        } else {
+            $vn = $p->expect(TOK_VAR(), "field name");
+        }
     }
     $f = new AstField($vn->text, $vn);
     $f->vis = $vis;
@@ -1326,7 +1335,7 @@ fn parse_postfix(Parser $p): AstExpr {
         }
         if ($t->kind == TOK_COLONCOLON()) {
             $p->adv();
-            $nm = $p->expect(TOK_IDENT(), "member after '::'");
+            $nm = parse_is_member_name($p->peek()) ? $p->adv() : $p->expect(TOK_IDENT(), "member after '::'");
             if ($p->check(TOK_LPAREN())) {
                 if ($e->kind != EX_VAR()) {
                     $p->error_at($t, "'::' expects a class name");
