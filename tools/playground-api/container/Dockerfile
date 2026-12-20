@@ -8,7 +8,8 @@ RUN apt-get update \
 
 COPY hphp /usr/local/bin/hphp
 RUN chmod 0555 /usr/local/bin/hphp
-ENV HOME=/tmp
+COPY holyui.hphp /opt/holyui/holyui.hphp
+ENV HOME=/tmp HPHP_PATH=/opt XDG_CACHE_HOME=/workspace/.cache
 WORKDIR /workspace
 USER 10001:10001
 ENTRYPOINT ["/usr/local/bin/hphp"]

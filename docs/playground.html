@@ -194,6 +194,7 @@
           <div class="example-item" onclick="loadExample('match')"><svg class="ico" aria-hidden="true"><use href="#i-target"></use></svg>Match Expressions</div>
           <div class="example-item" onclick="loadExample('colors')"><svg class="ico" aria-hidden="true"><use href="#i-zap"></use></svg>Colors (print / println)</div>
           <div class="example-item" onclick="loadExample('inputdemo')"><svg class="ico" aria-hidden="true"><use href="#i-send"></use></svg>Input (input)</div>
+          <button class="example-item" type="button" onclick="loadExample('holyui')">HolyUI layout and events</button>
           <a class="example-item" href="libraries/holyui/#examples">HolyUI examples (Linux and Windows)</a>
         </div>
         <div class="sidebar-section">
@@ -372,6 +373,22 @@ println("Bright cyan", BRIGHT_CYAN);
 print("plain print, no colour");
 println("");
 println("back to the default colour");`,
+      holyui: `// The playground has no desktop. Test a scene and its action here.
+import "holyui";
+
+$row = new HBox(8);
+$name = new TextField("Ada");
+$button = new Button("Greet");
+$button->setOnAction(function(Node $source) use ($name) {
+    println("Hello, " . $name->getText() . "!");
+});
+$row->add($name);
+$row->add($button);
+$scene = new Scene($row, 480, 40);
+$button->fire();
+println("Field width: " . $name->width);
+$scene->layout(640, 40);
+println("After resize: " . $name->width);`,
       inputdemo: `println("What is your name?");
 $name = input("> ", GREEN);
 println("Hello, {$name}!");
