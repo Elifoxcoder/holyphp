@@ -6,16 +6,7 @@ HolyPHP compiles `.hphp` source files directly to native executables. It keeps t
 
 ```php
 <?hphp
-// hello.hphp — <?hphp, <?php, or tagless files all work; no main() required
-$name = "world";
-echo "Hello, {$name}!\n";
-
-// types are optional — add them where you want guarantees
-function fib(int $n): int {
-    if ($n < 2) { return $n; }
-    return fib($n - 1) + fib($n - 2);
-}
-echo "fib(10) = " . fib(10) . "\n";
+echo "Hello World";
 ```
 
 ```bash
@@ -51,114 +42,61 @@ Website, language guide, built-in reference, and online playground: **[hphp.ch](
 
 ## CLI & Project Workflow
 
-### Single-file commands
-
 ```bash
-hphp app.hphp                     # compile and run (shorthand)
-hphp run app.hphp                 # compile and run
-hphp dev app.hphp                 # fast dev run (-O0)
-hphp build app.hphp -o app        # build a standalone native executable
-hphp check app.hphp               # type- & borrow-check only
-hphp emit app.hphp --emit=ir      # inspect SSA IR
-hphp emit app.hphp --emit=asm     # inspect generated x86-64 assembly
+hphp run app.hphp        # compile and run
+hphp build app.hphp      # build a standalone executable
+hphp check app.hphp      # type- & borrow-check only
+
+hphp create myapp        # scaffold a new project
+hphp install <pkg>       # add a dependency (hphp.yaml / hphp.lock)
+hphp test                # run tests/*.hphp
+
+hphp fmt                 # format source files
+hphp doc <name>          # offline built-in reference
+hphp lsp                 # start the native Language Server
 ```
 
-### Projects & packages
-
-```bash
-hphp create myapp                 # scaffold a new project with hphp.yaml and tests/
-hphp run                          # run the project entry (also: build, check)
-hphp test                         # run tests/*.hphp (optional filter & flags)
-hphp install                      # install dependencies from hphp.yaml (keeps hphp.lock)
-hphp install jwt                  # add a dependency (--dev for require-dev)
-hphp update                       # update dependencies within allowed versions
-hphp remove jwt                   # remove a dependency
-hphp deps                         # list installed dependencies
-hphp pkg help                     # package registry commands (init, publish, etc.)
-```
-
-### Developer tools & common flags
-
-```bash
-hphp fmt [file|dir]               # format code (--check, --write)
-hphp doc <name>                   # offline docs for a builtin (--search <query>)
-hphp doctor                       # inspect toolchain, embedded bundle, linker & cache
-hphp lsp                          # start the native Language Server (stdio)
-hphp help [command|topic]         # manual (topics: flags, env, tags)
-```
-
-Common flags: `-O0` | `-O1` | `-O2`, `--release`, `--debug`, `--strict`, `--watch`, `--no-cache`, `--verbose`, `--time`, `--diag=rich|compact|quiet|json`.
+Run `hphp help` or see [hphp.ch/cli.html](https://hphp.ch/cli.html) for all commands and flags (`-O0|-O1|-O2`, `--release`, `--debug`, `--strict`, `--watch`, `--diag=rich|compact|quiet|json`).
 
 ---
 
 ## Language Tour
 
-### Ownership, borrows, and `unsafe`
+### Typed functions & borrows
 
 ```php
-function bump(int &$r): void {
-    $r += 1;
+function increment(int &$n): void {
+    $n += 1;
 }
 
-$n = 41;
-bump($n);                         // $n is now 42
-
-unsafe {                          // raw pointers and FFI are restricted to unsafe
-    $p = &$n;
-    echo "deref: " . (*$p) . "\n";
-}
+$x = 41;
+increment($x);
+echo $x; // 42
 ```
 
-### Classes, typed arrays, and closures
+### Classes
 
 ```php
 class Counter {
     public int $value = 0;
 
-    public function add(int $delta): void {
-        $this->value += $delta;
+    public function add(int $n): void {
+        $this->value += $n;
     }
 }
 
 $c = new Counter();
-$steps: [int] = [1, 2, 3, 4];
-$apply = function(int $x) use ($c): void { $c->add($x); };
-
-foreach ($steps as $s) {
-    $apply($s);
-}
-echo $c->value . "\n";            // 10
+$c->add(5);
+echo $c->value; // 5
 ```
 
-### Concurrency (`thread` and `async`)
+### Exceptions
 
 ```php
-import "thread";
-
-$ch = chan_new();
-$t = thread_spawn(function() use ($ch): void {
-    chan_send($ch, "done");
-});
-echo chan_recv($ch) . "\n";
-thread_join($t);
-```
-
-### Exceptions & error handling
-
-```php
-function divide(int $a, int $b): int {
-    if ($b == 0) {
-        throw new Exception("division by zero");
-    }
-    return $a / $b;
-}
-
 try {
-    echo divide(10, 0) . "\n";
+    throw new Exception("something went wrong");
 } catch (Exception $e) {
-    echo "caught: " . $e->getMessage() . "\n";
-} finally {
-    echo "done\n";
+    echo $e->getMessage();
 }
 ```
 
