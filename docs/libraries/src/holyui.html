@@ -561,6 +561,7 @@ $app-&gt;launch(function(Stage $stage) {
   <tr><th>Signature</th><th>Description</th></tr>
   <tr><td><code>new Button(string $title)</code></td><td>Creates a button with the given caption (default preferred size: <code>120 × 34</code>px).</td></tr>
   <tr><td><code>setOnAction($handler)</code></td><td>Registers a click callback <code>function(Node $source) { ... }</code>.</td></tr>
+  <tr><td><code>setOnRightClick($handler)</code></td><td>Registers a native right-click callback <code>function(Node $source) { ... }</code> on Linux (GTK 3) &amp; Windows (Win32).</td></tr>
   <tr><td><code>fire()</code></td><td>Programmatically triggers the <code>onAction</code> callback (ignored if the button is disabled). Great for tests!</td></tr>
   <tr><td><code>getText(): string</code> / <code>setText(string $value)</code></td><td>Reads or updates the button's label text at runtime.</td></tr>
   <tr><td><code>setDisable(bool $value)</code></td><td>Disables/enables clicks, activates the <code>:disabled</code> CSS state, and automatically shows <code>Cursor::NOT_ALLOWED</code>.</td></tr>

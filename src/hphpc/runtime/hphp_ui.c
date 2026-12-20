@@ -1936,6 +1936,12 @@ static LRESULT CALLBACK hover_proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
             fire(e, &e->cb_change, e->id, e->checked_flag ? 1 : 0);
         }
         break;
+    case WM_RBUTTONUP:
+        if (e->cb_ev[HPUI_EV_DOWN].tag == HV_CLO && e->cb_ev[HPUI_EV_DOWN].u.c) {
+            call_cb3(e->cb_ev[HPUI_EV_DOWN], GET_X_LPARAM(lp), GET_Y_LPARAM(lp), 2);
+            return 0;
+        }
+        break;
     case WM_CAPTURECHANGED:
         e->pressed = false;
         if (e->drag_active && e->cb_drag.tag == HV_CLO && e->cb_drag.u.c) {
@@ -4596,7 +4602,8 @@ typedef struct { int type; Widget window; signed char send_event; } GdkEventAnyC
  F(int64_t,g_get_monotonic_time,void) \
  F(void,g_usleep,unsigned long) \
  F(int,gtk_main_iteration_do,int) \
- F(int,gtk_events_pending,void)
+ F(int,gtk_events_pending,void) \
+ F(int,gdk_event_get_button,void*,unsigned*)
 #define GTK_DECL(ret,name,...) static ret (*name)(__VA_ARGS__);
 GTK_API(GTK_DECL)
 #undef GTK_DECL
@@ -4630,7 +4637,7 @@ typedef struct {
     char *classes;
     unsigned timer;
     bool changing;
-    hval events[5];
+    hval events[8];
 } GtkNode;
 static GtkNode *nodes;
 static size_t capacity;
@@ -4717,6 +4724,20 @@ static int pointer_leave(Widget w, void *ev, void *data) {
         if (ge && ge->window) gtk_apply_cursor_win(w, ge->window, HPUI_CUR_AUTO);
         Widget top = gtk_widget_get_toplevel(w);
         if (top) gtk_apply_cursor_win(top, gtk_widget_get_window(top), restore);
+    }
+    return 0;
+}
+
+static int button_press(Widget w, void *ev, void *data) {
+    (void)w;
+    GtkNode *n = lookup((intptr_t)data);
+    if (!n || n->changing) return 0;
+    unsigned btn = 0;
+    if (!gdk_event_get_button(ev, &btn)) return 0;
+    if (btn == 3 && n->events[HPUI_EV_DOWN].tag == HV_CLO) {
+        hval args[3] = {hp_of_int(0), hp_of_int(0), hp_of_int(2)};
+        ui_call_guarded(n->events[HPUI_EV_DOWN], args, 3);
+        return 1;
     }
     return 0;
 }
@@ -4826,7 +4847,8 @@ int64_t hpui_ctrl_new(int64_t kind,int64_t parent,const char *text,int x,int y,i
     gtk_layout_put(layout,host,x,y);
     gtk_widget_set_size_request(host,w,h);
     if (host != widget) gtk_widget_set_size_request(widget,w,h);
-    gtk_widget_add_events(host, (1 << 12) | (1 << 13));
+    gtk_widget_add_events(host, (1 << 8) | (1 << 12) | (1 << 13));
+    CONNECT_HOST(n,"button-press-event",button_press);
     CONNECT_HOST(n,"enter-notify-event",pointer_enter);
     CONNECT_HOST(n,"leave-notify-event",pointer_leave);
     if (kind==HPUI_BUTTON) CONNECT(n,"clicked",clicked);
@@ -4998,7 +5020,7 @@ int64_t hpui_class_set(int64_t id, const char *classes) {
     return 0;
 }
 int64_t hpui_on_event(int64_t id,int64_t ev,hval cb) {
-    NODE(id); if (ev<1 || ev>4) return -1;
+    NODE(id); if (ev<1 || ev>=8) return -1;
     n->events[ev]=cb; return 0;
 }
 int64_t hpui_client_size(int64_t id,int64_t *w,int64_t *h) {

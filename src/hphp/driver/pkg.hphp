@@ -821,7 +821,7 @@ fn pkg_registry_hpx(string $name): PkgFetchResult {
     // The default registry uses plain HTTP. Only the reviewed HolyUI archive
     // shipped alongside this compiler release can skip interactive review.
     if ($name === "holyui" && $base === pkg_default_registry()
-        && sha256($http->body) === "bee28c6bcee384c116e85157d250e01185a137b95c63213adbe9b9d7676f9dad") {
+        && sha256($http->body) === "dbe5aa69e1f1508420c85b3c9eae6820427a75b45ce1edee62b6e3acab31c9c3") {
         $res->source = "official " . $base;
     }
     return $res;

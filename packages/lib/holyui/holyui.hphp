@@ -539,6 +539,7 @@ class Node {
     public int $cursor = -1;
     public $action = null;
     public $change = null;
+    public $rightClick = null;
     public bool $horizontal = false;
     public int $spacing = 0;
     public int $padding = 0;
@@ -713,8 +714,13 @@ class Node {
     }
     public function setOnAction($handler) { $this->action = $handler; }
     public function setOnChange($handler) { $this->change = $handler; }
+    public function setOnRightClick($handler) { $this->rightClick = $handler; }
     public function fire() {
         $fn = $this->action;
+        if (!$this->disabled && $fn != null) { ($fn)($this); }
+    }
+    public function fireRightClick() {
+        $fn = $this->rightClick;
         if (!$this->disabled && $fn != null) { ($fn)($this); }
     }
     public function notifyChange() {
@@ -807,6 +813,9 @@ class Node {
         $this->handle = $id;
         ui_enable($id, !$this->disabled);
         $node = $this;
+        ui_on($id, 6, function($x, $y, $btn) use ($node) {
+            if ($btn == 2) { $node->fireRightClick(); }
+        });
         if ($this->kind == 2) {
             ui_on($id, 1, function() use ($node) { $node->fire(); });
         }
