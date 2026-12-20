@@ -1,0 +1,87 @@
+/* Interactive Settings Form
+ *
+ * Combines nested VBox and HBox containers, TextField live validation,
+ * CheckBox toggles, ProgressBar completion, and Enter-key submission.
+ *
+ * try: hphp run 04-settings-form.hphp
+ */
+import "holyui";
+
+$app = new Application();
+$app->setTheme(Theme::LIGHT);
+
+$app->launch(function(Stage $stage) {
+    $root = new VBox(12);
+    $root->setPadding(24);
+
+    $heading = new Label("Project Profile");
+    $heading->setStyle("font-size: 18px; font-weight: 700;");
+
+    $status = new Label("Fill in your project name to continue.");
+    $status->addStyleClass("muted");
+
+    $nameRow = new HBox(10);
+    $nameLbl = new Label("Name:");
+    $nameLbl->setPrefSize(70, 34);
+    $nameInput = new TextField("");
+    $nameInput->setCursor(Cursor::TEXT);
+    $nameRow->add($nameLbl);
+    $nameRow->add($nameInput);
+
+    $autoUpdate = new CheckBox("Enable automatic updates");
+    $autoUpdate->setSelected(true);
+    $autoUpdate->setCursor(Cursor::HAND);
+
+    $bar = new ProgressBar(50);
+
+    $actions = new HBox(10);
+    $reset = new Button("Reset");
+    $reset->setGrow(true);
+    $reset->setCursor(Cursor::HAND);
+
+    $save = new Button("Save Settings");
+    $save->addStyleClass("primary");
+    $save->setGrow(true);
+    $save->setDisable(true);
+    $save->setCursor(Cursor::HAND);
+
+    $updateState = function(Node $src) use ($nameInput, $autoUpdate, $bar, $save, $status) {
+        $hasName = trim($nameInput->getText()) !== "";
+        $pct = ($hasName ? 50 : 0) + ($autoUpdate->selected ? 50 : 0);
+        $bar->setProgress($pct);
+        $save->setDisable(!$hasName);
+        $status->setText($hasName ? "Ready to save (" . strval($pct) . "% configured)" : "Project name is required.");
+    };
+
+    $nameInput->setOnChange($updateState);
+    $autoUpdate->setOnChange($updateState);
+
+    $submit = function(Node $src) use ($nameInput, $autoUpdate, $status) {
+        $n = trim($nameInput->getText());
+        if ($n === "") { return; }
+        $mode = $autoUpdate->selected ? "auto-update ON" : "auto-update OFF";
+        $status->setText("Saved '" . $n . "' (" . $mode . ")");
+    };
+    $save->setOnAction($submit);
+    $nameInput->setOnAction($submit);
+
+    $reset->setOnAction(function(Node $src) use ($nameInput, $autoUpdate, $updateState) {
+        $nameInput->setText("");
+        $autoUpdate->setSelected(false);
+        $updateState($src);
+    });
+
+    $actions->add($reset);
+    $actions->add($save);
+
+    $root->add($heading);
+    $root->add($status);
+    $root->add($nameRow);
+    $root->add($autoUpdate);
+    $root->add($bar);
+    $root->add($actions);
+
+    $stage->setTitle("Settings Form");
+    $stage->setScene(new Scene($root, 460, 290));
+    $stage->show();
+});

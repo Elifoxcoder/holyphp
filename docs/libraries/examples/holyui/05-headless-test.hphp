@@ -1,0 +1,43 @@
+/* Headless Layout, CSS & Cursor Verification
+ *
+ * Runs completely without a display server: computes Scene layout bounds,
+ * inspects resolved CSS properties (including :hover and :disabled), checks
+ * cross-platform cursors, and triggers button callbacks programmatically.
+ *
+ * try: hphp run 05-headless-test.hphp
+ */
+import "holyui";
+
+$root = new VBox(12);
+$root->setPadding(20);
+
+$status = new Label("Waiting");
+$save = new Button("Save");
+$save->setId("save");
+$save->addStyleClass("primary");
+$save->setOnAction(function(Node $src) use ($status) {
+    $status->setText("Saved!");
+});
+
+$root->add($status);
+$root->add($save);
+
+$scene = new Scene($root, 400, 180);
+$scene->addCss("
+    .primary { background-color: #16835f; color: white; cursor: pointer; }
+    .primary:hover { background-color: #106348; }
+    .primary:disabled { opacity: 0.5; cursor: not-allowed; }
+");
+
+$base  = $save->getComputedStyle();
+$hover = $save->getComputedStyle("hover");
+$save->fire();
+
+echo "Button rect: " . strval($save->x) . "," . strval($save->y) . " " . strval($save->width) . "x" . strval($save->height) . "\n";
+echo "Base bg:     " . strval($base["background-color"]) . "\n";
+echo "Hover bg:    " . strval($hover["background-color"]) . "\n";
+echo "Cursor:      " . Cursor::toCss($save->getEffectiveCursor()) . "\n";
+echo "After click: " . $status->getText() . "\n";
+
+$save->setDisable(true);
+echo "Disabled:    " . Cursor::toCss($save->getEffectiveCursor()) . " (opacity " . strval($save->getComputedStyle("disabled")["opacity"]) . ")\n";

@@ -15,7 +15,7 @@
 @keyframes tab-in { from { opacity:.4 } to { opacity:1 } }
 
 /* ---------- library page ---------- */
-.lib-page { max-width:980px!important; margin:0 auto; padding:28px 32px 80px!important }
+.lib-page { max-width:1180px!important; margin:0 auto; padding:28px 32px 80px!important }
 .crumbs { font-size:13px; color:var(--dim); margin-bottom:18px }
 .crumbs a { color:var(--dim) } .crumbs span { margin:0 6px }
 .lib-head { display:flex; gap:20px; align-items:flex-start }
@@ -123,3 +123,43 @@
 
 /* code is read character by character: no "->" ligatures */
 code, pre, kbd { font-variant-ligatures:none; font-feature-settings:"liga" 0, "calt" 0 }
+
+/* ---------- library documentation left-sidebar tabs ---------- */
+.lib-doc-toggle { display:none; width:100%; text-align:left; margin:4px 0 14px; padding:10px 14px; border:1px solid var(--line); border-radius:10px; background:var(--bg2); color:var(--fg); font:600 13.5px var(--sans); cursor:pointer }
+.lib-doc-layout { display:grid; grid-template-columns:245px minmax(0,1fr); gap:36px; align-items:start; margin-top:14px }
+.lib-doc-side { position:sticky; top:76px; max-height:calc(100vh - 96px); overflow-y:auto; padding-right:10px; border-right:1px solid var(--line); scrollbar-width:thin }
+.lib-doc-filter { margin-bottom:14px }
+.lib-doc-filter input { width:100%; padding:8px 11px; border:1px solid var(--line); border-radius:8px; background:var(--bg2); color:var(--fg); font-size:13px; outline:none }
+.lib-doc-filter input:focus { border-color:var(--ember) }
+.lib-doc-group { margin:0 0 16px }
+.lib-doc-group:last-child { margin-bottom:0 }
+.lib-doc-group h3 { margin:0 0 6px; padding:0 10px; font:700 11px var(--mono); letter-spacing:.11em; text-transform:uppercase; color:var(--purple-hi) }
+.lib-doc-link { display:block; padding:6px 10px; margin:2px 0; border-radius:7px; color:var(--dim)!important; text-decoration:none!important; font-size:13.5px; line-height:1.35; transition:background .12s, color .12s }
+.lib-doc-link:hover { background:var(--bg3); color:var(--fg)!important }
+.lib-doc-link.active { background:var(--bg2); color:var(--fg)!important; box-shadow:inset 2.5px 0 0 var(--ember); font-weight:650 }
+.lib-doc-link[hidden], .lib-doc-group[hidden] { display:none }
+.lib-doc-content { min-width:0 }
+.lib-doc-pane { animation:tab-in .14s ease-out }
+.lib-doc-pane[hidden] { display:none }
+.lib-doc-kicker { display:inline-block; margin-bottom:6px; font:700 11px var(--mono); letter-spacing:.11em; text-transform:uppercase; color:var(--ember) }
+.lib-doc-pane > h2:first-of-type { margin-top:0; font-size:28px; letter-spacing:-.02em }
+.lib-doc-pane h3 { margin-top:26px; font-size:18px }
+.lib-doc-lead { font-size:16px; color:var(--dim); line-height:1.6; margin:6px 0 20px }
+.doc-callout { margin:18px 0; padding:14px 16px; border:1px solid var(--line); border-left:3px solid var(--ember); border-radius:10px; background:var(--bg2); font-size:14px }
+.doc-callout b { color:var(--fg) }
+.doc-callout p { margin:4px 0 0 }
+.doc-callout p:first-child { margin-top:0 }
+.lib-doc-pager { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:36px; padding-top:20px; border-top:1px solid var(--line) }
+.lib-doc-pager a { display:flex; flex-direction:column; gap:3px; padding:12px 15px; border:1px solid var(--line); border-radius:10px; background:var(--bg2); text-decoration:none!important; color:var(--fg)!important; transition:border-color .12s }
+.lib-doc-pager a:hover { border-color:var(--ember) }
+.lib-doc-pager a.next { text-align:right; grid-column:2 }
+.lib-doc-pager small { font:600 11px var(--mono); text-transform:uppercase; letter-spacing:.08em; color:var(--dim) }
+.lib-doc-pager span { font-weight:650; font-size:14px }
+@media (max-width: 900px) {
+  .lib-doc-layout { grid-template-columns:1fr; gap:0 }
+  .lib-doc-toggle { display:block }
+  .lib-doc-side { position:static; max-height:none; border-right:0; border:1px solid var(--line); border-radius:12px; padding:12px; margin-bottom:18px; background:var(--bg2); display:none }
+  .lib-doc-side.open { display:block }
+  .lib-doc-pager { grid-template-columns:1fr }
+  .lib-doc-pager a.next { grid-column:1; text-align:left }
+}
