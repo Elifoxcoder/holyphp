@@ -31,12 +31,10 @@ Website, language guide, built-in reference, and online playground: **[hphp.ch](
 - **Familiar PHP-style syntax.** `$variables`, `echo`, `foreach`, associative arrays, string interpolation, classes, inheritance, interfaces, traits, closures, exceptions (`try`/`catch`/`finally`), and optional `<?hphp` / `<?php` opening tags.
 - **Compile-time memory safety.** A borrow checker enforces multiple shared borrows xor one mutable borrow and rejects use-after-move. Ownership is explicit with `own<T>`, managed values use reference counting with cycle collection and weak references, scoped memory regions are supported, and raw pointers / FFI live strictly inside `unsafe { }`.
 - **Gradual static typing.** Type inference handles quick scripts (`$x = 5`), while explicit annotations (`int`, `float`, `string`, `bool`, typed arrays `[T]`, nullable types, typed function and method signatures) catch errors early and enable tighter native codegen.
-- **Self-hosted native compiler & multi-target backends.**
-  - **Linux x86-64 (`src/hphp/`):** Self-hosted compiler written in HolyPHP that compiles directly to standalone ELF64 x86-64 executables with **zero GCC / GNU `as` dependency** at user compile time. Distributed as a single binary with the runtime, core libraries, and offline docs embedded.
-  - **Windows & freestanding C backend (`src/hphpc/`):** C compiler supporting native Windows builds (via MinGW/GCC) as well as `--freestanding` bare-metal C emission for OS and embedded development.
+- **Self-hosted native x86-64 compiler.** Written in HolyPHP (`src/hphp/`), it compiles `.hphp` source directly to standalone native ELF64 x86-64 executables without C transpilation, GCC, or GNU `as` at user compile time. Distributed as a single binary with the runtime, core libraries, and offline docs embedded. *(Windows builds via MinGW and an optional `--freestanding` bare-metal mode are also supported.)*
 - **Built-ins & package ecosystem.**
   - **595** PHP-style built-in functions available globally without imports (strings, arrays, math, JSON, regex, files, time, sockets, SQLite, interactive terminal I/O) — [reference](https://hphp.ch/builtins.html).
-  - **9 bundled core libraries** (`http`, `async`, `testing`, `cli`, `thread`, `dotenv`, `websocket`, `html`, `ide`) plus built-in SQLite runtime support, alongside **50+ additional official libraries** in [`packages/lib/`](packages/lib/) (`holyui` for native GTK 3 / Win32 desktop GUIs, `yaml`, `toml`, `csv`, `xml`, `jwt`, `markdown`, `router`, `cron`, `semver`, `uuid`, `validate`, `lru`, `trie`, `graph`, `cipher`, `totp`, `logger`, `template`, and more), installable via `hphp install` from the public HolyPHP registry (itself written in HolyPHP).
+  - **9 bundled core libraries** (`http`, `async`, `testing`, `cli`, `thread`, `dotenv`, `websocket`, `html`, `ide`) plus built-in SQLite runtime support, alongside **50+ additional official libraries** in [`packages/lib/`](packages/lib/) installable via `hphp install` from the public HolyPHP registry (itself written in HolyPHP).
 - **Complete developer toolchain.** Project scaffolding (`hphp create`), manifests and lockfiles (`hphp.yaml` / `hphp.lock`), test runner (`hphp test`), formatter (`hphp fmt`), offline documentation (`hphp doc`), environment diagnostics (`hphp doctor`), IR/assembly inspection (`hphp emit`), and a native Language Server (`hphp lsp`).
 - **VS Code extension (`packages/extension/hphp/`, v0.5.1).** Backed by `hphp lsp` with syntax highlighting, completions, hover documentation, live diagnostics, Play button and project runner, and a file icon theme.
 
@@ -46,7 +44,7 @@ Website, language guide, built-in reference, and online playground: **[hphp.ch](
 
 | Platform | How | External compiler required? |
 |---|---|---|
-| **Linux x86-64** | Standalone binary, `.deb` (`sudo apt install ./holyphp_<version>_amd64.deb`), or AppImage from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) | **No** — self-hosted ELF64 backend (zero GCC; needs `binutils`/libc dev files, plus GTK 3 and a graphical session for `holyui` desktop apps) |
+| **Linux x86-64** | Standalone binary, `.deb` (`sudo apt install ./holyphp_<version>_amd64.deb`), or AppImage from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) | **No** — self-hosted ELF64 backend (zero GCC; needs `binutils`/libc dev files) |
 | **Windows** | `winget install hphp`, or the installer from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) (no admin rights required) | **Yes** — MinGW with GCC, e.g., via MSYS2 (the installer checks and guides setup) |
 
 ---
@@ -145,20 +143,23 @@ echo chan_recv($ch) . "\n";
 thread_join($t);
 ```
 
-### Desktop GUI (`holyui`)
-
-Install `holyui` with `hphp install holyui`, then:
+### Exceptions & error handling
 
 ```php
-import "holyui";
+function divide(int $a, int $b): int {
+    if ($b == 0) {
+        throw new Exception("division by zero");
+    }
+    return $a / $b;
+}
 
-$root = new VBox(10);
-$root->setPadding(20);
-$root->add(new Label("Welcome to HolyUI"));
-$stage = new Stage();
-$stage->setScene(new Scene($root, 420, 180));
-$stage->show();
-ui_run_main();
+try {
+    echo divide(10, 0) . "\n";
+} catch (Exception $e) {
+    echo "caught: " . $e->getMessage() . "\n";
+} finally {
+    echo "done\n";
+}
 ```
 
 More examples are in [`examples/`](examples/). The full language reference is at **[hphp.ch/lang.html](https://hphp.ch/lang.html)**.
@@ -174,11 +175,7 @@ bash scripts/build-runtime.sh     # build runtime static archives
 bash scripts/build-selfhost.sh    # bootstrap stage 1 -> stage 2 -> stage 3 & bundle
 ```
 
-### C backend / Windows / freestanding (`src/hphpc/`)
-
-```bash
-bash scripts/build.sh             # build ./hphp(.exe) with embedded runtime
-```
+For Windows builds or stage-0 bootstrap, use `bash scripts/build.sh`.
 
 ### Test suites
 
@@ -194,20 +191,17 @@ cd packages/extension/hphp && npm test      # VS Code extension tests
 
 ## Architecture & Repository Layout
 
-HolyPHP maintains two compiler pipelines sharing the same language specification and runtime library:
+The self-hosted HolyPHP compiler (`src/hphp/`) compiles directly to native x86-64 machine code:
 
-- **Self-hosted native x86-64 pipeline (`src/hphp/`):**
-  `lexer` → `parser` → `sema` → `borrow checker` → `SSA IR` → `optimizer` → `x86-64 MIR` → `register allocator` → `ELF64 encoder` → `linker`
-- **C / Windows / freestanding pipeline (`src/hphpc/`):**
-  `lexer` → `parser` → `sema` → `borrow checker` → `C codegen` (including `--freestanding` bare-metal C mode) → `gcc` / MinGW
+`lexer` → `parser` → `sema` → `borrow checker` → `SSA IR` → `optimizer` → `x86-64 MIR` → `register allocator` → `ELF64 encoder` → `linker`
 
-The runtime (`src/hphpc/runtime/`) provides values, strings, copy-on-write and typed arrays, hash maps, sorting, exceptions, cycle-collecting reference counting, threads/channels, sockets, `io_uring`, SQLite, and desktop GUI bindings.
+The runtime (`src/hphpc/runtime/`) provides values, strings, copy-on-write and typed arrays, hash maps, sorting, exceptions, cycle-collecting reference counting, threads/channels, sockets, `io_uring`, and SQLite.
 
 | Path | Contents |
 |---|---|
-| `src/hphp/` | Self-hosted compiler (core, frontend, SSA IR/optimizer, x86-64 backend, CLI/LSP/formatter/package driver) |
-| `src/hphpc/` | C compiler backend (including Windows and `--freestanding` modes) |
-| `src/hphpc/runtime/` | Embedded runtime library (`hphp_rt`, `hphp_std`, `hphp_sort`, `hphp_thr`, `hphp_uring`, `hphp_sqlite`, `hphp_ui`, `hphp_wv2`) |
+| `src/hphp/` | Self-hosted native compiler (core, frontend, SSA IR/optimizer, x86-64 backend, CLI/LSP/formatter/package driver) |
+| `src/hphpc/` | Windows bootstrap & optional `--freestanding` target |
+| `src/hphpc/runtime/` | Embedded runtime library (`hphp_rt`, `hphp_std`, `hphp_sort`, `hphp_thr`, `hphp_uring`, `hphp_sqlite`) |
 | `packages/lib/` | Official libraries (9 core bundled + 50+ registry packages) |
 | `packages/extension/hphp/` | VS Code extension (`holyphp` v0.5.1) backed by `hphp lsp` |
 | `docs/` | Website, tutorial, guides, and documentation ([hphp.ch](https://hphp.ch)) |
