@@ -2559,7 +2559,9 @@ hval hpbi_fwrite(hval fh, hval data) {
         fb->eof = false;
     }
     hstr *d = hp_std_as_str(data);
-    RETI((int64_t)fwrite(d->data, 1, d->len, g_files[fh.u.i]));
+    size_t n = fwrite(d->data, 1, d->len, g_files[fh.u.i]);
+    if (fb->unbuffered) fflush(g_files[fh.u.i]);
+    RETI((int64_t)n);
 }
 hval hpbi_fread(hval fh, hval n) {
     if (!file_ok(fh)) RETS(hp_str_lit(""));
