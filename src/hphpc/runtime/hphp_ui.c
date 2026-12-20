@@ -287,6 +287,21 @@ static void fonts_apply(HWND hw) {
     SendMessageW(hw, WM_SETFONT, (WPARAM)ui_font(g_theme.font_pt, false), TRUE);
 }
 
+/* ================= CSS per-state overrides (Win32) ================= */
+typedef struct UiCssStyle {
+    bool     used;
+    int64_t  bg;           /* -1 unset, -2 transparent, >=0 0xRRGGBB */
+    int64_t  fg;           /* -1 unset, >=0 0xRRGGBB */
+    int64_t  border_color; /* -1 unset, -2 transparent, >=0 0xRRGGBB */
+    int      border_width; /* -1 unset, >=0 px */
+    int      radius;       /* -1 unset, >=0 px */
+    int      pad_x, pad_y; /* -1 unset, >=0 px */
+    int      font_pt;      /* -1 unset, >0 pt */
+    int      font_bold;    /* -1 unset, 0 normal, 1 bold */
+    float    opacity;      /* -1.0f unset, 0..1 */
+    int      cursor;       /* -2 unset, -1..11 HPUI_CUR_* */
+} UiCssStyle;
+
 /* ================= handle table ================= */
 typedef struct UiEntry {
     int64_t id;
@@ -305,6 +320,10 @@ typedef struct UiEntry {
     bool    hovered, pressed, focused;
     int     hover_index;
     float   anim;                           /* hover fade, 0..1 */
+    /* --- v3 CSS states: 0=base 1=hover 2=focus 3=active 4=disabled 5=checked --- */
+    UiCssStyle css[6];
+    bool    css_active;
+    bool    css_has_states;
     int     value, min_v, max_v;                 /* slider / progress */
     wchar_t **items;                             /* combo items       */
     int     n_items, cap_items;
@@ -373,6 +392,7 @@ static void tbl_add(int64_t id, int kind, HWND hwnd) {
     e->min_v = 0;
     e->max_v = 100;
     e->sel = -1;
+    e->cv_cursor = HPUI_CUR_AUTO;
 }
 
 /* ================= painting helpers ================= */
@@ -681,7 +701,12 @@ int64_t hpui_ctrl_svg(int64_t h, const char *source) {
 typedef struct UiPaint {
     COLORREF bg, fg, border, accent, track;
     int      radius;
+    int      border_w;
+    int      pad_x, pad_y;
+    int      font_pt;
     bool     bold;
+    bool     css_bg_fill;
+    bool     css_border;
 } UiPaint;
 
 static int entry_radius(UiEntry *e) {
@@ -1022,6 +1047,212 @@ static void draw_icon_slot(HDC dc, const RECT *box, UiEntry *e, COLORREF fg,
     if (e->svg && *e->svg) draw_svg_icon(dc, *box, e->svg, fg);
 }
 
+static void css_state_reset(UiCssStyle *st) {
+    st->used = false;
+    st->bg = -1;
+    st->fg = -1;
+    st->border_color = -1;
+    st->border_width = -1;
+    st->radius = -1;
+    st->pad_x = -1;
+    st->pad_y = -1;
+    st->font_pt = -1;
+    st->font_bold = -1;
+    st->opacity = -1.0f;
+    st->cursor = -2;
+}
+
+static int css_parse_cursor_name(const char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (_strnicmp(s, "pointer", 7) == 0 || _strnicmp(s, "hand", 4) == 0) return HPUI_CUR_HAND;
+    if (_strnicmp(s, "text", 4) == 0) return HPUI_CUR_IBEAM;
+    if (_strnicmp(s, "wait", 4) == 0) return HPUI_CUR_WAIT;
+    if (_strnicmp(s, "progress", 8) == 0) return HPUI_CUR_PROGRESS;
+    if (_strnicmp(s, "crosshair", 9) == 0) return HPUI_CUR_CROSS;
+    if (_strnicmp(s, "move", 4) == 0) return HPUI_CUR_SIZEALL;
+    if (_strnicmp(s, "not-allowed", 11) == 0) return HPUI_CUR_NO;
+    if (_strnicmp(s, "ew-resize", 9) == 0 || _strnicmp(s, "col-resize", 10) == 0 ||
+        _strnicmp(s, "e-resize", 8) == 0 || _strnicmp(s, "w-resize", 8) == 0) return HPUI_CUR_SIZEWE;
+    if (_strnicmp(s, "ns-resize", 9) == 0 || _strnicmp(s, "row-resize", 10) == 0 ||
+        _strnicmp(s, "n-resize", 8) == 0 || _strnicmp(s, "s-resize", 8) == 0) return HPUI_CUR_SIZENS;
+    if (_strnicmp(s, "nesw-resize", 11) == 0 || _strnicmp(s, "ne-resize", 9) == 0 ||
+        _strnicmp(s, "sw-resize", 9) == 0) return HPUI_CUR_SIZENESW;
+    if (_strnicmp(s, "nwse-resize", 11) == 0 || _strnicmp(s, "nw-resize", 9) == 0 ||
+        _strnicmp(s, "se-resize", 9) == 0) return HPUI_CUR_SIZENWSE;
+    if (_strnicmp(s, "default", 7) == 0) return HPUI_CUR_ARROW;
+    if (_strnicmp(s, "auto", 4) == 0) return HPUI_CUR_AUTO;
+    return -2;
+}
+
+static int64_t css_parse_color(const char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (_strnicmp(s, "transparent", 11) == 0 || _strnicmp(s, "none", 4) == 0) return -2;
+    if (*s == '#') {
+        s++;
+        int len = 0;
+        while ((s[len] >= '0' && s[len] <= '9') || (s[len] >= 'a' && s[len] <= 'f') ||
+               (s[len] >= 'A' && s[len] <= 'F')) len++;
+        if (len == 3) {
+            int r = (int)strtol((char[]){s[0], s[0], 0}, NULL, 16);
+            int g = (int)strtol((char[]){s[1], s[1], 0}, NULL, 16);
+            int b = (int)strtol((char[]){s[2], s[2], 0}, NULL, 16);
+            return ((int64_t)r << 16) | ((int64_t)g << 8) | (int64_t)b;
+        }
+        if (len >= 6) {
+            char buf[7]; memcpy(buf, s, 6); buf[6] = 0;
+            return (int64_t)strtol(buf, NULL, 16);
+        }
+        return -1;
+    }
+    if (_strnicmp(s, "rgb(", 4) == 0 || _strnicmp(s, "rgba(", 5) == 0) {
+        const char *p = strchr(s, '(');
+        if (!p) return -1;
+        int r = 0, g = 0, b = 0;
+        if (sscanf(p + 1, "%d , %d , %d", &r, &g, &b) == 3) {
+            if (r < 0) r = 0;
+            if (r > 255) r = 255;
+            if (g < 0) g = 0;
+            if (g > 255) g = 255;
+            if (b < 0) b = 0;
+            if (b > 255) b = 255;
+            return ((int64_t)r << 16) | ((int64_t)g << 8) | (int64_t)b;
+        }
+        return -1;
+    }
+    if (_strnicmp(s, "white", 5) == 0) return 0xFFFFFF;
+    if (_strnicmp(s, "black", 5) == 0) return 0x000000;
+    if (_strnicmp(s, "red", 3) == 0) return 0xE53935;
+    if (_strnicmp(s, "green", 5) == 0) return 0x16835F;
+    if (_strnicmp(s, "blue", 4) == 0) return 0x2563EB;
+    if (_strnicmp(s, "gray", 4) == 0 || _strnicmp(s, "grey", 4) == 0) return 0x6B7280;
+    return -1;
+}
+
+static void css_apply_decl(UiCssStyle *st, const char *prop, const char *val) {
+    while (*prop == ' ' || *prop == '\t' || *prop == '\r' || *prop == '\n') prop++;
+    while (*val == ' ' || *val == '\t' || *val == '\r' || *val == '\n') val++;
+    if (!*prop || !*val) return;
+    st->used = true;
+    if (_stricmp(prop, "background-color") == 0 || _stricmp(prop, "background") == 0) {
+        int64_t c = css_parse_color(val);
+        if (c != -1) st->bg = c;
+    } else if (_stricmp(prop, "color") == 0) {
+        int64_t c = css_parse_color(val);
+        if (c >= 0) st->fg = c;
+    } else if (_stricmp(prop, "border-color") == 0) {
+        int64_t c = css_parse_color(val);
+        if (c != -1) st->border_color = c;
+    } else if (_stricmp(prop, "border-width") == 0) {
+        st->border_width = atoi(val);
+    } else if (_stricmp(prop, "border") == 0) {
+        if (_strnicmp(val, "none", 4) == 0 || (atoi(val) == 0 && val[0] == '0')) {
+            st->border_width = 0;
+            st->border_color = -2;
+        } else {
+            st->border_width = atoi(val);
+            if (st->border_width < 0) st->border_width = 0;
+            const char *cpos = strchr(val, '#');
+            if (!cpos) cpos = strstr(val, "rgb");
+            if (cpos) {
+                int64_t c = css_parse_color(cpos);
+                if (c != -1) st->border_color = c;
+            }
+        }
+    } else if (_stricmp(prop, "border-radius") == 0) {
+        st->radius = atoi(val);
+    } else if (_stricmp(prop, "padding") == 0) {
+        int a = 0, b = -1;
+        char *end = NULL;
+        a = (int)strtol(val, &end, 10);
+        if (end) {
+            while (*end && (*end == 'p' || *end == 'x' || *end == 't' || *end == ' ' || *end == '\t')) end++;
+            if ((*end >= '0' && *end <= '9') || *end == '-') b = atoi(end);
+        }
+        st->pad_y = a >= 0 ? a : 0;
+        st->pad_x = (b >= 0) ? b : st->pad_y;
+    } else if (_stricmp(prop, "padding-left") == 0 || _stricmp(prop, "padding-right") == 0) {
+        int v = atoi(val);
+        st->pad_x = v >= 0 ? v : 0;
+    } else if (_stricmp(prop, "padding-top") == 0 || _stricmp(prop, "padding-bottom") == 0) {
+        int v = atoi(val);
+        st->pad_y = v >= 0 ? v : 0;
+    } else if (_stricmp(prop, "font-size") == 0) {
+        int px = atoi(val);
+        if (px > 0) {
+            int pt = strstr(val, "pt") ? px : (px * 72 + 48) / 96;
+            st->font_pt = pt > 6 ? pt : 6;
+        }
+    } else if (_stricmp(prop, "font-weight") == 0) {
+        if (_strnicmp(val, "bold", 4) == 0 || atoi(val) >= 600) st->font_bold = 1;
+        else st->font_bold = 0;
+    } else if (_stricmp(prop, "opacity") == 0) {
+        float f = (float)atof(val);
+        if (f < 0.0f) f = 0.0f;
+        if (f > 1.0f) f = 1.0f;
+        st->opacity = f;
+    } else if (_stricmp(prop, "cursor") == 0) {
+        int cur = css_parse_cursor_name(val);
+        if (cur != -2) st->cursor = cur;
+    }
+}
+
+static void css_parse_block(UiCssStyle *st, const char *body, size_t len) {
+    size_t i = 0;
+    while (i < len) {
+        while (i < len && (body[i] == ' ' || body[i] == '\t' || body[i] == '\r' || body[i] == '\n' || body[i] == ';')) i++;
+        if (i >= len) break;
+        size_t ps = i;
+        while (i < len && body[i] != ':' && body[i] != ';') i++;
+        if (i >= len || body[i] != ':') { i++; continue; }
+        size_t pe = i;
+        while (pe > ps && (body[pe - 1] == ' ' || body[pe - 1] == '\t')) pe--;
+        i++; /* skip ':' */
+        size_t vs = i;
+        while (i < len && body[i] != ';') i++;
+        size_t ve = i;
+        while (ve > vs && (body[ve - 1] == ' ' || body[ve - 1] == '\t' || body[ve - 1] == '\r' || body[ve - 1] == '\n')) ve--;
+        char prop[64], val[256];
+        size_t pl = pe - ps; if (pl >= sizeof prop) pl = sizeof prop - 1;
+        size_t vl = ve - vs; if (vl >= sizeof val) vl = sizeof val - 1;
+        memcpy(prop, body + ps, pl); prop[pl] = 0;
+        memcpy(val, body + vs, vl); val[vl] = 0;
+        css_apply_decl(st, prop, val);
+    }
+}
+
+static void css_apply_state_to_paint(const UiCssStyle *st, UiPaint *p, float *opacity) {
+    if (!st->used) return;
+    if (st->bg >= 0) { p->bg = rgbv(st->bg); p->css_bg_fill = true; }
+    else if (st->bg == -2) { p->bg = g_theme.bg; p->css_bg_fill = false; }
+    if (st->fg >= 0) p->fg = rgbv(st->fg);
+    if (st->border_color >= 0) { p->border = rgbv(st->border_color); p->css_border = true; }
+    else if (st->border_color == -2) { p->border = (COLORREF)-1; p->border_w = 0; p->css_border = false; }
+    if (st->border_width >= 0) { p->border_w = st->border_width; p->css_border = st->border_width > 0; }
+    if (st->radius >= 0) p->radius = st->radius;
+    if (st->pad_x >= 0) p->pad_x = st->pad_x;
+    if (st->pad_y >= 0) p->pad_y = st->pad_y;
+    if (st->font_pt > 0) p->font_pt = st->font_pt;
+    if (st->font_bold >= 0) p->bold = st->font_bold != 0;
+    if (st->opacity >= 0.0f) *opacity = st->opacity;
+}
+
+static int entry_effective_cursor(UiEntry *e) {
+    if (!e) return HPUI_CUR_AUTO;
+    if (e->cv_cursor >= 0) return e->cv_cursor;
+    if (!e->css_active) return HPUI_CUR_AUTO;
+    int cur = HPUI_CUR_AUTO;
+    bool on = e->hwnd ? IsWindowEnabled(e->hwnd) : true;
+    if (e->css[0].used && e->css[0].cursor >= -1) cur = e->css[0].cursor;
+    if (e->focused && e->css[2].used && e->css[2].cursor >= -1) cur = e->css[2].cursor;
+    if (e->checked_flag && e->css[5].used && e->css[5].cursor >= -1) cur = e->css[5].cursor;
+    if (e->hovered && e->css[1].used && e->css[1].cursor >= -1) cur = e->css[1].cursor;
+    if (e->pressed && on && e->css[3].used && e->css[3].cursor >= -1) cur = e->css[3].cursor;
+    if (!on && e->css[4].used && e->css[4].cursor >= -1) cur = e->css[4].cursor;
+    return cur;
+}
+
+static void apply_cursor_shape(int shape);
+
 static void resolve_paint(UiEntry *e, UiPaint *p) {
     p->bg = g_theme.bg;
     p->fg = g_theme.text;
@@ -1029,7 +1260,13 @@ static void resolve_paint(UiEntry *e, UiPaint *p) {
     p->accent = g_theme.accent;
     p->track = g_theme.border;
     p->radius = entry_radius(e);
+    p->border_w = 1;
+    p->pad_x = g_theme.pad;
+    p->pad_y = 0;
+    p->font_pt = e->ov_font_pt > 0 ? e->ov_font_pt : g_theme.font_pt;
     p->bold = false;
+    p->css_bg_fill = false;
+    p->css_border = false;
     bool on = IsWindowEnabled(e->hwnd);
 
     switch (e->kind) {
@@ -1108,6 +1345,21 @@ static void resolve_paint(UiEntry *e, UiPaint *p) {
     p->fg = ov(p->fg, e->ov_fg);
     p->border = ov(p->border, e->ov_border);
     p->accent = ov(p->accent, e->ov_accent);
+    if (e->css_active) {
+        float opacity = 1.0f;
+        css_apply_state_to_paint(&e->css[0], p, &opacity);
+        if (e->focused) css_apply_state_to_paint(&e->css[2], p, &opacity);
+        if (e->checked_flag) css_apply_state_to_paint(&e->css[5], p, &opacity);
+        if (e->hovered) css_apply_state_to_paint(&e->css[1], p, &opacity);
+        if (e->pressed && on) css_apply_state_to_paint(&e->css[3], p, &opacity);
+        if (!on) css_apply_state_to_paint(&e->css[4], p, &opacity);
+        if (opacity < 0.999f) {
+            p->bg = blend(g_theme.bg, p->bg, opacity);
+            p->fg = blend(g_theme.bg, p->fg, opacity);
+            if (p->border != (COLORREF)-1) p->border = blend(g_theme.bg, p->border, opacity);
+            p->accent = blend(g_theme.bg, p->accent, opacity);
+        }
+    }
 }
 
 /* ================= callback plumbing ================= */
@@ -1595,7 +1847,8 @@ static LRESULT CALLBACK hover_proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
          * address bar, but a native edit cannot host one, so the glyph has to
          * be a sibling label stacked on top - and without this, clicking the
          * left of the bar to put the caret there did nothing at all. */
-        if (e->kind == HPUI_LABEL && e->cb_click.tag != HV_CLO)
+        if (e->kind == HPUI_LABEL && e->cb_click.tag != HV_CLO &&
+            entry_effective_cursor(e) < 0 && !e->css_has_states)
             return HTTRANSPARENT;
         break;
     case WM_MOUSEMOVE:
@@ -1615,16 +1868,22 @@ static LRESULT CALLBACK hover_proc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     /* Every class is registered with IDC_ARROW, so the pointer stayed an
      * arrow over the buttons that do something and an I-beam bar over the
      * text fields. Say what the control is. */
-    case WM_SETCURSOR:
+    case WM_SETCURSOR: {
+        int cur = entry_effective_cursor(e);
+        if (cur >= 0) {
+            apply_cursor_shape(cur);
+            return TRUE;
+        }
         if (e->kind == HPUI_BUTTON || e->kind == HPUI_CHECKBOX) {
             SetCursor(LoadCursorW(NULL, IDC_HAND));
             return TRUE;
         }
         if (e->kind == HPUI_INPUT) {
-            SetCursor(LoadCursorW(NULL, IDC_ARROW));
+            SetCursor(LoadCursorW(NULL, IDC_IBEAM));
             return TRUE;
         }
         break;
+    }
     case WM_LBUTTONDOWN:
         if (hpui_win_debug())
             fprintf(stderr, "[ui] ctrl down entry=%lld kind=%d\n",
@@ -2711,6 +2970,12 @@ static void draw_control_at(HWND hw, HDC dc, const RECT *where) {
 
     switch (e->kind) {
     case HPUI_LABEL: {
+        if (p.css_bg_fill || p.css_border) {
+            fill_round(dc, rc, sc(p.radius),
+                       p.css_bg_fill ? p.bg : (COLORREF)-1,
+                       p.css_border ? p.border : (COLORREF)-1,
+                       p.css_border ? p.border_w : 0);
+        }
         if ((e->pic && *e->pic) || (e->svg && *e->svg)) {
             draw_icon_slot(dc, &rc, e, p.fg, p.bg);
             break;
@@ -2718,6 +2983,14 @@ static void draw_control_at(HWND hw, HDC dc, const RECT *where) {
         wchar_t buf[1024];
         GetWindowTextW(hw, buf, 1024);
         RECT tr = rc;
+        if (e->css_active && (p.pad_x > 0 || p.pad_y > 0)) {
+            tr.left += sc(p.pad_x);
+            tr.right -= sc(p.pad_x);
+            tr.top += sc(p.pad_y);
+            tr.bottom -= sc(p.pad_y);
+            if (tr.right < tr.left) tr.right = tr.left;
+            if (tr.bottom < tr.top) tr.bottom = tr.top;
+        }
         /* Multi-line labels word-wrap instead of being ellipsised. The layout
          * engine sizes them with ui_text_lines(), so a long sentence keeps all
          * of its words rather than losing the tail to "...". Short labels are
@@ -2727,11 +3000,11 @@ static void draw_control_at(HWND hw, HDC dc, const RECT *where) {
         UINT fl = DT_LEFT | DT_END_ELLIPSIS | DT_NOPREFIX;
         if (wraps) { fl = DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS; }
         else { fl |= DT_VCENTER | DT_SINGLELINE; }
-        draw_str(dc, tr, buf, p.fg, entry_font(e, false), fl);
+        draw_str(dc, tr, buf, p.fg, ui_font(p.font_pt, e->ov_font_bold || p.bold), fl);
         break;
     }
     case HPUI_BUTTON: {
-        fill_round(dc, rc, p.radius, p.bg, p.border, 1);
+        fill_round(dc, rc, sc(p.radius), p.bg, p.border_w > 0 ? p.border : (COLORREF)-1, p.border_w);
         wchar_t buf[512];
         GetWindowTextW(hw, buf, 512);
         bool has_icon = (e->pic && *e->pic) || (e->svg && *e->svg);
@@ -2759,12 +3032,12 @@ static void draw_control_at(HWND hw, HDC dc, const RECT *where) {
          * left pushes the label right by half the inset, which reads as less
          * padding on the right than on the left. */
         if (e->role != UI_ROLE_LINK) {
-            int in = sc(g_theme.pad);
+            int in = sc(p.pad_x);
             tr.left += in;
             tr.right -= in;
             if (tr.right < tr.left) tr.right = tr.left;
         }
-        draw_str(dc, tr, buf, p.fg, entry_font(e, p.bold),
+        draw_str(dc, tr, buf, p.fg, ui_font(p.font_pt, e->ov_font_bold || p.bold),
                  DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         break;
     }
@@ -3110,6 +3383,11 @@ static LRESULT CALLBACK track_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
 /* ================= custom progress bar ================= */
 static LRESULT CALLBACK bar_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT) {
+        UiEntry *e = entry_of(hw);
+        int cur = entry_effective_cursor(e);
+        if (cur >= 0) { apply_cursor_shape(cur); return TRUE; }
+    }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(hw, &ps);
@@ -3160,6 +3438,12 @@ static LRESULT CALLBACK combo_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_SETFOCUS:  e->focused = true;  InvalidateRect(hw, NULL, TRUE); return 0;
     case WM_KILLFOCUS: e->focused = false; InvalidateRect(hw, NULL, TRUE); return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            int cur = entry_effective_cursor(e);
+            if (cur >= 0) { apply_cursor_shape(cur); return TRUE; }
+        }
+        break;
     case WM_DESTROY:   if (g_popup_owner == e->id) popup_close(); break;
     default: break;
     }
@@ -3465,6 +3749,13 @@ static LRESULT CALLBACK ui_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && e) {
+            int cur = entry_effective_cursor(e);
+            if (cur >= 0) { apply_cursor_shape(cur); return TRUE; }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE) popup_close();
@@ -3979,7 +4270,28 @@ int64_t hpui_canvas_size(int64_t h, int64_t *ow, int64_t *oh) {
     return 0;
 }
 
-static void cv_apply_cursor(UiEntry *e);
+static void apply_cursor_shape(int shape) {
+    LPCWSTR id = IDC_ARROW;
+    switch (shape) {
+    case HPUI_CUR_IBEAM:    id = IDC_IBEAM; break;
+    case HPUI_CUR_HAND:     id = IDC_HAND; break;
+    case HPUI_CUR_SIZEWE:   id = IDC_SIZEWE; break;
+    case HPUI_CUR_SIZENS:   id = IDC_SIZENS; break;
+    case HPUI_CUR_SIZEALL:  id = IDC_SIZEALL; break;
+    case HPUI_CUR_CROSS:    id = IDC_CROSS; break;
+    case HPUI_CUR_NO:       id = IDC_NO; break;
+    case HPUI_CUR_WAIT:     id = IDC_WAIT; break;
+    case HPUI_CUR_PROGRESS: id = IDC_APPSTARTING; break;
+    case HPUI_CUR_SIZENESW: id = IDC_SIZENESW; break;
+    case HPUI_CUR_SIZENWSE: id = IDC_SIZENWSE; break;
+    default: break;
+    }
+    SetCursor(LoadCursorW(NULL, id));
+}
+
+static void cv_apply_cursor(UiEntry *e) {
+    apply_cursor_shape(e ? e->cv_cursor : HPUI_CUR_ARROW);
+}
 
 int64_t hpui_cursor_set(int64_t h, int64_t shape) {
     UiEntry *e = tbl_find(h);
@@ -3987,27 +4299,81 @@ int64_t hpui_cursor_set(int64_t h, int64_t shape) {
     e->cv_cursor = (int)shape;
     POINT cursor_pos;
     if (e->hwnd && GetCursorPos(&cursor_pos) && WindowFromPoint(cursor_pos) == e->hwnd) {
-        cv_apply_cursor(e);
+        int cur = entry_effective_cursor(e);
+        if (cur >= 0) apply_cursor_shape(cur);
     }
     return 0;
 }
 
-/* ---------------- the canvas window procedure ---------------- */
-
-static void cv_apply_cursor(UiEntry *e) {
-    LPCWSTR id = IDC_ARROW;
-    switch (e->cv_cursor) {
-    case HPUI_CUR_IBEAM:   id = IDC_IBEAM; break;
-    case HPUI_CUR_HAND:    id = IDC_HAND; break;
-    case HPUI_CUR_SIZEWE:  id = IDC_SIZEWE; break;
-    case HPUI_CUR_SIZENS:  id = IDC_SIZENS; break;
-    case HPUI_CUR_SIZEALL: id = IDC_SIZEALL; break;
-    case HPUI_CUR_CROSS:   id = IDC_CROSS; break;
-    case HPUI_CUR_NO:      id = IDC_NO; break;
-    default: break;
+int64_t hpui_css_set(int64_t target, const char *css) {
+    UiEntry *e = tbl_find(target);
+    if (!e) return -1;
+    for (int i = 0; i < 6; i++) css_state_reset(&e->css[i]);
+    e->css_active = false;
+    e->css_has_states = false;
+    if (css && *css) {
+        const char *p = css;
+        while (*p) {
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (!*p) break;
+            const char *sel_start = p;
+            while (*p && *p != '{') p++;
+            if (*p != '{') break;
+            const char *sel_end = p;
+            while (sel_end > sel_start && (sel_end[-1] == ' ' || sel_end[-1] == '\t' ||
+                   sel_end[-1] == '\r' || sel_end[-1] == '\n')) sel_end--;
+            p++; /* skip '{' */
+            const char *body_start = p;
+            while (*p && *p != '}') p++;
+            size_t body_len = (size_t)(p - body_start);
+            if (*p == '}') p++;
+            int slot = 0;
+            size_t slen = (size_t)(sel_end - sel_start);
+            if (slen > 0) {
+                char sel[64];
+                if (slen >= sizeof sel) slen = sizeof sel - 1;
+                memcpy(sel, sel_start, slen); sel[slen] = 0;
+                if (strstr(sel, ":disabled")) slot = 4;
+                else if (strstr(sel, ":active")) slot = 3;
+                else if (strstr(sel, ":hover")) slot = 1;
+                else if (strstr(sel, ":focus")) slot = 2;
+                else if (strstr(sel, ":checked")) slot = 5;
+            }
+            css_parse_block(&e->css[slot], body_start, body_len);
+            if (e->css[slot].used) {
+                e->css_active = true;
+                if (slot != 0) e->css_has_states = true;
+            }
+        }
     }
-    SetCursor(LoadCursorW(NULL, id));
+    if (e->kind == HPUI_WINDOW && e->css[0].used) {
+        if (e->css[0].bg >= 0) g_theme.bg = rgbv(e->css[0].bg);
+        if (e->css[0].fg >= 0) g_theme.text = rgbv(e->css[0].fg);
+        if (e->css[0].font_pt > 0) g_theme.font_pt = e->css[0].font_pt;
+        repaint_window(target);
+        return 0;
+    }
+    if (e->kind == HPUI_INPUT && e->hwnd) {
+        if (e->css[0].used && e->css[0].radius >= 0) e->ov_radius = e->css[0].radius;
+        if (e->css[0].used && e->css[0].pad_x >= 0) hpui_input_margin(target, e->css[0].pad_x, e->css[0].pad_x);
+        input_region(e);
+    }
+    if (e->hwnd) {
+        if (e->css[0].used && e->css[0].font_pt > 0) {
+            SendMessageW(e->hwnd, WM_SETFONT,
+                         (WPARAM)ui_font(e->css[0].font_pt, e->css[0].font_bold > 0), TRUE);
+        }
+        hpui_dirty(e);
+    }
+    return 0;
 }
+
+int64_t hpui_class_set(int64_t target, const char *classes) {
+    (void)classes;
+    return tbl_find(target) ? 0 : -1;
+}
+
+/* ---------------- the canvas window procedure ---------------- */
 
 static LRESULT CALLBACK canvas_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) {
     UiEntry *e = entry_of(hw);
@@ -4164,6 +4530,7 @@ static LRESULT CALLBACK canvas_wndproc(HWND hw, UINT msg, WPARAM wp, LPARAM lp) 
 typedef void *Widget;
 typedef void (*Signal)(void);
 typedef int (*Timeout)(void *);
+typedef struct { int type; Widget window; signed char send_event; } GdkEventAnyCompat;
 #define GTK_API(F) \
  F(int,gtk_init_check,int*,char***) \
  F(Widget,gtk_window_new,int) \
@@ -4184,6 +4551,15 @@ typedef int (*Timeout)(void *);
  F(void,gtk_widget_destroy,Widget) \
  F(int,gtk_widget_get_allocated_width,Widget) \
  F(int,gtk_widget_get_allocated_height,Widget) \
+ F(void,gtk_widget_set_name,Widget,const char*) \
+ F(Widget,gtk_widget_get_window,Widget) \
+ F(Widget,gtk_widget_get_display,Widget) \
+ F(Widget,gtk_widget_get_screen,Widget) \
+ F(Widget,gtk_widget_get_toplevel,Widget) \
+ F(void,gtk_widget_add_events,Widget,int) \
+ F(Widget,gtk_event_box_new,void) \
+ F(void,gtk_event_box_set_visible_window,Widget,int) \
+ F(void,gtk_event_box_set_above_child,Widget,int) \
  F(Widget,gtk_button_new_with_label,const char*) \
  F(void,gtk_button_set_label,Widget,const char*) \
  F(const char*,gtk_button_get_label,Widget) \
@@ -4204,6 +4580,16 @@ typedef int (*Timeout)(void *);
  F(double,gtk_progress_bar_get_fraction,Widget) \
  F(Widget,gtk_widget_get_style_context,Widget) \
  F(void,gtk_style_context_add_class,Widget,const char*) \
+ F(void,gtk_style_context_remove_class,Widget,const char*) \
+ F(void,gtk_style_context_add_provider,Widget,Widget,unsigned) \
+ F(void,gtk_style_context_remove_provider,Widget,Widget) \
+ F(void,gtk_style_context_add_provider_for_screen,Widget,Widget,unsigned) \
+ F(void,gtk_style_context_remove_provider_for_screen,Widget,Widget) \
+ F(Widget,gtk_css_provider_new,void) \
+ F(int,gtk_css_provider_load_from_data,Widget,const char*,intptr_t,void**) \
+ F(Widget,gdk_cursor_new_from_name,Widget,const char*) \
+ F(void,gdk_window_set_cursor,Widget,Widget) \
+ F(void,g_object_unref,Widget) \
  F(unsigned long,g_signal_connect_data,Widget,const char*,Signal,void*,void*,int) \
  F(unsigned,g_timeout_add,unsigned,Timeout,void*) \
  F(int,g_source_remove,unsigned) \
@@ -4220,7 +4606,13 @@ void hpui_init(void) {
     gtk_ready = -1;
     void *lib = dlopen("libgtk-3.so.0", RTLD_NOW | RTLD_LOCAL);
     if (!lib) return;
-#define GTK_RESOLVE(ret,name,...) if (!(name = dlsym(lib, #name))) return;
+    void *gdk = dlopen("libgdk-3.so.0", RTLD_NOW | RTLD_LOCAL);
+#define GTK_RESOLVE(ret,name,...) do { \
+    void *_sym = dlsym(lib, #name); \
+    if (!_sym && gdk) _sym = dlsym(gdk, #name); \
+    if (!_sym) return; \
+    name = (ret (*)(__VA_ARGS__))_sym; \
+} while (0);
     GTK_API(GTK_RESOLVE)
 #undef GTK_RESOLVE
     if (gtk_init_check(NULL, NULL)) gtk_ready = 1;
@@ -4232,7 +4624,10 @@ void hpui_init(void) {
 typedef struct {
     int64_t id, parent;
     int kind, x, y, width, height;
-    Widget widget, layout;
+    int cursor;
+    bool hovered;
+    Widget widget, host, layout, css_provider;
+    char *classes;
     unsigned timer;
     bool changing;
     hval events[5];
@@ -4258,12 +4653,74 @@ static GtkNode *allocate_node(int kind, Widget widget, int64_t parent) {
         memset(nodes+capacity, 0, 32*sizeof(*nodes));
         capacity += 32;
     }
-    nodes[i] = (GtkNode){.id=++next_node,.kind=kind,.widget=widget,.parent=parent};
+    nodes[i] = (GtkNode){.id=++next_node,.kind=kind,.cursor=HPUI_CUR_AUTO,.widget=widget,.host=widget,.parent=parent};
     return &nodes[i];
 }
 #define NODE(h) GtkNode *n=lookup(h); if (!n || !n->widget) return -1
 #define WINDOW(h) NODE(h); if (n->kind!=HPUI_WINDOW) return -1
 #define CONNECT(n,event,fn) g_signal_connect_data((n)->widget,event,(Signal)fn,(void*)(intptr_t)(n)->id,NULL,0)
+#define CONNECT_HOST(n,event,fn) g_signal_connect_data((n)->host,event,(Signal)fn,(void*)(intptr_t)(n)->id,NULL,0)
+
+static const char *gtk_cursor_name(int shape) {
+    switch (shape) {
+    case HPUI_CUR_ARROW:    return "default";
+    case HPUI_CUR_IBEAM:    return "text";
+    case HPUI_CUR_HAND:     return "pointer";
+    case HPUI_CUR_SIZEWE:   return "ew-resize";
+    case HPUI_CUR_SIZENS:   return "ns-resize";
+    case HPUI_CUR_SIZEALL:  return "move";
+    case HPUI_CUR_CROSS:    return "crosshair";
+    case HPUI_CUR_NO:       return "not-allowed";
+    case HPUI_CUR_WAIT:     return "wait";
+    case HPUI_CUR_PROGRESS: return "progress";
+    case HPUI_CUR_SIZENESW: return "nesw-resize";
+    case HPUI_CUR_SIZENWSE: return "nwse-resize";
+    default:                return NULL;
+    }
+}
+
+static void gtk_apply_cursor_win(Widget ref_widget, Widget gdk_win, int shape) {
+    if (!ref_widget || !gdk_win) return;
+    const char *name = gtk_cursor_name(shape);
+    if (!name) {
+        gdk_window_set_cursor(gdk_win, NULL);
+        return;
+    }
+    Widget disp = gtk_widget_get_display(ref_widget);
+    if (!disp) return;
+    Widget cur = gdk_cursor_new_from_name(disp, name);
+    gdk_window_set_cursor(gdk_win, cur);
+    if (cur) g_object_unref(cur);
+}
+
+static int pointer_enter(Widget w, void *ev, void *data) {
+    GtkNode *n = lookup((intptr_t)data);
+    if (!n) return 0;
+    n->hovered = true;
+    if (n->cursor >= 0) {
+        GdkEventAnyCompat *ge = (GdkEventAnyCompat *)ev;
+        if (ge && ge->window) gtk_apply_cursor_win(w, ge->window, n->cursor);
+        Widget top = gtk_widget_get_toplevel(w);
+        if (top) gtk_apply_cursor_win(top, gtk_widget_get_window(top), n->cursor);
+    }
+    return 0;
+}
+
+static int pointer_leave(Widget w, void *ev, void *data) {
+    GtkNode *n = lookup((intptr_t)data);
+    if (!n) return 0;
+    n->hovered = false;
+    GtkNode *p = lookup(n->parent);
+    int restore = (p && p->cursor >= 0) ? p->cursor : HPUI_CUR_AUTO;
+    GdkEventAnyCompat *ge = (GdkEventAnyCompat *)ev;
+    if (n->cursor >= 0) {
+        if (ge && ge->window) gtk_apply_cursor_win(w, ge->window, HPUI_CUR_AUTO);
+        Widget top = gtk_widget_get_toplevel(w);
+        if (top) gtk_apply_cursor_win(top, gtk_widget_get_window(top), restore);
+    }
+    return 0;
+}
+
 static void emit_event(int64_t id, int event) {
     GtkNode *n = lookup(id);
     if (!n || n->changing || n->events[event].tag != HV_CLO) return;
@@ -4281,10 +4738,17 @@ static int deleting(Widget w, void *event, void *id) {
 }
 static void destroyed(Widget w, void *data) {
     int64_t id=(intptr_t)data;
+    Widget screen = w ? gtk_widget_get_screen(w) : NULL;
     for (size_t i=0; i<capacity; ++i) {
         GtkNode *n=&nodes[i];
         if (n->id==id || n->parent==id) {
             if (n->timer) g_source_remove(n->timer);
+            if (n->css_provider) {
+                if (n->kind==HPUI_WINDOW && screen)
+                    gtk_style_context_remove_provider_for_screen(screen, n->css_provider);
+                g_object_unref(n->css_provider);
+            }
+            free(n->classes);
             *n=(GtkNode){0};
         }
     }
@@ -4332,28 +4796,43 @@ bool hpui_window_alive(int64_t id) { GtkNode *n=lookup(id); return n && n->kind=
 int64_t hpui_ctrl_new(int64_t kind,int64_t parent,const char *text,int x,int y,int w,int h) {
     GtkNode *p=lookup(parent);
     if (!p || !p->layout) return -1;
-    Widget layout=p->layout, widget;
+    Widget layout=p->layout, widget, host;
+    bool wrap = false;
     switch (kind) {
     case HPUI_LABEL:
         widget=gtk_label_new(text);
         gtk_label_set_xalign(widget,0.0f);
         gtk_label_set_ellipsize(widget,3);
+        wrap = true;
         break;
     case HPUI_BUTTON: widget=gtk_button_new_with_label(text); break;
     case HPUI_INPUT: widget=gtk_entry_new(); gtk_entry_set_text(widget,text); break;
     case HPUI_CHECKBOX: widget=gtk_check_button_new_with_label(text); break;
-    case HPUI_PROGRESS: widget=gtk_progress_bar_new(); break;
+    case HPUI_PROGRESS: widget=gtk_progress_bar_new(); wrap = true; break;
     default: return -1;
     }
+    host = widget;
+    if (wrap) {
+        host = gtk_event_box_new();
+        gtk_event_box_set_visible_window(host, 0);
+        gtk_event_box_set_above_child(host, 1);
+        gtk_container_add(host, widget);
+        gtk_widget_set_visible(widget, 1);
+    }
     GtkNode *n=allocate_node(kind,widget,parent);
-    if (!n) { gtk_widget_destroy(widget); return -1; }
+    if (!n) { gtk_widget_destroy(host); return -1; }
+    n->host = host;
     n->x=x; n->y=y; n->width=w; n->height=h;
-    gtk_layout_put(layout,widget,x,y);
-    gtk_widget_set_size_request(widget,w,h);
+    gtk_layout_put(layout,host,x,y);
+    gtk_widget_set_size_request(host,w,h);
+    if (host != widget) gtk_widget_set_size_request(widget,w,h);
+    gtk_widget_add_events(host, (1 << 12) | (1 << 13));
+    CONNECT_HOST(n,"enter-notify-event",pointer_enter);
+    CONNECT_HOST(n,"leave-notify-event",pointer_leave);
     if (kind==HPUI_BUTTON) CONNECT(n,"clicked",clicked);
     if (kind==HPUI_INPUT) { CONNECT(n,"changed",changed); CONNECT(n,"activate",activated); }
     if (kind==HPUI_CHECKBOX) CONNECT(n,"toggled",changed);
-    gtk_widget_set_visible(widget,1);
+    gtk_widget_set_visible(host,1);
     return n->id;
 }
 int64_t hpui_ctrl_set_text(int64_t id,const char *t) {
@@ -4378,7 +4857,7 @@ int64_t hpui_ctrl_text(int64_t id,hstr **out) {
     *out=hp_str_new(s,strlen(s));
     return 0;
 }
-int64_t hpui_ctrl_show(int64_t id,bool v) { NODE(id); gtk_widget_set_visible(n->widget,v); return 0; }
+int64_t hpui_ctrl_show(int64_t id,bool v) { NODE(id); gtk_widget_set_visible(n->host,v); return 0; }
 int64_t hpui_ctrl_enable(int64_t id,bool v) { NODE(id); gtk_widget_set_sensitive(n->widget,v); return 0; }
 int64_t hpui_ctrl_enabled(int64_t id) { NODE(id); return gtk_widget_get_sensitive(n->widget); }
 int64_t hpui_ctrl_move(int64_t id,int x,int y,int w,int h) {
@@ -4386,8 +4865,9 @@ int64_t hpui_ctrl_move(int64_t id,int x,int y,int w,int h) {
     GtkNode *p=lookup(n->parent);
     if (!p || !p->layout) return -1;
     n->x=x; n->y=y; n->width=w; n->height=h;
-    gtk_layout_move(p->layout,n->widget,x,y);
-    gtk_widget_set_size_request(n->widget,w,h);
+    gtk_layout_move(p->layout,n->host,x,y);
+    gtk_widget_set_size_request(n->host,w,h);
+    if (n->host != n->widget) gtk_widget_set_size_request(n->widget,w,h);
     return 0;
 }
 int64_t hpui_ctrl_rect(int64_t id,int64_t *x,int64_t *y,int64_t *w,int64_t *h) {
@@ -4421,8 +4901,100 @@ int64_t hpui_progress_get(int64_t id) {
     return (int64_t)(gtk_progress_bar_get_fraction(n->widget)*100+0.5);
 }
 int64_t hpui_ctrl_style(int64_t id,int64_t role) {
-    NODE(id); if (role!=1) return -1;
-    gtk_style_context_add_class(gtk_widget_get_style_context(n->widget),"suggested-action");
+    NODE(id);
+    Widget ctx = gtk_widget_get_style_context(n->widget);
+    if (role == 1) { gtk_style_context_add_class(ctx, "suggested-action"); return 0; }
+    if (role == 0) { gtk_style_context_remove_class(ctx, "suggested-action"); return 0; }
+    return -1;
+}
+int64_t hpui_cursor_set(int64_t id, int64_t shape) {
+    NODE(id);
+    n->cursor = (int)shape;
+    if (n->kind == HPUI_WINDOW) {
+        gtk_apply_cursor_win(n->widget, gtk_widget_get_window(n->widget), n->cursor);
+    } else if (n->hovered) {
+        Widget top = gtk_widget_get_toplevel(n->host);
+        if (top) gtk_apply_cursor_win(top, gtk_widget_get_window(top), n->cursor);
+        gtk_apply_cursor_win(n->host, gtk_widget_get_window(n->host), n->cursor);
+    }
+    return 0;
+}
+int64_t hpui_css_set(int64_t id, const char *css) {
+    NODE(id);
+    if (n->kind == HPUI_WINDOW) {
+        Widget screen = gtk_widget_get_screen(n->widget);
+        if (!screen) return -1;
+        if (n->css_provider) {
+            gtk_style_context_remove_provider_for_screen(screen, n->css_provider);
+            g_object_unref(n->css_provider);
+            n->css_provider = NULL;
+        }
+        if (css && *css) {
+            Widget prov = gtk_css_provider_new();
+            if (!prov) return -1;
+            gtk_css_provider_load_from_data(prov, css, -1, NULL);
+            gtk_style_context_add_provider_for_screen(screen, prov, 600);
+            n->css_provider = prov;
+        }
+        return 0;
+    }
+    Widget ctx = gtk_widget_get_style_context(n->widget);
+    if (!ctx) return -1;
+    if (n->css_provider) {
+        gtk_style_context_remove_provider(ctx, n->css_provider);
+        g_object_unref(n->css_provider);
+        n->css_provider = NULL;
+    }
+    if (css && *css) {
+        Widget prov = gtk_css_provider_new();
+        if (!prov) return -1;
+        gtk_css_provider_load_from_data(prov, css, -1, NULL);
+        gtk_style_context_add_provider(ctx, prov, 800);
+        n->css_provider = prov;
+    }
+    return 0;
+}
+int64_t hpui_class_set(int64_t id, const char *classes) {
+    NODE(id);
+    Widget ctx = gtk_widget_get_style_context(n->widget);
+    if (!ctx) return -1;
+    if (n->classes) {
+        const char *p = n->classes;
+        while (*p) {
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (!*p) break;
+            const char *s = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+            size_t len = (size_t)(p - s);
+            if (len > 0 && len < 128) {
+                char tok[128];
+                memcpy(tok, s, len); tok[len] = 0;
+                if (tok[0] == '#') gtk_widget_set_name(n->widget, "");
+                else gtk_style_context_remove_class(ctx, tok);
+            }
+        }
+        free(n->classes);
+        n->classes = NULL;
+    }
+    if (classes && *classes) {
+        size_t clen = strlen(classes);
+        n->classes = (char *)malloc(clen + 1);
+        if (n->classes) memcpy(n->classes, classes, clen + 1);
+        const char *p = classes;
+        while (*p) {
+            while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+            if (!*p) break;
+            const char *s = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n') p++;
+            size_t len = (size_t)(p - s);
+            if (len > 0 && len < 128) {
+                char tok[128];
+                memcpy(tok, s, len); tok[len] = 0;
+                if (tok[0] == '#' && len > 1) gtk_widget_set_name(n->widget, tok + 1);
+                else if (tok[0] != '#') gtk_style_context_add_class(ctx, tok);
+            }
+        }
+    }
     return 0;
 }
 int64_t hpui_on_event(int64_t id,int64_t ev,hval cb) {
@@ -4431,8 +5003,8 @@ int64_t hpui_on_event(int64_t id,int64_t ev,hval cb) {
 }
 int64_t hpui_client_size(int64_t id,int64_t *w,int64_t *h) {
     NODE(id);
-    *w=gtk_widget_get_allocated_width(n->widget);
-    *h=gtk_widget_get_allocated_height(n->widget);
+    *w=gtk_widget_get_allocated_width(n->host);
+    *h=gtk_widget_get_allocated_height(n->host);
     return 0;
 }
 int64_t hpui_canvas_size(int64_t id,int64_t *w,int64_t *h) { return hpui_client_size(id,w,h); }
@@ -4454,6 +5026,7 @@ int64_t hpui_timer(int64_t ms,hval cb) {
 #undef NODE
 #undef WINDOW
 #undef CONNECT
+#undef CONNECT_HOST
 #endif
 
 #if !defined(_WIN32) && !defined(__linux__)
@@ -4493,6 +5066,9 @@ int64_t hpui_progress_get(int64_t h) { (void)h; return 0; }
 int64_t hpui_ctrl_enabled(int64_t h) { (void)h; return 0; }
 int64_t hpui_ctrl_checked(int64_t h) { (void)h; return 0; }
 int64_t hpui_ctrl_style(int64_t h, int64_t r) { (void)h; (void)r; return -1; }
+int64_t hpui_cursor_set(int64_t h, int64_t shape) { (void)h; (void)shape; return -1; }
+int64_t hpui_css_set(int64_t h, const char *css) { (void)h; (void)css; return -1; }
+int64_t hpui_class_set(int64_t h, const char *cls) { (void)h; (void)cls; return -1; }
 int64_t hpui_on_event(int64_t h, int64_t e, hval c) { (void)h; (void)e; (void)c; return -1; }
 int64_t hpui_client_size(int64_t win, int64_t *a, int64_t *b) {
     (void)win; if (a) *a = 0; if (b) *b = 0; return -1;
@@ -4592,5 +5168,4 @@ int64_t hpui_canvas_pixel(int64_t h, int x, int y) {
 }
 int64_t hpui_canvas_invalidate(int64_t h) { (void)h; return -1; }
 int64_t hpui_canvas_flush(int64_t h) { (void)h; return -1; }
-int64_t hpui_cursor_set(int64_t h, int64_t shape) { (void)h; (void)shape; return -1; }
 #endif

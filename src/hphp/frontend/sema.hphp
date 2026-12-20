@@ -6002,6 +6002,9 @@ fn sema_check_class_fields(SemaCtx $ctx, AstClass $c): void {
             if ($f->is_weak && $f->dflt != null && $f->dflt->kind != EX_NULL()) {
                 sema_error($ctx, $f->name_tok, "weak property defaults must be null");
             }
+            if ($f->is_static && $f->dflt != null) {
+                sema_check_expr($ctx, $sc, $f->dflt);
+            }
         } elseif ($f->dflt != null) {
             $dt = sema_check_expr($ctx, $sc, $f->dflt);
             if ($dt != null && $dt->kind == TY_NULL()) {

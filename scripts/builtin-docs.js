@@ -573,7 +573,9 @@ module.exports = {
   ui_canvas_pixel: "ui_canvas_pixel($cv, $x, $y) — RGB value of the pixel at that position.",
   ui_canvas_invalidate: "ui_canvas_invalidate($cv, …) — marks a region dirty so it is repainted.",
   ui_canvas_flush: "ui_canvas_flush($cv) — pushes everything drawn since the last flush to the screen.",
-  ui_cursor: "ui_cursor($cv, $shape) — sets the mouse cursor shown over the canvas.",
+  ui_cursor: "ui_cursor($handle, $shape) — sets the mouse cursor shape (-1=auto, 0=default, 1=text, 2=hand, 3=ew-resize, 4=ns-resize, 5=move, 6=crosshair, 7=not-allowed, 8=wait, 9=progress, 10=nesw-resize, 11=nwse-resize) on any window or control across Linux (GTK 3) and Windows (Win32).",
+  ui_css: "ui_css($handle, $css) — applies CSS styling to a window or control on Linux (GTK 3) and Windows (Win32); returns 0 on success or -1 on invalid handle.",
+  ui_class: "ui_class($handle, $classes) — assigns space-separated CSS classes (and optional #id token) to a native widget; returns 0 on success or -1 on invalid handle.",
 
   /* ============ Embedded Chromium (WebView2) ============ */
   ui_browser_ready: "true when the embedded Chromium runtime (WebView2) is available on this machine.",

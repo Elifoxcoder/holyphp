@@ -3,11 +3,18 @@ import "holyui";
 $root = new VBox(10);
 $root->setPadding(16);
 $label = new Label("Before");
+$label->setCursor(Cursor::DEFAULT);
 $button = new Button("Run");
+$button->setId("run");
+$button->addStyleClass("primary");
+$button->setCursor(Cursor::HAND);
 $button->setOnAction(function(Node $source) use ($label) { $label->setText("After"); });
 $root->add($label);
 $root->add($button);
+
 $stage = new Stage();
+$stage->setTheme(Theme::STUDIO);
+$stage->addCss(".primary { background-color: #16835f; color: white; border-radius: 10px; } .primary:hover { background-color: #106348; }");
 $stage->setScene(new Scene($root, 360, 200));
 $stage->show();
 $button->fire();
@@ -16,6 +23,13 @@ $rect = ui_rect($button->handle);
 if (ui_get($label->handle) != "After" || $rect[1] != 52) {
     throw new Exception("HolyUI: native controls");
 }
+// Exercise live cursor, class, and theme updates on the native window
+$button->setCursor(Cursor::WAIT);
+$label->setCursor(Cursor::CROSSHAIR);
+$stage->setTheme(Theme::DARK);
+$stage->setTheme(Theme::NATIVE);
+$stage->setTheme(Theme::BAREBONES);
+ui_dispatch(40);
 $before = $button->width;
 ui_size($stage->handle, 600, 280);
 ui_dispatch(150);

@@ -4987,6 +4987,26 @@ module.exports = {
     nocode: true,
     see: ["ui_draw_image", "ui_picture"],
   },
+  ui_css: {
+    params: [
+      { n: "handle", t: "int", d: "window or control handle returned by ui_window() / ui_add()" },
+      { n: "css", t: "string", d: "CSS stylesheet (window) or per-state CSS declarations (control)" },
+    ],
+    ret: "0 on success, or -1 when the handle is invalid.",
+    ex: 'echo ui_css(0, "button { color: white; }");',
+    out: "-1",
+    see: ["ui_class", "ui_cursor", "ui_theme"],
+  },
+  ui_class: {
+    params: [
+      { n: "handle", t: "int", d: "control handle returned by ui_add()" },
+      { n: "classes", t: "string", d: "space-separated class names and optional #id token" },
+    ],
+    ret: "0 on success, or -1 when the handle is invalid.",
+    ex: 'echo ui_class(0, "#save primary");',
+    out: "-1",
+    see: ["ui_css", "ui_cursor", "ui_style"],
+  },
   u8_at: {
     params: [{ n: "p", t: "int", d: "address" }, { n: "off", t: "int", d: "byte offset" }],
     ret: "The byte value.",

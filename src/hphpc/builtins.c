@@ -407,6 +407,8 @@ void builtins_init(void) {
     add("ui_canvas_invalidate", B_MISC, ty_int,    false, false);
     add("ui_canvas_flush", B_MISC,    ty_int,     false, false);
     add("ui_cursor",       B_MISC,    ty_int,     false, false);
+    add("ui_css",          B_MISC,    ty_int,     false, false);
+    add("ui_class",        B_MISC,    ty_int,     false, false);
 
     /* child processes (hphp_std.c): the integrated terminal and the IDE's
      * runner. Start a command in a directory, poll its two output pipes

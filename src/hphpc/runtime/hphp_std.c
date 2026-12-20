@@ -3444,6 +3444,14 @@ hval hpbi_ui_canvas_flush(hval cv) {
 hval hpbi_ui_cursor(hval cv, hval shape) {
     return hp_of_int(hpui_cursor_set(hp_val_to_int(cv), hp_val_to_int(shape)));
 }
+hval hpbi_ui_css(hval target, hval css) {
+    hstr *s = hp_val_to_str(css);
+    return hp_of_int(hpui_css_set(hp_val_to_int(target), s ? s->data : ""));
+}
+hval hpbi_ui_class(hval target, hval classes) {
+    hstr *s = hp_val_to_str(classes);
+    return hp_of_int(hpui_class_set(hp_val_to_int(target), s ? s->data : ""));
+}
 /* ui_text_lines(text, pt, bold, maxWidth) -> how many lines it wraps to */
 hval hpbi_ui_hwnd(hval win) {
     return hp_of_int(hpui_hwnd((int64_t)hp_val_to_int(win)));

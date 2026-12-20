@@ -9,6 +9,12 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- **HolyUI 1.2.0 — Cursors, Themes, and Cross-Platform CSS:**
+  - Added cross-platform cursor support via `$node->setCursor(Cursor::...)` and `ui_cursor()` on both Linux (GTK 3) and Windows (Win32), supporting `DEFAULT`, `HAND`/`POINTER`, `TEXT`, `WAIT`, `PROGRESS`, `CROSSHAIR`, `MOVE`, `NOT_ALLOWED`, and all resize cursors (`EW_RESIZE`, `NS_RESIZE`, `NESW_RESIZE`, `NWSE_RESIZE`, `COL_RESIZE`, `ROW_RESIZE`, etc.).
+  - Organized HolyUI styling into three layers: **Barebones** (minimal neutral controls as the default, without automatic primary button highlighting), **Themes** (`Theme::BAREBONES`, `Theme::NATIVE`, `Theme::STUDIO`, `Theme::LIGHT`, `Theme::DARK` via `$app->setTheme(...)`), and **Custom CSS** (`$app->addStylesheet("style.css")` / `$app->addCss(...)`).
+  - Added JavaFX-inspired node styling (`setId`, `addStyleClass`, `removeStyleClass`, `hasStyleClass`, `setStyle`, `getComputedStyle`) and a cross-platform CSS engine supporting type, `#id`, `.class`, compound, descendant, child (`>`), and comma-separated selectors plus `:hover`, `:focus`, `:active`, `:disabled`, and `:checked` pseudo-classes.
+  - Added `ui_css()` and `ui_class()` runtime builtins and fixed initialization of class `const` / static fields (including keyword names like `DEFAULT`) in the native compiler.
+
 ## 2.3.0 — 2026-12-20
 
 - HolyUI 1.1.0 brings native GTK 3 windows to Linux alongside Win32. Run `hphp install holyui` to use Stage, Scene, VBox, HBox, Button, Label, TextField, CheckBox and ProgressBar.

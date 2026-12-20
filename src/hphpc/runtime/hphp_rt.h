@@ -871,9 +871,11 @@ enum {
 
 /* cursor shapes accepted by hpui_cursor_set() */
 enum {
-    HPUI_CUR_ARROW  = 0, HPUI_CUR_IBEAM = 1, HPUI_CUR_HAND = 2,
-    HPUI_CUR_SIZEWE = 3, HPUI_CUR_SIZENS = 4, HPUI_CUR_SIZEALL = 5,
-    HPUI_CUR_CROSS  = 6, HPUI_CUR_NO = 7
+    HPUI_CUR_AUTO     = -1,
+    HPUI_CUR_ARROW    = 0, HPUI_CUR_IBEAM    = 1, HPUI_CUR_HAND     = 2,
+    HPUI_CUR_SIZEWE   = 3, HPUI_CUR_SIZENS   = 4, HPUI_CUR_SIZEALL  = 5,
+    HPUI_CUR_CROSS    = 6, HPUI_CUR_NO       = 7, HPUI_CUR_WAIT     = 8,
+    HPUI_CUR_PROGRESS = 9, HPUI_CUR_SIZENESW = 10, HPUI_CUR_SIZENWSE = 11
 };
 
 void hpui_init(void);
@@ -961,6 +963,8 @@ int64_t hpui_canvas_pixel(int64_t canvas, int x, int y);   /* 0xRRGGBB, -1 outsi
 int64_t hpui_canvas_invalidate(int64_t canvas);
 int64_t hpui_canvas_flush(int64_t canvas);
 int64_t hpui_cursor_set(int64_t canvas, int64_t shape);
+int64_t hpui_css_set(int64_t target, const char *css);
+int64_t hpui_class_set(int64_t target, const char *classes);
 int64_t hpui_hwnd(int64_t win);                 /* raw HWND, for embedding */
 int64_t hpui_client_size(int64_t win, int64_t *out_w, int64_t *out_h);
 int64_t hpui_theme_set(int64_t win, const int64_t *v, int n);
@@ -1177,6 +1181,8 @@ hval hpbi_ui_canvas_pixel(hval cv, hval x, hval y);
 hval hpbi_ui_canvas_invalidate(hval cv);
 hval hpbi_ui_canvas_flush(hval cv);
 hval hpbi_ui_cursor(hval cv, hval shape);
+hval hpbi_ui_css(hval target, hval css);
+hval hpbi_ui_class(hval target, hval classes);
 
 /* child processes (the integrated terminal and the runner): see
  * hphp_std.c - start, poll, feed and reap a console program */

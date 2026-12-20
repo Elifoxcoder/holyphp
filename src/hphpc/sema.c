@@ -4585,6 +4585,8 @@ static void check_class(AstClass *c) {
                 sema_error(&f->name_tok, "weak properties cannot be static");
             if (f->is_weak && f->dflt && f->dflt->kind != EX_NULL)
                 sema_error(&f->name_tok, "weak property defaults must be null");
+            if (f->is_static && f->dflt)
+                check_expr(&sc, f->dflt);
         } else if (f->dflt) {
             const Type *dt = check_expr(&sc, f->dflt);
             /* `pub $cb = null;` is a dynamic slot: the field holds a

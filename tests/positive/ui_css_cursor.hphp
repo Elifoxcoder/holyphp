@@ -1,0 +1,18 @@
+<?php
+// Verify class constants (including keyword names like DEFAULT) and UI CSS/class/cursor builtins.
+class TestCursorConst {
+    public const int DEFAULT = 0;
+    public const int HAND = 2;
+    public const string LABEL = "studio";
+}
+
+if (TestCursorConst::DEFAULT !== 0) { throw new Exception("const DEFAULT failed"); }
+if (TestCursorConst::HAND !== 2) { throw new Exception("const HAND failed"); }
+if (TestCursorConst::LABEL !== "studio") { throw new Exception("const LABEL failed"); }
+
+// Invalid handles cleanly return -1 without requiring a graphical session.
+if (ui_cursor(0, 2) !== -1) { throw new Exception("ui_cursor invalid handle"); }
+if (ui_css(0, "button { color: white; }") !== -1) { throw new Exception("ui_css invalid handle"); }
+if (ui_class(0, "#save primary") !== -1) { throw new Exception("ui_class invalid handle"); }
+
+println("UI CSS/Cursor builtins OK");
