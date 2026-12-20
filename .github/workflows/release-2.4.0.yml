@@ -1,0 +1,32 @@
+name: Publish HolyPHP 2.4.0
+on:
+  push:
+    tags: ['v2.4.0']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Elifoxcoder/holyphp'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify the tested release assets
+        run: |
+          set -eu
+          cat >SHA256SUMS <<'DIGESTS'
+          56589534712bdbbc877c555c3e95a718e99299cbd242a0c93aaced639b95a4a0  HolyPHP-2.4.0-x64-setup.exe
+          1cd7e8d1a3c51559d75f985293b4c4135e1caf633bb12469cc08e681a50dc357  HolyPHP-2.4.0-x86_64.AppImage
+          2aa226017696727bad1fb22cf5f1c7aa2b5b6fe7fafec78992ba546ae109c6fd  holyphp_2.4.0_amd64.deb
+          bee28c6bcee384c116e85157d250e01185a137b95c63213adbe9b9d7676f9dad  holyui-1.2.0.hpx
+          DIGESTS
+          while read -r digest file; do
+            curl -fsS --retry 3 --proto '=https' "https://hphp.ch/dl/$file" -o "$file"
+          done < SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish the verified installers and package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v2.4.0 --repo "$GITHUB_REPOSITORY" --verify-tag --title "HolyPHP 2.4.0 — HolyUI 1.2.0" \
+            --notes 'HolyUI 1.2.0 adds cross-platform cursors (`Cursor::HAND`, `TEXT`, `WAIT`, `CROSSHAIR`, `MOVE`, `NOT_ALLOWED`, resize cursors), three-layer styling with built-in themes (`Theme::BAREBONES` default, `NATIVE`, `STUDIO`, `LIGHT`, `DARK`), and a cross-platform CSS engine (`setId`, `addStyleClass`, `addStylesheet`, `:hover`, `:focus`, `:active`, `:disabled`, `:checked`) for native Linux (GTK 3) and Windows (Win32) apps. Run `hphp install holyui` to upgrade. See the [HolyUI 1.2.0 documentation](https://hphp.ch/libraries/holyui/).' \
+            HolyPHP-2.4.0-x64-setup.exe HolyPHP-2.4.0-x86_64.AppImage holyphp_2.4.0_amd64.deb holyui-1.2.0.hpx SHA256SUMS

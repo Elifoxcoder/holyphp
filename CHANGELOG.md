@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 2.4.0 — 2026-12-20
+
 - **HolyUI 1.2.0 — Cursors, Themes, and Cross-Platform CSS:**
   - Added cross-platform cursor support via `$node->setCursor(Cursor::...)` and `ui_cursor()` on both Linux (GTK 3) and Windows (Win32), supporting `DEFAULT`, `HAND`/`POINTER`, `TEXT`, `WAIT`, `PROGRESS`, `CROSSHAIR`, `MOVE`, `NOT_ALLOWED`, and all resize cursors (`EW_RESIZE`, `NS_RESIZE`, `NESW_RESIZE`, `NWSE_RESIZE`, `COL_RESIZE`, `ROW_RESIZE`, etc.).
   - Organized HolyUI styling into three layers: **Barebones** (minimal neutral controls as the default, without automatic primary button highlighting), **Themes** (`Theme::BAREBONES`, `Theme::NATIVE`, `Theme::STUDIO`, `Theme::LIGHT`, `Theme::DARK` via `$app->setTheme(...)`), and **Custom CSS** (`$app->addStylesheet("style.css")` / `$app->addCss(...)`).
