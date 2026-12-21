@@ -802,9 +802,10 @@ fn cli_opt_level(bool $dev, int $override): int {
 fn cli_cache_mode(bool $dev, int $opt_level, bool $gui, string $rt_dir): string {
     $opt_env = getenv("HPHP_OPT");
     $ld_env = getenv("HPHP_LD");
+    $ld_extra = getenv("HPHP_LD_EXTRA");
     $rt_hash = cache_rt_hash($rt_dir);
     $kind = $dev ? "dev" : "opt";
-    return $kind . "|O=" . $opt_level . "|gui=" . ($gui ? "1" : "0") . "|optenv=" . $opt_env . "|ld=" . $ld_env . "|rt=" . $rt_hash;
+    return $kind . "|O=" . $opt_level . "|gui=" . ($gui ? "1" : "0") . "|optenv=" . $opt_env . "|ld=" . $ld_env . "|ldx=" . $ld_extra . "|rt=" . $rt_hash;
 }
 
 fn cli_resolve_exepath(string $file, string $outname): string {

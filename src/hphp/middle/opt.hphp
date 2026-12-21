@@ -801,9 +801,10 @@ fn opt_promote_diamond_allocas(IrFunc $fn): bool {
     return $changed;
 }
 
-fn opt_mem2reg_func(IrFunc $fn): bool {
+fn opt_mem2reg_func(IrFunc $fn, int $opt_level): bool {
     $nb = count($fn->blocks);
-    if ($nb < 2 || $nb > 64) { return false; }
+    $max_nb = ($opt_level >= 3) ? 384 : 64;
+    if ($nb < 2 || $nb > $max_nb) { return false; }
 
     // Ultra-fast zero-alloc check: must have an alloca, a load, and a store in bi > 0
     $has_al = false;
@@ -848,7 +849,7 @@ fn opt_mem2reg_func(IrFunc $fn): bool {
                 if ($bi == 0) {
                     if ($entry_init[$a] == 0) { $entry_init[$a] = 1; }
                 } else {
-                    $has_nonentry_store[$a] = 1;
+                    $has_nonentry_store[$a] = $has_nonentry_store[$a] + 1;
                 }
             }
         }
@@ -856,14 +857,17 @@ fn opt_mem2reg_func(IrFunc $fn): bool {
 
     $alloca_idx = opt_make_int_array($nv, -1);
     $cand_ty = opt_empty_ints();
+    $large_fn = ($nb > 64);
     for ($v = 0; $v < $nv; $v++) {
         if ($allocas[$v] != 1) { continue; }
         $ty = $slot_ty[$v];
         if ($ty < 1 || $ty > 4) { continue; }
         if ($entry_init[$v] != 1 || $has_load[$v] == 0 || $has_nonentry_store[$v] == 0) { continue; }
+        if ($large_fn && $has_nonentry_store[$v] > 1) { continue; }
         $alloca_idx[$v] = count($cand_ty);
         array_push($cand_ty, $ty);
-        if (count($cand_ty) >= 48) { break; }
+        $max_cand = ($opt_level >= 3) ? 64 : 48;
+        if (count($cand_ty) >= $max_cand) { break; }
     }
     $ncand = count($cand_ty);
     if ($ncand == 0) { return false; }
@@ -989,10 +993,11 @@ fn opt_demanded_step_inst(IrInst $ins, int $dem, [int] $is_ci, [int] $cval, int 
     return $ch;
 }
 
-fn opt_demanded_bits_func(IrFunc $fn): bool {
+fn opt_demanded_bits_func(IrFunc $fn, int $opt_level): bool {
     $nb = count($fn->blocks);
     $nv = $fn->next_vreg;
-    if ($nb == 0 || $nv <= 0 || $nb > 48) { return false; }
+    $max_nb = ($opt_level >= 3) ? 256 : 48;
+    if ($nb == 0 || $nv <= 0 || $nb > $max_nb) { return false; }
 
     // Fast exit unless function has >= 2 bit-narrowing ops (and.i / or.i / shl.i)
     $bit_cnt = 0;
@@ -1265,6 +1270,28 @@ fn opt_const_fold_inst_fast(IrInst $ins, [int] $kind, [int] $ival, [int] $itag, 
         if (($ins->flags & 1) == 0) { $ins->flags = $ins->flags | 1; }
     }
 
+    // Redundant mask elimination on zero-extending raw loads (load.u8 & 255, load.u16 & 65535, load.u32 & 0xFFFFFFFF)
+    if ($op == 18 && $ins->dst >= 0) {
+        if ($kb == 1 && $ka >= 10 && $ka <= 12) {
+            $mv = $ival[$b];
+            if (($ka == 10 && ($mv & 255) == 255) ||
+                ($ka == 11 && ($mv & 65535) == 65535) ||
+                ($ka == 12 && ($mv & 4294967295) == 4294967295)) {
+                opt_make_copy($ins, $a);
+                return true;
+            }
+        }
+        if ($ka == 1 && $kb >= 10 && $kb <= 12) {
+            $mv = $ival[$a];
+            if (($kb == 10 && ($mv & 255) == 255) ||
+                ($kb == 11 && ($mv & 65535) == 65535) ||
+                ($kb == 12 && ($mv & 4294967295) == 4294967295)) {
+                opt_make_copy($ins, $b);
+                return true;
+            }
+        }
+    }
+
     // Integer binary const folding
     if ($ka == 1 && $kb == 1 && $op >= 12 && $op <= 23) {
         $va = $ival[$a];
@@ -1420,6 +1447,9 @@ fn opt_const_fold_func(IrFunc $fn): bool {
             elseif ($op == 60) { $kind[$d] = 5; $ival[$d] = $ins->a; $itag[$d] = $ins->imm_i; }
             elseif ($op == 53) { $kind[$d] = 7; $ival[$d] = $ins->a; }
             elseif ($op == 57) { $kind[$d] = 8; $ival[$d] = $ins->a; }
+            elseif ($op == 66) { $kind[$d] = 10; }
+            elseif ($op == 88) { $kind[$d] = 11; }
+            elseif ($op == 89) { $kind[$d] = 12; }
             elseif ($op == 79 && ($ins->sym === "hpbi_array_sum" || $ins->sym === "hpbi_array_product" || $ins->sym === "hpbi_in_array")) {
                 $kind[$d] = 9; // guaranteed scalar-only hval (int/float/bool), never heap RC
             }
@@ -3108,13 +3138,20 @@ fn opt_reassociate_func(IrFunc $fn): bool {
 // 4x Counted-Loop Unrolling for small pure scalar loops:
 // Recognizes 2-block natural loops (hdr + body) with phi induction var stepping by +1,
 // emits overflow-proof 4x main loop (limit - 3) + original scalar remainder loop.
-fn opt_unroll_body_is_pure(IrBlock $bblk): bool {
+fn opt_unroll_body_is_pure(IrBlock $bblk, int $opt_level): bool {
     $ni = count($bblk->insts);
-    if ($ni < 2 || $ni > 18) { return false; }
+    $max_ni = ($opt_level >= 3) ? 26 : 18;
+    if ($ni < 2 || $ni > $max_ni) { return false; }
     for ($i = 0; $i < $ni - 1; $i++) {
         $ins = $bblk->insts[$i];
         $op = $ins->op;
-        if ($op == 11 || $op == 64 || $op == 66 || $op == 68 || $op == 71 || $op == 74 || $op == 75) {
+        if ($op == 11 || $op == 64 || $op == 74 || $op == 75) {
+            return false;
+        }
+        if ($op == 66 || $op == 68 || $op == 88 || $op == 89) {
+            if ($opt_level < 3 || ($ins->flags & 1) == 0) { return false; }
+        }
+        if ($op == 71 && $opt_level < 3) {
             return false;
         }
         if (ir_op_has_side_effects($op)) { return false; }
@@ -3243,7 +3280,7 @@ fn opt_unroll_emit_4x(IrFunc $fn, int $hdr, int $pre, int $body,
 }
 
 fn opt_unroll_try_loop(IrFunc $fn, int $hdr, int $pre, int $body,
-                       [int] $is_ci, [int] $cval, [int] $def_blk, int $nv): bool {
+                       [int] $is_ci, [int] $cval, [int] $def_blk, int $nv, int $opt_level): bool {
     $hblk = $fn->blocks[$hdr];
     $bblk = $fn->blocks[$body];
     if (count($bblk->preds) != 1 || $bblk->preds[0] != $hdr) { return false; }
@@ -3251,7 +3288,7 @@ fn opt_unroll_try_loop(IrFunc $fn, int $hdr, int $pre, int $body,
     if ($bni < 2 || $bblk->insts[$bni - 1]->op != 81 || $bblk->insts[$bni - 1]->target != $hdr) {
         return false;
     }
-    if (!opt_unroll_body_is_pure($bblk)) { return false; }
+    if (!opt_unroll_body_is_pure($bblk, $opt_level)) { return false; }
 
     $hni = count($hblk->insts);
     if ($hni < 3) { return false; }
@@ -3311,20 +3348,22 @@ fn opt_unroll_try_loop(IrFunc $fn, int $hdr, int $pre, int $body,
     return true;
 }
 
-fn opt_unroll_loops_func(IrFunc $fn): bool {
+fn opt_unroll_loops_func(IrFunc $fn, int $opt_level): bool {
     if ($fn->is_external || $fn->has_cleanups) { return false; }
     $nb = count($fn->blocks);
     if ($nb < 3) { return false; }
+    $max_ni = ($opt_level >= 3) ? 26 : 18;
+    $max_unr = ($opt_level >= 3) ? 6 : 2;
 
     // Ultra-fast pre-check: must have at least one pure small block ending in br to a phi header
     $has_cand = false;
     for ($bi = 1; $bi < $nb; $bi++) {
         $blk = $fn->blocks[$bi];
         $ni = count($blk->insts);
-        if ($ni >= 2 && $ni <= 18 && $blk->insts[$ni - 1]->op == 81) {
+        if ($ni >= 2 && $ni <= $max_ni && $blk->insts[$ni - 1]->op == 81) {
             $t = $blk->insts[$ni - 1]->target;
             if ($t > 0 && $t < $nb && count($fn->blocks[$t]->insts) >= 3 &&
-                $fn->blocks[$t]->insts[0]->op == 11 && opt_unroll_body_is_pure($blk)) {
+                $fn->blocks[$t]->insts[0]->op == 11 && opt_unroll_body_is_pure($blk, $opt_level)) {
                 $has_cand = true;
                 break;
             }
@@ -3363,7 +3402,7 @@ fn opt_unroll_loops_func(IrFunc $fn): bool {
     $idom = opt_compute_idom($fn);
     $changed = false;
     $unrolled = 0;
-    for ($hdr = 1; $hdr < $nb && $unrolled < 2; $hdr++) {
+    for ($hdr = 1; $hdr < $nb && $unrolled < $max_unr; $hdr++) {
         if ($idom[$hdr] < 0) { continue; }
         $hblk = $fn->blocks[$hdr];
         if (count($hblk->preds) != 2) { continue; }
@@ -3383,7 +3422,7 @@ fn opt_unroll_loops_func(IrFunc $fn): bool {
         if ($pni == 0 || $pblk->insts[$pni - 1]->op != 81 || $pblk->insts[$pni - 1]->target != $hdr) {
             continue;
         }
-        if (opt_unroll_try_loop($fn, $hdr, $pre, $body, $is_ci, $cval, $def_blk, $nv)) {
+        if (opt_unroll_try_loop($fn, $hdr, $pre, $body, $is_ci, $cval, $def_blk, $nv, $opt_level)) {
             $changed = true;
             $unrolled = $unrolled + 1;
         }
@@ -3599,8 +3638,8 @@ fn opt_inline_multi_block_call_safe(IrFunc $caller, int $bi, int $ii, IrFunc $ca
     return true;
 }
 
-fn opt_inline_classify_callee(IrFunc $callee): int {
-    // Returns 0=not inlinable, 1=trivial 1-block <=6 ops, 2=tiny 1-block <=12 ops, 3=normal/ctor
+fn opt_inline_classify_callee(IrFunc $callee, int $opt_level): int {
+    // Returns 0=not inlinable, 1=trivial 1-block <=6 ops, 2=tiny/leaf helper, 3=normal/ctor (has calls)
     if ($callee == null || $callee->is_external || $callee->is_exported) { return 0; }
     if ($callee->name === "main" || $callee->name === "hp_main") { return 0; }
     if (str_ends_with($callee->name, "_drop") || str_ends_with($callee->name, "_clear") ||
@@ -3611,34 +3650,42 @@ fn opt_inline_classify_callee(IrFunc $callee): int {
     $nb = count($callee->blocks);
     if ($nb == 0) { return 0; }
     $is_ctor = str_starts_with($callee->name, "hpcls_") && str_ends_with($callee->name, "_new");
-    $max_blks = $is_ctor ? 6 : 4;
-    $max_ops = $is_ctor ? 55 : 40;
-    if ($nb > $max_blks) { return 0; }
-    $total = opt_count_func_insts($callee);
-    if ($total > $max_ops) { return 0; }
+    $has_calls = false;
+    $total = 0;
     for ($bi = 0; $bi < $nb; $bi++) {
         $blk = $callee->blocks[$bi];
         $ni = count($blk->insts);
+        $total = $total + $ni;
         for ($ii = 0; $ii < $ni; $ii++) {
             $ins = $blk->insts[$ii];
-            if ($ins->op == 79 && ($ins->sym === $callee->name || $ins->sym === "hp_try_run")) {
-                return 0;
+            if ($ins->op == 79) {
+                if ($ins->sym === $callee->name || $ins->sym === "hp_try_run") {
+                    return 0;
+                }
+                $has_calls = true;
+            } elseif ($ins->op == 80) {
+                $has_calls = true;
             }
         }
     }
+    $is_leaf = !$has_calls && !$callee->has_cleanups;
+    $max_blks = $is_ctor ? 6 : (($opt_level >= 3 && $is_leaf) ? 6 : 4);
+    $max_ops = $is_ctor ? 55 : (($opt_level >= 3 && $is_leaf) ? 55 : 40);
+    if ($nb > $max_blks || $total > $max_ops) { return 0; }
     if ($nb == 1 && $total <= 6) { return 1; }
-    if ($nb == 1 && $total <= 12) { return 2; }
+    $tiny_ops = ($opt_level >= 3 && $is_leaf) ? 20 : 12;
+    if ($nb == 1 && $total <= $tiny_ops) { return 2; }
     return 3;
 }
 
-fn opt_inline_module_tracked(IrModule $mod): [int] {
+fn opt_inline_module_tracked(IrModule $mod, int $opt_level): [int] {
     $fmap = [];
     $fcls = [];
     $nf = count($mod->funcs);
     $touched = opt_make_int_array($nf, 0);
     for ($fi = 0; $fi < $nf; $fi++) {
         $f = $mod->funcs[$fi];
-        $cls = opt_inline_classify_callee($f);
+        $cls = opt_inline_classify_callee($f, $opt_level);
         if ($cls > 0) {
             $fk = "f:" . $f->name;
             $fmap[$fk] = $f;
@@ -3647,14 +3694,16 @@ fn opt_inline_module_tracked(IrModule $mod): [int] {
     }
     if (count($fmap) == 0) { return opt_empty_ints(); }
 
+    $huge_blks = ($opt_level >= 3) ? 100 : 80;
+    $max_inl = ($opt_level >= 3) ? 16 : 12;
     $changed = false;
     for ($fi = 0; $fi < $nf; $fi++) {
         $caller = $mod->funcs[$fi];
         if ($caller->is_external) { continue; }
-        $caller_huge = count($caller->blocks) > 80;
+        $caller_huge = count($caller->blocks) > $huge_blks;
         $inlined_count = 0;
         $bi = 0;
-        while ($bi < count($caller->blocks) && $inlined_count < 12) {
+        while ($bi < count($caller->blocks) && $inlined_count < $max_inl) {
             $blk = $caller->blocks[$bi];
             $insts = $blk->insts;
             $ni = count($insts);
@@ -3678,7 +3727,7 @@ fn opt_inline_module_tracked(IrModule $mod): [int] {
             $blk_changed = false;
             for ($ii = 0; $ii < $ni; $ii++) {
                 $ins = $insts[$ii];
-                if ($ins->op == 79 && $inlined_count < 12) {
+                if ($ins->op == 79 && $inlined_count < $max_inl) {
                     $fk = "f:" . $ins->sym;
                     if (array_key_exists($fk, $fmap)) {
                         $cls = intval($fcls[$fk]);
@@ -3724,7 +3773,7 @@ fn opt_inline_module_tracked(IrModule $mod): [int] {
 }
 
 fn opt_inline_module(IrModule $mod): bool {
-    $touched = opt_inline_module_tracked($mod);
+    $touched = opt_inline_module_tracked($mod, 2);
     return count($touched) > 0;
 }
 
@@ -4584,6 +4633,169 @@ fn opt_simplify_cfg_func(IrFunc $fn): bool {
 }
 
 // =====================================================================
+// Section 7b: Non-Null Base Pointer Propagation for Raw Memory Ops
+// =====================================================================
+
+fn opt_is_raw_mem_op(int $op): bool {
+    return ($op >= 66 && $op <= 69) || $op == 88 || $op == 89;
+}
+
+fn opt_raw_guard_extract(IrInst $cmp, [int] $is_ci, [int] $cval, int $nv, int $t_blk, int $e_blk): int {
+    // Returns encoded (blk * 1000000 + vreg) if $cmp proves vreg != 0 on blk, else -1.
+    $op = $cmp->op;
+    $a = $cmp->a;
+    $b = $cmp->b;
+    if ($op == 56 && $a >= 0 && $a < $nv) {
+        return $t_blk * 1000000 + $a;
+    }
+    if (($op == 39 || $op == 51) && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv) {
+        if ($is_ci[$b] != 0 && $cval[$b] == 0) { return $e_blk * 1000000 + $a; }
+        if ($is_ci[$a] != 0 && $cval[$a] == 0) { return $e_blk * 1000000 + $b; }
+    }
+    if (($op == 40 || $op == 52) && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv) {
+        if ($is_ci[$b] != 0 && $cval[$b] == 0) { return $t_blk * 1000000 + $a; }
+        if ($is_ci[$a] != 0 && $cval[$a] == 0) { return $t_blk * 1000000 + $b; }
+    }
+    if ($op == 43 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$b] != 0 && $cval[$b] >= 0) {
+        return $t_blk * 1000000 + $a;
+    }
+    if ($op == 44 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$b] != 0 && $cval[$b] >= 1) {
+        return $t_blk * 1000000 + $a;
+    }
+    if ($op == 42 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$b] != 0 && $cval[$b] >= 0) {
+        return $e_blk * 1000000 + $a; // !(a <= 0) => a > 0
+    }
+    if ($op == 41 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$b] != 0 && $cval[$b] >= 1) {
+        return $e_blk * 1000000 + $a; // !(a < 1) => a >= 1
+    }
+    if ($op == 41 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$a] != 0 && $cval[$a] >= 0) {
+        return $t_blk * 1000000 + $b;
+    }
+    if ($op == 42 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$a] != 0 && $cval[$a] >= 1) {
+        return $t_blk * 1000000 + $b;
+    }
+    if ($op == 44 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$a] != 0 && $cval[$a] >= 0) {
+        return $e_blk * 1000000 + $b; // !(0 >= b) => b > 0
+    }
+    if ($op == 43 && $a >= 0 && $a < $nv && $b >= 0 && $b < $nv && $is_ci[$a] != 0 && $cval[$a] >= 1) {
+        return $e_blk * 1000000 + $b; // !(1 > b) => b >= 1
+    }
+    return -1;
+}
+
+fn opt_elim_raw_null_checks_func(IrFunc $fn): bool {
+    if ($fn->is_external) { return false; }
+    $nb = count($fn->blocks);
+    $nv = $fn->next_vreg;
+    if ($nb == 0 || $nv <= 0 || $nv >= 1000000) { return false; }
+
+    $has_checked = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if (opt_is_raw_mem_op($ins->op) && ($ins->flags & 1) == 0) {
+                $has_checked = true;
+                break;
+            }
+        }
+        if ($has_checked) { break; }
+    }
+    if (!$has_checked) { return false; }
+
+    ir_compute_cfg($fn);
+    $idom = opt_compute_idom($fn);
+
+    $is_ci = opt_make_int_array($nv, 0);
+    $cval = opt_make_int_array($nv, 0);
+    $known_nn = opt_make_int_array($nv, 0);
+    $def_b = opt_make_int_array($nv, -1);
+    $def_i = opt_make_int_array($nv, -1);
+
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            $d = $ins->dst;
+            if ($d >= 0 && $d < $nv) {
+                $def_b[$d] = $bi;
+                $def_i[$d] = $ii;
+                $op = $ins->op;
+                if ($op == 1) {
+                    $is_ci[$d] = 1;
+                    $cval[$d] = $ins->imm_i;
+                    if ($ins->imm_i != 0) { $known_nn[$d] = 1; }
+                } elseif ($op == 5 || $op == 6 || $op == 8 || $op == 9 || $op == 63) {
+                    $known_nn[$d] = 1;
+                } elseif ($op == 10 && $ins->a >= 0 && $ins->a < $nv && $known_nn[$ins->a] != 0) {
+                    $known_nn[$d] = 1;
+                }
+            }
+        }
+    }
+
+    $g_blk = opt_empty_ints();
+    $g_vreg = opt_empty_ints();
+    for ($bi = 0; $bi < $nb; $bi++) {
+        if ($idom[$bi] < 0) { continue; }
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        if ($ni == 0) { continue; }
+        $term = $insts[$ni - 1];
+        if ($term->op != 82) { continue; }
+        $cv = $term->a;
+        if ($cv < 0 || $cv >= $nv || $def_b[$cv] < 0) { continue; }
+        $cmp = $fn->blocks[$def_b[$cv]]->insts[$def_i[$cv]];
+        $tb = $term->target;
+        $eb = $term->target_else;
+        if ($cmp->op == 53 && $cmp->a >= 0 && $cmp->a < $nv && $def_b[$cmp->a] >= 0) {
+            $cmp = $fn->blocks[$def_b[$cmp->a]]->insts[$def_i[$cmp->a]];
+            $tmp_b = $tb; $tb = $eb; $eb = $tmp_b;
+        }
+        $enc = opt_raw_guard_extract($cmp, $is_ci, $cval, $nv, $tb, $eb);
+        if ($enc >= 0) {
+            $nzb = intdiv($enc, 1000000);
+            $nzv = $enc % 1000000;
+            if ($nzb >= 0 && $nzb < $nb && count($fn->blocks[$nzb]->preds) == 1 &&
+                $fn->blocks[$nzb]->preds[0] == $bi) {
+                array_push($g_blk, $nzb);
+                array_push($g_vreg, $nzv);
+            }
+        }
+    }
+
+    $ng = count($g_blk);
+    $changed = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
+        if ($idom[$bi] < 0) { continue; }
+        $insts = $fn->blocks[$bi]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if (!opt_is_raw_mem_op($ins->op) || ($ins->flags & 1) != 0) { continue; }
+            $base = $ins->a;
+            if ($base < 0 || $base >= $nv) { continue; }
+            $ok = ($known_nn[$base] != 0);
+            if (!$ok) {
+                for ($gi = 0; $gi < $ng; $gi++) {
+                    if ($g_vreg[$gi] == $base && opt_dominates($idom, $g_blk[$gi], $bi)) {
+                        $ok = true;
+                        break;
+                    }
+                }
+            }
+            if ($ok) {
+                $ins->flags = $ins->flags | 1;
+                $changed = true;
+            }
+        }
+    }
+    return $changed;
+}
+
+// =====================================================================
 // Section 8: Dominance Verifier & Top-Level Optimization Driver
 // =====================================================================
 
@@ -4674,7 +4886,7 @@ fn opt_verify_dominance_module(IrModule $mod): array {
     return $errs;
 }
 
-fn opt_func_o2_ex(IrFunc $fn, bool $do_mem2reg, bool $do_setloc): void {
+fn opt_func_o2_ex(IrFunc $fn, bool $do_mem2reg, bool $do_setloc, int $opt_level): void {
     if ($fn->is_external || count($fn->blocks) == 0) {
         return;
     }
@@ -4708,8 +4920,8 @@ fn opt_func_o2_ex(IrFunc $fn, bool $do_mem2reg, bool $do_setloc): void {
 
     // Full SSA Mem2Reg for multi-block scalar allocas (loop counters/accumulators/locals)
     $dm = opt_promote_diamond_allocas($fn);
-    $m2r = $do_mem2reg ? opt_mem2reg_func($fn) : false;
-    $db = opt_demanded_bits_func($fn);
+    $m2r = $do_mem2reg ? opt_mem2reg_func($fn, $opt_level) : false;
+    $db = opt_demanded_bits_func($fn, $opt_level);
     if ($dm || $m2r || $db) {
         opt_copy_prop_func($fn);
         if (opt_simplify_phis_func($fn)) { opt_copy_prop_func($fn); }
@@ -4724,6 +4936,9 @@ fn opt_func_o2_ex(IrFunc $fn, bool $do_mem2reg, bool $do_setloc): void {
             }
         }
     }
+
+    // Eliminate redundant null-base checks on raw memory ops dominated by null guards
+    opt_elim_raw_null_checks_func($fn);
 
     // Loop-invariant code motion (now sees SSA phis and hoisted expressions cleanly)
     $lc1 = opt_licm_func($fn);
@@ -4756,7 +4971,7 @@ fn opt_func_post_inline_fast(IrFunc $fn, bool $do_setloc): void {
 }
 
 fn opt_func_o2(IrFunc $fn): void {
-    opt_func_o2_ex($fn, true, true);
+    opt_func_o2_ex($fn, true, true, 2);
 }
 
 fn opt_module(IrModule $mod, int $opt_level): void {
@@ -4777,7 +4992,7 @@ fn opt_module(IrModule $mod, int $opt_level): void {
 
     // 1. Pre-inline cleanup so small functions shrink below the inline threshold!
     for ($fi = 0; $fi < $nf; $fi++) {
-        opt_func_o2_ex($mod->funcs[$fi], true, false);
+        opt_func_o2_ex($mod->funcs[$fi], true, false, $opt_level);
     }
 
     // 1b. Interprocedural nothrow analysis -> elide dead set.loc once + Self-Inline + TRE
@@ -4789,7 +5004,7 @@ fn opt_module(IrModule $mod, int $opt_level): void {
         opt_elide_dead_set_loc_func($f);
         $si = opt_self_inline_func($f);
         if ($si) {
-            opt_func_o2_ex($f, true, true);
+            opt_func_o2_ex($f, true, true, $opt_level);
             opt_set_cur_fn($f);
         }
         $tr = opt_tre_func($f);
@@ -4808,7 +5023,8 @@ fn opt_module(IrModule $mod, int $opt_level): void {
     }
 
     // 2. Small-function inlining across the module (tracking which callers changed)
-    $touched = opt_inline_module_tracked($mod);
+    $touched = opt_inline_module_tracked($mod, $opt_level);
+    $max_full_blks = ($opt_level >= 3) ? 160 : 64;
 
     // 3. Post-inline optimization ONLY on callers where a call was actually inlined!
     if (count($touched) > 0) {
@@ -4816,8 +5032,8 @@ fn opt_module(IrModule $mod, int $opt_level): void {
             $tv = $touched[$fi];
             if ($tv != 0) {
                 $tf = $mod->funcs[$fi];
-                if ($tv >= 2 && count($tf->blocks) <= 64) {
-                    opt_func_o2_ex($tf, false, true);
+                if ($tv >= 2 && count($tf->blocks) <= $max_full_blks) {
+                    opt_func_o2_ex($tf, $opt_level >= 3, true, $opt_level);
                 } else {
                     opt_func_post_inline_fast($tf, $tv >= 2);
                 }
@@ -4825,14 +5041,14 @@ fn opt_module(IrModule $mod, int $opt_level): void {
         }
     }
 
-    // 3b. 4x counted-loop unrolling + affine/tree-height reassociation for pure scalar loops
+    // 3b. 4x counted-loop unrolling + affine/tree-height reassociation for pure scalar/raw-load loops
     for ($fi = 0; $fi < $nf; $fi++) {
         $f = $mod->funcs[$fi];
         if ($f->is_external || count($f->blocks) < 3) { continue; }
         opt_set_cur_fn($f);
-        if (opt_unroll_loops_func($f)) {
+        if (opt_unroll_loops_func($f, $opt_level)) {
             opt_reassociate_func($f);
-            opt_demanded_bits_func($f);
+            opt_demanded_bits_func($f, $opt_level);
             opt_const_fold_func($f);
             opt_copy_prop_func($f);
             opt_local_gvn_cse($f);

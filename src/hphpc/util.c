@@ -148,10 +148,12 @@ void arena_free(Arena *a) {
 typedef struct Intern Intern;
 struct Intern {
     char *s;
+    size_t len;
     size_t hash;
     Intern *next;
 };
-static Intern *interns = NULL;
+#define INTERN_BUCKETS 8192
+static Intern *intern_buckets[INTERN_BUCKETS];
 
 static size_t hash_bytes(const char *s, size_t n) {
     size_t h = 1469598103934665603ULL;
@@ -160,14 +162,16 @@ static size_t hash_bytes(const char *s, size_t n) {
 }
 const char *intern_range(const char *start, size_t len) {
     size_t h = hash_bytes(start, len);
-    for (Intern *i = interns; i; i = i->next)
-        if (i->hash == h && strlen(i->s) == len && memcmp(i->s, start, len) == 0)
+    size_t b = h & (INTERN_BUCKETS - 1);
+    for (Intern *i = intern_buckets[b]; i; i = i->next)
+        if (i->hash == h && i->len == len && memcmp(i->s, start, len) == 0)
             return i->s;
     Intern *ni = xmalloc(sizeof(Intern));
     ni->s = xstrndup(start, len);
+    ni->len = len;
     ni->hash = h;
-    ni->next = interns;
-    interns = ni;
+    ni->next = intern_buckets[b];
+    intern_buckets[b] = ni;
     return ni->s;
 }
 const char *intern(const char *s) { return intern_range(s, strlen(s)); }

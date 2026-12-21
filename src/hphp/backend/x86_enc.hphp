@@ -204,6 +204,10 @@ fn enc_mov_data(ByteBuf $b, [EncReloc] $relocs, X86Inst $ins): void {
         enc_rex($b, true, $r1, -1, $r2, false);
         $b->put_u8(15); $b->put_u8(182); /* 0F B6 */
         enc_modrm($b, 3, $r1, $r2);
+    } else if ($op == 19) { /* movzx16_rm: movzwq [mem], r1 */
+        enc_rex($b, true, $r1, $ins->index, $ins->base, false);
+        $b->put_u8(15); $b->put_u8(183); /* 0F B7 */
+        enc_mem($b, $r1, $ins->base, $ins->index, $ins->scale, $ins->disp);
     }
 }
 
@@ -514,7 +518,7 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
         while ($ii < $ni) {
             $ins = $blk->insts[$ii];
             $op = $ins->op;
-            if ($op >= 1 && $op <= 18) {
+            if ($op >= 1 && $op <= 19) {
                 enc_mov_data($b, $fn_relocs, $ins);
             } else if ($op >= 20 && $op <= 47) {
                 enc_alu($b, $ins);

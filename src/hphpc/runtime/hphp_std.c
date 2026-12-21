@@ -85,6 +85,9 @@ typedef SOCKET hp_sock;
 #include <signal.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#if defined(__linux__)
+#include <sys/mman.h>
+#endif
 typedef int hp_sock;
 #define HP_SOCK_BAD (-1)
 #define hp_sock_close(s) close(s)
@@ -4987,30 +4990,87 @@ static void hp_sha256_compress(uint32_t h[8], const unsigned char block[64]) {
     hp_sha256_compress_soft(h, block);
 }
 
+static inline uint32_t hp_load_be32(const unsigned char *p) {
+    uint32_t v;
+    memcpy(&v, p, 4);
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap32(v);
+#else
+    return ((v & 0xffU) << 24) | ((v & 0xff00U) << 8) |
+           ((v & 0xff0000U) >> 8) | ((v & 0xff000000U) >> 24);
+#endif
+}
+
+static inline void hp_store_be32(unsigned char *p, uint32_t v) {
+#if defined(__GNUC__) || defined(__clang__)
+    v = __builtin_bswap32(v);
+#else
+    v = ((v & 0xffU) << 24) | ((v & 0xff00U) << 8) |
+        ((v & 0xff0000U) >> 8) | ((v & 0xff000000U) >> 24);
+#endif
+    memcpy(p, &v, 4);
+}
+
+/* 8x-unrolled rolling-16 SHA-256 block compression (64B L1-hot schedule,
+ * zero state-shift copies, compiles to BMI2 rorx + movbe under -march=x86-64-v3). */
+#define HP_SHA256_STEP(a, b, c, d, e, f, g, h, kw) do { \
+    uint32_t _s1 = rotr32((e), 6) ^ rotr32((e), 11) ^ rotr32((e), 25); \
+    uint32_t _ch = ((e) & (f)) ^ ((~(e)) & (g)); \
+    uint32_t _t1 = (h) + _s1 + _ch + (kw); \
+    uint32_t _s0 = rotr32((a), 2) ^ rotr32((a), 13) ^ rotr32((a), 22); \
+    uint32_t _mj = ((a) & (b)) ^ ((a) & (c)) ^ ((b) & (c)); \
+    (d) += _t1; \
+    (h) = _t1 + _s0 + _mj; \
+} while (0)
+
+#define HP_SHA256_W_UP(w, i) do { \
+    uint32_t _w15 = (w)[((i) + 1) & 15]; \
+    uint32_t _w2  = (w)[((i) + 14) & 15]; \
+    uint32_t _s0  = rotr32(_w15, 7) ^ rotr32(_w15, 18) ^ (_w15 >> 3); \
+    uint32_t _s1  = rotr32(_w2, 17) ^ rotr32(_w2, 19) ^ (_w2 >> 10); \
+    (w)[(i) & 15] += (w)[((i) + 9) & 15] + _s0 + _s1; \
+} while (0)
+
 static void hp_sha256_compress_soft(uint32_t h[8], const unsigned char block[64]) {
-    uint32_t w[64];
+    uint32_t w[16];
     for (int i = 0; i < 16; i++)
-        w[i] = ((uint32_t)block[i*4] << 24) | ((uint32_t)block[i*4+1] << 16) |
-               ((uint32_t)block[i*4+2] << 8) | (uint32_t)block[i*4+3];
-    for (int i = 16; i < 64; i++) {
-        uint32_t s0 = rotr32(w[i-15], 7) ^ rotr32(w[i-15], 18) ^ (w[i-15] >> 3);
-        uint32_t s1 = rotr32(w[i-2], 17) ^ rotr32(w[i-2], 19) ^ (w[i-2] >> 10);
-        w[i] = w[i-16] + s0 + w[i-7] + s1;
+        w[i] = hp_load_be32(block + (size_t)i * 4);
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+
+    HP_SHA256_STEP(a, b, c, d, e, f, g, hh, K256[0]  + w[0]);
+    HP_SHA256_STEP(hh, a, b, c, d, e, f, g, K256[1]  + w[1]);
+    HP_SHA256_STEP(g, hh, a, b, c, d, e, f, K256[2]  + w[2]);
+    HP_SHA256_STEP(f, g, hh, a, b, c, d, e, K256[3]  + w[3]);
+    HP_SHA256_STEP(e, f, g, hh, a, b, c, d, K256[4]  + w[4]);
+    HP_SHA256_STEP(d, e, f, g, hh, a, b, c, K256[5]  + w[5]);
+    HP_SHA256_STEP(c, d, e, f, g, hh, a, b, K256[6]  + w[6]);
+    HP_SHA256_STEP(b, c, d, e, f, g, hh, a, K256[7]  + w[7]);
+
+    HP_SHA256_STEP(a, b, c, d, e, f, g, hh, K256[8]  + w[8]);
+    HP_SHA256_STEP(hh, a, b, c, d, e, f, g, K256[9]  + w[9]);
+    HP_SHA256_STEP(g, hh, a, b, c, d, e, f, K256[10] + w[10]);
+    HP_SHA256_STEP(f, g, hh, a, b, c, d, e, K256[11] + w[11]);
+    HP_SHA256_STEP(e, f, g, hh, a, b, c, d, K256[12] + w[12]);
+    HP_SHA256_STEP(d, e, f, g, hh, a, b, c, K256[13] + w[13]);
+    HP_SHA256_STEP(c, d, e, f, g, hh, a, b, K256[14] + w[14]);
+    HP_SHA256_STEP(b, c, d, e, f, g, hh, a, K256[15] + w[15]);
+
+    for (int r = 16; r < 64; r += 8) {
+        HP_SHA256_W_UP(w, r + 0); HP_SHA256_STEP(a, b, c, d, e, f, g, hh, K256[r + 0] + w[(r + 0) & 15]);
+        HP_SHA256_W_UP(w, r + 1); HP_SHA256_STEP(hh, a, b, c, d, e, f, g, K256[r + 1] + w[(r + 1) & 15]);
+        HP_SHA256_W_UP(w, r + 2); HP_SHA256_STEP(g, hh, a, b, c, d, e, f, K256[r + 2] + w[(r + 2) & 15]);
+        HP_SHA256_W_UP(w, r + 3); HP_SHA256_STEP(f, g, hh, a, b, c, d, e, K256[r + 3] + w[(r + 3) & 15]);
+        HP_SHA256_W_UP(w, r + 4); HP_SHA256_STEP(e, f, g, hh, a, b, c, d, K256[r + 4] + w[(r + 4) & 15]);
+        HP_SHA256_W_UP(w, r + 5); HP_SHA256_STEP(d, e, f, g, hh, a, b, c, K256[r + 5] + w[(r + 5) & 15]);
+        HP_SHA256_W_UP(w, r + 6); HP_SHA256_STEP(c, d, e, f, g, hh, a, b, K256[r + 6] + w[(r + 6) & 15]);
+        HP_SHA256_W_UP(w, r + 7); HP_SHA256_STEP(b, c, d, e, f, g, hh, a, K256[r + 7] + w[(r + 7) & 15]);
     }
-    uint32_t a = h[0], b = h[1], cc = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-    for (int i = 0; i < 64; i++) {
-        uint32_t S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
-        uint32_t ch = (e & f) ^ ((~e) & g);
-        uint32_t t1 = hh + S1 + ch + K256[i] + w[i];
-        uint32_t S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
-        uint32_t maj = (a & b) ^ (a & cc) ^ (b & cc);
-        uint32_t t2 = S0 + maj;
-        hh = g; g = f; f = e; e = d + t1;
-        d = cc; cc = b; b = a; a = t1 + t2;
-    }
-    h[0] += a; h[1] += b; h[2] += cc; h[3] += d;
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
     h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
 }
+#undef HP_SHA256_STEP
+#undef HP_SHA256_W_UP
 
 static void hp_sha256_init(uint32_t h[8]) {
     static const uint32_t init[8] = {
@@ -5031,20 +5091,17 @@ static void hp_sha256_after_block(const uint32_t initial[8], const unsigned char
         msg += 64;
         len -= 64;
     }
-    unsigned char tail[128] = {0};
-    memcpy(tail, msg, len);
-    tail[len] = 0x80;
+    unsigned char tail[128];
     size_t padded = len < 56 ? 64 : 128;
-    uint64_t bits = (uint64_t)(64 + total_len) * 8;
-    for (int i = 0; i < 8; i++) tail[padded - 8 + i] = (unsigned char)(bits >> (56 - 8 * i));
+    if (len) memcpy(tail, msg, len);
+    tail[len] = 0x80;
+    memset(tail + len + 1, 0, padded - 8 - (len + 1));
+    uint64_t bits = (uint64_t)(64 + total_len) * 8ULL;
+    hp_store_be32(tail + padded - 8, (uint32_t)(bits >> 32));
+    hp_store_be32(tail + padded - 4, (uint32_t)bits);
     hp_sha256_compress(h, tail);
     if (padded == 128) hp_sha256_compress(h, tail + 64);
-    for (int i = 0; i < 8; i++) {
-        out[i*4] = (unsigned char)(h[i] >> 24);
-        out[i*4+1] = (unsigned char)(h[i] >> 16);
-        out[i*4+2] = (unsigned char)(h[i] >> 8);
-        out[i*4+3] = (unsigned char)h[i];
-    }
+    for (int i = 0; i < 8; i++) hp_store_be32(out + i * 4, h[i]);
 }
 
 typedef struct { uint32_t inner[8], outer[8]; } HpHmac256Ctx;
@@ -5062,9 +5119,18 @@ static void hp_hmac256_init(HpHmac256Ctx *ctx, const unsigned char *key, size_t 
 
 static void hp_hmac256_run(const HpHmac256Ctx *ctx, const unsigned char *msg,
                            size_t len, unsigned char out[32]) {
-    unsigned char inner[32];
-    hp_sha256_after_block(ctx->inner, msg, len, inner);
-    hp_sha256_after_block(ctx->outer, inner, sizeof inner, out);
+    unsigned char blk[64];
+    hp_sha256_after_block(ctx->inner, msg, len, blk);
+    /* Outer HMAC input is always exactly 32 bytes -> fixed single 64B block
+     * with bit length (64 + 32) * 8 = 768 (0x0300). */
+    blk[32] = 0x80;
+    memset(blk + 33, 0, 29);
+    blk[62] = 0x03;
+    blk[63] = 0x00;
+    uint32_t h[8];
+    memcpy(h, ctx->outer, sizeof h);
+    hp_sha256_compress(h, blk);
+    for (int i = 0; i < 8; i++) hp_store_be32(out + i * 4, h[i]);
 }
 
 static void hp_sha256_digest(const unsigned char *msg, size_t len, unsigned char out[32]) {
@@ -5072,20 +5138,17 @@ static void hp_sha256_digest(const unsigned char *msg, size_t len, unsigned char
     hp_sha256_init(h);
     size_t total = len;
     while (len >= 64) { hp_sha256_compress(h, msg); msg += 64; len -= 64; }
-    unsigned char tail[128] = {0};
-    memcpy(tail, msg, len);
-    tail[len] = 0x80;
+    unsigned char tail[128];
     size_t padded = len < 56 ? 64 : 128;
-    uint64_t bits = (uint64_t)total * 8;
-    for (int i = 0; i < 8; i++) tail[padded - 8 + i] = (unsigned char)(bits >> (56 - 8 * i));
+    if (len) memcpy(tail, msg, len);
+    tail[len] = 0x80;
+    memset(tail + len + 1, 0, padded - 8 - (len + 1));
+    uint64_t bits = (uint64_t)total * 8ULL;
+    hp_store_be32(tail + padded - 8, (uint32_t)(bits >> 32));
+    hp_store_be32(tail + padded - 4, (uint32_t)bits);
     hp_sha256_compress(h, tail);
     if (padded == 128) hp_sha256_compress(h, tail + 64);
-    for (int i = 0; i < 8; i++) {
-        out[i*4]   = (unsigned char)(h[i] >> 24);
-        out[i*4+1] = (unsigned char)(h[i] >> 16);
-        out[i*4+2] = (unsigned char)(h[i] >> 8);
-        out[i*4+3] = (unsigned char)h[i];
-    }
+    for (int i = 0; i < 8; i++) hp_store_be32(out + i * 4, h[i]);
 }
 
 static hstr *hp_sha256_hex(hstr *s) {
@@ -6087,31 +6150,213 @@ hval hpbi_str_to_int_range(hval s, hval start, hval end) {
         hp_val_to_int(start), hp_val_to_int(end)));
 }
 
+/* Find "\r\n\r\n" in p[start..n) using SSE2 16-byte '\r' scan.
+ * Returns offset of the first '\r' in "\r\n\r\n", or SIZE_MAX if absent. */
+static inline size_t hp_find_crlfcrlf(const char *p, size_t n, size_t start) {
+    if (n < 4 || start > n - 4) return SIZE_MAX;
+    size_t lim = n - 3;
+    size_t i = start;
+#if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+    const __m128i cr = _mm_set1_epi8('\r');
+    while (i + 16 <= lim) {
+        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(p + i));
+        uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, cr));
+        while (m) {
+            size_t pos = i + (size_t)__builtin_ctz(m);
+            if (p[pos + 1] == '\n' && p[pos + 2] == '\r' && p[pos + 3] == '\n')
+                return pos;
+            m &= m - 1;
+        }
+        i += 16;
+    }
+#endif
+    for (; i < lim; i++) {
+        if (p[i] == '\r' && p[i + 1] == '\n' && p[i + 2] == '\r' && p[i + 3] == '\n')
+            return i;
+    }
+    return SIZE_MAX;
+}
+
 /* Find the first HTTP header terminator and the request-line separators in one
  * bounded pass. Three 21-bit offsets fit in a positive tagged integer. */
 int64_t hp_http_request_bounds_t(hstr *x) {
     if (!x) return 0;
+    const char *p = x->data;
     size_t n = x->len;
-    size_t he = SIZE_MAX, sp1 = SIZE_MAX, sp2 = SIZE_MAX;
-    for (size_t i = 0; i < n; i++) {
-        unsigned char c = (unsigned char)x->data[i];
-        if (he == SIZE_MAX) {
-            if (sp1 == SIZE_MAX && c == ' ') sp1 = i;
-            else if (sp1 != SIZE_MAX && sp2 == SIZE_MAX && c == ' ') sp2 = i;
-            if (i >= 3 && x->data[i-3] == '\r' && x->data[i-2] == '\n' &&
-                x->data[i-1] == '\r' && c == '\n') {
-                he = i - 3;
-                break;
-            }
-        }
-    }
+    size_t he = hp_find_crlfcrlf(p, n, 0);
     if (he == SIZE_MAX) return -1;
-    if (sp1 == SIZE_MAX || sp2 == SIZE_MAX || sp1 > he || sp2 > he) return -2;
+    const char *s1 = (const char *)memchr(p, ' ', he);
+    if (!s1) return -2;
+    size_t sp1 = (size_t)(s1 - p);
+    const char *s2 = (const char *)memchr(p + sp1 + 1, ' ', he - sp1 - 1);
+    if (!s2) return -2;
+    size_t sp2 = (size_t)(s2 - p);
     if (he >= (1U << 21) || sp1 >= (1U << 21) || sp2 >= (1U << 21)) return -3;
     return ((int64_t)he << 42) | ((int64_t)sp2 << 21) | (int64_t)sp1;
 }
 hval hpbi_http_request_bounds(hval s) {
     return hp_of_int(hp_http_request_bounds_t(hp_val_to_str(s)));
+}
+
+static inline int64_t hp_parse_pos_int_slice(const char *p, size_t n) {
+    if (n < 1 || n > 18) return -1;
+    int64_t v = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)p[i];
+        if (c < '0' || c > '9') return -1;
+        v = v * 10 + (int64_t)(c - '0');
+    }
+    return v <= 0 ? -1 : v;
+}
+
+static inline bool hp_ci_memeq(const char *a, const char *lower_lit, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)a[i];
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32);
+        if (c != (unsigned char)lower_lit[i]) return false;
+    }
+    return true;
+}
+
+/* Single-pass zero-copy HTTP/1.1 request parser for the feed API.
+ * Writes 8 int64 slots into out_iarr:
+ *   out[0] = status (0=incomplete, 1=ok+keepalive, 2=ok+close, -1=malformed, -2=too large)
+ *   out[1] = route (0=unknown/404, 1=GET /feed, 2=GET /posts/:id, 3=GET /health,
+ *                   4=POST /posts, 5=POST /posts/:id/like, 6=GET /stats)
+ *   out[2] = post id (>0 valid, -1 invalid) for routes 2 & 5
+ *   out[3] = total request bytes consumed (he + 4 + content_length)
+ *   out[4] = auth token start offset after "Bearer " (-1 if missing/non-Bearer)
+ *   out[5] = auth token end offset
+ *   out[6] = body start offset (he + 4)
+ *   out[7] = body byte length (content_length) */
+int64_t hp_http_parse_req_t(hstr *x, int64_t out_h) {
+    hp_iarr_t *out = (hp_iarr_t *)(intptr_t)out_h;
+    if (!out || !out->leased || out->cap < 8) return -1;
+    int64_t *v = out->v;
+    v[0] = 0; v[1] = 0; v[2] = -1; v[3] = 0;
+    v[4] = -1; v[5] = 0; v[6] = 0; v[7] = 0;
+    if (!x || x->len == 0) return 0;
+    const char *p = x->data;
+    size_t n = x->len;
+    size_t he = hp_find_crlfcrlf(p, n, 0);
+    if (he == SIZE_MAX) {
+        if (n > 131072u) { v[0] = -2; return -2; }
+        return 0;
+    }
+    if (he > 131072u) { v[0] = -2; return -2; }
+
+    /* Locate end of request line */
+    const char *rl_end = (const char *)memchr(p, '\r', he);
+    size_t rlen = rl_end ? (size_t)(rl_end - p) : he;
+    if (rlen < 14) { v[0] = -1; return -1; }
+
+    /* Detect HTTP/1.0 vs HTTP/1.1 keep-alive default */
+    bool http10 = (rlen >= 8 && memcmp(p + rlen - 8, "HTTP/1.0", 8) == 0);
+    bool keep_alive = !http10;
+
+    /* Fast path for GET routes (~92% of all traffic) */
+    int64_t route = 0;
+    int64_t post_id = -1;
+    bool is_post = false;
+    if (p[0] == 'G' && p[1] == 'E' && p[2] == 'T' && p[3] == ' ') {
+        const char *sp2 = (const char *)memchr(p + 4, ' ', rlen - 4);
+        if (!sp2) { v[0] = -1; return -1; }
+        size_t plen = (size_t)(sp2 - (p + 4));
+        const char *path = p + 4;
+        if (plen == 5 && memcmp(path, "/feed", 5) == 0) {
+            route = 1;
+        } else if (plen > 7 && memcmp(path, "/posts/", 7) == 0) {
+            route = 2;
+            post_id = hp_parse_pos_int_slice(path + 7, plen - 7);
+        } else if (plen == 7 && memcmp(path, "/health", 7) == 0) {
+            route = 3;
+        } else if (plen == 6 && memcmp(path, "/stats", 6) == 0) {
+            route = 6;
+        }
+    } else if (p[0] == 'P' && p[1] == 'O' && p[2] == 'S' && p[3] == 'T' && p[4] == ' ') {
+        is_post = true;
+        const char *sp2 = (const char *)memchr(p + 5, ' ', rlen - 5);
+        if (!sp2) { v[0] = -1; return -1; }
+        size_t plen = (size_t)(sp2 - (p + 5));
+        const char *path = p + 5;
+        if (plen == 6 && memcmp(path, "/posts", 6) == 0) {
+            route = 4;
+        } else if (plen > 12 && memcmp(path, "/posts/", 7) == 0 &&
+                   memcmp(path + plen - 5, "/like", 5) == 0) {
+            route = 5;
+            post_id = hp_parse_pos_int_slice(path + 7, plen - 12);
+        }
+    } else {
+        const char *sp1 = (const char *)memchr(p, ' ', rlen);
+        if (!sp1) { v[0] = -1; return -1; }
+        const char *sp2 = (const char *)memchr(sp1 + 1, ' ', rlen - (size_t)(sp1 - p) - 1);
+        if (!sp2) { v[0] = -1; return -1; }
+    }
+
+    /* Single pass over headers [rlen + 2 .. he) */
+    int64_t cl = 0;
+    int64_t auth_s = -1, auth_e = 0;
+    size_t pos = rlen + 2;
+    while (pos < he) {
+        const char *cr = (const char *)memchr(p + pos, '\r', he - pos);
+        size_t line_end = cr ? (size_t)(cr - p) : he;
+        size_t llen = line_end - pos;
+        unsigned char c0 = (unsigned char)p[pos] | 0x20U;
+        if (is_post && c0 == 'c' && llen >= 15 &&
+            hp_ci_memeq(p + pos, "content-length:", 15)) {
+            size_t k = pos + 15;
+            while (k < line_end && (p[k] == ' ' || p[k] == '\t')) k++;
+            size_t ke = line_end;
+            while (ke > k && (p[ke - 1] == ' ' || p[ke - 1] == '\t')) ke--;
+            if (k >= ke) { v[0] = -1; return -1; }
+            int64_t parsed = 0;
+            for (; k < ke; k++) {
+                unsigned char d = (unsigned char)p[k];
+                if (d < '0' || d > '9') { v[0] = -1; return -1; }
+                parsed = parsed * 10 + (int64_t)(d - '0');
+                if (parsed > 1048576) { v[0] = -2; return -2; }
+            }
+            cl = parsed;
+        } else if (is_post && c0 == 'a' && llen >= 14 &&
+                   hp_ci_memeq(p + pos, "authorization:", 14)) {
+            size_t k = pos + 14;
+            while (k < line_end && (p[k] == ' ' || p[k] == '\t')) k++;
+            size_t ke = line_end;
+            while (ke > k && (p[ke - 1] == ' ' || p[ke - 1] == '\t')) ke--;
+            if (ke - k >= 7 && memcmp(p + k, "Bearer ", 7) == 0) {
+                auth_s = (int64_t)(k + 7);
+                auth_e = (int64_t)ke;
+            }
+        } else if (c0 == 'c' && llen >= 11 &&
+                   hp_ci_memeq(p + pos, "connection:", 11)) {
+            size_t k = pos + 11;
+            while (k < line_end && (p[k] == ' ' || p[k] == '\t')) k++;
+            size_t ke = line_end;
+            while (ke > k && (p[ke - 1] == ' ' || p[ke - 1] == '\t')) ke--;
+            if (ke - k == 5 && hp_ci_memeq(p + k, "close", 5))
+                keep_alive = false;
+            else if (ke - k == 10 && hp_ci_memeq(p + k, "keep-alive", 10))
+                keep_alive = true;
+        }
+        pos = line_end + 2;
+    }
+
+    size_t body_start = he + 4;
+    if (n - body_start < (size_t)cl) return 0; /* body incomplete */
+
+    int64_t status = keep_alive ? 1 : 2;
+    v[0] = status;
+    v[1] = route;
+    v[2] = post_id;
+    v[3] = (int64_t)(body_start + (size_t)cl);
+    v[4] = auth_s;
+    v[5] = auth_e;
+    v[6] = (int64_t)body_start;
+    v[7] = cl;
+    return status;
+}
+hval hpbi_http_parse_req(hval buf, hval out_iarr) {
+    return hp_of_int(hp_http_parse_req_t(hp_std_as_str(buf), hp_val_to_int(out_iarr)));
 }
 
 int64_t hp_str_find_range_t(hstr *s, hstr *needle, int64_t start) {
@@ -6139,11 +6384,11 @@ hval hpbi_str_find_range(hval s, hval needle, hval start) {
  * The PHP-level version built the same check out of substr/concat/base64
  * calls and allocated ~20 strings per authenticated request. */
 
-/* b64_val() as a table: 0..63, or -1 for a byte the decoders skip. */
-static const signed char hp_b64_tab[256] = {
+/* Strict base64url table: ONLY A-Z, a-z, 0-9, '-', '_' are valid (-1 rejects). */
+static const signed char hp_b64url_strict_tab[256] = {
 #define X16 -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1
     X16, X16,
-    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,62,-1,63,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,-1,
     52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-1,-1,-1,
     -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
     15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,63,
@@ -6152,32 +6397,39 @@ static const signed char hp_b64_tab[256] = {
     X16, X16, X16, X16, X16, X16, X16, X16
 #undef X16
 };
+
 static int hp_b64url_decode_into(const char *in, size_t n, char *out, size_t cap) {
-    uint32_t acc = 0;
-    int bits = 0;
-    size_t o = 0;
-    size_t i = 0;
-    /* Four valid characters -> three bytes; anything unusual (a skipped
-     * byte, the tail) goes through the general loop below. */
-    while (i + 4 <= n && o + 3 <= cap) {
-        int a = hp_b64_tab[(unsigned char)in[i]], b = hp_b64_tab[(unsigned char)in[i + 1]];
-        int c = hp_b64_tab[(unsigned char)in[i + 2]], d = hp_b64_tab[(unsigned char)in[i + 3]];
-        if ((a | b | c | d) < 0) break;
-        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c << 6) | (uint32_t)d;
-        out[o] = (char)(v >> 16); out[o + 1] = (char)(v >> 8); out[o + 2] = (char)v;
+    if ((n & 3u) == 1u) return -1;
+    size_t i = 0, o = 0;
+    while (i + 4 <= n) {
+        int a = hp_b64url_strict_tab[(unsigned char)in[i]];
+        int b = hp_b64url_strict_tab[(unsigned char)in[i + 1]];
+        int c = hp_b64url_strict_tab[(unsigned char)in[i + 2]];
+        int d = hp_b64url_strict_tab[(unsigned char)in[i + 3]];
+        if ((a | b | c | d) < 0) return -1;
+        if (o + 3 > cap) return -1;
+        uint32_t v = ((uint32_t)a << 18) | ((uint32_t)b << 12) |
+                     ((uint32_t)c << 6)  | (uint32_t)d;
+        out[o] = (char)(v >> 16);
+        out[o + 1] = (char)(v >> 8);
+        out[o + 2] = (char)v;
         o += 3;
         i += 4;
     }
-    for (; i < n; i++) {
-        int v = hp_b64_tab[(unsigned char)in[i]];
-        if (v < 0) continue;
-        acc = (acc << 6) | (uint32_t)v;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            if (o >= cap) return -1;
-            out[o++] = (char)((acc >> bits) & 0xff);
-        }
+    size_t rem = n - i;
+    if (rem == 2) {
+        int a = hp_b64url_strict_tab[(unsigned char)in[i]];
+        int b = hp_b64url_strict_tab[(unsigned char)in[i + 1]];
+        if ((a | b) < 0 || o + 1 > cap) return -1;
+        out[o++] = (char)((a << 2) | (b >> 4));
+    } else if (rem == 3) {
+        int a = hp_b64url_strict_tab[(unsigned char)in[i]];
+        int b = hp_b64url_strict_tab[(unsigned char)in[i + 1]];
+        int c = hp_b64url_strict_tab[(unsigned char)in[i + 2]];
+        if ((a | b | c) < 0 || o + 2 > cap) return -1;
+        uint32_t v = ((uint32_t)a << 12) | ((uint32_t)b << 6) | (uint32_t)c;
+        out[o++] = (char)(v >> 10);
+        out[o++] = (char)(v >> 2);
     }
     return (int)o;
 }
@@ -6205,6 +6457,662 @@ static size_t hp_b64url_encode_into(const unsigned char *in, size_t n, char *out
         out[o++] = tab[(v >> 6) & 63];
     }
     return o;
+}
+
+/* ---- Strict RFC 8259 JSON parser (shared by JWT + POST /posts body) ---- */
+typedef struct {
+    const unsigned char *src;
+    size_t len, pos;
+    int depth;
+} HpStrictJson;
+
+static inline void sj_ws(HpStrictJson *p) {
+    while (p->pos < p->len) {
+        unsigned char c = p->src[p->pos];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') p->pos++;
+        else break;
+    }
+}
+
+static inline int sj_hex4(HpStrictJson *p, uint32_t *out) {
+    if (p->pos + 4 > p->len) return 0;
+    uint32_t v = 0;
+    for (int k = 0; k < 4; k++) {
+        unsigned char c = p->src[p->pos + (size_t)k];
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+        else if (c >= 'a' && c <= 'f') d = (uint32_t)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') d = (uint32_t)(c - 'A' + 10);
+        else return 0;
+        v = (v << 4) | d;
+    }
+    p->pos += 4;
+    *out = v;
+    return 1;
+}
+
+static inline int sj_emit_utf8(uint32_t cp, char *out, size_t cap, size_t *olen) {
+    size_t need = cp < 0x80u ? 1u : cp < 0x800u ? 2u : cp < 0x10000u ? 3u : 4u;
+    if (out) {
+        if (*olen + need > cap) return 0;
+        if (need == 1u) {
+            out[(*olen)++] = (char)cp;
+        } else if (need == 2u) {
+            out[(*olen)++] = (char)(0xC0u | (cp >> 6));
+            out[(*olen)++] = (char)(0x80u | (cp & 0x3Fu));
+        } else if (need == 3u) {
+            out[(*olen)++] = (char)(0xE0u | (cp >> 12));
+            out[(*olen)++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            out[(*olen)++] = (char)(0x80u | (cp & 0x3Fu));
+        } else {
+            out[(*olen)++] = (char)(0xF0u | (cp >> 18));
+            out[(*olen)++] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+            out[(*olen)++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+            out[(*olen)++] = (char)(0x80u | (cp & 0x3Fu));
+        }
+    }
+    return 1;
+}
+
+/* Parse & validate an RFC 8259 string. If out != NULL, writes decoded UTF-8
+ * into out[0..cap) and sets *out_len (returns 0 on overflow or syntax error). */
+static int sj_parse_string(HpStrictJson *p, char *out, size_t cap, size_t *out_len) {
+    if (p->pos >= p->len || p->src[p->pos] != '"') return 0;
+    p->pos++;
+    size_t ol = 0;
+    while (p->pos < p->len) {
+        unsigned char c = p->src[p->pos++];
+        if (c == '"') {
+            if (out_len) *out_len = ol;
+            return 1;
+        }
+        if (c == '\\') {
+            if (p->pos >= p->len) return 0;
+            unsigned char e = p->src[p->pos++];
+            char lit;
+            switch (e) {
+            case '"':  lit = '"';  break;
+            case '\\': lit = '\\'; break;
+            case '/':  lit = '/';  break;
+            case 'b':  lit = '\b'; break;
+            case 'f':  lit = '\f'; break;
+            case 'n':  lit = '\n'; break;
+            case 'r':  lit = '\r'; break;
+            case 't':  lit = '\t'; break;
+            case 'u': {
+                uint32_t cp = 0;
+                if (!sj_hex4(p, &cp)) return 0;
+                if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                    if (p->pos + 2 > p->len || p->src[p->pos] != '\\' || p->src[p->pos + 1] != 'u')
+                        return 0;
+                    p->pos += 2;
+                    uint32_t lo = 0;
+                    if (!sj_hex4(p, &lo) || lo < 0xDC00u || lo > 0xDFFFu) return 0;
+                    cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                    return 0;
+                }
+                if (!sj_emit_utf8(cp, out, cap, &ol)) return 0;
+                continue;
+            }
+            default: return 0;
+            }
+            if (out) {
+                if (ol >= cap) return 0;
+                out[ol++] = lit;
+            }
+        } else if (c < 0x20u) {
+            return 0;
+        } else if (c < 0x80u) {
+            if (out) {
+                if (ol >= cap) return 0;
+                out[ol++] = (char)c;
+            }
+        } else {
+            /* Validate UTF-8 multi-byte sequence */
+            size_t extra = 0;
+            uint32_t cp = 0;
+            if (c >= 0xC2u && c <= 0xDFu) { extra = 1; cp = c & 0x1Fu; }
+            else if (c >= 0xE0u && c <= 0xEFu) { extra = 2; cp = c & 0x0Fu; }
+            else if (c >= 0xF0u && c <= 0xF4u) { extra = 3; cp = c & 0x07u; }
+            else return 0;
+            if (p->pos + extra > p->len) return 0;
+            unsigned char b1 = p->src[p->pos];
+            if ((b1 & 0xC0u) != 0x80u) return 0;
+            if (c == 0xE0u && b1 < 0xA0u) return 0;
+            if (c == 0xEDu && b1 >= 0xA0u) return 0;
+            if (c == 0xF0u && b1 < 0x90u) return 0;
+            if (c == 0xF4u && b1 >= 0x90u) return 0;
+            cp = (cp << 6) | (b1 & 0x3Fu);
+            if (extra >= 2) {
+                unsigned char b2 = p->src[p->pos + 1];
+                if ((b2 & 0xC0u) != 0x80u) return 0;
+                cp = (cp << 6) | (b2 & 0x3Fu);
+            }
+            if (extra == 3) {
+                unsigned char b3 = p->src[p->pos + 2];
+                if ((b3 & 0xC0u) != 0x80u) return 0;
+                cp = (cp << 6) | (b3 & 0x3Fu);
+            }
+            (void)cp;
+            if (out) {
+                if (ol + 1 + extra > cap) return 0;
+                out[ol++] = (char)c;
+                for (size_t k = 0; k < extra; k++) out[ol++] = (char)p->src[p->pos + k];
+            }
+            p->pos += extra;
+        }
+    }
+    return 0;
+}
+
+static int sj_parse_number(HpStrictJson *p, int64_t *out_i, bool *is_int) {
+    size_t start = p->pos;
+    bool neg = false;
+    if (p->pos < p->len && p->src[p->pos] == '-') { neg = true; p->pos++; }
+    if (p->pos >= p->len) return 0;
+    uint64_t acc = 0;
+    bool overflow = false;
+    unsigned char c = p->src[p->pos];
+    if (c == '0') {
+        p->pos++;
+    } else if (c >= '1' && c <= '9') {
+        while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') {
+            uint64_t d = (uint64_t)(p->src[p->pos] - '0');
+            if (acc > (UINT64_MAX - d) / 10ULL) overflow = true;
+            else acc = acc * 10ULL + d;
+            p->pos++;
+        }
+    } else {
+        return 0;
+    }
+    bool pure_int = !overflow;
+    if (p->pos < p->len && p->src[p->pos] == '.') {
+        pure_int = false;
+        p->pos++;
+        size_t fstart = p->pos;
+        while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') p->pos++;
+        if (p->pos == fstart) return 0;
+    }
+    if (p->pos < p->len && (p->src[p->pos] == 'e' || p->src[p->pos] == 'E')) {
+        pure_int = false;
+        p->pos++;
+        if (p->pos < p->len && (p->src[p->pos] == '+' || p->src[p->pos] == '-')) p->pos++;
+        size_t estart = p->pos;
+        while (p->pos < p->len && p->src[p->pos] >= '0' && p->src[p->pos] <= '9') p->pos++;
+        if (p->pos == estart) return 0;
+    }
+    (void)start;
+    if (pure_int) {
+        if (neg) {
+            if (acc > (uint64_t)INT64_MAX + 1ULL) pure_int = false;
+            else if (out_i) *out_i = -(int64_t)acc;
+        } else {
+            if (acc > (uint64_t)INT64_MAX) pure_int = false;
+            else if (out_i) *out_i = (int64_t)acc;
+        }
+    }
+    if (is_int) *is_int = pure_int;
+    return 1;
+}
+
+static int sj_parse_exp_gt(HpStrictJson *p, int64_t now_sec, bool *out_gt) {
+    size_t start = p->pos;
+    int64_t iv = 0;
+    bool is_int = false;
+    if (!sj_parse_number(p, &iv, &is_int)) return 0;
+    if (is_int) {
+        *out_gt = (iv > now_sec);
+        return 1;
+    }
+    size_t end = p->pos;
+    char tmp[128];
+    size_t n = end - start;
+    if (n >= sizeof tmp) n = sizeof tmp - 1;
+    memcpy(tmp, p->src + start, n);
+    tmp[n] = 0;
+    double dv = strtod(tmp, NULL);
+    *out_gt = (dv > (double)now_sec);
+    return 1;
+}
+
+static int sj_skip_value(HpStrictJson *p) {
+    sj_ws(p);
+    if (p->pos >= p->len) return 0;
+    unsigned char c = p->src[p->pos];
+    if (c == '"') return sj_parse_string(p, NULL, 0, NULL);
+    if (c == '{') {
+        if (p->depth >= 64) return 0;
+        p->depth++;
+        p->pos++;
+        sj_ws(p);
+        if (p->pos < p->len && p->src[p->pos] == '}') { p->pos++; p->depth--; return 1; }
+        for (;;) {
+            sj_ws(p);
+            if (!sj_parse_string(p, NULL, 0, NULL)) { p->depth--; return 0; }
+            sj_ws(p);
+            if (p->pos >= p->len || p->src[p->pos] != ':') { p->depth--; return 0; }
+            p->pos++;
+            if (!sj_skip_value(p)) { p->depth--; return 0; }
+            sj_ws(p);
+            if (p->pos >= p->len) { p->depth--; return 0; }
+            if (p->src[p->pos] == '}') { p->pos++; p->depth--; return 1; }
+            if (p->src[p->pos] != ',') { p->depth--; return 0; }
+            p->pos++;
+        }
+    }
+    if (c == '[') {
+        if (p->depth >= 64) return 0;
+        p->depth++;
+        p->pos++;
+        sj_ws(p);
+        if (p->pos < p->len && p->src[p->pos] == ']') { p->pos++; p->depth--; return 1; }
+        for (;;) {
+            if (!sj_skip_value(p)) { p->depth--; return 0; }
+            sj_ws(p);
+            if (p->pos >= p->len) { p->depth--; return 0; }
+            if (p->src[p->pos] == ']') { p->pos++; p->depth--; return 1; }
+            if (p->src[p->pos] != ',') { p->depth--; return 0; }
+            p->pos++;
+        }
+    }
+    if (c == 't') {
+        if (p->pos + 4 <= p->len && memcmp(p->src + p->pos, "true", 4) == 0) { p->pos += 4; return 1; }
+        return 0;
+    }
+    if (c == 'f') {
+        if (p->pos + 5 <= p->len && memcmp(p->src + p->pos, "false", 5) == 0) { p->pos += 5; return 1; }
+        return 0;
+    }
+    if (c == 'n') {
+        if (p->pos + 4 <= p->len && memcmp(p->src + p->pos, "null", 4) == 0) { p->pos += 4; return 1; }
+        return 0;
+    }
+    if (c == '-' || (c >= '0' && c <= '9')) return sj_parse_number(p, NULL, NULL);
+    return 0;
+}
+
+/* Exact JS String.prototype.trim() whitespace byte length at s[pos..end). */
+static inline size_t hp_js_ws_len(const unsigned char *s, size_t pos, size_t end) {
+    unsigned char b0 = s[pos];
+    if (b0 < 0x80u) {
+        if (b0 == 0x20u || (b0 >= 0x09u && b0 <= 0x0Du)) return 1;
+        return 0;
+    }
+    if (b0 == 0xC2u && pos + 2 <= end && s[pos + 1] == 0xA0u) return 2;
+    if (pos + 3 <= end) {
+        unsigned char b1 = s[pos + 1], b2 = s[pos + 2];
+        if (b0 == 0xE1u && b1 == 0x9Au && b2 == 0x80u) return 3; /* U+1680 */
+        if (b0 == 0xE2u && b1 == 0x80u &&
+            ((b2 >= 0x80u && b2 <= 0x8Au) || b2 == 0xA8u || b2 == 0xA9u || b2 == 0xAFu))
+            return 3; /* U+2000..U+200A, U+2028, U+2029, U+202F */
+        if (b0 == 0xE2u && b1 == 0x81u && b2 == 0x9Fu) return 3; /* U+205F */
+        if (b0 == 0xE3u && b1 == 0x80u && b2 == 0x80u) return 3; /* U+3000 */
+        if (b0 == 0xEFu && b1 == 0xBBu && b2 == 0xBFu) return 3; /* U+FEFF */
+    }
+    return 0;
+}
+
+static size_t hp_utf8_cp_count(const unsigned char *s, size_t len) {
+    size_t count = 0;
+    for (size_t i = 0; i < len; i++)
+        if ((s[i] & 0xC0u) != 0x80u) count++;
+    return count;
+}
+
+/* Strict RFC 8259 POST /posts body parser: {"body":"..."} with exact JS trim()
+ * and 1..500 UTF-8 codepoint validation. Appends trimmed UTF-8 bytes to out_sb.
+ * Returns: 0=ok, 1=malformed JSON, 2=body missing/not string/empty, 3=>500 chars. */
+int64_t hp_json_parse_post_body_t(hstr *buf, int64_t start, int64_t len, int64_t out_sb) {
+    if (!buf || start < 0 || len < 0 || (uint64_t)start + (uint64_t)len > (uint64_t)buf->len)
+        return 1;
+    HpStrictJson p = { (const unsigned char *)buf->data + start, (size_t)len, 0, 0 };
+    sj_ws(&p);
+    if (p.pos >= p.len) return 1;
+    if (p.src[p.pos] != '{') {
+        if (!sj_skip_value(&p)) return 1;
+        sj_ws(&p);
+        return (p.pos == p.len) ? 2 : 1;
+    }
+    p.pos++;
+    sj_ws(&p);
+    bool has_body = false, body_is_str = false, body_over_cap = false;
+    char stack_body[2048];
+    char *body_buf = stack_body;
+    size_t body_cap = sizeof stack_body;
+    char *heap_body = NULL;
+    size_t raw_len = 0;
+
+    if (p.pos < p.len && p.src[p.pos] == '}') {
+        p.pos++;
+    } else {
+        char kbuf[64];
+        for (;;) {
+            sj_ws(&p);
+            size_t kstart = p.pos, klen = 0;
+            bool is_body_key = false;
+            if (p.pos + 6 <= p.len && memcmp(p.src + p.pos, "\"body\"", 6) == 0) {
+                p.pos += 6;
+                is_body_key = true;
+            } else if (sj_parse_string(&p, kbuf, sizeof kbuf, &klen)) {
+                is_body_key = (klen == 4 && memcmp(kbuf, "body", 4) == 0);
+            } else {
+                p.pos = kstart;
+                if (!sj_parse_string(&p, NULL, 0, NULL)) { free(heap_body); return 1; }
+            }
+            sj_ws(&p);
+            if (p.pos >= p.len || p.src[p.pos] != ':') { free(heap_body); return 1; }
+            p.pos++;
+            sj_ws(&p);
+            if (p.pos >= p.len) { free(heap_body); return 1; }
+            if (is_body_key) {
+                has_body = true;
+                body_over_cap = false;
+                if (p.src[p.pos] == '"') {
+                    body_is_str = true;
+                    size_t vstart = p.pos;
+                    if (!sj_parse_string(&p, body_buf, body_cap, &raw_len)) {
+                        /* Might be a valid string with lots of whitespace or multi-byte chars > 2048B */
+                        p.pos = vstart;
+                        if (!sj_parse_string(&p, NULL, 0, NULL)) { free(heap_body); return 1; }
+                        size_t raw_span = p.pos - vstart;
+                        if (raw_span <= 16384u) {
+                            char *hb = (char *)malloc(raw_span + 1);
+                            if (hb) {
+                                free(heap_body);
+                                heap_body = hb;
+                                body_buf = hb;
+                                body_cap = raw_span;
+                                p.pos = vstart;
+                                if (!sj_parse_string(&p, body_buf, body_cap, &raw_len)) {
+                                    free(heap_body);
+                                    return 1;
+                                }
+                            } else {
+                                body_over_cap = true;
+                            }
+                        } else {
+                            body_over_cap = true;
+                        }
+                    }
+                } else {
+                    body_is_str = false;
+                    if (!sj_skip_value(&p)) { free(heap_body); return 1; }
+                }
+            } else {
+                if (!sj_skip_value(&p)) { free(heap_body); return 1; }
+            }
+            sj_ws(&p);
+            if (p.pos >= p.len) { free(heap_body); return 1; }
+            if (p.src[p.pos] == '}') { p.pos++; break; }
+            if (p.src[p.pos] != ',') { free(heap_body); return 1; }
+            p.pos++;
+        }
+    }
+    sj_ws(&p);
+    if (p.pos != p.len) { free(heap_body); return 1; }
+    if (!has_body || !body_is_str) { free(heap_body); return 2; }
+    if (body_over_cap) { free(heap_body); return 3; }
+
+    const unsigned char *ub = (const unsigned char *)body_buf;
+    size_t lo = 0;
+    while (lo < raw_len) {
+        size_t w = hp_js_ws_len(ub, lo, raw_len);
+        if (!w) break;
+        lo += w;
+    }
+    size_t hi = raw_len;
+    while (hi > lo) {
+        unsigned char last = ub[hi - 1];
+        if (last < 0x80u) {
+            if (last == 0x20u || (last >= 0x09u && last <= 0x0Du)) { hi--; continue; }
+            break;
+        }
+        if (hi - lo >= 2 && hp_js_ws_len(ub, hi - 2, hi) == 2) { hi -= 2; continue; }
+        if (hi - lo >= 3 && hp_js_ws_len(ub, hi - 3, hi) == 3) { hi -= 3; continue; }
+        break;
+    }
+    size_t tlen = hi - lo;
+    if (tlen == 0) { free(heap_body); return 2; }
+    if (hp_utf8_cp_count(ub + lo, tlen) > 500u) { free(heap_body); return 3; }
+    if (out_sb) {
+        HpSb *sb = (HpSb *)(intptr_t)out_sb;
+        hbuf_write(&sb->b, body_buf + lo, tlen);
+    }
+    free(heap_body);
+    return 0;
+}
+hval hpbi_json_parse_post_body(hval buf, hval start, hval len, hval out_sb) {
+    return hp_of_int(hp_json_parse_post_body_t(
+        hp_std_as_str(buf), hp_val_to_int(start), hp_val_to_int(len), hp_val_to_int(out_sb)));
+}
+
+/* Verify HS256 JWT header JSON strictly: must be an object with "alg":"HS256". */
+static bool hp_jwt_header_is_hs256(const char *hdr, size_t hlen) {
+    HpStrictJson p = { (const unsigned char *)hdr, hlen, 0, 0 };
+    sj_ws(&p);
+    if (p.pos >= p.len || p.src[p.pos] != '{') return false;
+    p.pos++;
+    sj_ws(&p);
+    if (p.pos < p.len && p.src[p.pos] == '}') return false;
+    bool ok_alg = false;
+    char kbuf[32], vbuf[32];
+    for (;;) {
+        sj_ws(&p);
+        size_t kstart = p.pos, klen = 0;
+        bool is_alg = false;
+        if (p.pos + 5 <= p.len && memcmp(p.src + p.pos, "\"alg\"", 5) == 0) {
+            p.pos += 5;
+            is_alg = true;
+        } else if (sj_parse_string(&p, kbuf, sizeof kbuf, &klen)) {
+            is_alg = (klen == 3 && memcmp(kbuf, "alg", 3) == 0);
+        } else {
+            p.pos = kstart;
+            if (!sj_parse_string(&p, NULL, 0, NULL)) return false;
+        }
+        sj_ws(&p);
+        if (p.pos >= p.len || p.src[p.pos] != ':') return false;
+        p.pos++;
+        sj_ws(&p);
+        if (is_alg) {
+            size_t vlen = 0;
+            if (p.pos >= p.len || p.src[p.pos] != '"') return false;
+            if (!sj_parse_string(&p, vbuf, sizeof vbuf, &vlen)) return false;
+            ok_alg = (vlen == 5 && memcmp(vbuf, "HS256", 5) == 0);
+        } else {
+            if (!sj_skip_value(&p)) return false;
+        }
+        sj_ws(&p);
+        if (p.pos >= p.len) return false;
+        if (p.src[p.pos] == '}') { p.pos++; break; }
+        if (p.src[p.pos] != ',') return false;
+        p.pos++;
+    }
+    sj_ws(&p);
+    return p.pos == p.len && ok_alg;
+}
+
+/* Core HS256 signature + header check on raw slice t[0..n).
+ * Fast-paths canonical {"alg":"HS256","typ":"JWT"} header (zero base64/JSON).
+ * Returns true if header is HS256 & HMAC-SHA256 signature matches in constant time,
+ * setting *out_p1, *out_p2 to the two dot positions. */
+static bool hp_jwt_check_sig(const char *t, size_t n, const HpHmac256Ctx *ctx,
+                             size_t *out_p1, size_t *out_p2) {
+    if (n < 8 || !ctx) return false;
+    const char *d1 = (const char *)memchr(t, '.', n);
+    if (!d1 || d1 == t) return false;
+    size_t p1 = (size_t)(d1 - t);
+    if (p1 + 1 >= n) return false;
+    const char *d2 = (const char *)memchr(t + p1 + 1, '.', n - p1 - 1);
+    if (!d2) return false;
+    size_t p2 = (size_t)(d2 - t);
+    if (p2 == p1 + 1 || n - p2 - 1 != 43u) return false;
+    /* Reject any third dot inside signature (43-char check also catches most) */
+    if (memchr(t + p2 + 1, '.', 43u) != NULL) return false;
+
+    /* Header check: canonical HS256+JWT header fast path */
+    if (!(p1 == 36u && memcmp(t, "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9", 36u) == 0)) {
+        char hdr[512];
+        int hl = hp_b64url_decode_into(t, p1, hdr, sizeof hdr);
+        if (hl <= 0 || !hp_jwt_header_is_hs256(hdr, (size_t)hl)) return false;
+    }
+
+    /* Constant-time HMAC-SHA256 signature verification */
+    unsigned char mac[32];
+    hp_hmac256_run(ctx, (const unsigned char *)t, p2, mac);
+    char sig[44];
+    hp_b64url_encode_into(mac, 32, sig);
+    unsigned diff = 0;
+    const char *got = t + p2 + 1;
+    for (size_t i = 0; i < 43u; i++)
+        diff |= (unsigned)((unsigned char)sig[i] ^ (unsigned char)got[i]);
+    if (diff != 0) return false;
+
+    *out_p1 = p1;
+    *out_p2 = p2;
+    return true;
+}
+
+/* Zero-heap-alloc JWT auth on buf[start..end):
+ * Verifies HS256 signature, required exp > now, positive integer string sub,
+ * and string username. If out_sb != 0, appends decoded username to out_sb.
+ * Returns: uid (> 0) on success,
+ *          -1 = invalid or expired token (401 "invalid or expired token"),
+ *          -2 = invalid token payload    (401 "invalid token payload"). */
+int64_t hp_jwt_auth_range_t(hstr *buf, int64_t start, int64_t end,
+                            hstr *prepared, int64_t now, int64_t out_sb) {
+    if (!buf || !prepared || prepared->len != sizeof(HpHmac256Ctx)) return -1;
+    if (start < 0 || end <= start || (uint64_t)end > (uint64_t)buf->len) return -1;
+    const char *t = buf->data + start;
+    size_t n = (size_t)(end - start);
+    HpHmac256Ctx ctx;
+    memcpy(&ctx, prepared->data, sizeof ctx);
+    size_t p1 = 0, p2 = 0;
+    if (!hp_jwt_check_sig(t, n, &ctx, &p1, &p2)) return -1;
+
+    char small[2048];
+    char *pj = small;
+    char *heap = NULL;
+    size_t pay_b64 = p2 - p1 - 1;
+    size_t pay_max = (pay_b64 * 3u) / 4u + 4u;
+    int pl;
+    if (pay_max <= sizeof small) {
+        pl = hp_b64url_decode_into(t + p1 + 1, pay_b64, small, sizeof small);
+    } else {
+        heap = (char *)malloc(pay_max);
+        if (!heap) return -1;
+        pj = heap;
+        pl = hp_b64url_decode_into(t + p1 + 1, pay_b64, heap, pay_max);
+    }
+    if (pl <= 0) { free(heap); return -1; }
+
+    HpStrictJson p = { (const unsigned char *)pj, (size_t)pl, 0, 0 };
+    sj_ws(&p);
+    if (p.pos >= p.len || p.src[p.pos] != '{') { free(heap); return -1; }
+    p.pos++;
+    sj_ws(&p);
+
+    bool has_exp = false, exp_valid = false;
+    bool has_sub = false, sub_valid = false;
+    bool has_user = false, user_valid = false;
+    int64_t uid = -1;
+    char uname[512];
+    size_t ulen = 0;
+
+    if (p.pos < p.len && p.src[p.pos] == '}') {
+        p.pos++;
+    } else {
+        char kbuf[32], sbuf[32];
+        for (;;) {
+            sj_ws(&p);
+            size_t kstart = p.pos, klen = 0;
+            int key_kind = 0; /* 1=exp, 2=sub, 3=username */
+            if (p.pos + 5 <= p.len && memcmp(p.src + p.pos, "\"exp\"", 5) == 0) {
+                p.pos += 5; key_kind = 1;
+            } else if (p.pos + 5 <= p.len && memcmp(p.src + p.pos, "\"sub\"", 5) == 0) {
+                p.pos += 5; key_kind = 2;
+            } else if (p.pos + 10 <= p.len && memcmp(p.src + p.pos, "\"username\"", 10) == 0) {
+                p.pos += 10; key_kind = 3;
+            } else if (sj_parse_string(&p, kbuf, sizeof kbuf, &klen)) {
+                if (klen == 3 && memcmp(kbuf, "exp", 3) == 0) key_kind = 1;
+                else if (klen == 3 && memcmp(kbuf, "sub", 3) == 0) key_kind = 2;
+                else if (klen == 8 && memcmp(kbuf, "username", 8) == 0) key_kind = 3;
+            } else {
+                p.pos = kstart;
+                if (!sj_parse_string(&p, NULL, 0, NULL)) { free(heap); return -1; }
+            }
+            sj_ws(&p);
+            if (p.pos >= p.len || p.src[p.pos] != ':') { free(heap); return -1; }
+            p.pos++;
+            sj_ws(&p);
+            if (p.pos >= p.len) { free(heap); return -1; }
+
+            if (key_kind == 1) {
+                has_exp = true;
+                unsigned char c = p.src[p.pos];
+                if (c == '-' || (c >= '0' && c <= '9')) {
+                    if (!sj_parse_exp_gt(&p, now, &exp_valid)) { free(heap); return -1; }
+                } else {
+                    exp_valid = false;
+                    if (!sj_skip_value(&p)) { free(heap); return -1; }
+                }
+            } else if (key_kind == 2) {
+                has_sub = true;
+                if (p.src[p.pos] == '"') {
+                    size_t slen = 0;
+                    size_t vstart = p.pos;
+                    if (sj_parse_string(&p, sbuf, sizeof sbuf, &slen)) {
+                        uid = hp_parse_pos_int_slice(sbuf, slen);
+                        sub_valid = (uid > 0);
+                    } else {
+                        p.pos = vstart;
+                        if (!sj_parse_string(&p, NULL, 0, NULL)) { free(heap); return -1; }
+                        sub_valid = false;
+                    }
+                } else {
+                    sub_valid = false;
+                    if (!sj_skip_value(&p)) { free(heap); return -1; }
+                }
+            } else if (key_kind == 3) {
+                has_user = true;
+                if (p.src[p.pos] == '"') {
+                    size_t vstart = p.pos;
+                    if (sj_parse_string(&p, uname, sizeof uname, &ulen)) {
+                        user_valid = true;
+                    } else {
+                        p.pos = vstart;
+                        if (!sj_parse_string(&p, NULL, 0, NULL)) { free(heap); return -1; }
+                        user_valid = false;
+                    }
+                } else {
+                    user_valid = false;
+                    if (!sj_skip_value(&p)) { free(heap); return -1; }
+                }
+            } else {
+                if (!sj_skip_value(&p)) { free(heap); return -1; }
+            }
+            sj_ws(&p);
+            if (p.pos >= p.len) { free(heap); return -1; }
+            if (p.src[p.pos] == '}') { p.pos++; break; }
+            if (p.src[p.pos] != ',') { free(heap); return -1; }
+            p.pos++;
+        }
+    }
+    sj_ws(&p);
+    if (p.pos != p.len) { free(heap); return -1; }
+    free(heap);
+    if (!has_exp || !exp_valid) return -1;
+    if (!has_sub || !sub_valid || !has_user || !user_valid || uid <= 0) return -2;
+    if (out_sb) {
+        HpSb *sb = (HpSb *)(intptr_t)out_sb;
+        hbuf_write(&sb->b, uname, ulen);
+    }
+    return uid;
+}
+hval hpbi_jwt_auth_range(hval buf, hval start, hval end, hval prepared, hval now, hval out_sb) {
+    return hp_of_int(hp_jwt_auth_range_t(
+        hp_std_as_str(buf), hp_val_to_int(start), hp_val_to_int(end),
+        hp_std_as_str(prepared), hp_val_to_int(now), hp_val_to_int(out_sb)));
 }
 
 /* first occurrence of "key" : <value> in a flat JSON object; value is either a
@@ -6243,48 +7151,22 @@ static hstr *hp_jwt_verify_ctx_t(hstr *tok, const HpHmac256Ctx *ctx, int64_t now
     if (!tok || !ctx || tok->len < 8) return hp_str_lit("");
     const char *t = tok->data;
     size_t n = tok->len;
-    size_t p1 = n, p2 = n;
-    int dots = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (t[i] != '.') continue;
-        if (++dots == 1) p1 = i;
-        else if (dots == 2) p2 = i;
-        else return hp_str_lit("");            /* a third dot: malformed */
-    }
-    if (dots != 2 || p1 == 0 || p2 == p1 + 1) return hp_str_lit("");
+    size_t p1 = 0, p2 = 0;
+    if (!hp_jwt_check_sig(t, n, ctx, &p1, &p2)) return hp_str_lit("");
 
-    /* header must be HS256 */
-    char hdr[512];
-    int hl = hp_b64url_decode_into(t, p1, hdr, sizeof hdr);
-    if (hl <= 0) return hp_str_lit("");
-    const char *av; size_t al; bool aq;
-    if (!hp_json_field(hdr, (size_t)hl, "alg", 3, &av, &al, &aq)) return hp_str_lit("");
-    if (!aq || al != 5 || memcmp(av, "HS256", 5) != 0) return hp_str_lit("");
-
-    /* constant-time signature check */
-    unsigned char mac[32];
-    hp_hmac256_run(ctx, (const unsigned char *)t, p2, mac);
-    char sig[64];
-    size_t sl = hp_b64url_encode_into(mac, 32, sig);
-    size_t sn = n - p2 - 1;
-    if (sn != sl) return hp_str_lit("");
-    unsigned diff = 0;
-    for (size_t i = 0; i < sl; i++)
-        diff |= (unsigned)((unsigned char)sig[i] ^ (unsigned char)t[p2 + 1 + i]);
-    if (diff) return hp_str_lit("");
-
-    /* payload: decode (the one allocation) and check exp */
     char small[1024];
     char *pj = small;
     char *heap = NULL;
+    size_t pay_b64 = p2 - p1 - 1;
+    size_t pay_max = (pay_b64 * 3u) / 4u + 4u;
     int pl;
-    if (n - p1 - 1 - (n - p2 - 1) <= sizeof small) {
-        pl = hp_b64url_decode_into(t + p1 + 1, p2 - p1 - 1, small, sizeof small);
+    if (pay_max <= sizeof small) {
+        pl = hp_b64url_decode_into(t + p1 + 1, pay_b64, small, sizeof small);
     } else {
-        heap = (char *)malloc(n - p1);
+        heap = (char *)malloc(pay_max);
         if (!heap) return hp_str_lit("");
         pj = heap;
-        pl = hp_b64url_decode_into(t + p1 + 1, p2 - p1 - 1, heap, n - p1);
+        pl = hp_b64url_decode_into(t + p1 + 1, pay_b64, heap, pay_max);
     }
     if (pl <= 0) { free(heap); return hp_str_lit(""); }
     const char *ev; size_t el; bool eq;
@@ -6300,7 +7182,7 @@ static hstr *hp_jwt_verify_ctx_t(hstr *tok, const HpHmac256Ctx *ctx, int64_t now
         exp = exp * 10 + (ev[ei] - '0');
     }
     if (neg) exp = -exp;
-    if (exp < now) { free(heap); return hp_str_lit(""); }
+    if (exp <= now) { free(heap); return hp_str_lit(""); }
     hstr *out = hp_str_new(pj, (size_t)pl);
     free(heap);
     return out;
@@ -6449,21 +7331,48 @@ hval hpbi_object_free(hval obj) {
 /* ---- generic string builder ---- */
 /* head: bytes of free space in front of the contents. The contents are
  * b.data[head .. b.len). A reserved builder starts with HP_SB_HEADROOM bytes
- * there, so sb_prepend() of a short prefix (a response header) writes into
- * that space instead of moving the whole body. */
+ * there, so sb_prepend() / sb_http_header() writes directly into that space
+ * instead of moving the whole body. */
 #define HP_SB_HEADROOM 192
 HpSb *sb_h(hval v) { return (HpSb *)(intptr_t)hp_val_to_int(v); }
 
+/* Thread-local freelist of HpSb wrapper structs (eliminates calloc/free per response). */
+#define HP_SB_STRUCT_POOL_MAX 512
+static _Thread_local HpSb *hp_sb_struct_pool[HP_SB_STRUCT_POOL_MAX];
+static _Thread_local unsigned hp_sb_struct_pool_n = 0;
+
+static inline HpSb *hp_sb_struct_alloc(void) {
+    HpSb *s;
+    if (hp_sb_struct_pool_n) {
+        s = hp_sb_struct_pool[--hp_sb_struct_pool_n];
+    } else {
+        s = (HpSb *)malloc(sizeof *s);
+        if (!s) { fprintf(stderr, "Fatal error: out of memory\n"); exit(255); }
+    }
+    s->b.data = NULL;
+    s->b.len = 0;
+    s->b.cap = 0;
+    s->head = 0;
+    return s;
+}
+
+void hp_sb_free_struct(void *p) {
+    HpSb *s = (HpSb *)p;
+    if (!s) return;
+    if (hp_sb_struct_pool_n < HP_SB_STRUCT_POOL_MAX) {
+        hp_sb_struct_pool[hp_sb_struct_pool_n++] = s;
+    } else {
+        free(s);
+    }
+}
 
 hval hpbi_sb_new(void) {
-    HpSb *s = (HpSb *)hp_alloc(sizeof *s);
-    hbuf_init(&s->b);
-    s->head = 0;
+    HpSb *s = hp_sb_struct_alloc();
     return hp_of_int((int64_t)(intptr_t)s);
 }
 hval hpbi_sb_put(hval h, hval str) {
     HpSb *s = sb_h(h);
-    hstr *x = hp_val_to_str(str);
+    hstr *x = hp_std_as_str(str);
     hbuf_write(&s->b, x->data, x->len);
     return hp_of_bool(true);
 }
@@ -6481,17 +7390,66 @@ hval hpbi_sb_data_ptr(hval h) {
 hval hpbi_sb_discard(hval h) {
     HpSb *s = sb_h(h);
     if (s) {
-        char *p = hbuf_take(&s->b);
-        free(p);
-        hp_free(s);
+        if (s->b.data) hp_resp_buf_release(s->b.data, s->b.cap);
+        s->b.data = NULL; s->b.len = s->b.cap = 0; s->head = 0;
+        hp_sb_free_struct(s);
     }
     return hp_of_bool(true);
 }
+bool hp_sb_reset_t(int64_t h) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (!s) return false;
+    s->b.len = s->b.data ? s->head : 0;
+    if (s->b.data) s->b.data[s->b.len] = 0;
+    return true;
+}
+hval hpbi_sb_reset(hval h) {
+    return hp_of_bool(hp_sb_reset_t(hp_val_to_int(h)));
+}
+
+static inline void hp_sb_write_i64_fast(Buf *b, int64_t n) {
+    static const char d2[201] =
+        "00010203040506070809101112131415161718192021222324252627282930313233343536373839"
+        "40414243444546474849505152535455565758596061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    if (__builtin_expect(b->len + 24 > b->cap, 0)) hbuf_grow_slow(b, 24);
+    char *dst = b->data + b->len;
+    if (__builtin_expect((uint64_t)n < 10ULL, 1)) {
+        dst[0] = (char)('0' + n);
+        dst[1] = 0;
+        b->len += 1;
+        return;
+    }
+    if ((uint64_t)n < 100ULL) {
+        memcpy(dst, d2 + (size_t)n * 2, 2);
+        dst[2] = 0;
+        b->len += 2;
+        return;
+    }
+    if ((uint64_t)n >= 100000ULL && (uint64_t)n < 1000000ULL) {
+        uint64_t u = (uint64_t)n;
+        uint64_t hi = u / 10000ULL;
+        uint64_t rem = u - hi * 10000ULL;
+        uint64_t mid = rem / 100ULL;
+        uint64_t lo = rem - mid * 100ULL;
+        memcpy(dst,     d2 + hi * 2,  2);
+        memcpy(dst + 2, d2 + mid * 2, 2);
+        memcpy(dst + 4, d2 + lo * 2,  2);
+        dst[6] = 0;
+        b->len += 6;
+        return;
+    }
+    char tmp[24];
+    char *p = hp_fmt_i64(tmp + sizeof tmp, n);
+    size_t k = (size_t)(tmp + sizeof tmp - p);
+    memcpy(dst, p, k);
+    dst[k] = 0;
+    b->len += k;
+}
+
 hval hpbi_sb_int(hval h, hval n) {
     HpSb *s = sb_h(h);
-    char tmp[24];
-    char *p = hp_fmt_i64(tmp + sizeof tmp, hp_val_to_int(n));
-    hbuf_write(&s->b, p, (size_t)(tmp + sizeof tmp - p));
+    hp_sb_write_i64_fast(&s->b, hp_val_to_int(n));
     return hp_of_bool(true);
 }
 /* int_digits(n): decimal digit count of an integer, so a caller can compute a
@@ -6505,32 +7463,58 @@ int64_t hp_int_digits_t(int64_t v) {
     return d;
 }
 hval hpbi_int_digits(hval n) { return hp_of_int(hp_int_digits_t(hp_val_to_int(n))); }
-/* Copy clean bytes while checking them for JSON escapes. The AVX2 path fuses
- * each 32-byte scan with its destination store, avoiding a second read of the
- * clean prefix. */
+
+/* Copy clean bytes while checking them for JSON escapes (<0x20, '"', '\\').
+ * Uses the unsigned-min trick: min_epu8(x & 0xE0, min_epu8(x ^ '"', x ^ '\\')) == 0
+ * iff x needs escaping. AVX2 handles 32B chunks; SSE2 handles 16B chunks (covering
+ * 16..31B usernames & 24B ISO timestamps in a single vector op). */
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
 __attribute__((target("avx2")))
 static size_t json_copy_clean_avx2(const unsigned char *p, size_t n, char *dst) {
     size_t i = 0;
     const __m256i zero = _mm256_setzero_si256();
-    const __m256i high = _mm256_set1_epi8((char)0x80);
-    const __m256i ctlmax = _mm256_set1_epi8(0x20);
+    const __m256i mask_e0 = _mm256_set1_epi8((char)0xE0);
     const __m256i quote = _mm256_set1_epi8('"');
     const __m256i slash = _mm256_set1_epi8('\\');
     while (i + 32 <= n) {
         __m256i x = _mm256_loadu_si256((const __m256i *)(const void *)(p + i));
-        __m256i ascii = _mm256_cmpeq_epi8(_mm256_and_si256(x, high), zero);
-        __m256i ctl = _mm256_and_si256(_mm256_cmpgt_epi8(ctlmax, x), ascii);
-        __m256i special = _mm256_or_si256(ctl,
-            _mm256_or_si256(_mm256_cmpeq_epi8(x, quote), _mm256_cmpeq_epi8(x, slash)));
-        unsigned mask = (unsigned)_mm256_movemask_epi8(special);
-        if (mask) {
+        __m256i ctl = _mm256_and_si256(x, mask_e0);
+        __m256i q = _mm256_xor_si256(x, quote);
+        __m256i s = _mm256_xor_si256(x, slash);
+        __m256i mn = _mm256_min_epu8(ctl, _mm256_min_epu8(q, s));
+        unsigned mask = (unsigned)_mm256_movemask_epi8(_mm256_cmpeq_epi8(mn, zero));
+        if (__builtin_expect(mask != 0, 0)) {
             size_t clean = (size_t)__builtin_ctz(mask);
             if (clean) memcpy(dst + i, p + i, clean);
             return i + clean;
         }
         _mm256_storeu_si256((__m256i *)(void *)(dst + i), x);
         i += 32;
+    }
+    return i;
+}
+#endif
+
+#if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+static inline size_t json_copy_clean_sse2(const unsigned char *p, size_t i, size_t n, char *dst) {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i mask_e0 = _mm_set1_epi8((char)0xE0);
+    const __m128i quote = _mm_set1_epi8('"');
+    const __m128i slash = _mm_set1_epi8('\\');
+    while (i + 16 <= n) {
+        __m128i x = _mm_loadu_si128((const __m128i *)(const void *)(p + i));
+        __m128i ctl = _mm_and_si128(x, mask_e0);
+        __m128i q = _mm_xor_si128(x, quote);
+        __m128i s = _mm_xor_si128(x, slash);
+        __m128i mn = _mm_min_epu8(ctl, _mm_min_epu8(q, s));
+        unsigned mask = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(mn, zero));
+        if (__builtin_expect(mask != 0, 0)) {
+            size_t clean = (size_t)__builtin_ctz(mask);
+            if (clean) memcpy(dst + i, p + i, clean);
+            return i + clean;
+        }
+        _mm_storeu_si128((__m128i *)(void *)(dst + i), x);
+        i += 16;
     }
     return i;
 }
@@ -6545,24 +7529,28 @@ static void sb_json_esc(Buf *b, const unsigned char *p, size_t n) {
     char *dst = b->data + old;
     *dst++ = '"';
     size_t i = 0;
-    bool avx2 = false;
 #if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
-    static _Thread_local int have_avx2 = -1;
-    if (have_avx2 < 0) {
-        __builtin_cpu_init();
-        have_avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
+    if (n >= 32) {
+        static _Thread_local int have_avx2 = -1;
+        if (have_avx2 < 0) {
+            __builtin_cpu_init();
+            have_avx2 = __builtin_cpu_supports("avx2") ? 1 : 0;
+        }
+        if (have_avx2) i = json_copy_clean_avx2(p, n, dst);
     }
-    avx2 = have_avx2 != 0;
-    if (avx2) i = json_copy_clean_avx2(p, n, dst);
+#endif
+#if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
+    if (i + 16 <= n) i = json_copy_clean_sse2(p, i, n, dst);
 #endif
     while (i + 8 <= n) {
         uint64_t v;
         memcpy(&v, p + i, 8);
-        uint64_t lt = (v - 0x2020202020202020ULL) & ~v & 0x8080808080808080ULL;
+        uint64_t hi = 0x8080808080808080ULL;
+        uint64_t lt = (~((v | hi) - 0x2020202020202020ULL)) & ~v & hi;
         uint64_t zq = v ^ 0x2222222222222222ULL;
         uint64_t zb = v ^ 0x5C5C5C5C5C5C5C5CULL;
-        uint64_t q = (zq - 0x0101010101010101ULL) & ~zq & 0x8080808080808080ULL;
-        uint64_t bs = (zb - 0x0101010101010101ULL) & ~zb & 0x8080808080808080ULL;
+        uint64_t q = (zq - 0x0101010101010101ULL) & ~zq & hi;
+        uint64_t bs = (zb - 0x0101010101010101ULL) & ~zb & hi;
         if (lt | q | bs) break;
         memcpy(dst + i, p + i, 8);
         i += 8;
@@ -6572,7 +7560,7 @@ static void sb_json_esc(Buf *b, const unsigned char *p, size_t n) {
         if (c < 0x20 || c == '"' || c == '\\') break;
         dst[i++] = (char)c;
     }
-    if (i < n) {
+    if (__builtin_expect(i < n, 0)) {
         size_t prefix_len = (size_t)((dst + i) - b->data);
         size_t encoded = 1; /* closing quote */
         for (size_t k = i; k < n; k++) {
@@ -6603,6 +7591,7 @@ static void sb_json_esc(Buf *b, const unsigned char *p, size_t n) {
     } else dst += i;
     *dst++ = '"';
     b->len = (size_t)(dst - b->data);
+    b->data[b->len] = 0;
 }
 hval hpbi_sb_json(hval h, hval ptr, hval len) {
     HpSb *s = sb_h(h);
@@ -6671,10 +7660,276 @@ hval hpbi_sb_prepend(hval h, hval str) {
     hp_sb_prepend_bytes(s, x->data, x->len);
     return hp_of_bool(true);
 }
+/* Write complete HTTP/1.1 JSON response header directly into sb headroom
+ * (zero heap alloc, zero body move when sb_reserve() was used). */
+bool hp_sb_http_header_t(int64_t h, int64_t status, int64_t keep_alive) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (!s) return false;
+    const char *pfx;
+    size_t pfx_len;
+    switch (status) {
+    case 200:
+        pfx = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ";
+        pfx_len = 65;
+        break;
+    case 201:
+        pfx = "HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ";
+        pfx_len = 70;
+        break;
+    case 400:
+        pfx = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ";
+        pfx_len = 74;
+        break;
+    case 401:
+        pfx = "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: ";
+        pfx_len = 75;
+        break;
+    case 404:
+        pfx = "HTTP/1.1 404 Not Found\r\nContent-Type: application/json\r\nContent-Length: ";
+        pfx_len = 72;
+        break;
+    case 503:
+        pfx = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: ";
+        pfx_len = 82;
+        break;
+    default:
+        pfx = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: ";
+        pfx_len = 84;
+        break;
+    }
+    size_t body_len = s->b.len - s->head;
+    char dtmp[24];
+    char *dp = hp_fmt_i64(dtmp + sizeof dtmp, (int64_t)body_len);
+    size_t dlen = (size_t)(dtmp + sizeof dtmp - dp);
+    const char *sfx = keep_alive ? "\r\n\r\n" : "\r\nConnection: close\r\n\r\n";
+    size_t sfx_len = keep_alive ? 4u : 23u;
+    size_t hlen = pfx_len + dlen + sfx_len;
+    if (__builtin_expect(hlen <= s->head && s->b.data != NULL, 1)) {
+        s->head -= hlen;
+        char *dst = s->b.data + s->head;
+        memcpy(dst, pfx, pfx_len);
+        memcpy(dst + pfx_len, dp, dlen);
+        memcpy(dst + pfx_len + dlen, sfx, sfx_len);
+        return true;
+    }
+    char hdr[160];
+    memcpy(hdr, pfx, pfx_len);
+    memcpy(hdr + pfx_len, dp, dlen);
+    memcpy(hdr + pfx_len + dlen, sfx, sfx_len);
+    hp_sb_prepend_bytes(s, hdr, hlen);
+    return true;
+}
+hval hpbi_sb_http_header(hval h, hval status, hval keep_alive) {
+    return hp_of_bool(hp_sb_http_header_t(
+        hp_val_to_int(h), hp_val_to_int(status), hp_val_to_int(keep_alive)));
+}
+
+/* Fast UTC ISO-8601 millisecond timestamp formatter: "YYYY-MM-DDTHH:MM:SS.mmmZ"
+ * Uses Howard Hinnant civil-from-days algorithm with cached per-second prefix. */
+static void hp_utc_format_now24(char out24[24]) {
+    static _Thread_local int64_t g_utc_sec = -1;
+    static _Thread_local char g_utc_buf[24];
+    int64_t sec = 0, nsec = 0;
+#if defined(_WIN32)
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t100 = (((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime) - 116444736000000000ULL;
+    sec = (int64_t)(t100 / 10000000ULL);
+    nsec = (int64_t)((t100 % 10000000ULL) * 100ULL);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    sec = (int64_t)ts.tv_sec;
+    nsec = (int64_t)ts.tv_nsec;
+#endif
+    if (__builtin_expect(sec != g_utc_sec, 0)) {
+        g_utc_sec = sec;
+        int64_t days = sec / 86400;
+        int64_t tod = sec % 86400;
+        if (tod < 0) { tod += 86400; days--; }
+        int64_t z = days + 719468;
+        int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+        int64_t doe = z - era * 146097;
+        int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        int64_t y = yoe + era * 400;
+        int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        int64_t mp = (5 * doy + 2) / 153;
+        int64_t d = doy - (153 * mp + 2) / 5 + 1;
+        int64_t m = mp < 10 ? mp + 3 : mp - 9;
+        if (m <= 2) y += 1;
+        int64_t hh = tod / 3600;
+        int64_t mm = (tod % 3600) / 60;
+        int64_t ss = tod % 60;
+        g_utc_buf[0]  = (char)('0' + (y / 1000) % 10);
+        g_utc_buf[1]  = (char)('0' + (y / 100) % 10);
+        g_utc_buf[2]  = (char)('0' + (y / 10) % 10);
+        g_utc_buf[3]  = (char)('0' + y % 10);
+        g_utc_buf[4]  = '-';
+        g_utc_buf[5]  = (char)('0' + m / 10);
+        g_utc_buf[6]  = (char)('0' + m % 10);
+        g_utc_buf[7]  = '-';
+        g_utc_buf[8]  = (char)('0' + d / 10);
+        g_utc_buf[9]  = (char)('0' + d % 10);
+        g_utc_buf[10] = 'T';
+        g_utc_buf[11] = (char)('0' + hh / 10);
+        g_utc_buf[12] = (char)('0' + hh % 10);
+        g_utc_buf[13] = ':';
+        g_utc_buf[14] = (char)('0' + mm / 10);
+        g_utc_buf[15] = (char)('0' + mm % 10);
+        g_utc_buf[16] = ':';
+        g_utc_buf[17] = (char)('0' + ss / 10);
+        g_utc_buf[18] = (char)('0' + ss % 10);
+        g_utc_buf[19] = '.';
+        g_utc_buf[23] = 'Z';
+    }
+    int ms = (int)(nsec / 1000000);
+    g_utc_buf[20] = (char)('0' + (ms / 100) % 10);
+    g_utc_buf[21] = (char)('0' + (ms / 10) % 10);
+    g_utc_buf[22] = (char)('0' + ms % 10);
+    memcpy(out24, g_utc_buf, 24);
+}
+
+hstr *hp_utc_now_iso_t(void) {
+    char tmp[24];
+    hp_utc_format_now24(tmp);
+    return hp_str_new(tmp, 24);
+}
+hval hpbi_utc_now_iso(void) {
+    return hp_of_str(hp_utc_now_iso_t());
+}
+bool hp_sb_utc_now_t(int64_t h) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (!s) return false;
+    if (__builtin_expect(s->b.len + 25 > s->b.cap, 0)) hbuf_grow_slow(&s->b, 25);
+    hp_utc_format_now24(s->b.data + s->b.len);
+    s->b.len += 24;
+    s->b.data[s->b.len] = 0;
+    return true;
+}
+hval hpbi_sb_utc_now(hval h) {
+    return hp_of_bool(hp_sb_utc_now_t(hp_val_to_int(h)));
+}
+
+/* Best-effort mlock of hot executable & rodata pages (capped strictly under
+ * RLIMIT_MEMLOCK / 8 MiB) so the server never suffers major page faults near
+ * the 2 GB memory wall. Returns total locked bytes (0 on failure/non-Linux). */
+#if defined(__linux__)
+static int64_t hp_mlock_present_range(int pm_fd, uint64_t addr_lo, size_t sz, size_t budget) {
+    if (pm_fd < 0 || sz == 0 || budget == 0) return 0;
+    size_t npages = (sz + 4095u) >> 12;
+    uint64_t entries[512];
+    int64_t locked = 0;
+    for (size_t base_pg = 0; base_pg < npages && (size_t)locked < budget; ) {
+        size_t chunk = npages - base_pg;
+        if (chunk > 512u) chunk = 512u;
+        off_t foff = (off_t)(((addr_lo >> 12) + base_pg) * 8ULL);
+        ssize_t got = pread(pm_fd, entries, chunk * 8u, foff);
+        if (got < 8) break;
+        size_t nread = (size_t)got >> 3;
+        size_t i = 0;
+        while (i < nread && (size_t)locked < budget) {
+            if (entries[i] >> 63) {
+                size_t run_s = i;
+                while (i < nread && (entries[i] >> 63)) i++;
+                size_t run_bytes = (i - run_s) << 12;
+                if ((size_t)locked + run_bytes > budget)
+                    run_bytes = (budget - (size_t)locked) & ~(size_t)4095u;
+                if (run_bytes == 0) break;
+                void *raddr = (void *)(uintptr_t)(addr_lo + ((uint64_t)(base_pg + run_s) << 12));
+                if (mlock(raddr, run_bytes) == 0) locked += (int64_t)run_bytes;
+            } else {
+                i++;
+            }
+        }
+        base_pg += chunk;
+    }
+    return locked;
+}
+#endif
+
+int64_t hp_mlock_hot_text(void) {
+#if defined(__linux__)
+    size_t budget = 7u * 1024u * 1024u + 512u * 1024u; /* 7.5 MiB default cap */
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
+        if (rl.rlim_cur <= 256u * 1024u) return 0;
+        size_t lim = (size_t)rl.rlim_cur - 256u * 1024u;
+        if (lim < budget) budget = lim;
+    }
+    char exe_path[512];
+    ssize_t exe_len = readlink("/proc/self/exe", exe_path, sizeof exe_path - 1);
+    if (exe_len > 0) exe_path[exe_len] = 0;
+    else exe_path[0] = 0;
+
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    char *buf = (char *)malloc(65536);
+    if (!buf) { close(fd); return 0; }
+    size_t total = 0;
+    while (total < 65535) {
+        ssize_t n = read(fd, buf + total, 65535 - total);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    buf[total] = 0;
+    close(fd);
+
+    int pm_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    int64_t locked = 0;
+    for (int pass = 0; pass < 2 && (size_t)locked < budget; pass++) {
+        size_t pos = 0;
+        while (pos < total && (size_t)locked < budget) {
+            size_t ls = pos;
+            while (pos < total && buf[pos] != '\n') pos++;
+            size_t le = pos;
+            if (pos < total) pos++;
+            char *line = buf + ls;
+            size_t llen = le - ls;
+            if (llen < 20) continue;
+
+            char *dash = (char *)memchr(line, '-', llen);
+            if (!dash) continue;
+            char *sp = (char *)memchr(dash + 1, ' ', (size_t)(line + llen - (dash + 1)));
+            if (!sp || (size_t)(line + llen - sp) < 6) continue;
+            uint64_t lo = strtoull(line, NULL, 16);
+            uint64_t hi = strtoull(dash + 1, NULL, 16);
+            if (hi <= lo) continue;
+            size_t sz = (size_t)(hi - lo);
+            bool is_rx = (sp[1] == 'r' && sp[2] == '-' && sp[3] == 'x');
+            bool is_ro = (sp[1] == 'r' && sp[2] == '-' && sp[3] == '-');
+            if (!is_rx && !is_ro) continue;
+
+            bool is_exe = (exe_len > 0 && llen >= (size_t)exe_len &&
+                           memcmp(line + llen - (size_t)exe_len, exe_path, (size_t)exe_len) == 0);
+            bool is_sq = (llen >= 13 && strstr(line, "libsqlite3") != NULL &&
+                          strstr(line, "libsqlite3") < line + llen);
+            bool is_lc = (llen >= 10 && memcmp(line + llen - 10, "/libc.so.6", 10) == 0);
+            if (pass == 0) {
+                if ((is_exe || is_sq) && sz <= 6u * 1024u * 1024u &&
+                    (size_t)locked + sz <= budget) {
+                    if (mlock((void *)(uintptr_t)lo, sz) == 0) locked += (int64_t)sz;
+                }
+            } else {
+                if (is_lc && sz <= 16u * 1024u * 1024u) {
+                    locked += hp_mlock_present_range(pm_fd, lo, sz, budget - (size_t)locked);
+                }
+            }
+        }
+    }
+    if (pm_fd >= 0) close(pm_fd);
+    free(buf);
+    return locked;
+#else
+    return 0;
+#endif
+}
+int64_t hp_mlock_hot_text_t(void) { return hp_mlock_hot_text(); }
+hval hpbi_mlock_hot_text(void) { return hp_of_int(hp_mlock_hot_text()); }
+
 /* Typed fast-path ABI for the string builder: the compiler calls these
  * directly when the operands are statically int/string, skipping the hval
  * boxing of the hpbi_ wrappers above. Same behaviour. */
-int64_t hp_sb_new_t(void) { return hpbi_sb_new().u.i; }
+int64_t hp_sb_new_t(void) { return (int64_t)(intptr_t)hp_sb_struct_alloc(); }
 bool hp_sb_put_t(int64_t h, hstr *x) {
     HpSb *s = (HpSb *)(intptr_t)h;
     if (x) hbuf_write(&s->b, x->data, x->len);
@@ -6688,9 +7943,7 @@ bool hp_sb_bytes_t(int64_t h, int64_t ptr, int64_t n) {
 }
 bool hp_sb_int_t(int64_t h, int64_t n) {
     HpSb *s = (HpSb *)(intptr_t)h;
-    char tmp[24];
-    char *p = hp_fmt_i64(tmp + sizeof tmp, n);
-    hbuf_write(&s->b, p, (size_t)(tmp + sizeof tmp - p));
+    hp_sb_write_i64_fast(&s->b, n);
     return true;
 }
 bool hp_sb_json_t(int64_t h, int64_t ptr, int64_t n) {
@@ -6941,10 +8194,12 @@ hval hpbi_sb_take(hval h) {
     HpSb *s = sb_h(h);
     size_t head = s->head;
     size_t n = s->b.len - head;
-    char *p = hbuf_take(&s->b);
-    hstr *r = hp_str_new(p + head, n);
-    free(p);
-    hp_free(s);
+    char *p = s->b.data;
+    size_t cap = s->b.cap;
+    hstr *r = hp_str_new(p ? p + head : "", n);
+    if (p) hp_resp_buf_release(p, cap);
+    s->b.data = NULL; s->b.len = s->b.cap = 0; s->head = 0;
+    hp_sb_free_struct(s);
     return hp_of_str(r);
 }
 hval hpbi_sb_take_safe(hval h) {
@@ -6952,16 +8207,17 @@ hval hpbi_sb_take_safe(hval h) {
     return hpbi_sb_take(h);
 }
 
-/* ---- request scope (compatibility) ---------------------------------------
- * The challenge runtime released every string allocated in a poll cycle at
- * hp_scope_end(). This core has no request arena yet, so the scope is a
- * counter-free no-op and persisting a value is the identity: every string is
- * a plain heap block. Phase 1/2 of the memory plan replaces both with the
- * automatic region allocator, and the builtins disappear from user code. */
+/* ---- request scope (compatibility) --------------------------------------- */
 uint64_t hp_st[HP_ST_N];
 void hp_scope_begin(void) { }
 void hp_scope_end(void) { hp_st[HP_ST_SCOPE_END]++; }
-hstr *hp_str_persist(hstr *s) { return s; }
+/* Zero-copy borrowed recv hstrs carry rc=UINT32_MAX, cap=0; persisting them
+ * allocates an owned heap copy so partial tails survive stream_recv_release(). */
+hstr *hp_str_persist(hstr *s) {
+    if (s && s->rc == UINT32_MAX && s->cap == 0 && s->len > 0)
+        return hp_str_copy(s);
+    return s;
+}
 int64_t hp_live_allocs(void) { return 0; }   /* no live counter in this core */
 int64_t hp_live_bytes(void) { return 0; }
 

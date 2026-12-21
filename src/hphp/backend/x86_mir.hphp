@@ -163,6 +163,7 @@ fn x86_op_push_r(): int      { return 15; } /* pushq r1 */
 fn x86_op_pop_r(): int       { return 16; } /* popq r1 */
 fn x86_op_leave(): int       { return 17; } /* leave */
 fn x86_op_movzx8_rr(): int   { return 18; } /* movzbq src8(r2), dst(r1) */
+fn x86_op_movzx16_rm(): int  { return 19; } /* movzwq [mem], dst(r1) */
 
 /* Integer ALU (r1 = r1 op r2 / imm) */
 fn x86_op_add_rr(): int      { return 20; }
