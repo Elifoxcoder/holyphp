@@ -158,11 +158,13 @@ static hval hp_stream_socket_server_impl(hval addr, int reuseport) {
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, sizeof yes);
         {
             const char *re = getenv("HPHP_RCVBUF");
+            if (!re || !*re) re = getenv("HPHP_SOCKET_RCVBUF");
             int rcvbuf = (re && *re) ? atoi(re) : 16384;
             if (rcvbuf > 0)
                 setsockopt(s, SOL_SOCKET, SO_RCVBUF,
                            (const char *)&rcvbuf, sizeof rcvbuf);
             const char *se = getenv("HPHP_SNDBUF");
+            if (!se || !*se) se = getenv("HPHP_SOCKET_SNDBUF");
             int sndbuf = (se && *se) ? atoi(se) : 0;
             if (sndbuf > 0)
                 setsockopt(s, SOL_SOCKET, SO_SNDBUF,
@@ -553,7 +555,7 @@ static _Thread_local int g_epfd = -1;
 
 /* io_uring ABI bits used by the direct-descriptor path. */
 #define HP_UR_IOSQE_FIXED_FILE    (1U << 0)
-#define HP_UR_IOSQE_IO_HARDLINK  (1U << 4)
+#define HP_UR_IOSQE_IO_HARDLINK   (1U << 3)
 #define HP_UR_IOSQE_BUFFER_SELECT (1U << 5)
 #define HP_UR_IOSQE_CQE_SKIP_SUCCESS (1U << 6)
 #define HP_UR_ACCEPT_MULTISHOT    (1U << 0)
@@ -854,6 +856,7 @@ struct hp_uring_ring {
     volatile uint32_t *sq_head, *sq_tail, *cq_head, *cq_tail;
     volatile uint32_t *sq_flags;
     uint32_t sqtail, sq_pushed, sq_head_cached, cqhead, sqmask, cqmask, cq_entries;
+    uint32_t sync_sub;    /* SEND/CLOSE SQEs queued since last enter (deducted from CQ ready) */
     struct hp_urfds *dirs;
     uint32_t dircap;
     struct hp_uring_buf_ring *pbuf;
@@ -1593,11 +1596,11 @@ static int hp_ur_close_slot(uint32_t idx, uint64_t ud) {
     s.fd = 0;
     s.file_index = idx + 1;
     s.user_data = ud;
-    if (hp_ur_sq_push(&s)) return 1;
+    if (hp_ur_sq_push(&s)) { hp_ur_cur->sync_sub++; return 1; }
     hp_st[HP_ST_ARM_FAIL]++;
     long pend = (long)(hp_ur_sqtail - hp_ur_cur->sq_pushed);
     hp_ur_enter(pend, 0, 0);
-    if (hp_ur_sq_push(&s)) return 1;
+    if (hp_ur_sq_push(&s)) { hp_ur_cur->sync_sub++; return 1; }
     /* Last resort: clear the registered slot synchronously. */
     int nfd = -1;
     struct hp_uring_files_update up;
@@ -1659,6 +1662,7 @@ static int hp_ur_close_poll_slot(hp_sock fd, struct hp_urfds *st) {
     s.file_index = (uint32_t)st->diridx + 1;
     s.user_data = hp_ur_ud(st, fd, HP_UR_KIND_CLOSE);
     if (!hp_ur_sq_push(&s)) return -1;
+    hp_ur_cur->sync_sub++;
     return 1;
 }
 
@@ -3104,6 +3108,7 @@ static inline bool hp_ur_arm_send_head_st(struct hp_uring_ring *rg,
     s->rw_flags = MSG_NOSIGNAL;
     s->user_data = hp_ur_ud(st, fd, HP_UR_KIND_SEND);
     hp_ur_sq_commit(rg, idx);
+    rg->sync_sub++;
     st->sarmed = 1;
     if (__builtin_expect(st->need_qa != 0, 0)) {
         st->need_qa = 0;
@@ -4153,75 +4158,114 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     bool ring0_wait = hp_ur_ring0_wait && hp_ur_direct == 1 &&
                       hp_ur_nrings > 1 && hp_ur_ep_conns == 0;
     if (ring0_wait) {
-        /* submit_and_flush-First Multi-Ring Loop:
-         * Step 1: Run combined submit_and_flush on secondary rings r1..rN
-         * FIRST. Linux io_uring_enter always runs io_submit_sqes() (TX sends)
-         * before io_run_local_work() (RX task_work), preserving TX-before-RX
-         * while revealing the TRUE total_cq_ready across all secondary rings
-         * in at most 1 syscall per active ring (0 for idle rings). */
-        uint32_t other_cq = 0;
-        uint32_t active_rings = 1U;
-        bool sec_active = false;
-        for (int r = 1; r < hp_ur_nrings; r++) {
-            struct hp_uring_ring *rg = &hp_ur_rings[r];
-            uint32_t r_pend = rg->sqtail - rg->sq_pushed;
-            uint32_t fl = rg->sq_flags ?
-                __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
-            bool r_tr = (fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW)) != 0;
-            if (rg->live > 0 || rg->accepting || rg->accept_armed > 0 ||
-                r_pend > 0 || r_tr) {
-                sec_active = true;
-                if (rg->live > 0 || rg->accepting) active_rings++;
-                if (r_pend > 0 || r_tr) {
+        bool active_load = (hp_ur_quiet_streak < 2U);
+        bool pre_busy = hp_ur_ring0_busy_aware &&
+            (timeout_ms == 0 || recovery_dispatched > 0 ||
+             hp_ur_readq_total != 0 ||
+             hp_ur_answerq_head != hp_ur_answerq_tail ||
+             have >= hp_ur_mr_wait ||
+             (!active_load && have > 0));
+        if (pre_busy) {
+            /* Busy pass (no r0 sleep): one combined submit_and_flush per active
+             * ring (0 syscalls for idle rings), avoiding 2 syscalls/ring. */
+            for (int r = 1; r < hp_ur_nrings; r++) {
+                struct hp_uring_ring *rg = &hp_ur_rings[r];
+                rg->sync_sub = 0;
+                uint32_t r_pend = rg->sqtail - rg->sq_pushed;
+                uint32_t fl = rg->sq_flags ?
+                    __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
+                if (r_pend > 0 || (fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW))) {
                     hp_ur_cur = rg;
                     hp_ur_submit_and_flush(rg);
                 }
-                other_cq += hp_ur_cq_ready_cnt(rg);
             }
-        }
-        /* Step 2: Check true total ready CQEs across r0..rN. When >= mr_wait
-         * (or idle with any CQE), flush r0 immediately (zero spurious sleeps,
-         * 6 syscalls max instead of 11!). Otherwise do a single batched wait
-         * on r0 and flush only secondary rings that gained TASKRUN during sleep. */
-        struct hp_uring_ring *r0 = &hp_ur_rings[0];
-        hp_ur_cur = r0;
-        uint32_t r0_cq_now = hp_ur_cq_ready_cnt(r0);
-        bool active_load = (hp_ur_quiet_streak < 2U);
-        uint32_t total_ready = other_cq + r0_cq_now;
-        bool cq_wake = (!active_load && total_ready > 0) ||
-                       total_ready >= hp_ur_mr_wait ||
-                       (r0->live == 0 && total_ready > 0);
-        bool more_work = !hp_ur_ring0_busy_aware ? false :
-            (timeout_ms == 0 || recovery_dispatched > 0 ||
-             hp_ur_readq_total != 0 ||
-             hp_ur_answerq_head != hp_ur_answerq_tail || cq_wake);
-        if (more_work) {
+            struct hp_uring_ring *r0 = &hp_ur_rings[0];
+            r0->sync_sub = 0;
+            hp_ur_cur = r0;
             hp_ur_submit_and_flush(r0);
             hp_ur_prev_waited = 0;
         } else {
-            long to_submit = (long)(r0->sqtail - r0->sq_pushed);
-            long cap_us = timeout_ms > 0 ? (long)timeout_ms * 1000L : 1000L;
-            long wait_us;
-            long min_complete;
-            if (active_load) {
-                uint32_t scaled_min = (uint32_t)hp_ur_batch / active_rings;
-                if (scaled_min < 24U) scaled_min = 24U;
-                if (r0->live > 0 && scaled_min > r0->live) scaled_min = r0->live;
-                uint32_t mc = r0_cq_now + scaled_min;
-                uint32_t mc_cap = r0->cq_entries ? (r0->cq_entries >> 2) : 8192U;
-                if (mc > mc_cap) mc = mc_cap;
-                min_complete = (long)mc;
-                wait_us = hp_ur_batch_us > 0 ? hp_ur_batch_us : 1000L;
-                if (wait_us > cap_us) wait_us = cap_us;
-            } else {
-                min_complete = (long)(r0_cq_now + 1U);
-                wait_us = sec_active ? 1000L : cap_us;
-                if (wait_us > cap_us) wait_us = cap_us;
+            /* Split-Phase TX-Burst -> r0 Batched Wait -> RX-Harvest Flush:
+             * Step 1 (Pure TX Burst on r1..rN): submit queued TX sends/accepts on
+             * r1..rN WITHOUT GETEVENTS so KVM vhost_net coalesces TX kicks into
+             * one contiguous burst. Deduct synchronous SEND/CLOSE submits from
+             * other_real_cq so TX completions never trigger false zero-wait spins. */
+            uint32_t other_real_cq = 0;
+            bool other_taskrun = false;
+            uint32_t active_rings = 1U;
+            bool sec_active = false;
+            for (int r = 1; r < hp_ur_nrings; r++) {
+                struct hp_uring_ring *rg = &hp_ur_rings[r];
+                uint32_t r_pend = rg->sqtail - rg->sq_pushed;
+                uint32_t fl = rg->sq_flags ?
+                    __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
+                bool r_tr = (fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW)) != 0;
+                if (rg->live > 0 || rg->accepting || rg->accept_armed > 0 ||
+                    r_pend > 0 || r_tr) {
+                    sec_active = true;
+                    if (rg->live > 0 || rg->accepting) active_rings++;
+                    uint32_t r_sync = rg->sync_sub;
+                    if (r_sync > r_pend) r_sync = r_pend;
+                    if (r_pend > 0) {
+                        hp_ur_cur = rg;
+                        hp_ur_submit_only((long)r_pend);
+                    } else {
+                        r_sync = 0;
+                    }
+                    rg->sync_sub = 0;
+                    uint32_t rdy = hp_ur_cq_ready_cnt(rg);
+                    if (rdy > r_sync) other_real_cq += rdy - r_sync;
+                    uint32_t fl2 = rg->sq_flags ?
+                        __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
+                    if (r_tr || (fl2 & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW)))
+                        other_taskrun = true;
+                } else {
+                    rg->sync_sub = 0;
+                }
             }
-            hp_ur_enter(to_submit, min_complete, (int)wait_us);
-            hp_ur_prev_waited = 1;
-            /* Step 3: Only flush secondary rings that accumulated TASKRUN
-             * while we slept on r0 (0 syscalls when idle or DEFER_ALL=0). */
+            /* Step 2: Enter r0: flush immediately when more work awaits, else
+             * scaled batched wait accounting for r0_sync (synchronous SEND/CLOSE
+             * submits on r0 must not satisfy min_complete in 0 us!). */
+            struct hp_uring_ring *r0 = &hp_ur_rings[0];
+            hp_ur_cur = r0;
+            uint32_t r0_cq_now = hp_ur_cq_ready_cnt(r0);
+            uint32_t r0_pend = r0->sqtail - r0->sq_pushed;
+            uint32_t r0_sync = r0->sync_sub;
+            if (r0_sync > r0_pend) r0_sync = r0_pend;
+            r0->sync_sub = 0;
+            uint32_t pending_real = other_real_cq + r0_cq_now;
+            bool cq_wake = (!active_load && (pending_real > 0 || other_taskrun)) ||
+                           pending_real >= hp_ur_mr_wait ||
+                           (r0->live == 0 && (pending_real > 0 || other_taskrun));
+            bool more_work = hp_ur_ring0_busy_aware && cq_wake;
+            if (more_work) {
+                hp_ur_submit_and_flush(r0);
+                hp_ur_prev_waited = 0;
+            } else {
+                long to_submit = (long)r0_pend;
+                long cap_us = timeout_ms > 0 ? (long)timeout_ms * 1000L : 1000L;
+                long wait_us;
+                long min_complete;
+                if (active_load) {
+                    uint32_t scaled_min = (uint32_t)hp_ur_batch / active_rings;
+                    if (scaled_min < 24U) scaled_min = 24U;
+                    if (r0->live > 0 && scaled_min > r0->live) scaled_min = r0->live;
+                    uint32_t mc = r0_cq_now + r0_sync + scaled_min;
+                    uint32_t mc_cap = r0->cq_entries ? (r0->cq_entries >> 2) : 8192U;
+                    if (mc > mc_cap) mc = mc_cap;
+                    min_complete = (long)mc;
+                    wait_us = hp_ur_batch_us > 0 ? hp_ur_batch_us : 1000L;
+                    if (wait_us > cap_us) wait_us = cap_us;
+                } else {
+                    min_complete = (long)(r0_cq_now + 1U);
+                    wait_us = sec_active ? 1000L : cap_us;
+                    if (wait_us > cap_us) wait_us = cap_us;
+                }
+                hp_ur_enter(to_submit, min_complete, (int)wait_us);
+                hp_ur_prev_waited = 1;
+            }
+            /* Step 3 (Pure RX-Harvest Flush): flush deferred TASKRUN/CQ_OVERFLOW
+             * on r1..rN after r0 submit/wait (0 syscalls when neither flag is set). */
             for (int r = 1; r < hp_ur_nrings; r++) {
                 hp_ur_flush_taskrun(&hp_ur_rings[r]);
             }
@@ -4294,7 +4338,11 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
         /* One ring, no epoll: one enter submits and waits. */
         struct hp_uring_ring *r0 = &hp_ur_rings[0];
         hp_ur_cur = r0;
-        long to_submit = (long)(r0->sqtail - r0->sq_pushed);
+        uint32_t r0_pend = r0->sqtail - r0->sq_pushed;
+        uint32_t r0_sync = r0->sync_sub;
+        if (r0_sync > r0_pend) r0_sync = r0_pend;
+        r0->sync_sub = 0;
+        long to_submit = (long)r0_pend;
         uint32_t r0_cq_now = hp_ur_cq_ready_cnt(r0);
         bool active_load = (hp_ur_quiet_streak < 2U);
         bool single_wake = (!active_load && have > 0) ||
@@ -4306,7 +4354,7 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
             hp_ur_submit_and_flush(r0);
             hp_ur_prev_waited = 0;
         } else {
-            long min_c = active_load ? (long)(r0_cq_now + (uint32_t)hp_ur_batch)
+            long min_c = active_load ? (long)(r0_cq_now + r0_sync + (uint32_t)hp_ur_batch)
                                      : (long)(r0_cq_now + 1U);
             long wait_us = (long)timeout_ms * 1000L;
             if (active_load && hp_ur_batch_us < wait_us) wait_us = hp_ur_batch_us;
