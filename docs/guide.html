@@ -4,474 +4,1080 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
-  <title>Interactive Guide — HolyPHP</title>
-  <link rel="stylesheet" href="assets/style.css?v=7">
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
+  <meta name="description" content="Learn to code in HolyPHP from scratch with 10 playable interactive quests, live HolyPHP syntax highlighting, beginner explanations, common mistake labs, and XP progress.">
+  <title>Interactive Tutorial — Learn HolyPHP from Scratch</title>
+  <link rel="stylesheet" href="assets/style.css?v=9">
+  <link rel="stylesheet" href="assets/tutorial.css?v=1">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css">
-  <style>
-    .guide-step { margin: 40px 0; padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg2); }
-    .guide-step h2 { margin-top: 0; }
-    .step-number { display: inline-block; background: var(--ember); color: #000; width: 32px; height: 32px; border-radius: 50%; text-align: center; line-height: 32px; font-weight: bold; margin-right: 10px; }
-    .interactive-editor { margin: 16px 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-    .editor-header { background: var(--bg3); padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--line); }
-    .run-btn { background: var(--ember); color: #000; border: none; padding: 6px 16px; border-radius: 4px; cursor: pointer; font-weight: 600; font-family: var(--sans); }
-    .run-btn:hover { background: #ff8c4d; }
-    .output-panel { background: var(--code-bg); color: var(--green); padding: 16px; font-family: var(--mono); font-size: 13px; min-height: 80px; white-space: pre-wrap; border-top: 1px solid var(--line); }
-    .challenge { background: var(--bg3); padding: 16px; border-left: 3px solid var(--purple-hi); margin: 16px 0; border-radius: 4px; }
-    .concept-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 24px 0; }
-    .concept-card { padding: 16px; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; }
-    .concept-card h4 { margin-top: 0; color: var(--purple-hi); }
-    .path { display: flex; flex-direction: column; gap: 12px; margin: 24px 0; }
-    .path-item { display: flex; align-items: center; gap: 16px; padding: 12px 16px; background: var(--bg2); border: 1px solid var(--line); border-radius: 8px; text-decoration: none; color: var(--fg); transition: border-color 0.2s; }
-    .path-item:hover { border-color: var(--ember); text-decoration: none; }
-    .path-badge { background: var(--purple); color: #000; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 12px; }
-    .CodeMirror { height: 200px; font-family: var(--mono); font-size: 13.5px; }
-  </style>
 </head>
 
 <body>
   <div class="layout">
-    <script src="assets/nav.html.js?v=5"></script>
+    <script src="assets/nav.html.js?v=6"></script>
     <main>
-      <h1>Interactive <span class="ph">HolyPHP</span> Guide</h1>
-      <p class="lead">Learn HolyPHP one small idea at a time. Read a short explanation, study an editable example, then solve a practice task. Use the Playground to run code in your browser or install the compiler to run it on your computer.</p>
+      <div class="eyebrow">Beginner-First · Live Interactive Tutorial</div>
+      <h1>Learn <span class="ph">HolyPHP</span> by Playing</h1>
+      <p class="lead">Never coded before? You're in the right place. Every quest explains one core idea from scratch in plain English, warns you about the most common beginner mistakes, and lets you write, break, and run real HolyPHP code right here in your browser.</p>
+
+      <div class="tutorial-hero-bar">
+        <a class="tutorial-pill-link primary" href="#step1">▶ Start Quest 1</a>
+        <a class="tutorial-pill-link" href="#step8">🐛 Jump to Bug-Hunter Lab</a>
+        <a class="tutorial-pill-link" href="guide/index.html">📖 Reading Handbook (9 Chapters)</a>
+        <a class="tutorial-pill-link" href="playground.html" target="_blank" rel="noopener">⚡ Full Playground ↗</a>
+      </div>
+
+      <!-- Sticky Quest Progress HUD -->
+      <section class="quest-hud" aria-label="Tutorial progress">
+        <div class="hud-left">
+          <span class="hud-rank" id="hudRank">★ Apprentice</span>
+          <div class="hud-progress-wrap">
+            <div class="hud-progress-label">
+              <span>Quest Progress</span>
+              <span id="hudQuestCount">0 / 10 quests (0%)</span>
+            </div>
+            <div class="hud-bar"><div class="hud-bar-fill" id="hudBarFill"></div></div>
+          </div>
+        </div>
+        <div class="hud-stats">
+          <span class="hud-pill xp" id="hudXp">0 XP</span>
+          <span class="hud-pill" id="hudBugs">🐛 0/5 bugs</span>
+          <button type="button" class="hud-reset-btn" id="hudResetBtn" title="Reset saved tutorial progress">↺ Reset</button>
+        </div>
+      </section>
 
       <div class="note">
-        <b>How to use this page:</b> Read the explanation first, then follow the example from top to bottom. Each lesson has a practice task with an optional solution. The editor lets you change and copy the example; open the <a href="playground.html">Playground</a> to compile and run code in your browser.
-        To run programs locally, <a href="guide/02-installation.html">install the compiler</a>, save a
-        <code>.hphp</code> file and use <code>hphp run file.hphp</code>.
+        <b>How to play:</b> Read the short explanation, click <b>▶ Run</b> (or press <code>Ctrl+Enter</code>) to see instant output, click <b>🐛 Try Breaking It</b> to experience common beginner bugs safely, then complete the mission and hit <b>🎯 Check Mission</b> to earn XP! Anytime you want to verify against the real server compiler, click <b>⚡ Real hphp 2.4.0</b>.
       </div>
 
-      <h2>Learning Path</h2>
-      <div class="path">
-        <a href="#step1" class="path-item">
-          <span class="path-badge">1</span>
-          <div>
-            <strong>Hello World</strong> — Your first HolyPHP program
+      <!-- ===================================================================
+           QUEST 1: HELLO WORLD & ECHO
+           =================================================================== -->
+      <section class="guide-step" id="step1">
+        <div class="quest-header-row">
+          <h2><span class="step-number">1</span> Your First Words (<code>echo</code>)</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+100 XP</span>
+            <span class="quest-status-tag" data-quest-status="step1">Mission Open</span>
           </div>
-        </a>
-        <a href="#step2" class="path-item">
-          <span class="path-badge">2</span>
-          <div>
-            <strong>Variables & Types</strong> — PHP-style with optional typing
-          </div>
-        </a>
-        <a href="#step3" class="path-item">
-          <span class="path-badge">3</span>
-          <div>
-            <strong>Functions</strong> — Define and call functions with types
-          </div>
-        </a>
-        <a href="#step4" class="path-item">
-          <span class="path-badge">4</span>
-          <div>
-            <strong>Control Flow</strong> — if/else, loops, foreach, match
-          </div>
-        </a>
-        <a href="#step5" class="path-item">
-          <span class="path-badge">5</span>
-          <div>
-            <strong>Arrays & Maps</strong> — PHP arrays with copy-on-write
-          </div>
-        </a>
-        <a href="#step6" class="path-item">
-          <span class="path-badge">6</span>
-          <div>
-            <strong>Classes & Objects</strong> — OOP with visibility
-          </div>
-        </a>
-        <a href="#step7" class="path-item">
-          <span class="path-badge">7</span>
-          <div>
-            <strong>Memory Safety</strong> — Borrow checker and ownership
-          </div>
-        </a>
-        <a href="#step8" class="path-item">
-          <span class="path-badge">8</span>
-          <div>
-            <strong>Going Further</strong> — Libraries, GUI, and the IDE
-          </div>
-        </a>
-      </div>
-
-      <div class="guide-step" id="step1">
-        <h2><span class="step-number">1</span> Hello World</h2>
-        <p>HolyPHP feels just like PHP — start writing code without boilerplate. No <code>main()</code> function required!</p>
-        
-        <div class="interactive-editor">
-          <div class="editor-header">
-            <span>hello.hphp</span>
-            <button class="run-btn" onclick="runCode('editor1', 'output1')">How to run this</button>
-          </div>
-          <textarea id="editor1">echo "Hello, HolyPHP!";
-$name = "World";
-echo "Welcome, {$name}!";</textarea>
-          <div class="output-panel" id="output1">Run with: hphp run hello.hphp</div>
         </div>
 
-        <p><strong>Try it locally:</strong></p>
-        <pre><code class="bash">echo 'echo "Hello, HolyPHP!";' > hello.hphp
-hphp run hello.hphp</code></pre>
+        <p>A <strong>program</strong> is just a list of instructions the computer follows from top to bottom — one line at a time, like a cooking recipe. The very first skill every programmer learns is making the computer print a message on the screen.</p>
 
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 1</strong><b>Personalize your first program.</b> Change the name and welcome message, save it as <code>hello.hphp</code>, then run <code>hphp run hello.hphp</code>.<details class="solution"><summary>Show one possible solution</summary><p>Put text in quotes. Write <code>{$name}</code> inside a quoted string to insert that variable's value.</p><div class="solution-lines"><code>$name = "Alex";</code><br><code>echo "Hello, HolyPHP!";</code><br><code>echo "Welcome, {$name}! I am learning to code.";</code></div></details></div>
-      </div>
+        <p>In HolyPHP, the command <code>echo</code> prints whatever you give it, and automatically starts a new line afterward. Text must be wrapped in quotes (<code>"..."</code>) so the computer knows it's human words (called a <strong>string</strong>) and not a command.</p>
 
-      <div class="guide-step" id="step2">
-        <h2><span class="step-number">2</span> Variables & Types</h2>
-        <p>Variables start with <code>$</code> like PHP. Types are inferred, but you can add explicit types when you want.</p>
+        <div class="walkthrough-list">
+          <h4>Read the code line by line</h4>
+          <ul>
+            <li><code>echo</code> — tells HolyPHP: "show this on the screen!"</li>
+            <li><code>"Hello, HolyPHP!"</code> — a <strong>string</strong> (piece of text) wrapped in double quotes.</li>
+            <li><code>;</code> — marks the end of a statement (like a period at the end of a sentence).</li>
+          </ul>
+        </div>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Forgetting the closing quote</h4>
+              <p>If you open text with <code>"</code> and forget the closing <code>"</code>, HolyPHP doesn't know where the text ends.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Broken</span>
+                  <pre><code class="hphp">echo "Hello, world!;</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Fixed</span>
+                  <pre><code class="hphp">echo "Hello, world!";</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Forgetting quotes around text</h4>
+              <p>Without quotes, HolyPHP thinks <code>Hello</code> is a command or identifier — not a word to print.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Broken</span>
+                  <pre><code class="hphp">echo Hello;</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Fixed</span>
+                  <pre><code class="hphp">echo "Hello";</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 1 Mission</span>
+          <p>Personalize the program below! Make it print <strong>at least 2 lines</strong> introducing yourself (or a game hero) using <code>echo</code>, then click <b>🎯 Check Mission</b>.</p>
+          <div class="mission-hint-box" id="hint-step1"></div>
+        </div>
+
+        <div class="interactive-editor">
+          <div class="editor-header">
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>hello.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step1">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step1">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step1">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step1">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step1">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step1">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step1">↺</button>
+            </div>
+          </div>
+          <textarea id="ed-step1">echo "Hello, HolyPHP!";
+echo "My coding adventure begins.";</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step1">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step1"></div>
+          <div class="doctor-panel" id="doc-step1"></div>
+          <div class="mission-verdict" id="verdict-step1"></div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           QUEST 2: WHAT ARE VARIABLES?
+           =================================================================== -->
+      <section class="guide-step" id="step2">
+        <div class="quest-header-row">
+          <h2><span class="step-number">2</span> What Are Variables?</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+120 XP</span>
+            <span class="quest-status-tag" data-quest-status="step2">Mission Open</span>
+          </div>
+        </div>
+
+        <p>Imagine writing a game where the player's name and score appear in 30 different places. If you typed the name by hand every time, changing it would be a nightmare! That's why programming has <strong>variables</strong>.</p>
+
+        <p>A <strong>variable</strong> is a <strong>labeled box in the computer's memory</strong>. You give the box a name (in HolyPHP, variable names start with a <code>$</code> sign), put a value inside it using <code>=</code>, and read or update that box whenever you need it.</p>
+
+        <div class="mental-model">
+          <div class="mental-model-title">Mental Model — Labeled Boxes in Memory</div>
+          <div class="var-boxes">
+            <div class="var-box">
+              <div class="var-box-label"><span>$hero</span><span class="var-box-type">string</span></div>
+              <div class="var-box-val">"Ada"</div>
+              <div class="var-box-note">Holds text</div>
+            </div>
+            <div class="var-box">
+              <div class="var-box-label"><span>$level</span><span class="var-box-type">int</span></div>
+              <div class="var-box-val">1 → 2</div>
+              <div class="var-box-note">Can be updated later!</div>
+            </div>
+            <div class="var-box">
+              <div class="var-box-label"><span>$gold</span><span class="var-box-type">int</span></div>
+              <div class="var-box-val">50</div>
+              <div class="var-box-note">Whole number</div>
+            </div>
+          </div>
+        </div>
+
+        <p>To drop a variable's value right inside a sentence, use <strong>double quotes</strong> and wrap the variable in curly braces: <code>"Hero: {$hero}"</code>. This is called <strong>string interpolation</strong>. Notice how the syntax highlighter colors <code>{$hero}</code> in bright coral inside double quotes so you can spot it immediately!</p>
+
+        <p><strong>Naming rules:</strong> start with <code>$</code> + a letter or <code>_</code> (like <code>$player_name</code> or <code>$hp2</code>). No spaces, no dashes, and never start with a digit (<code>$1st</code> is invalid). Names are <strong>case-sensitive</strong>: <code>$score</code> and <code>$Score</code> are two totally different boxes!</p>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Single quotes don't expand <code>{$name}</code></h4>
+              <p>Single quotes <code>'...'</code> treat everything literally! Use double quotes <code>"..."</code> whenever you want to insert variables.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Prints literal {$hero}</span>
+                  <pre><code class="hphp">echo 'Welcome, {$hero}!';</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Prints Welcome, Ada!</span>
+                  <pre><code class="hphp">echo "Welcome, {$hero}!";</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Capitalization typos (case sensitivity)</h4>
+              <p>Creating <code>$score</code> and then echoing <code>$Score</code> gives <code>undefined variable $Score</code>.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Broken</span>
+                  <pre><code class="hphp">$score = 100;
+echo $Score;</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Fixed</span>
+                  <pre><code class="hphp">$score = 100;
+echo $score;</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="quiz-box" data-quiz-id="quiz-vars" data-correct="b" data-explain="Single quotes ('...') never expand variables — they print the exact characters {$hero}. Use double quotes (&quot;...&quot;) for interpolation!">
+          <div class="quiz-kicker">🧠 Predict the Output · +25 XP</div>
+          <p class="quiz-question">What does this code print?</p>
+          <pre><code class="hphp">$hero = "Ada";
+echo 'Hi {$hero}';</code></pre>
+          <div class="quiz-options">
+            <button type="button" class="quiz-opt" data-val="a">Hi Ada</button>
+            <button type="button" class="quiz-opt" data-val="b">Hi {$hero}</button>
+            <button type="button" class="quiz-opt" data-val="c">Compile Error</button>
+          </div>
+          <div class="quiz-feedback"></div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 2 Mission</span>
+          <p>Build your own character sheet! Create <strong>at least 3 variables</strong> (e.g. <code>$hero</code>, <code>$level</code>, <code>$gold</code>), <strong>update</strong> at least one of them, and print a customized status across 2+ lines using <code>"{$variable}"</code>.</p>
+          <div class="mission-hint-box" id="hint-step2"></div>
+        </div>
+
+        <div class="interactive-editor">
+          <div class="editor-header">
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>variables.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step2">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step2">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step2">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step2">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step2">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step2">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step2">↺</button>
+            </div>
+          </div>
+          <textarea id="ed-step2">$hero = "Ada";
+$level = 1;
+$gold = 50;
+
+// Level up!
+$level = $level + 1;
+
+echo "Hero: {$hero}";
+echo "Level: {$level} | Gold: {$gold}";</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step2">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step2"></div>
+          <div class="doctor-panel" id="doc-step2"></div>
+          <div class="mission-verdict" id="verdict-step2"></div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           QUEST 3: DATA TYPES & MATH
+           =================================================================== -->
+      <section class="guide-step" id="step3">
+        <div class="quest-header-row">
+          <h2><span class="step-number">3</span> Data Types &amp; Math</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+120 XP</span>
+            <span class="quest-status-tag" data-quest-status="step3">Mission Open</span>
+          </div>
+        </div>
+
+        <p>Every value in a computer has a <strong>data type</strong> — the kind of thing it is. Why does that matter? Because the computer treats the text <code>"5"</code> differently from the number <code>5</code>! You can multiply numbers, capitalize text, and check true/false flags.</p>
 
         <div class="concept-grid">
           <div class="concept-card">
-            <h4>Inferred Types</h4>
-            <p><code>$x = 42;</code> — compiler infers int</p>
-            <p><code>$s = "hello";</code> — compiler infers string</p>
+            <h4><code>int</code> — Whole Numbers</h4>
+            <p><code>$lives = 3;</code> or <code>$temp = -10;</code></p>
+            <p>No decimal point.</p>
           </div>
           <div class="concept-card">
-            <h4>Explicit Types</h4>
-            <p><code>$x: int = 42;</code> — pinned to int</p>
-            <p><code>$f: float = 3.14;</code> — pinned to float</p>
+            <h4><code>float</code> — Decimals</h4>
+            <p><code>$price = 12.50;</code> or <code>$pi = 3.14;</code></p>
+            <p>Note: division <code>10 / 4</code> always gives a float (<code>2.5</code>).</p>
           </div>
           <div class="concept-card">
-            <h4>Available Types</h4>
-            <p><code>int</code>, <code>float</code>, <code>bool</code>, <code>string</code>, <code>array</code>, <code>mixed</code>, <code>void</code></p>
+            <h4><code>string</code> — Text</h4>
+            <p><code>$item = "Health Potion";</code></p>
+            <p>Join strings with the dot operator <code>.</code>.</p>
           </div>
+          <div class="concept-card">
+            <h4><code>bool</code> — True / False</h4>
+            <p><code>$isMember = true;</code></p>
+            <p>Answers yes/no questions for decisions.</p>
+          </div>
+        </div>
+
+        <p><strong>Safety bonus:</strong> HolyPHP automatically figures out a variable's type from its first value (<em>type inference</em>), and you can also write the type explicitly like <code>$qty: int = 3;</code>. Once a box holds an <code>int</code>, HolyPHP stops you from accidentally shoving a <code>string</code> into it later — catching bugs before your program even runs! (If you ever truly want a box that can switch types, write <code>$box: mixed = 5;</code>.)</p>
+
+        <div class="walkthrough-list">
+          <h4>Everyday Math Operators</h4>
+          <ul>
+            <li><code>+</code>, <code>-</code>, <code>*</code>, <code>/</code> — add, subtract, multiply, divide.</li>
+            <li><code>%</code> (modulo) — the <strong>remainder</strong> after division: <code>10 % 3</code> is <code>1</code>. Great for testing even numbers (<code>$n % 2 === 0</code>)!</li>
+            <li><code>+=</code>, <code>-=</code> — shortcuts: <code>$gold += 10;</code> means <code>$gold = $gold + 10;</code>.</li>
+          </ul>
+        </div>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Wrapping numbers in quotes</h4>
+              <p><code>"3"</code> is a <code>string</code> (text), not an <code>int</code>. If you declare <code>$qty: int</code>, quotes cause a type error.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Compile error</span>
+                  <pre><code class="hphp">$qty: int = "3";</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Fixed</span>
+                  <pre><code class="hphp">$qty: int = 3;
+// Or convert text: intval("3")</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Accidentally changing a box's type</h4>
+              <p>Once <code>$score</code> is inferred as an <code>int</code>, assigning <code>"high"</code> to it is caught as a mistake.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Compile error</span>
+                  <pre><code class="hphp">$score = 10;
+$score = "ten";</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Use a new variable (or : mixed)</span>
+                  <pre><code class="hphp">$score = 10;
+$scoreLabel = "ten";</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 3 Mission — Potion Shop Calculator</span>
+          <p>Create your own shop receipt! Include <strong>at least one explicit type annotation</strong> (like <code>$qty: int = 4;</code>), calculate a total with math (for example price × quantity minus a discount), and print 2+ lines.</p>
+          <div class="mission-hint-box" id="hint-step3"></div>
         </div>
 
         <div class="interactive-editor">
           <div class="editor-header">
-            <span>types.hphp</span>
-            <button class="run-btn" onclick="runCode('editor2', 'output2')">How to run this</button>
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>shop.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step3">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step3">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step3">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step3">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step3">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step3">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step3">↺</button>
+            </div>
           </div>
-          <textarea id="editor2">$count = 5;           // inferred int
-$pi = 3.14159;        // inferred float
-$ok = true;           // inferred bool
-$name = "Ada";        // inferred string
+          <textarea id="ed-step3">$item: string = "Health Potion";
+$price: float = 12.50;
+$qty: int = 3;
+$isMember: bool = true;
 
-$count: int = 10;     // explicit
-$rate: float = 0.19;
-$flag: bool = false;
-
-echo "Count: {$count}";
-echo "Pi: {$pi}";
-echo "OK: {$ok}";
-echo "Name: {$name}";</textarea>
-          <div class="output-panel" id="output2">Run with: hphp run types.hphp</div>
+$total = $price * $qty;
+echo "Item: {$item}";
+echo "Total: {$total} gold";
+echo "Remainder of 10 % 3 = " . (10 % 3);</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step3">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step3"></div>
+          <div class="doctor-panel" id="doc-step3"></div>
+          <div class="mission-verdict" id="verdict-step3"></div>
         </div>
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 2</strong><b>Create a profile.</b> Set your name, add a city, and print both values. Then add a typed <code>$days: int = 7;</code> variable and print it.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>$name = "Ada";</code><br><code>$city = "Zurich";</code><br><code>$days: int = 7;</code><br><code>echo "{$name} lives in {$city}. Practice days: {$days}";</code></div></details></div>
-      </div>
+      </section>
 
-      <div class="guide-step" id="step3">
-        <h2><span class="step-number">3</span> Functions</h2>
-        <p>Functions can be typed or untyped. Like PHP, they support default parameters and pass by reference.</p>
+      <!-- ===================================================================
+           QUEST 4: MAKING DECISIONS (if / else / match)
+           =================================================================== -->
+      <section class="guide-step" id="step4">
+        <div class="quest-header-row">
+          <h2><span class="step-number">4</span> Making Decisions (<code>if</code>, <code>else</code>, <code>match</code>)</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+140 XP</span>
+            <span class="quest-status-tag" data-quest-status="step4">Mission Open</span>
+          </div>
+        </div>
+
+        <p>Right now our programs always run the exact same lines. To make a program feel smart — like checking a password, awarding a rank, or guarding a dungeon gate — we use <strong>conditions</strong>.</p>
+
+        <p>An <code>if</code> statement asks a yes/no question that evaluates to <code>true</code> or <code>false</code>. If it's <code>true</code>, the code inside <code>{ ... }</code> runs. Otherwise, HolyPHP checks <code>elseif</code> or falls back to <code>else</code>.</p>
+
+        <div class="concept-grid">
+          <div class="concept-card">
+            <h4>Comparisons</h4>
+            <p><code>===</code> strictly equal · <code>!==</code> not equal</p>
+            <p><code>&gt;</code>, <code>&lt;</code>, <code>&gt;=</code>, <code>&lt;=</code></p>
+          </div>
+          <div class="concept-card">
+            <h4>Combine Rules</h4>
+            <p><code>&amp;&amp;</code> (AND) — both must be true</p>
+            <p><code>||</code> (OR) — at least one true · <code>!</code> (NOT) flips it</p>
+          </div>
+          <div class="concept-card">
+            <h4>Clean Multi-Choice: <code>match</code></h4>
+            <p>Maps exact values (like <code>"S" =&gt; 500</code>) straight to a result, with <code>default =&gt; ...</code> as fallback.</p>
+          </div>
+        </div>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Using <code>=</code> instead of <code>===</code></h4>
+              <p>One <code>=</code> <em>assigns</em> a value; three <code>===</code> <em>compares</em> values! Great news: HolyPHP catches <code>if ($hp = 0)</code> at compile time instead of letting a silent bug slip through.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Assignment inside if!</span>
+                  <pre><code class="hphp">if ($hp = 0) { echo "Game Over"; }</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Strict comparison</span>
+                  <pre><code class="hphp">if ($hp === 0) { echo "Game Over"; }</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Wrong <code>elseif</code> order</h4>
+              <p>HolyPHP stops at the <em>first</em> branch that is true! Put the strictest (highest) check first.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ 95 matches &gt;= 60 first!</span>
+                  <pre><code class="hphp">if ($score >= 60) { echo "Pass"; }
+elseif ($score >= 90) { echo "A"; }</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Highest threshold first</span>
+                  <pre><code class="hphp">if ($score >= 90) { echo "A"; }
+elseif ($score >= 60) { echo "Pass"; }</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="quiz-box" data-quiz-id="quiz-if" data-correct="c" data-explain="HolyPHP requires the condition inside if (...) to be a bool (true/false). Writing = assigns 10 (an int), so HolyPHP immediately catches the bug with: if condition must be bool, got int!">
+          <div class="quiz-kicker">🧠 Predict the Output · +25 XP</div>
+          <p class="quiz-question">What happens if you run <code>$x = 5; if ($x = 10) { echo "yes"; }</code> in HolyPHP?</p>
+          <div class="quiz-options">
+            <button type="button" class="quiz-opt" data-val="a">Prints "yes"</button>
+            <button type="button" class="quiz-opt" data-val="b">Prints nothing</button>
+            <button type="button" class="quiz-opt" data-val="c">Compile error (caught bug!)</button>
+          </div>
+          <div class="quiz-feedback"></div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 4 Mission — Score Ranker or Gatekeeper</span>
+          <p>Write your own decision logic! Use <code>if</code>, <code>elseif</code> or <code>else</code>, and a comparison (<code>===</code>, <code>&gt;=</code>, <code>&lt;</code>, etc.) to print a verdict based on a variable like <code>$score</code> or <code>$level</code>.</p>
+          <div class="mission-hint-box" id="hint-step4"></div>
+        </div>
 
         <div class="interactive-editor">
           <div class="editor-header">
-            <span>functions.hphp</span>
-            <button class="run-btn" onclick="runCode('editor3', 'output3')">How to run this</button>
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>decisions.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step4">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step4">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step4">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step4">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step4">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step4">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step4">↺</button>
+            </div>
           </div>
-          <textarea id="editor3">function greet(string $who): string {
+          <textarea id="ed-step4">$level = 12;
+$hasKey = true;
+
+if ($level >= 10 && $hasKey) {
+    echo "Gate opens! Welcome to the dungeon.";
+} elseif ($level >= 10) {
+    echo "Strong enough, but you need the key!";
+} else {
+    echo "Train more before entering.";
+}
+
+$rank = "A";
+$reward = match ($rank) {
+    "S" => 500,
+    "A" => 250,
+    "B" => 100,
+    default => 25
+};
+echo "Rank {$rank} reward: {$reward} gold";</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step4">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step4"></div>
+          <div class="doctor-panel" id="doc-step4"></div>
+          <div class="mission-verdict" id="verdict-step4"></div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           QUEST 5: LOOPS (for & while)
+           =================================================================== -->
+      <section class="guide-step" id="step5">
+        <div class="quest-header-row">
+          <h2><span class="step-number">5</span> Repeating Work with Loops (<code>for</code> &amp; <code>while</code>)</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+140 XP</span>
+            <span class="quest-status-tag" data-quest-status="step5">Mission Open</span>
+          </div>
+        </div>
+
+        <p>Computers love boring repetitive work! Instead of writing <code>echo</code> 100 times, a <strong>loop</strong> runs the same block of code over and over until a condition stops being true.</p>
+
+        <div class="mental-model">
+          <div class="mental-model-title">Anatomy of a <code>for</code> Loop</div>
+          <div class="flow-strip">
+            <div class="flow-node"><strong>1. Start</strong><code>$i = 1</code><br>Runs once at the beginning.</div>
+            <span class="flow-arrow">→</span>
+            <div class="flow-node"><strong>2. Keep Going?</strong><code>$i &lt;= 5</code><br>Checked before every lap.</div>
+            <span class="flow-arrow">→</span>
+            <div class="flow-node"><strong>3. Run Body</strong><code>{ echo $i; }</code><br>Your repeated code.</div>
+            <span class="flow-arrow">→</span>
+            <div class="flow-node"><strong>4. Step</strong><code>$i++</code><br>Move counter, repeat step 2!</div>
+          </div>
+        </div>
+
+        <p>Use a <code>for</code> loop when you know how many steps you want, and a <code>while</code> loop when you want to keep going until something changes (like <code>while ($hp &gt; 0)</code>).</p>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Off-by-one (<code>&lt;</code> vs <code>&lt;=</code>)</h4>
+              <p><code>for ($i = 1; $i &lt; 5; $i++)</code> stops at <strong>4</strong>, not 5! Use <code>&lt;= 5</code> to include 5.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Prints 1, 2, 3, 4</span>
+                  <pre><code class="hphp">for ($i = 1; $i < 5; $i++) { echo $i; }</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Prints 1, 2, 3, 4, 5</span>
+                  <pre><code class="hphp">for ($i = 1; $i <= 5; $i++) { echo $i; }</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Infinite <code>while</code> loop</h4>
+              <p>If you forget to update the counter inside a <code>while</code> loop, the condition stays <code>true</code> forever!</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Never stops!</span>
+                  <pre><code class="hphp">$i = 1;
+while ($i <= 3) { echo $i; }</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Always update $i</span>
+                  <pre><code class="hphp">$i = 1;
+while ($i <= 3) { echo $i; $i++; }</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 5 Mission — Even Numbers (or Sum to 10)</span>
+          <p>Use a <code>for</code> or <code>while</code> loop to print the even numbers <code>2</code>, <code>4</code>, <code>6</code>, <code>8</code>, <code>10</code> (or calculate the sum of numbers 1 through 10 = <code>55</code>)!</p>
+          <div class="mission-hint-box" id="hint-step5"></div>
+        </div>
+
+        <div class="interactive-editor">
+          <div class="editor-header">
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>loops.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step5">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step5">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step5">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step5">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step5">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step5">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step5">↺</button>
+            </div>
+          </div>
+          <textarea id="ed-step5">// Print a countdown from 5 to 1
+for ($i = 5; $i >= 1; $i--) {
+    echo "T-minus {$i}...";
+}
+echo "Liftoff!";</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step5">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step5"></div>
+          <div class="doctor-panel" id="doc-step5"></div>
+          <div class="mission-verdict" id="verdict-step5"></div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           QUEST 6: ARRAYS & MAPS
+           =================================================================== -->
+      <section class="guide-step" id="step6">
+        <div class="quest-header-row">
+          <h2><span class="step-number">6</span> Lists &amp; Maps (<code>array</code> &amp; <code>foreach</code>)</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+150 XP</span>
+            <span class="quest-status-tag" data-quest-status="step6">Mission Open</span>
+          </div>
+        </div>
+
+        <p>What if your hero carries 20 items? You don't want <code>$item1</code> through <code>$item20</code>! An <strong>array</strong> holds a whole collection of values inside one variable, written with square brackets <code>[...]</code>.</p>
+
+        <p><strong>The #1 rule every beginner must know:</strong> programmers count starting from <strong>0</strong>, not 1! So in a 3-item array, the slots are <code>0</code>, <code>1</code>, and <code>2</code>.</p>
+
+        <div class="mental-model">
+          <div class="mental-model-title">Zero-Based Indexing — Why <code>$bag[0]</code> Is First</div>
+          <div class="array-strip">
+            <div class="array-slot"><div class="slot-idx">$bag[0]</div><div class="slot-val">"Sword"</div></div>
+            <div class="array-slot"><div class="slot-idx">$bag[1]</div><div class="slot-val">"Potion"</div></div>
+            <div class="array-slot"><div class="slot-idx">$bag[2]</div><div class="slot-val">"Shield"</div></div>
+            <div class="array-slot danger"><div class="slot-idx">$bag[3] 💥</div><div class="slot-val">Out of bounds!</div></div>
+          </div>
+        </div>
+
+        <p>Append a new item to the end with <code>$bag[] = "Torch";</code>, check how many items are inside with <code>count($bag)</code>, and visit every item cleanly with <code>foreach ($bag as $item)</code>. You can also label slots with names (an <strong>associative map</strong>): <code>["name" =&gt; "Ada", "class" =&gt; "Mage"]</code>.</p>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Reading <code>$arr[count($arr)]</code> (Out of Bounds!)</h4>
+              <p>If <code>count($bag)</code> is <code>3</code>, the last valid index is <code>2</code> (<code>count($bag) - 1</code>), never <code>3</code>!</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Crashes!</span>
+                  <pre><code class="hphp">$bag = ["Sword", "Potion", "Shield"];
+echo $bag[3];</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Last item is index 2</span>
+                  <pre><code class="hphp">$bag = ["Sword", "Potion", "Shield"];
+echo $bag[2];</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Forgetting <code>[]</code> when appending</h4>
+              <p>Writing <code>$bag = "Shield";</code> tries to replace the whole array with a string instead of adding to the list!</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Overwrites variable</span>
+                  <pre><code class="hphp">$bag = "Shield";</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Appends to the array</span>
+                  <pre><code class="hphp">$bag[] = "Shield";</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 6 Mission — Grow a List</span>
+          <p>Create your own array with at least 2 items, append another item using <code>$list[] = ...</code>, print its size with <code>count()</code>, and print every item using <code>foreach</code>.</p>
+          <div class="mission-hint-box" id="hint-step6"></div>
+        </div>
+
+        <div class="interactive-editor">
+          <div class="editor-header">
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>arrays.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step6">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step6">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step6">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step6">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step6">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step6">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step6">↺</button>
+            </div>
+          </div>
+          <textarea id="ed-step6">$bag = ["Sword", "Potion"];
+$bag[] = "Shield"; // append to the end
+
+echo "Items in bag: " . count($bag);
+echo "First item (index 0): {$bag[0]}";
+
+foreach ($bag as $item) {
+    echo "- {$item}";
+}
+
+// Associative map (key => value)
+$hero = ["name" => "Ada", "class" => "Mage"];
+echo $hero["name"] . " is a " . $hero["class"];</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step6">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step6"></div>
+          <div class="doctor-panel" id="doc-step6"></div>
+          <div class="mission-verdict" id="verdict-step6"></div>
+        </div>
+      </section>
+
+      <!-- ===================================================================
+           QUEST 7: FUNCTIONS
+           =================================================================== -->
+      <section class="guide-step" id="step7">
+        <div class="quest-header-row">
+          <h2><span class="step-number">7</span> Functions (Your Own Reusable Commands)</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+160 XP</span>
+            <span class="quest-status-tag" data-quest-status="step7">Mission Open</span>
+          </div>
+        </div>
+
+        <p>A <strong>function</strong> is a named mini-machine that takes inputs (called <strong>parameters</strong>), does some work, and sends back an output using <code>return</code>. Once you build a function, you can call it as many times as you like without copy-pasting code!</p>
+
+        <div class="mental-model">
+          <div class="mental-model-title">How a Function Works</div>
+          <div class="flow-strip">
+            <div class="flow-node"><strong>Inputs (Arguments)</strong><code>double(21)</code><br><code>$n</code> receives <code>21</code></div>
+            <span class="flow-arrow">→</span>
+            <div class="flow-node"><strong>Function Body</strong><code>$n * 2</code><br>Computes <code>42</code></div>
+            <span class="flow-arrow">→</span>
+            <div class="flow-node"><strong><code>return</code> Output</strong><code>42</code><br>Sent back to the caller!</div>
+          </div>
+        </div>
+
+        <p><strong>Crucial beginner distinction:</strong> <code>echo</code> prints text to the screen and stops there, while <code>return</code> hands a value back to your code so you can store it in a variable, do more math on it, or pass it to another function.</p>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Forgetting <code>return</code></h4>
+              <p>Computing <code>$n * 2;</code> without <code>return</code> throws the answer away! Always write <code>return</code> when a function produces a result.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Missing return (returns 0!)</span>
+                  <pre><code class="hphp">function double(int $n): int {
+    $n * 2;
+}</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Returns the answer</span>
+                  <pre><code class="hphp">function double(int $n): int {
+    return $n * 2;
+}</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Passing the wrong type</h4>
+              <p>When a function asks for <code>int $a</code>, passing <code>"3"</code> (a string) is caught immediately before the program runs.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Type mismatch</span>
+                  <pre><code class="hphp">echo add("3", 4);</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Matching int types</span>
+                  <pre><code class="hphp">echo add(3, 4);</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 7 Mission — Build &amp; Call Your Own Function</span>
+          <p>Write a function with <code>return</code> (for example <code>calcDamage(int $attack, int $defense): int</code> or <code>triple(int $n): int</code>), call it <strong>at least twice</strong> with different inputs, and print both results!</p>
+          <div class="mission-hint-box" id="hint-step7"></div>
+        </div>
+
+        <div class="interactive-editor">
+          <div class="editor-header">
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>functions.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step7">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step7">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step7">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step7">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step7">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step7">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step7">↺</button>
+            </div>
+          </div>
+          <textarea id="ed-step7">function greet(string $who): string {
     return "Hello, {$who}!";
 }
 
-function add(int $a, int $b = 10): int {
-    return $a + $b;
+function double(int $n): int {
+    return $n * 2;
 }
 
-function increment(int &$n): void {
-    $n = $n + 1;
-}
+echo greet("Ada");
+echo "Double 6 = " . double(6);
+echo "Double 21 = " . double(21);</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step7">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step7"></div>
+          <div class="doctor-panel" id="doc-step7"></div>
+          <div class="mission-verdict" id="verdict-step7"></div>
+        </div>
+      </section>
 
-echo greet("HolyPHP");
-echo "5 + 10 = " . add(5);
-echo "3 + 7 = " . add(3, 7);
-
-$x = 41;
-increment($x);
-echo "After increment: {$x}";</textarea>
-          <div class="output-panel" id="output3">Run with: hphp run functions.hphp</div>
+      <!-- ===================================================================
+           QUEST 8: BUG-HUNTER BOOTCAMP (5 REAL BEGINNER BUGS!)
+           =================================================================== -->
+      <section class="guide-step" id="step8">
+        <div class="quest-header-row">
+          <h2><span class="step-number">8</span> Bug-Hunter Lab — Squash 5 Real Beginner Bugs!</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+40 XP / bug + 120 Bonus</span>
+            <span class="quest-status-tag" data-quest-status="step8">Mission Open</span>
+          </div>
         </div>
 
-        <div class="note warn">
-          <b>By-reference parameters:</b> Use <code>&$param</code> to modify the caller's variable. The argument must be a variable, not an expression.
-        </div>
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 3</strong><b>Write a function.</b> Write <code>double(int $number): int</code>. Return twice the number, then call it with 6 and 21.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>function double(int $number): int { return $number * 2; }</code><br><code>echo double(6);</code><br><code>echo double(21);</code></div></details></div>
-      </div>
+        <p><strong>Secret every pro knows:</strong> even senior programmers hit errors every single day! The superpower isn't never making mistakes — it's knowing how to <em>read an error message calmly</em>, check the line number, and fix the bug in seconds.</p>
 
-      <div class="guide-step" id="step4">
-        <h2><span class="step-number">4</span> Control Flow</h2>
-        <p>HolyPHP has if/else, while, for, foreach, and the powerful <code>match</code> expression (like Rust/PHP 8).</p>
+        <p>Pick each bug below, read the <strong>Beginner Error Doctor</strong> clue, fix the code, and click <b>🎯 Check Fix</b>. Squash at least <strong>3 of the 5 bugs</strong> to clear this quest (or squash all 5 for maximum XP)!</p>
+
+        <div class="bug-tabs" role="tablist" aria-label="Bug puzzles">
+          <button type="button" class="bug-tab active" data-bug-tab="0">🐛 Bug 1: Case Typo</button>
+          <button type="button" class="bug-tab" data-bug-tab="1">🐛 Bug 2: Single Quotes</button>
+          <button type="button" class="bug-tab" data-bug-tab="2">🐛 Bug 3: = in if</button>
+          <button type="button" class="bug-tab" data-bug-tab="3">🐛 Bug 4: Array Index</button>
+          <button type="button" class="bug-tab" data-bug-tab="4">🐛 Bug 5: Wrong Type</button>
+        </div>
+
+        <div class="bug-brief" id="bugBrief">Loading puzzle...</div>
 
         <div class="interactive-editor">
           <div class="editor-header">
-            <span>control.hphp</span>
-            <button class="run-btn" onclick="runCode('editor4', 'output4')">How to run this</button>
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span><span id="bugFilename">bug1.hphp</span></span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step8">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step8">🎯 Check Fix</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step8">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step8">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step8">↺ Reset Bug</button>
+            </div>
           </div>
-          <textarea id="editor4">// if/else
-$age = 18;
-if ($age >= 18) {
-    echo "Adult";
-} else {
-    echo "Minor";
-}
-
-// for loop
-for ($i = 0; $i < 5; $i++) {
-    echo "i = {$i}";
-}
-
-// foreach
-$fruits = ["apple", "banana", "cherry"];
-foreach ($fruits as $fruit) {
-    echo "- {$fruit}";
-}
-
-// match expression
-function grade(int $score): string {
-    return match ($score) {
-        90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100 => "A",
-        80..89 => "B",
-        70..79 => "C",
-        _ => "F"
-    };
-}
-
-echo "Grade: " . grade(95);</textarea>
-          <div class="output-panel" id="output4">Run with: hphp run control.hphp</div>
+          <textarea id="ed-step8">$score = 42;
+echo "Score: {$Score}";</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step8">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step8"></div>
+          <div class="doctor-panel" id="doc-step8"></div>
+          <div class="mission-verdict" id="verdict-step8"></div>
         </div>
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 4</strong><b>Print even numbers.</b> Use a <code>for</code> loop to print 2, 4, 6, 8 and 10. Start at 2, stop at 10 and add 2 each time.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>for ($number = 2; $number &lt;= 10; $number += 2) {</code><br><code>&nbsp;&nbsp;echo "{$number}";</code><br><code>}</code></div></details></div>
-      </div>
+      </section>
 
-      <div class="guide-step" id="step5">
-        <h2><span class="step-number">5</span> Arrays & Maps</h2>
-        <p>Arrays are versatile in HolyPHP — they can be indexed lists or associative maps. Copy-on-write semantics like PHP!</p>
+      <!-- ===================================================================
+           QUEST 9: CLASSES & OBJECTS
+           =================================================================== -->
+      <section class="guide-step" id="step9">
+        <div class="quest-header-row">
+          <h2><span class="step-number">9</span> Classes &amp; Objects (Blueprints for Things)</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+180 XP</span>
+            <span class="quest-status-tag" data-quest-status="step9">Mission Open</span>
+          </div>
+        </div>
+
+        <p>When a program models real things — like a <code>Player</code>, a <code>Counter</code>, or a <code>BankAccount</code> — you want to bundle its <strong>data</strong> (properties) and its <strong>actions</strong> (methods) together in one neat package.</p>
+
+        <p>Think of a <strong>class</strong> like a <strong>cookie cutter (blueprint)</strong>, and an <strong>object</strong> (created with <code>new</code>) like a real cookie stamped out from it. You can stamp out as many objects as you want, and each one keeps its own data!</p>
+
+        <div class="walkthrough-list">
+          <h4>Key Class Words in Plain English</h4>
+          <ul>
+            <li><code>pub</code> (or <code>public</code>) — anyone outside the class can read or call this.</li>
+            <li><code>private</code> — locked inside the class so outside code can't accidentally mess it up.</li>
+            <li><code>__construct(...)</code> — runs automatically the moment you call <code>new Counter(0)</code> to set up starting values.</li>
+            <li><code>$this-&gt;value</code> — means "<em>my own</em> <code>value</code> property on this specific object."</li>
+          </ul>
+        </div>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Common Beginner Mistakes</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>1. Writing <code>$this-&gt;$value</code> (extra <code>$</code>!)</h4>
+              <p>Property names after <code>-&gt;</code> do <strong>not</strong> get a second dollar sign.</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Broken</span>
+                  <pre><code class="hphp">$this->$value += 1;</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Fixed</span>
+                  <pre><code class="hphp">$this->value += 1;</code></pre>
+                </div>
+              </div>
+            </div>
+            <div class="mistake-card">
+              <h4>2. Forgetting <code>$this-&gt;</code> inside a method</h4>
+              <p>Inside a method, writing plain <code>$value</code> looks for a local variable — not the object's property!</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Undefined local variable</span>
+                  <pre><code class="hphp">pub function increment(): void {
+    $value += 1;
+}</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Updates the object</span>
+                  <pre><code class="hphp">pub function increment(): void {
+    $this->value += 1;
+}</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Quest 9 Mission — Build Your Own Class</span>
+          <p>Customize the class below! Either add a new method to <code>Counter</code> (like <code>add(int $n)</code>) or create a <code>Player</code> class with <code>__construct</code>, <code>$this-&gt;</code>, and a method like <code>heal()</code>, then create an object with <code>new</code> and print its state.</p>
+          <div class="mission-hint-box" id="hint-step9"></div>
+        </div>
 
         <div class="interactive-editor">
           <div class="editor-header">
-            <span>arrays.hphp</span>
-            <button class="run-btn" onclick="runCode('editor5', 'output5')">How to run this</button>
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>classes.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step9">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step9">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step9">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step9">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step9">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step9">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step9">↺</button>
+            </div>
           </div>
-          <textarea id="editor5">// Indexed array
-$nums = [1, 2, 3, 4, 5];
-$nums[] = 6; // append
-echo "First: {$nums[0]}, Last: " . $nums[count($nums)-1];
+          <textarea id="ed-step9">class Counter {
+    pub int $value;
 
-// Map (associative array)
-$user = ["name" => "Elias", "age" => 30, "city" => "Berlin"];
-echo "Name: " . $user["name"];
+    pub function __construct(int $start) {
+        $this->value = $start;
+    }
 
-// Iterate
-foreach ($user as $key => $value) {
-    echo "  {$key}: {$value}";
+    pub function increment(): void {
+        $this->value += 1;
+    }
 }
 
-// Copy-on-write
-$a = [1, 2, 3];
-$b = $a;      // shares memory
-$b[0] = 99;   // clones on write
-echo "a[0]: {$a[0]}, b[0]: {$b[0]}";</textarea>
-          <div class="output-panel" id="output5">Run with: hphp run arrays.hphp</div>
+$c = new Counter(0);
+$c->increment();
+$c->increment();
+echo "Count is: " . $c->value;</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step9">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step9"></div>
+          <div class="doctor-panel" id="doc-step9"></div>
+          <div class="mission-verdict" id="verdict-step9"></div>
         </div>
+      </section>
 
-        <p>Common array functions: <code>count()</code>, <code>array_push()</code>, <code>array_pop()</code>, <code>sort()</code>, <code>array_map()</code>, <code>array_filter()</code>, <code>implode()</code>, <code>explode()</code></p>
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 5</strong><b>Grow a shopping list.</b> Create an array with two fruits, append a third, print its count, then print every fruit with <code>foreach</code>.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>$fruits = ["apple", "banana"];</code><br><code>$fruits[] = "orange";</code><br><code>echo count($fruits);</code><br><code>foreach ($fruits as $fruit) { echo "- {$fruit}"; }</code></div></details></div>
-      </div>
-
-      <div class="guide-step" id="step6">
-        <h2><span class="step-number">6</span> Classes & Objects</h2>
-        <p>Object-oriented programming with visibility modifiers, constructors, and inheritance.</p>
-
-        <div class="interactive-editor">
-          <div class="editor-header">
-            <span>classes.hphp</span>
-            <button class="run-btn" onclick="runCode('editor6', 'output6')">How to run this</button>
+      <!-- ===================================================================
+           QUEST 10: HOLYPHP SUPERPOWERS (REFERENCES, BORROWING & NEXT STEPS)
+           =================================================================== -->
+      <section class="guide-step" id="step10">
+        <div class="quest-header-row">
+          <h2><span class="step-number">10</span> HolyPHP Superpowers (Safe References &amp; Native Speed)</h2>
+          <div class="quest-meta-badges">
+            <span class="quest-xp-tag">+200 XP</span>
+            <span class="quest-status-tag" data-quest-status="step10">Mission Open</span>
           </div>
-          <textarea id="editor6">class Animal {
-    pub string $name;
-    private int $age;
-    
-    pub function __construct(string $name, int $age) {
-        $this->name = $name;
-        $this->age = $age;
-    }
-    
-    pub function speak(): string {
-        return "...";
-    }
-    
-    pub function getAge(): int {
-        return $this->age;
-    }
-}
-
-class Dog extends Animal {
-    pub function speak(): string {
-        return "Woof!";
-    }
-}
-
-class Cat extends Animal {
-    pub function speak(): string {
-        return "Meow!";
-    }
-}
-
-$dog = new Dog("Rex", 5);
-$cat = new Cat("Whiskers", 3);
-
-echo $dog->name . " says " . $dog->speak() . " (age: " . $dog->getAge() . ")";
-echo $cat->name . " says " . $cat->speak() . " (age: " . $cat->getAge() . ")";</textarea>
-          <div class="output-panel" id="output6">Run with: hphp run classes.hphp</div>
         </div>
 
-        <div class="note">
-          <b>Visibility:</b> Use <code>pub</code> (or <code>public</code>) for public members and <code>private</code> for class-internal members. See the <a href="docs.html#classes-and-oop">language reference</a> for details.
-        </div>
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 6</strong><b>Build a counter.</b> Create a <code>Counter</code> class with public integer <code>$value</code>, initialize it to 0, and add an <code>increment()</code> method.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>class Counter {</code><br><code>&nbsp;&nbsp;pub int $value;</code><br><code>&nbsp;&nbsp;pub function __construct() { $this-&gt;value = 0; }</code><br><code>&nbsp;&nbsp;pub function increment(): void { $this-&gt;value += 1; }</code><br><code>}</code><br><code>$counter = new Counter(); $counter-&gt;increment(); echo $counter-&gt;value;</code></div></details></div>
-      </div>
-
-      <div class="guide-step" id="step7">
-        <h2><span class="step-number">7</span> Memory Safety - Borrow Checker & Ownership</h2>
-        <p>This is what makes HolyPHP special! Compile-time memory safety without garbage collection.</p>
+        <p>Congratulations — you now know the core building blocks of programming! Now let's see what makes <strong>HolyPHP</strong> special compared to regular scripting languages:</p>
 
         <div class="concept-grid">
           <div class="concept-card">
-            <h4>Ownership (own&lt;T&gt;)</h4>
-            <p>Exclusive ownership, moved on assignment</p>
-            <p>Use-after-move is a compile error</p>
+            <h4>1. Safe References (<code>&amp;</code>)</h4>
+            <p>Normally a function gets a <em>copy</em> of your variable. Putting <code>&amp;</code> on a parameter lets the function update your original variable directly.</p>
           </div>
           <div class="concept-card">
-            <h4>Borrowing (&amp;)</h4>
-            <p>Immutable borrow: many readers</p>
-            <p>Mutable borrow (&amp;mut): one writer only</p>
+            <h4>2. The Borrow Checker</h4>
+            <p>Like a library book: <strong>many people can read</strong> a value at the same time, OR <strong>one person can edit</strong> it — never both at once! HolyPHP checks this <em>before</em> your program runs.</p>
           </div>
           <div class="concept-card">
-            <h4>Smart Pointers</h4>
-            <p><code>own&lt;T&gt;</code> - owned, moves</p>
-            <p><code>Rc&lt;T&gt;</code> - reference counted</p>
-            <p><code>*T</code> - raw pointer (unsafe only)</p>
+            <h4>3. Standalone Native Executables</h4>
+            <p>Run <code>hphp build app.hphp -o app</code> to compile your code into a fast standalone program anyone can run with no runtime installed.</p>
           </div>
+        </div>
+
+        <div class="mistakes-box">
+          <h3>⚠️ Seeing the Borrow Checker Protect You</h3>
+          <div class="mistake-grid">
+            <div class="mistake-card">
+              <h4>Mutating while a borrow is still reading</h4>
+              <p>Click <b>🐛 Try Breaking It</b> below to watch HolyPHP's borrow checker block a memory conflict before a single line executes!</p>
+              <div class="mistake-pair">
+                <div class="mistake-bad">
+                  <span class="mistake-label">❌ Caught at compile time</span>
+                  <pre><code class="hphp">$gold = 100;
+$viewer = &$gold;
+$gold += 50; // error: $gold is borrowed!
+echo $viewer;</code></pre>
+                </div>
+                <div class="mistake-good">
+                  <span class="mistake-label">✅ Safe function update with &amp;</span>
+                  <pre><code class="hphp">function heal(int &$hp, int $amt): void {
+    $hp += $amt;
+}</code></pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="mission-box">
+          <span class="mission-kicker">🎯 Final Quest 10 Mission</span>
+          <p>Write your own function that safely modifies a caller's variable using <code>&amp;</code> (for example <code>addBonus(int &amp;$score, int $bonus): void</code>), call it on a variable, and print the updated value! Then try clicking <b>⚡ Real hphp 2.4.0</b> to compile it on the real server!</p>
+          <div class="mission-hint-box" id="hint-step10"></div>
         </div>
 
         <div class="interactive-editor">
           <div class="editor-header">
-            <span>borrowing.hphp</span>
-            <button class="run-btn" onclick="runCode('editor7', 'output7')">How to run this</button>
+            <span class="editor-file-info"><span class="editor-dots"><i></i><i></i><i></i></span>borrowing.hphp</span>
+            <div class="editor-toolbar">
+              <button type="button" class="ed-btn ed-btn-run" data-action="run" data-quest="step10">▶ Run</button>
+              <button type="button" class="ed-btn ed-btn-check" data-action="check" data-quest="step10">🎯 Check Mission</button>
+              <button type="button" class="ed-btn ed-btn-bug" data-action="bug" data-quest="step10">🐛 Try Breaking It</button>
+              <button type="button" class="ed-btn" data-action="hint" data-quest="step10">💡 Hint</button>
+              <button type="button" class="ed-btn" data-action="solution" data-quest="step10">✓ Solution</button>
+              <button type="button" class="ed-btn ed-btn-real" data-action="real" data-quest="step10">⚡ Real hphp 2.4.0</button>
+              <button type="button" class="ed-btn" data-action="reset" data-quest="step10">↺</button>
+            </div>
           </div>
-          <textarea id="editor7">function bump(int &$r): void {
-    $r += 1;
+          <textarea id="ed-step10">// Pass by mutable reference (&) so the function updates the real variable
+function heal(int &$hp, int $amount): void {
+    $hp += $amount;
 }
 
-function readValue(int $x): int {
-    return $x * 2;
-}
-
-$n = 41;
-bump($n);        // pass by mutable reference
-echo "After bump: {$n}";
-
-// $n is still owned and usable
-$result = readValue($n);
-echo "Read gives: {$result}";</textarea>
-          <div class="output-panel" id="output7">Run with: hphp run borrowing.hphp</div>
+$heroHp = 65;
+heal($heroHp, 25);
+echo "HP after potion: {$heroHp}";</textarea>
+          <div class="output-bar"><span>Output</span><span class="output-badge instant" id="badge-step10">Instant Sandbox</span></div>
+          <div class="output-panel" id="out-step10"></div>
+          <div class="doctor-panel" id="doc-step10"></div>
+          <div class="mission-verdict" id="verdict-step10"></div>
         </div>
 
-        <div class="note warn">
-          <b>Important:</b> The borrow checker prevents data races at compile time. You cannot have mutable and immutable borrows at the same time, and use-after-move is rejected. These errors are caught by <code>hphp check</code>.
+        <h3>Where to Go Next</h3>
+        <div class="concept-grid">
+          <div class="concept-card">
+            <h4>⚡ Full Browser Playground</h4>
+            <p>Build larger programs with live diagnostics, autocomplete, and interactive <code>input()</code>.</p>
+            <p><a href="playground.html" target="_blank" rel="noopener">Open Playground ↗</a></p>
+          </div>
+          <div class="concept-card">
+            <h4>💻 Install Locally</h4>
+            <p>Run <code>hphp run</code>, <code>hphp check</code>, and <code>hphp build</code> right on Linux or Windows.</p>
+            <p><a href="guide/02-installation.html">Installation guide →</a></p>
+          </div>
+          <div class="concept-card">
+            <h4>🧰 Libraries &amp; Desktop GUI</h4>
+            <p>Build native Linux/Windows apps with <a href="libraries/holyui/">HolyUI</a>, web servers with <a href="libraries/http/">http</a>, or explore <a href="libraries/">all 60 libraries</a>.</p>
+          </div>
         </div>
-
-        <p>Try these patterns to understand the rules:</p>
-        <pre><code class="hphp">// This would be a COMPILE ERROR:
-// $a = 5;
-// $b = &$a;
-// $a += 1;  // cannot assign while borrowed</code></pre>
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 7</strong><b>Update a value safely.</b> Write <code>addFive(int &amp;$value): void</code>, call it with a variable set to 10, and print the value after the call.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>function addFive(int &amp;$value): void { $value += 5; }</code><br><code>$score = 10;</code><br><code>addFive($score);</code><br><code>echo $score; // 15</code></div></details></div>
-      </div>
-
-      <div class="guide-step" id="step8">
-        <h2><span class="step-number">8</span> Going Further</h2>
-        <p>HolyPHP comes with powerful built-in libraries and tools. Explore them!</p>
-
-        <h3>Core &amp; Official Libraries</h3>
-        <ul>
-          <li><a href="libraries/holyui/"><strong>HolyUI</strong></a> — Cross-platform desktop GUI for Linux (GTK 3) and Windows (Win32) with themes, cursors, and CSS (<code>hphp install holyui</code>).</li>
-          <li><a href="libraries/http/"><strong>http</strong></a> &amp; <a href="libraries/async/"><strong>async</strong></a> — Bundled HTTP/1.1 router, server, timers, and cooperative event loop.</li>
-          <li><a href="libraries/thread/"><strong>thread</strong></a> — Bundled OS threads with channels, mutexes, and worker pools.</li>
-          <li><a href="libraries/websocket/"><strong>websocket</strong></a> — Bundled RFC 6455 WebSocket server.</li>
-          <li><a href="libraries/html/"><strong>html</strong></a> — Bundled HTML/CSS parser, layout engine, and canvas painter.</li>
-          <li><a href="docs.html#sqlite"><strong>SQLite</strong></a> — Built-in SQLite 3.46.1 with WAL and B-tree cursors, no install needed.</li>
-          <li><a href="libraries/"><strong>52 more official packages</strong></a> — YAML, TOML, CSV, JWT, TOTP, logging, validation, and more via <code>hphp install &lt;name&gt;</code>.</li>
-        </ul>
-
-        <h3>Essential CLI Commands</h3>
-        <table>
-          <tr><th>Command</th><th>Purpose</th></tr>
-          <tr><td><code>hphp run file.hphp</code></td><td>Compile and run</td></tr>
-          <tr><td><code>hphp build file.hphp -o app</code></td><td>Build standalone executable</td></tr>
-          <tr><td><code>hphp check file.hphp</code></td><td>Type and borrow check only</td></tr>
-          <tr><td><code>hphp fmt file.hphp --write</code></td><td>Format source code</td></tr>
-          <tr><td><code>hphp install &lt;pkg&gt;</code></td><td>Add an official or community library</td></tr>
-        </table>
-
-        <h3>Next Steps</h3>
-        <ul>
-          <li><a href="playground.html">Try the Playground</a> — Interactive browser IDE with live execution</li>
-          <li><a href="examples.html">Browse Examples</a> — Runnable programs from the repository</li>
-          <li><a href="docs.html">Documentation</a> — Language reference, CLI, and all 595 built-in functions</li>
-          <li><a href="libraries/">Libraries</a> — Browse all 60 bundled and official packages</li>
-        </ul>
-        <div class="challenge"><strong class="exercise-title">Practice · lesson 8</strong><b>Take your next step.</b> Choose an example, save a copy as a <code>.hphp</code> file, explain what its variables store, change one message, then check and run it.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>hphp check my-example.hphp</code><br><code>hphp run my-example.hphp</code><br><code>hphp build my-example.hphp -o my-app</code></div></details></div>
-      </div>
-
-      <div class="note">
-        <b>Pro tip:</b> Use <code>hphp check</code> often! The borrow checker will catch memory errors at compile time, saving you from runtime bugs.
-      </div>
+      </section>
 
     </main>
   </div>
-  <script src="assets/site.js?v=4"></script>
+
+  <div class="quest-toast" id="questToast" role="status" aria-live="polite"></div>
+
+  <script src="assets/site.js?v=5"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/mode/php/php.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/matchbrackets.min.js"></script>
-  <script>
-    const editors = {};
-    function initEditor(id) {
-      const textarea = document.getElementById(id);
-      if (textarea && !editors[id]) {
-        editors[id] = CodeMirror.fromTextArea(textarea, {
-          mode: "text/x-php",
-          theme: "material-darker",
-          lineNumbers: true,
-          matchBrackets: true,
-          indentUnit: 4,
-          tabSize: 4,
-          lineWrapping: true
-        });
-      }
-    }
-    
-    function runCode(editorId, outputId) {
-      const output = document.getElementById(outputId);
-      if (output) {
-        const editor = editors[editorId];
-        const source = editor ? editor.getValue() : document.getElementById(editorId).value;
-        const filename = document.querySelector(`#${editorId}`).closest('.interactive-editor').querySelector('.editor-header span').textContent;
-        output.textContent = `Step 1 — Copy the code above into a file named ${filename}.\nStep 2 — Open a terminal in the folder where you saved it.\nStep 3 — Run this command:\n\n  hphp run ${filename}\n\nThe output will appear in your terminal. You can edit the example above, copy it, and run it again.`;
-        output.style.color = "#e5c07b";
-      }
-    }
-    
-    document.addEventListener("DOMContentLoaded", () => {
-      initEditor('editor1');
-      initEditor('editor2');
-      initEditor('editor3');
-      initEditor('editor4');
-      initEditor('editor5');
-      initEditor('editor6');
-      initEditor('editor7');
-    });
-  </script>
-<script src="assets/theme.js?v=1"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/edit/closebrackets.min.js"></script>
+  <script src="assets/tutorial-engine.js?v=1"></script>
+  <script src="assets/theme.js?v=1"></script>
 </body>
 
 </html>

@@ -205,15 +205,29 @@ td code { white-space: nowrap; }
 .install-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
 
 /* ---------- syntax highlighting (hphp) ---------- */
-.tok-kw { color: var(--purple-hi); }
-.tok-fn { color: #61afef; }
-.tok-str { color: var(--green); }
-.tok-num { color: #d19a66; }
-.tok-com { color: #7a7f8f; font-style: italic; }
-.tok-var { color: #e06c75; }
-.tok-type { color: var(--yellow); }
-.tok-cls { color: #e5c07b; }
-.tok-op { color: #56b6c2; }
+/* Code blocks and editors use a dark surface in both light and dark site themes,
+   so syntax tokens use bright, accessible dark-surface colours in both modes. */
+.tok-kw, .CodeMirror .cm-kw { color: #c792ea; font-weight: 500; }
+.tok-fn, .CodeMirror .cm-fn { color: #82aaff; }
+.tok-str, .CodeMirror .cm-str { color: #c3e88d; }
+.tok-interp, .CodeMirror .cm-interp { color: #ff869a; font-weight: 600; }
+.tok-esc, .CodeMirror .cm-esc { color: #89ddff; }
+.tok-num, .CodeMirror .cm-num { color: #f78c6c; }
+.tok-lit, .CodeMirror .cm-lit { color: #ff9cac; font-weight: 500; }
+.tok-com, .CodeMirror .cm-com { color: #8b92a8; font-style: italic; }
+.tok-var, .CodeMirror .cm-var { color: #ff7b89; }
+.tok-type, .CodeMirror .cm-type { color: #ffcb6b; }
+.tok-cls, .CodeMirror .cm-cls { color: #ffcb6b; font-weight: 500; }
+.tok-op, .CodeMirror .cm-op { color: #89ddff; }
+.tok-flag { color: #ffcb6b; }
+.tok-cmd { color: #82aaff; font-weight: 600; }
+.CodeMirror.cm-s-material-darker { background: #1e2028; color: #eceaf0; }
+.CodeMirror.cm-s-material-darker .CodeMirror-gutters { background: #191b22; border-right: 1px solid #303340; }
+.CodeMirror.cm-s-material-darker .CodeMirror-linenumber { color: #6f758a; }
+.CodeMirror.cm-s-material-darker .CodeMirror-cursor { border-left: 2px solid #ff8b56; }
+.CodeMirror.cm-s-material-darker .CodeMirror-activeline-background { background: rgba(255, 255, 255, 0.04); }
+.CodeMirror.cm-s-material-darker .CodeMirror-selected { background: rgba(130, 170, 255, 0.22); }
+.CodeMirror.cm-s-material-darker .CodeMirror-matchingbracket { color: #fff !important; background: rgba(255, 139, 86, 0.35); border-radius: 2px; }
 
 /* builtin list */
 #bi-search {

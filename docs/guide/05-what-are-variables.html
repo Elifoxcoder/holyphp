@@ -4,84 +4,89 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
   <title>Chapter 5: What are Variables? — HolyPHP Guide</title>
-  <link rel="stylesheet" href="../assets/style.css?v=7">
+  <link rel="stylesheet" href="../assets/style.css?v=9">
 </head>
 
 <body>
   <div class="layout">
-    <script src="../assets/nav.html.js?v=5"></script>
+    <script src="../assets/nav.html.js?v=6"></script>
     <main>
       <div class="breadcrumb">
-        <a href="index.html">Guide</a> » <a href="index.html#part2">Part 2: The Basics</a> » Chapter 5
+        <a href="index.html">Handbook</a> » <a href="index.html#part2">Part 2: The Basics</a> » Chapter 5
       </div>
 
       <h1>Chapter 5: What are <span class="ph">Variables?</span></h1>
 
-      <h2>Definition</h2>
-      <p>A <strong>variable</strong> is a named container that holds a value. Think of it like a labeled box where you can store information and retrieve it later. You can also change what's inside the box.</p>
+      <h2>What Is a Variable (and Why Do We Need Them)?</h2>
+      <p>A <strong>variable</strong> is a <strong>labeled box in the computer's memory</strong> that holds a value. Instead of repeating the same name, price, or score over and over in your program, you store it once in a labeled box and refer to it by name. Whenever the value changes (like a player gaining points), you update the box!</p>
 
-      <p>In HolyPHP (and PHP), variables always start with a dollar sign <code>$</code>.</p>
+      <p>In HolyPHP, variable names always start with a dollar sign <code>$</code>.</p>
 
       <h2>Creating Variables</h2>
-      <p>To create a variable, just assign a value to it using the <code>=</code> operator:</p>
+      <p>Put a value into a variable using the <code>=</code> (assignment) operator. Read <code>$age = 25;</code> as: <em>"put 25 into the box labeled <code>$age</code>."</em></p>
       <pre><code class="hphp">$name = "Alice";
 $age = 25;
 $pi = 3.14159;</code></pre>
 
-      <p>You don't need to declare the variable type first - HolyPHP will figure it out automatically based on the value you assign. This is called <strong>type inference</strong>.</p>
+      <p>You don't have to write the type first — HolyPHP automatically figures out that <code>$name</code> is a <code>string</code>, <code>$age</code> is an <code>int</code>, and <code>$pi</code> is a <code>float</code>. This is called <strong>type inference</strong>.</p>
 
-      <h2>Using Variables</h2>
+      <h2>Using Variables Inside Text</h2>
       <pre><code class="hphp">$name = "Bob";
 echo "My name is " . $name;
 
-// Or use string interpolation
+// Cleaner: string interpolation inside double quotes
 echo "My name is {$name}";</code></pre>
 
-      <p>Both work, but string interpolation with <code>{$variable}</code> is often cleaner and more readable.</p>
+      <p>String interpolation with <code>{$variable}</code> works inside <strong>double quotes</strong> (<code>"..."</code>) and makes sentences much easier to read.</p>
+
+      <h2>Updating Variables &amp; Type Safety</h2>
+      <p>You can update a variable with a new value of the same type anytime:</p>
+      <pre><code class="hphp">$score = 5;
+echo $score;          // 5
+
+$score = $score + 10; // read 5, add 10, store 15 back in $score
+echo $score;          // 15</code></pre>
+
+      <p>Once HolyPHP sees that <code>$score</code> is an <code>int</code>, it protects that box from accidentally receiving text like <code>$score = "hello";</code> (catching the mistake before your program runs!). If you genuinely want a variable that can switch between different types, mark it as <code>mixed</code>:</p>
+      <pre><code class="hphp">$flex: mixed = 5;
+echo $flex;           // 5
+$flex = "hello";      // allowed because $flex is mixed!
+echo $flex;           // hello</code></pre>
 
       <h2>Variable Naming Rules</h2>
       <ul>
-        <li>Must start with <code>$</code> followed by a letter or underscore</li>
+        <li>Must start with <code>$</code> followed by a letter or underscore (<code>_</code>)</li>
         <li>Can contain letters, numbers, and underscores</li>
-        <li>Case-sensitive: <code>$name</code> and <code>$Name</code> are different</li>
-        <li>Cannot start with a number</li>
-        <li>No spaces allowed</li>
+        <li><strong>Case-sensitive:</strong> <code>$score</code> and <code>$Score</code> are two different variables!</li>
+        <li>Cannot start with a number, and cannot contain spaces or hyphens</li>
       </ul>
 
-      <p><strong>Valid names:</strong></p>
-      <pre><code class="hphp">$firstName = "John";
+      <pre><code class="hphp">// Valid names
+$firstName = "John";
 $_count = 10;
-$user_id = 123;</code></pre>
+$user_id = 123;
 
-      <p><strong>Invalid names:</strong></p>
-      <pre><code class="hphp">$1name = "John";    // Can't start with number
-$first name = "John"; // No spaces
-$first-name = "John"; // Hyphens not allowed</code></pre>
+// Invalid names (will NOT compile!)
+// $1name = "John";      // starts with a number
+// $first name = "John"; // contains a space
+// $first-name = "John"; // hyphen looks like subtraction</code></pre>
 
-      <h2>Reassigning Variables</h2>
-      <p>You can change the value of a variable anytime:</p>
-      <pre><code class="hphp">$x = 5;
-echo $x; // Outputs: 5
-
-$x = 10;
-echo $x; // Outputs: 10
-
-$x = "hello";
-echo $x; // Outputs: hello</code></pre>
-
-      <p>Notice that in HolyPHP, a variable can change its type when reassigned (unlike languages with strict static typing). This is flexible like PHP!</p>
-
-      <h2>Variable Scope (Intro)</h2>
-      <p>For now, just know that variables defined in your main program are available throughout. We'll learn more about scope in functions later.</p>
+      <h2>⚠️ Common Beginner Mistakes</h2>
+      <ul>
+        <li><strong>Single quotes instead of double quotes:</strong> <code>echo 'Hi {$name}';</code> prints the literal text <code>Hi {$name}</code>. Use double quotes <code>"Hi {$name}"</code> to expand variables!</li>
+        <li><strong>Capitalization typos:</strong> Defining <code>$score = 10;</code> and printing <code>$Score</code> causes <code>undefined variable $Score</code>.</li>
+        <li><strong>Mixing up <code>=</code> and <code>===</code>:</strong> <code>=</code> puts a value into a variable; <code>===</code> checks if two values are equal.</li>
+        <li><strong>Using a variable before creating it:</strong> Code runs top-to-bottom — assign a variable before you echo or calculate with it.</li>
+      </ul>
 
       <div class="note">
-        <b>Good Practice:</b> Use descriptive variable names. <code>$userAge</code> is better than <code>$ua</code> - your future self will thank you!
+        <b>Good Practice:</b> Use descriptive names like <code>$playerScore</code> instead of <code>$ps</code> — your future self will thank you!
       </div>
 
       <div class="challenge">
-        <strong>Challenge:</strong> Create variables for a person (name, age, city, isStudent), assign values, and print them using string interpolation.
+        <strong>Practice it live!</strong> Build a hero character sheet, try breaking a variable bug on purpose, and earn +120 XP in <a href="../guide.html#step2">Quest 2: What Are Variables? →</a>
       </div>
 
       <div class="chapter-nav">
@@ -91,8 +96,8 @@ echo $x; // Outputs: hello</code></pre>
 
     </main>
   </div>
-  <script src="../assets/site.js?v=4"></script>
-<script src="../assets/theme.js?v=1"></script>
+  <script src="../assets/site.js?v=5"></script>
+  <script src="../assets/theme.js?v=1"></script>
 </body>
 
 </html>

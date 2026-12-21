@@ -6,12 +6,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
   <title>Chapter 6: Data Types — HolyPHP Guide</title>
-  <link rel="stylesheet" href="../assets/style.css?v=7">
+  <link rel="stylesheet" href="../assets/style.css?v=9">
 </head>
 
 <body>
   <div class="layout">
-    <script src="../assets/nav.html.js?v=5"></script>
+    <script src="../assets/nav.html.js?v=6"></script>
     <main>
       <div class="breadcrumb">
         <a href="index.html">Guide</a> » <a href="index.html#part2">Part 2: The Basics</a> » Chapter 6
@@ -104,8 +104,15 @@ echo $fullName; // John Doe</code></pre>
         <b>Remember:</b> In HolyPHP, <code>+</code> is for numeric addition, <code>.</code> is for string concatenation (like PHP).
       </div>
 
+      <h2>⚠️ Common Beginner Mistakes</h2>
+      <ul>
+        <li><strong>Wrapping numbers in quotes:</strong> <code>"42"</code> is a <code>string</code>, not an <code>int</code>. Assigning <code>$age: int = "42";</code> is caught as a compile error — remove the quotes or use <code>intval("42")</code>.</li>
+        <li><strong>Expecting integer division from <code>/</code>:</strong> <code>10 / 4</code> is <code>2.5</code> (a <code>float</code>). Use <code>intdiv(10, 4)</code> if you want whole-number division (<code>2</code>).</li>
+        <li><strong>Mixing up <code>bool</code> with text:</strong> <code>true</code> is a boolean; <code>"true"</code> is a string.</li>
+      </ul>
+
       <div class="challenge">
-        <strong>Challenge:</strong> Create variables of different types, use <code>var_dump()</code> to inspect them, and practice concatenation with <code>.</code>
+        <strong>Practice it live!</strong> Build a Potion Shop Calculator and test real type errors in <a href="../guide.html#step3">Quest 3: Data Types &amp; Math →</a>
       </div>
 
       <div class="chapter-nav">
@@ -115,7 +122,7 @@ echo $fullName; // John Doe</code></pre>
 
     </main>
   </div>
-  <script src="../assets/site.js?v=4"></script>
+  <script src="../assets/site.js?v=5"></script>
 <script src="../assets/theme.js?v=1"></script>
 </body>
 

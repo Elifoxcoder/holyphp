@@ -6,12 +6,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
   <title>Chapter 7: Operators — HolyPHP Guide</title>
-  <link rel="stylesheet" href="../assets/style.css?v=7">
+  <link rel="stylesheet" href="../assets/style.css?v=9">
 </head>
 
 <body>
   <div class="layout">
-    <script src="../assets/nav.html.js?v=5"></script>
+    <script src="../assets/nav.html.js?v=6"></script>
     <main>
       <div class="breadcrumb">
         <a href="index.html">Guide</a> » <a href="index.html#part2">Part 2: The Basics</a> » Chapter 7
@@ -171,10 +171,15 @@ echo (12 &gt;&gt; 2);  // 3  — shift right</code></pre>
         pieces are joined. When in doubt, add parentheses: they cost nothing and read better than a
         precedence puzzle.</p>
 
+      <h2>⚠️ Common Beginner Mistakes</h2>
+      <ul>
+        <li><strong>Writing <code>=</code> instead of <code>===</code> in an <code>if</code>:</strong> <code>=</code> stores a value, <code>===</code> compares two values. HolyPHP catches <code>if ($x = 10)</code> at compile time!</li>
+        <li><strong>Dividing by zero:</strong> <code>10 / 0</code> throws a runtime error — check <code>if ($divisor !== 0)</code> first.</li>
+        <li><strong>Precedence surprises:</strong> <code>2 + 3 * 4</code> is <code>14</code> (multiplication runs before addition). When unsure, add parentheses: <code>(2 + 3) * 4</code>.</li>
+      </ul>
+
       <div class="challenge">
-        <strong>Challenge:</strong> Write a program that takes a number, computes whether it is
-        even with <code>%</code>, doubles it with <code>*</code>, prints a sentence built with
-        <code>.</code>, and uses <code>?</code> <code>:</code> to pick the sentence's wording.
+        <strong>Practice it live!</strong> Put comparisons, math, and conditions into action in <a href="../guide.html#step4">Quest 4: Making Decisions →</a>
       </div>
 
       <div class="chapter-nav">
@@ -184,7 +189,7 @@ echo (12 &gt;&gt; 2);  // 3  — shift right</code></pre>
 
     </main>
   </div>
-  <script src="../assets/site.js?v=4"></script>
+  <script src="../assets/site.js?v=5"></script>
 <script src="../assets/theme.js?v=1"></script>
 </body>
 

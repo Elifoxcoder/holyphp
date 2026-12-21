@@ -20,19 +20,29 @@ var GUIDE_RAIL = "";
 
 if (INTERACTIVE_GUIDE) {
   var interactiveLessons = [
-    ["step1", "Hello, World!", "Your first program"],
-    ["step2", "Variables & types", "Store and describe values"],
-    ["step3", "Functions", "Reuse small pieces of code"],
-    ["step4", "Decisions & loops", "Choose and repeat actions"],
-    ["step5", "Arrays & maps", "Work with collections"],
-    ["step6", "Classes", "Group data and behavior"],
-    ["step7", "Memory safety", "References and ownership"],
-    ["step8", "Build an application", "Libraries and next steps"]
+    ["step1", "Hello, World!", "Your first words & echo"],
+    ["step2", "What Are Variables?", "Labeled boxes in memory"],
+    ["step3", "Data Types & Math", "Numbers, text & booleans"],
+    ["step4", "Making Decisions", "if / else & match"],
+    ["step5", "Loops", "Repeating work with for & while"],
+    ["step6", "Arrays & Maps", "Lists, indexes & foreach"],
+    ["step7", "Functions", "Reusable mini-machines"],
+    ["step8", "Bug-Hunter Lab", "Read errors & squash 5 bugs"],
+    ["step9", "Classes & Objects", "Blueprints & behavior"],
+    ["step10", "HolyPHP Superpowers", "Borrowing, safety & next steps"]
   ];
-  GUIDE_RAIL = `<aside class="guide-sidebar" aria-label="Guide chapters">
-    <div class="guide-rail-heading"><span class="section-kicker">Learning path</span><strong>Learn HolyPHP</strong><span>${interactiveLessons.length} interactive lessons</span></div>
-    <nav class="guide-steps" aria-label="Lessons">${interactiveLessons.map((item, i) => `<a class="guide-step-link" href="#${item[0]}" data-guide-section="${item[0]}"><span class="guide-step-index">${String(i + 1).padStart(2, "0")}</span><span class="guide-step-copy"><b>${item[1]}</b><small>${item[2]}</small></span></a>`).join("")}</nav>
-    <div class="guide-rail-foot"><a href="${NAV_BASE}docs.html" target="_blank" rel="noopener">Open the full docs ↗</a><p>Go at your own pace. Each lesson has an example and an exercise.</p></div>
+  GUIDE_RAIL = `<aside class="guide-sidebar" aria-label="Tutorial quests">
+    <div class="guide-rail-heading">
+      <span class="section-kicker">Interactive Tutorial</span>
+      <strong>HolyPHP Quest</strong>
+      <span id="railProgress">0 / ${interactiveLessons.length} quests cleared · 0 XP</span>
+    </div>
+    <nav class="guide-steps" aria-label="Quests">${interactiveLessons.map((item, i) => `<a class="guide-step-link" href="#${item[0]}" data-guide-section="${item[0]}"><span class="guide-step-index" data-quest-badge="${item[0]}">${String(i + 1).padStart(2, "0")}</span><span class="guide-step-copy"><b>${item[1]}</b><small>${item[2]}</small></span></a>`).join("")}</nav>
+    <div class="guide-rail-foot">
+      <a href="${NAV_BASE}guide/index.html">Beginner Reading Handbook →</a>
+      <a href="${NAV_BASE}playground.html" target="_blank" rel="noopener" style="display:block;margin-top:6px;">Open full Playground ↗</a>
+      <p>Run code right on this page, break things on purpose, and earn XP as you learn.</p>
+    </div>
   </aside>`;
 } else if (BEGINNER_GUIDE) {
   var beginnerChapters = [
@@ -47,9 +57,9 @@ if (INTERACTIVE_GUIDE) {
     ["09-comments.html", "Comments"]
   ];
   GUIDE_RAIL = `<aside class="guide-sidebar beginner-sidebar" aria-label="Beginner guide chapters">
-    <div class="guide-rail-heading"><span class="section-kicker">Beginner guide</span><strong>Start with the basics</strong><span>9 short chapters</span></div>
-    <nav class="guide-steps" aria-label="Chapters"><a class="guide-step-link guide-overview-link" href="${NAV_BASE}guide/index.html"><span class="guide-step-index">↗</span><span class="guide-step-copy"><b>Guide overview</b><small>See the full learning path</small></span></a>${beginnerChapters.map((item, i) => `<a class="guide-step-link${NAV_PATH.endsWith(item[0]) ? " active" : ""}" href="${NAV_BASE}guide/${item[0]}"><span class="guide-step-index">${String(i + 1).padStart(2, "0")}</span><span class="guide-step-copy"><b>${item[1]}</b><small>Chapter ${i + 1}</small></span></a>`).join("")}</nav>
-    <div class="guide-rail-foot"><a href="${NAV_BASE}guide.html">Continue to practice →</a><p>Learn a concept, try the example, then solve the exercise.</p></div>
+    <div class="guide-rail-heading"><span class="section-kicker">Beginner handbook</span><strong>Reading Chapters</strong><span>9 short chapters</span></div>
+    <nav class="guide-steps" aria-label="Chapters"><a class="guide-step-link guide-overview-link" href="${NAV_BASE}guide.html"><span class="guide-step-index">▶</span><span class="guide-step-copy"><b>Interactive Tutorial</b><small>Play 10 live coding quests</small></span></a><a class="guide-step-link guide-overview-link" href="${NAV_BASE}guide/index.html"><span class="guide-step-index">↗</span><span class="guide-step-copy"><b>Handbook overview</b><small>See all chapters</small></span></a>${beginnerChapters.map((item, i) => `<a class="guide-step-link${NAV_PATH.endsWith(item[0]) ? " active" : ""}" href="${NAV_BASE}guide/${item[0]}"><span class="guide-step-index">${String(i + 1).padStart(2, "0")}</span><span class="guide-step-copy"><b>${item[1]}</b><small>Chapter ${i + 1}</small></span></a>`).join("")}</nav>
+    <div class="guide-rail-foot"><a href="${NAV_BASE}guide.html">Play Interactive Tutorial →</a><p>Learn a concept, try the live editor, and squash beginner bugs.</p></div>
   </aside>`;
 }
 
@@ -60,7 +70,7 @@ document.write(`
     <button class="nav-burger" id="nav-burger" aria-label="Open navigation" aria-expanded="false" aria-controls="site-links"><span></span><span></span></button>
     <nav class="site-links" id="site-links" aria-label="Main navigation">
       <a href="${NAV_BASE}index.html"${NAV_SECTION === "home" ? ' class="active"' : ""}>Overview</a>
-      <a href="${NAV_BASE}guide/index.html"${NAV_SECTION === "tutorial" ? ' class="active"' : ""}>Tutorial</a>
+      <a href="${NAV_BASE}guide.html"${NAV_SECTION === "tutorial" ? ' class="active"' : ""}>Tutorial</a>
       <a href="${NAV_BASE}docs.html"${NAV_SECTION === "docs" ? ' class="active"' : ""}>Documentation</a>
       <a href="${NAV_BASE}libraries/"${NAV_SECTION === "libraries" ? ' class="active"' : ""}>Libraries</a>
       <a href="${NAV_BASE}playground.html" target="_blank" rel="noopener">Playground <span aria-hidden="true">↗</span></a>

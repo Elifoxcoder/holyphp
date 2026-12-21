@@ -11,9 +11,9 @@
   <meta property="og:url" content="https://hphp.ch/">
   <meta name="twitter:card" content="summary">
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"HolyPHP","softwareVersion":"2.4.0","url":"https://hphp.ch/","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, Linux","description":"A PHP-inspired compiled language with a self-hosted native x86-64 compiler, native LSP, compile-time checks, and standalone native executables."}</script>
-  <title>HolyPHP — Familiar code. Native software.</title><link rel="stylesheet" href="assets/style.css?v=8"><link rel="stylesheet" href="assets/pages.css?v=5">
+  <title>HolyPHP — Familiar code. Native software.</title><link rel="stylesheet" href="assets/style.css?v=9"><link rel="stylesheet" href="assets/pages.css?v=5">
 </head>
-<body><script src="assets/nav.html.js?v=5"></script>
+<body><script src="assets/nav.html.js?v=6"></script>
 <main class="site-page">
   <section class="home-hero">
     <div class="hero-copy">
@@ -50,7 +50,7 @@
       <div class="feature-row">
         <h3>Scripts to full projects</h3>
         <p>Run a single <code>.hphp</code> file during development, check it with <code>hphp check</code>, or scaffold a project with <code>hphp create</code>, <code>hphp.yaml</code>, and <code>hphp test</code>.</p>
-        <a href="guide/index.html">Follow the tutorial →</a>
+        <a href="guide.html">Start the interactive tutorial →</a>
       </div>
       <div class="feature-row">
         <h3>Core &amp; official libraries</h3>
@@ -72,7 +72,7 @@
 
   <section class="home-section"><div class="safety-panel">
     <div><div class="section-kicker" style="color:#c5a4ee">Types &amp; memory</div><h2>Checked before it runs</h2><p>Use inferred types for quick scripts and explicit signatures as your codebase grows. Compile-time borrow checking catches conflicting mutations before code generation.</p><a class="button-link secondary" href="docs.html#memory-model">How memory safety works →</a></div>
-    <pre><code><span class="code-comment">// Inferred locally, explicit at boundaries</span>
+    <pre><code class="hphp">// Inferred locally, explicit at boundaries
 $score = 41;
 
 function bump(int &amp;$value): void {

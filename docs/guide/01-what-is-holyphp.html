@@ -4,86 +4,68 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
   <title>Chapter 1: What is HolyPHP? — HolyPHP Guide</title>
-  <link rel="stylesheet" href="../assets/style.css?v=7">
+  <link rel="stylesheet" href="../assets/style.css?v=9">
 </head>
 
 <body>
   <div class="layout">
-    <script src="../assets/nav.html.js?v=5"></script>
+    <script src="../assets/nav.html.js?v=6"></script>
     <main>
       <div class="breadcrumb">
-        <a href="index.html">Guide</a> » <a href="index.html#part1">Part 1: Getting Started</a> » Chapter 1
+        <a href="index.html">Handbook</a> » <a href="index.html#part1">Part 1: Getting Started</a> » Chapter 1
       </div>
 
       <h1>Chapter 1: What is <span class="ph">HolyPHP</span>?</h1>
 
-      <h2>Understanding HolyPHP</h2>
-      <p>HolyPHP is a low-level, compiled programming language with the soul of PHP. It combines the familiar, easy-to-learn syntax of PHP with the safety and performance of compiled languages like Rust and C.</p>
+      <h2>First: What Is Programming?</h2>
+      <p>A computer is super fast, but it cannot guess what you want. <strong>Programming</strong> simply means writing step-by-step instructions in a language the computer understands. Every app, game, calculator, and website is built out of the same small building blocks: printing messages, storing values in variables, making decisions, and repeating steps.</p>
 
-      <p>Think of it this way: if you know PHP, you'll feel right at home. If you've ever wished PHP was faster, safer, or could compile to a standalone executable, HolyPHP is what you're looking for.</p>
+      <h2>Why Start With HolyPHP?</h2>
+      <p><strong>HolyPHP</strong> is designed to feel friendly and readable on day one — you can write a working program in a single line — while also catching common beginner mistakes <em>before</em> your program runs.</p>
 
-      <h2>Key Features</h2>
+      <pre><code class="hphp">// A complete, working HolyPHP program!
+$name = "Ada";
+echo "Welcome to coding, {$name}!";</code></pre>
+
       <ul>
-        <li><strong>PHP-familiar syntax:</strong> Uses <code>$variables</code>, PHP-style control flow, and 595 compatible built-in functions.</li>
-        <li><strong>Self-hosted native code:</strong> Compiles directly to native x86-64 machine code on Linux (no GCC required) and standalone binaries on Windows — no interpreter or VM.</li>
-        <li><strong>Compile-time safety:</strong> Type inference plus a Rust-inspired ownership and borrow checker catch memory and mutation errors before your program runs.</li>
-        <li><strong>Core &amp; official libraries:</strong> 8 bundled core libraries (<code>http</code>, <code>async</code>, <code>thread</code>, <code>websocket</code>, <code>html</code>, <code>cli</code>, <code>dotenv</code>, <code>testing</code>) plus 52 official packages via <code>hphp install</code>.</li>
+        <li><strong>Easy to read:</strong> Clean, straightforward syntax with no boilerplate required to start.</li>
+        <li><strong>Helpful safety net:</strong> HolyPHP checks your code for typos, type mix-ups, and accidental bugs (like writing <code>if ($x = 5)</code> instead of <code>===</code>) before running.</li>
+        <li><strong>Real standalone apps:</strong> When you're ready, one command turns your code into a fast native executable for Linux or Windows.</li>
+        <li><strong>Batteries included:</strong> 595 built-in functions, 8 bundled core libraries (<code>http</code>, <code>async</code>, <code>thread</code>, <code>websocket</code>, <code>html</code>, <code>cli</code>, <code>dotenv</code>, <code>testing</code>), plus 52 official packages like <a href="../libraries/holyui/">HolyUI</a> for desktop apps.</li>
       </ul>
 
-      <h2>How Does It Work?</h2>
-      <p>HolyPHP goes through a complete compilation pipeline:</p>
-      <pre><code class="plain">source .hphp → lexer → parser → type & borrow checker → native binary</code></pre>
+      <h2>How Does HolyPHP Run Your Code?</h2>
+      <p>When you run a <code>.hphp</code> file, HolyPHP checks it for mistakes and turns it straight into fast machine code for your computer:</p>
+      <pre><code class="plain">your code (.hphp) → check for typos &amp; bugs → native executable → runs!</code></pre>
+      <p>You don't need to memorize compiler internals to start coding — just write code, run it, and let the compiler's error messages guide you whenever something is off.</p>
 
-      <p>The entire toolchain is one self-contained <code>hphp</code> binary. It embeds its own runtime and libraries, so you don't need to install dependencies. When you compile, you get a native executable that runs anywhere (on the same platform) with no runtime required.</p>
-
-      <h2>HolyPHP vs PHP</h2>
-      <table>
-        <tr><th>Feature</th><th>PHP</th><th>HolyPHP</th></tr>
-        <tr><td>Execution</td><td>Interpreted by Zend Engine</td><td>Compiled to native machine code</td></tr>
-        <tr><td>Performance</td><td>Slower</td><td>~25x faster than PHP 8 (in benchmarks)</td></tr>
-        <tr><td>Memory Safety</td><td>Runtime errors possible</td><td>Compile-time borrow checker</td></tr>
-        <tr><td>Distribution</td><td>Needs PHP runtime installed</td><td>Single standalone executable</td></tr>
-        <tr><td>Type System</td><td>Dynamic, optional types</td><td>Dynamic by default, strong when typed + ownership</td></tr>
-        <tr><td>Concurrency</td><td>Limited</td><td>Real OS threads with channels</td></tr>
-        <tr><td>GUI</td><td>Not built-in</td><td>Cross-platform Linux (GTK 3) &amp; Windows (Win32) via <code>hphp install holyui</code></td></tr>
-      </table>
-
-      <h2>HolyPHP vs Rust</h2>
-      <table>
-        <tr><th>Feature</th><th>Rust</th><th>HolyPHP</th></tr>
-        <tr><td>Learning Curve</td><td>Steep</td><td>Easier if you know PHP</td></tr>
-        <tr><td>Syntax</td><td>Unique, heavy on keywords</td><td>PHP-style, familiar</td></tr>
-        <tr><td>Ownership</td><td>Strict, everywhere</td><td>Rust-inspired but PHP-friendly</td></tr>
-        <tr><td>Macros/Templates</td><td>Complex</td><td>Simpler</td></tr>
-        <tr><td>Time to "Hello World"</td><td>Longer setup</td><td>Immediate</td></tr>
-      </table>
-
-      <h2>When Should You Use HolyPHP?</h2>
-      <ul>
-        <li><strong>Fast CLI tools</strong> - Compile to a single executable, no PHP needed</li>
-        <li><strong>Desktop applications</strong> - Use the official <code>holyui</code> package for Linux and Windows GUIs</li>
-        <li><strong>Performance-critical scripts</strong> - Get C-like speed with PHP-like syntax</li>
-        <li><strong>Learning systems programming</strong> - Learn ownership/borrowing in a gentler way</li>
-        <li><strong>Safe concurrent programs</strong> - Real threads with compile-time safety</li>
-      </ul>
+      <details class="solution" style="margin:22px 0;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:var(--bg2);">
+        <summary style="cursor:pointer;font-weight:700;color:var(--purple-hi);">Already know PHP or Rust? Compare HolyPHP side-by-side</summary>
+        <p style="margin-top:10px;">If you already have coding experience, here's how HolyPHP compares to PHP and Rust:</p>
+        <table>
+          <tr><th>Feature</th><th>PHP</th><th>HolyPHP</th></tr>
+          <tr><td>Execution</td><td>Interpreted by Zend Engine</td><td>Compiled to native machine code (no VM)</td></tr>
+          <tr><td>Safety</td><td>Many errors appear at runtime</td><td>Compile-time type &amp; borrow checks</td></tr>
+          <tr><td>Distribution</td><td>Needs PHP runtime installed</td><td>Single standalone executable</td></tr>
+          <tr><td>Desktop GUI</td><td>Not built-in</td><td>Linux (GTK 3) &amp; Windows (Win32) via <code>hphp install holyui</code></td></tr>
+        </table>
+      </details>
 
       <div class="note">
-        <b>Key Concept:</b> HolyPHP gives you the best of both worlds - the productivity of PHP with the performance and safety of compiled languages.
+        <b>Ready to write code right now?</b> You don't even have to install anything yet — try <a href="../guide.html#step1">Quest 1 in the Interactive Tutorial →</a> to write and run your first lines of HolyPHP right in your browser!
       </div>
 
-      <div class="challenge"><strong class="exercise-title">Try it yourself</strong><b>Explain the toolchain.</b> In your own words, write down what each stage does: source file, compiler checks, native program. Name one kind of program you might build.<details class="solution"><summary>Show a hint</summary><p>Take one small step at a time. Follow the instructions above, write down the result you expect, and compare it with what your terminal or Playground shows. If a command fails, check the filename and that you opened a new terminal after installation.</p></details></div>
-
       <div class="chapter-nav">
-        <a href="index.html" class="nav-prev">← Table of Contents</a>
-        <a href="02-installation.html" class="nav-next">Next: Installation & Setup →</a>
+        <a href="index.html" class="nav-prev">← Handbook Overview</a>
+        <a href="02-installation.html" class="nav-next">Next: Installation &amp; Setup →</a>
       </div>
 
     </main>
   </div>
-  <script src="../assets/site.js?v=4"></script>
-<script src="../assets/theme.js?v=1"></script>
+  <script src="../assets/site.js?v=5"></script>
+  <script src="../assets/theme.js?v=1"></script>
 </body>
 
 </html>

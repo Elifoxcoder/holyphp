@@ -4,77 +4,70 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-<script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
-  <title>HolyPHP Guide for Beginners — Table of Contents</title>
-  <link rel="stylesheet" href="../assets/style.css?v=7">
+  <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
+  <title>HolyPHP Beginner Handbook — Table of Contents</title>
+  <link rel="stylesheet" href="../assets/style.css?v=9">
 </head>
 
 <body>
   <div class="layout">
-    <script src="../assets/nav.html.js?v=5"></script>
+    <script src="../assets/nav.html.js?v=6"></script>
     <main>
-      <h1>HolyPHP Guide for <span class="ph">Beginners</span></h1>
-      <p class="lead">Learn HolyPHP from scratch, one chapter at a time. No prior experience required.</p>
+      <div class="eyebrow">Beginner Handbook · Reading Companion</div>
+      <h1>Learn <span class="ph">HolyPHP</span> from Scratch</h1>
+      <p class="lead">No prior coding experience required. Play the interactive tutorial to write and run code in your browser, or read the 9 short handbook chapters at your own pace.</p>
 
-      <div class="note">
-        <b>About HolyPHP:</b> A compiled, memory-safe programming language with the soul of PHP and the discipline of Rust. 
-        Write like PHP, compile to native machine code with compile-time borrow checking.
+      <div class="cta-band" style="margin: 24px 0 32px;">
+        <div>
+          <h2>Want to learn by playing?</h2>
+          <p>Start <strong>HolyPHP Quest</strong> — 10 hands-on interactive quests with live syntax highlighting, common beginner mistakes, a Bug-Hunter lab, and instant runnable code right in your browser.</p>
+        </div>
+        <a href="../guide.html" class="button-link" style="white-space:nowrap;">▶ Play Interactive Tutorial</a>
       </div>
 
-      <h2>Table of Contents</h2>
-
-      <div class="note">
-        <b>Learning path:</b> Chapters 1–9 build the foundations in order. Then continue in the
-        <a href="../guide.html">Interactive Guide</a> for control flow, functions, arrays, classes,
-        ownership, borrowing and application-sized examples. The <a href="../lang.html">language
-        reference</a> is the companion when you need exact syntax.
-      </div>
+      <h2>Handbook Chapters</h2>
 
       <h3 id="part1">Part 1: Getting Started</h3>
       <ol class="guide-toc">
-        <li><a href="01-what-is-holyphp.html">What is HolyPHP?</a> — Understanding the language</li>
-        <li><a href="02-installation.html">Installation & Setup</a> — Get the compiler running</li>
-        <li><a href="03-hello-world.html">Hello, World!</a> — Your first program</li>
-        <li><a href="04-using-the-playground.html">Using the Playground</a> — Code online</li>
+        <li><a href="01-what-is-holyphp.html">What is HolyPHP?</a> — Plain-English intro to coding &amp; HolyPHP</li>
+        <li><a href="02-installation.html">Installation &amp; Setup</a> — Get the compiler running locally</li>
+        <li><a href="03-hello-world.html">Hello, World!</a> — Your first program &amp; common beginner traps</li>
+        <li><a href="04-using-the-playground.html">Using the Playground</a> — Write and run code online</li>
       </ol>
 
-      <h3 id="part2">Part 2: The Basics</h3>
+      <h3 id="part2">Part 2: Programming Basics</h3>
       <ol class="guide-toc">
-        <li><a href="05-what-are-variables.html">What are Variables?</a> — Storing data</li>
-        <li><a href="06-data-types.html">Data Types</a> — int, float, string, bool, and more</li>
-        <li><a href="07-operators.html">Operators</a> — Doing calculations and comparisons</li>
-        <li><a href="08-input-and-output.html">Input and Output</a> — Communicating with the user</li>
-        <li><a href="09-comments.html">Comments</a> — Documenting your code</li>
+        <li><a href="05-what-are-variables.html">What are Variables?</a> — Labeled boxes, naming rules &amp; common mistakes</li>
+        <li><a href="06-data-types.html">Data Types</a> — Numbers, text, booleans &amp; type safety</li>
+        <li><a href="07-operators.html">Operators</a> — Math, comparisons &amp; logical rules</li>
+        <li><a href="08-input-and-output.html">Input and Output</a> — Talking with the user</li>
+        <li><a href="09-comments.html">Comments</a> — Leaving helpful notes in your code</li>
       </ol>
 
-      <h3 id="part3">Continue with the Interactive Guide</h3>
-      <p>These topics have hands-on lessons in the <a href="../guide.html">Interactive Guide</a>:</p>
+      <h3 id="part3">Interactive Quests (Live Coding in Browser)</h3>
+      <p>Practice every single topic — plus debugging, functions, classes, and HolyPHP's borrow checker — in the <a href="../guide.html">Interactive Tutorial</a>:</p>
       <ol class="guide-toc">
-        <li><a href="../guide.html#step3">Functions</a> — Typed parameters, return values and reusable logic</li>
-        <li><a href="../guide.html#step4">Control flow</a> — Conditions, loops, foreach and match</li>
-        <li><a href="../guide.html#step5">Arrays and maps</a> — Lists, keyed values, iteration and copy-on-write behavior</li>
-        <li><a href="../guide.html#step6">Classes and objects</a> — Properties, methods and visibility</li>
-        <li><a href="../guide.html#step7">Ownership and borrowing</a> — Compile-time checks for references and mutation</li>
-        <li><a href="../guide.html#step8">Libraries and applications</a> — Desktop UI, async, threads, SQLite and packages</li>
+        <li><a href="../guide.html#step1">Quest 1: Your First Words</a> — <code>echo</code>, strings &amp; quote mistakes</li>
+        <li><a href="../guide.html#step2">Quest 2: What Are Variables?</a> — Boxes in memory &amp; <code>{$var}</code> interpolation</li>
+        <li><a href="../guide.html#step3">Quest 3: Data Types &amp; Math</a> — Potion Shop calculator &amp; type checks</li>
+        <li><a href="../guide.html#step4">Quest 4: Making Decisions</a> — <code>if / elseif / else</code>, <code>match</code> &amp; the <code>=</code> vs <code>===</code> trap</li>
+        <li><a href="../guide.html#step5">Quest 5: Loops</a> — <code>for</code>, <code>while</code> &amp; off-by-one bugs</li>
+        <li><a href="../guide.html#step6">Quest 6: Arrays &amp; Maps</a> — Zero-based indexing &amp; <code>foreach</code></li>
+        <li><a href="../guide.html#step7">Quest 7: Functions</a> — Inputs, <code>return</code> values &amp; type-safe calls</li>
+        <li><a href="../guide.html#step8">Quest 8: Bug-Hunter Lab</a> — Squash 5 real beginner bugs!</li>
+        <li><a href="../guide.html#step9">Quest 9: Classes &amp; Objects</a> — Blueprints, <code>$this-&gt;</code> &amp; visibility</li>
+        <li><a href="../guide.html#step10">Quest 10: HolyPHP Superpowers</a> — Safe references, borrow checking &amp; native builds</li>
       </ol>
-      <h3>Reference and practice</h3>
-      <p>Use the <a href="../lang.html">Language Reference</a> for syntax and semantics,
-        <a href="../examples.html">Examples</a> for complete programs, and the
-        <a href="../playground.html">Playground</a> to experiment without a local setup.
-        The <a href="builtin-ownership.md">builtin ownership table</a> lists, for
-        every builtin, whether it returns a new value, borrows its arguments or
-        takes ownership.</p>
 
-      <div style="margin-top: 40px; padding: 20px; background: var(--bg2); border-radius: 8px; text-align: center;">
-        <h3>Ready to start?</h3>
-        <p><a href="01-what-is-holyphp.html" class="dl-btn" style="display: inline-block;">Start with Chapter 1 →</a></p>
-        <p style="margin-top: 16px;"><a href="../playground.html">Or jump straight to the Playground</a></p>
-      </div>
-
+      <h3>Reference &amp; Tools</h3>
+      <p>Use the <a href="../lang.html">Language Reference</a> for exact syntax,
+        <a href="../examples.html">Examples</a> for full programs, and the
+        <a href="../playground.html">Playground</a> to experiment freely.
+        The <a href="builtin-ownership.md">builtin ownership table</a> lists ownership rules for all builtins.</p>
     </main>
   </div>
-  <script src="../assets/site.js?v=4"></script>
-<script src="../assets/theme.js?v=1"></script>
+  <script src="../assets/site.js?v=5"></script>
+  <script src="../assets/theme.js?v=1"></script>
 </body>
 
 </html>
