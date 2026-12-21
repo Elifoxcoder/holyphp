@@ -158,10 +158,12 @@ fn ir_op_br_cond(): int     { return 82; }
 fn ir_op_ret(): int         { return 83; }
 fn ir_op_unreachable(): int { return 84; }
 
-/* Extended pure math & unsigned compare ops (85..87) */
+/* Extended pure math, unsigned compare & raw load ops (85..89) */
 fn ir_op_sqrt_f(): int      { return 85; }
 fn ir_op_abs_f(): int       { return 86; }
 fn ir_op_ult_i(): int       { return 87; }
+fn ir_op_load_u16(): int    { return 88; }
+fn ir_op_load_u32(): int    { return 89; }
 
 /* Call / instruction flag bits */
 fn ir_flag_none(): int        { return 0; }
@@ -278,6 +280,8 @@ fn ir_op_name(int $op): string {
     if ($op == 85) { return "sqrt.f"; }
     if ($op == 86) { return "abs.f"; }
     if ($op == 87) { return "ult.i"; }
+    if ($op == 88) { return "load.u16"; }
+    if ($op == 89) { return "load.u32"; }
     return "op?" . $op;
 }
 

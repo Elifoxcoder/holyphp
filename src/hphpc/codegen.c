@@ -3766,7 +3766,7 @@ static void emit_expr(Codegen *g, Expr *e, Buf *dst) {
             if (e->type && e->type->kind == TY_I128)
                 buf_printf(dst, "(~(hp_i128)(%s))", os);
             else
-                buf_printf(dst, "(~(uint64_t)(%s))", os);
+                buf_printf(dst, "((int64_t)(~(uint64_t)(%s)))", os);
             break;
         default: buf_printf(dst, "%s", os); break;
         }

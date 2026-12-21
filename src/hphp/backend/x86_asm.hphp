@@ -57,6 +57,7 @@ fn xasm_emit_inst_lo(int $sb, string $fn_name, X86Inst $ins): bool {
     if ($op == 16) { sb_put($sb, "    popq " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 17) { sb_put($sb, "    leave\n"); return true; }
     if ($op == 18) { sb_put($sb, "    movzbq " . x86_reg_name8($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 19) { sb_put($sb, "    movzwq " . xasm_fmt_mem($ins) . ", " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 20) { sb_put($sb, "    addq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 21) { sb_put($sb, "    addq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 22) { sb_put($sb, "    subq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }

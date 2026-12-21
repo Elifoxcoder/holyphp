@@ -97,7 +97,12 @@ fn backend_link_exe(IrModule $mod, string $obj_path, string $exe_path, string $r
     if ($mod->needs_sqlite) {
         sb_put($sb, " " . util_shell_quote(util_path_join($rt_dir, "libhphp_sqlite.a")));
     }
-    sb_put($sb, " --end-group -L/usr/lib/x86_64-linux-gnu -lc -lm /usr/lib/x86_64-linux-gnu/crtn.o");
+    sb_put($sb, " --end-group -L/usr/lib/x86_64-linux-gnu -lc -lm");
+    $extra_ld = trim(getenv("HPHP_LD_EXTRA"));
+    if (strlen($extra_ld) > 0) {
+        sb_put($sb, " " . $extra_ld);
+    }
+    sb_put($sb, " /usr/lib/x86_64-linux-gnu/crtn.o");
 
     $cmd = sb_take_safe($sb);
     $verbose = strlen(getenv("HPHP_VERBOSE")) > 0;

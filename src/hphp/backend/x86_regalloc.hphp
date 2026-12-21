@@ -29,6 +29,9 @@ class RaState {
     public int $iv_end;      /* iarr [nv] */
     public int $forbid;      /* iarr [nv] */
     public int $hint;        /* iarr [nv] */
+    public int $copy_src;    /* iarr [nv] vreg-to-vreg copy affinity source (-1 if none) */
+    public int $remat_ok;    /* iarr [nv] 0=unseen, 1=single-def i32 const, -1=disqualified */
+    public int $remat_val;   /* iarr [nv] i32 const immediate for remat */
     public int $assign;      /* iarr [nv] */
     public int $use_wt;      /* iarr [nv] loop-depth-weighted use count */
     public int $blk_depth;   /* iarr [nb] loop nesting depth */
@@ -50,7 +53,7 @@ fn ra_op_writes_r1(int $op): bool {
     if ($op >= 1 && $op <= 3) { return true; }
     if ($op == 5 || $op == 7) { return true; }
     if ($op >= 9 && $op <= 11) { return true; }
-    if ($op == 16 || $op == 18) { return true; }
+    if ($op == 16 || $op == 18 || $op == 19) { return true; }
     if ($op >= 20 && $op <= 25) { return true; }
     if ($op >= 27 && $op <= 29) { return true; }
     if ($op >= 32 && $op <= 47) { return true; }
@@ -172,25 +175,32 @@ fn ra_pool_ensure_vcap(RaState $st, int $need): void {
         while ($nc < $n) { $nc = $nc * 2; }
         global $g_ra_vcls; global $g_ra_ivs; global $g_ra_ive;
         global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_ord; global $g_ra_uwt;
+        global $g_ra_csrc; global $g_ra_rmok; global $g_ra_rmval;
         if ($g_ra_vcap > 0) {
             unsafe {
                 iarr_release($g_ra_vcls); iarr_release($g_ra_ivs); iarr_release($g_ra_ive);
                 iarr_release($g_ra_forb); iarr_release($g_ra_hint); iarr_release($g_ra_asgn);
                 iarr_release($g_ra_ord); iarr_release($g_ra_uwt);
+                iarr_release($g_ra_csrc); iarr_release($g_ra_rmok); iarr_release($g_ra_rmval);
             }
         }
         $g_ra_vcls = iarr_new($nc); $g_ra_ivs = iarr_new($nc); $g_ra_ive = iarr_new($nc);
         $g_ra_forb = iarr_new($nc); $g_ra_hint = iarr_new($nc); $g_ra_asgn = iarr_new($nc);
         $g_ra_ord = iarr_new($nc); $g_ra_uwt = iarr_new($nc);
+        $g_ra_csrc = iarr_new($nc); $g_ra_rmok = iarr_new($nc); $g_ra_rmval = iarr_new($nc);
         $g_ra_vcap = $nc;
     }
     global $g_ra_vcls; global $g_ra_ivs; global $g_ra_ive;
     global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_uwt;
+    global $g_ra_csrc; global $g_ra_rmok; global $g_ra_rmval;
     $st->vreg_class = $g_ra_vcls;
     $st->iv_start = $g_ra_ivs;
     $st->iv_end = $g_ra_ive;
     $st->forbid = $g_ra_forb;
     $st->hint = $g_ra_hint;
+    $st->copy_src = $g_ra_csrc;
+    $st->remat_ok = $g_ra_rmok;
+    $st->remat_val = $g_ra_rmval;
     $st->assign = $g_ra_asgn;
     $st->use_wt = $g_ra_uwt;
 }
@@ -301,10 +311,12 @@ fn ra_pool_release(): void {
     if ($g_ra_vcap > 0) {
         global $g_ra_vcls; global $g_ra_ivs; global $g_ra_ive;
         global $g_ra_forb; global $g_ra_hint; global $g_ra_asgn; global $g_ra_ord; global $g_ra_uwt;
+        global $g_ra_csrc; global $g_ra_rmok; global $g_ra_rmval;
         unsafe {
             iarr_release($g_ra_vcls); iarr_release($g_ra_ivs); iarr_release($g_ra_ive);
             iarr_release($g_ra_forb); iarr_release($g_ra_hint); iarr_release($g_ra_asgn);
             iarr_release($g_ra_ord); iarr_release($g_ra_uwt);
+            iarr_release($g_ra_csrc); iarr_release($g_ra_rmok); iarr_release($g_ra_rmval);
         }
         $g_ra_vcap = 0;
     }
@@ -989,12 +1001,22 @@ fn ra_build_liveness(X86Func $f, RaState $st): void {
             if ($r1 >= 32 && ra_op_writes_r1($op)) {
                 ra_mark_def($def_bs, $bbase, $ivs, $ive, $r1, $pos, $track_bs);
                 iarr_set($uwt, $r1 - 32, iarr_get($uwt, $r1 - 32) + $bwt);
+                $rv = $r1 - 32;
+                if (iarr_get($st->remat_ok, $rv) == 0 && $op == 2 &&
+                    $ins->imm >= -2147483648 && $ins->imm <= 2147483647) {
+                    iarr_set($st->remat_ok, $rv, 1);
+                    iarr_set($st->remat_val, $rv, $ins->imm);
+                } else {
+                    iarr_set($st->remat_ok, $rv, -1);
+                }
             }
             if ($op == 1 || $op == 60) {
                 if ($r1 >= 32 && $r2 >= 0 && $r2 < 32 && iarr_get($hint, $r1 - 32) < 0) {
                     iarr_set($hint, $r1 - 32, $r2);
                 } else if ($r2 >= 32 && $r1 >= 0 && $r1 < 32 && iarr_get($hint, $r2 - 32) < 0) {
                     iarr_set($hint, $r2 - 32, $r1);
+                } else if ($r1 >= 32 && $r2 >= 32 && $r1 != $r2 && iarr_get($st->copy_src, $r1 - 32) < 0) {
+                    iarr_set($st->copy_src, $r1 - 32, $r2 - 32);
                 }
             }
             ra_record_phys_events($st, $ins, $last_pdef, $pos);
@@ -1018,6 +1040,10 @@ fn ra_build_liveness(X86Func $f, RaState $st): void {
 /* ---------------- Linear Scan Allocation (Zero-Allocation) ---------------- */
 
 fn ra_alloc_spill(RaState $st, int $v): void {
+    if (iarr_get($st->remat_ok, $v) == 1 && iarr_get($st->vreg_class, $v) == 0) {
+        iarr_set($st->assign, $v, -1000000000);
+        return;
+    }
     $slot = $st->num_spills;
     $st->num_spills = $slot + 1;
     iarr_set($st->assign, $v, -($slot + 1));
@@ -1091,7 +1117,17 @@ fn ra_linear_scan_class(RaState $st, int $rclass, int $pool, int $np, int $pool_
         $h = iarr_get($hint_arr, $cur);
         if ($h >= 0 && (($forb >> $h) & 1) == 0 && (($pool_mask >> $h) & 1) != 0) {
             $picked = $h;
-        } else {
+        }
+        if ($picked < 0) {
+            $csv = iarr_get($st->copy_src, $cur);
+            if ($csv >= 0) {
+                $ch = iarr_get($asgn, $csv);
+                if ($ch >= 0 && (($forb >> $ch) & 1) == 0 && (($pool_mask >> $ch) & 1) != 0) {
+                    $picked = $ch;
+                }
+            }
+        }
+        if ($picked < 0) {
             $pi = 0;
             while ($pi < $np) {
                 $pr = iarr_get($pool, $pi);
@@ -1109,7 +1145,7 @@ fn ra_linear_scan_class(RaState $st, int $rclass, int $pool, int $np, int $pool_
             $na = $na + 1;
         } else {
             $uwt = $st->use_wt;
-            $cur_wt = iarr_get($uwt, $cur);
+            $cur_wt = (iarr_get($st->remat_ok, $cur) == 1 && $rclass == 0) ? 0 : iarr_get($uwt, $cur);
             $best_idx = -1;
             $best_wt = $cur_wt;
             $best_end = $ce;
@@ -1118,7 +1154,7 @@ fn ra_linear_scan_class(RaState $st, int $rclass, int $pool, int $np, int $pool_
                 $av = iarr_get($active, $a);
                 $ar = iarr_get($asgn, $av);
                 if ((($cf >> $ar) & 1) == 0) {
-                    $awt = iarr_get($uwt, $av);
+                    $awt = (iarr_get($st->remat_ok, $av) == 1 && $rclass == 0) ? 0 : iarr_get($uwt, $av);
                     $ae = iarr_get($ive, $av);
                     if ($awt < $best_wt || ($awt == $best_wt && $ae > $best_end)) {
                         $best_wt = $awt;
@@ -1154,8 +1190,16 @@ fn ra_callee_offset(int $alloca_bytes, int $idx): int {
 }
 
 fn ra_emit_reload(RaState $st, [X86Inst] $out, int $vreg, int $scratch): void {
+    $v = $vreg - 32;
+    if (iarr_get($st->assign, $v) == -1000000000) {
+        $ci = x86_inst_new(2);
+        $ci->r1 = $scratch;
+        $ci->imm = iarr_get($st->remat_val, $v);
+        array_push($out, $ci);
+        return;
+    }
     $off = ra_spill_offset($st, $vreg);
-    $rc = iarr_get($st->vreg_class, $vreg - 32);
+    $rc = iarr_get($st->vreg_class, $v);
     $ins = x86_inst_new($rc == 1 ? 61 : 3);
     $ins->r1 = $scratch;
     $ins->base = 5;
@@ -1226,6 +1270,14 @@ fn ra_rewrite_inst(RaState $st, [X86Inst] $out, X86Inst $ins): void {
             return;
         }
         /* !$r1_is_sp && $r2_is_sp */
+        if ($op == 1 && $r2_phys == -1000000000) {
+            $ins->op = 2; /* mov_ri */
+            $ins->r1 = $r1_phys;
+            $ins->r2 = -1;
+            $ins->imm = iarr_get($st->remat_val, $r2 - 32);
+            array_push($out, $ins);
+            return;
+        }
         $ins->op = ($op == 60) ? 61 : 3; /* movsd_xm / mov_rm */
         $ins->r1 = $r1_phys;
         $ins->r2 = -1;
@@ -1234,6 +1286,11 @@ fn ra_rewrite_inst(RaState $st, [X86Inst] $out, X86Inst $ins): void {
         $ins->scale = 1;
         $ins->disp = ra_spill_offset($st, $r2);
         array_push($out, $ins);
+        return;
+    }
+
+    /* Drop rematerialized constant definitions (materialized on each use) */
+    if ($op == 2 && $r1_is_sp && $r1_phys == -1000000000) {
         return;
     }
 
@@ -1801,6 +1858,9 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
         iarr_set($ive, $v, -1);
         iarr_set($forb, $v, 0);
         iarr_set($hint, $v, -1);
+        iarr_set($st->copy_src, $v, -1);
+        iarr_set($st->remat_ok, $v, 0);
+        iarr_set($st->remat_val, $v, 0);
         iarr_set($asgn, $v, -1);
         iarr_set($uwt, $v, 0);
         $v = $v + 1;

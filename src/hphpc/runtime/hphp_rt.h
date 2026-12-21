@@ -1202,6 +1202,30 @@ hval hpbi_proc_kill(hval h);
 hval hpbi_holy_maxout_start(hval port, hval db_path);
 hval hpbi_holy_challenge_start(hval port, hval db_path);
 
+/* ---------- v2 high-performance HTTP / JWT / JSON / UTC / mlock runtime helpers ---------- */
+void hp_sb_free_struct(void *s);
+int64_t hp_mlock_hot_text(void);
+int64_t hp_mlock_hot_text_t(void);
+hval hpbi_mlock_hot_text(void);
+int64_t hp_http_parse_req_t(hstr *x, int64_t out_h);
+hval hpbi_http_parse_req(hval buf, hval out_iarr);
+hstr *hp_jwt_verifier_new_t(hstr *secret);
+hstr *hp_jwt_verify_prepared_t(hstr *tok, hstr *prepared, int64_t now);
+int64_t hp_jwt_auth_range_t(hstr *buf, int64_t start, int64_t end,
+                            hstr *prepared, int64_t now, int64_t out_sb);
+hval hpbi_jwt_auth_range(hval buf, hval start, hval end,
+                         hval prepared, hval now, hval out_sb);
+int64_t hp_json_parse_post_body_t(hstr *buf, int64_t start, int64_t len, int64_t out_sb);
+hval hpbi_json_parse_post_body(hval buf, hval start, hval len, hval out_sb);
+hstr *hp_utc_now_iso_t(void);
+hval hpbi_utc_now_iso(void);
+bool hp_sb_utc_now_t(int64_t h);
+hval hpbi_sb_utc_now(hval h);
+bool hp_sb_reset_t(int64_t h);
+hval hpbi_sb_reset(hval h);
+bool hp_sb_http_header_t(int64_t h, int64_t status, int64_t keep_alive);
+hval hpbi_sb_http_header(hval h, hval status, hval keep_alive);
+
 #ifdef __cplusplus
 }
 #endif

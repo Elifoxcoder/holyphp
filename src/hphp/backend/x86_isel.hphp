@@ -469,6 +469,14 @@ fn isel_prescan_fold_inst(IselCtx $c, IrInst $ins): void {
         }
         return;
     }
+    /* Raw memory load/store constant index folding */
+    if ($op == 66 || $op == 67 || $op == 68 || $op == 69 || $op == 88 || $op == 89) {
+        $sc = ($op == 68 || $op == 69) ? 8 : 1;
+        if (isel_is_const_i($c, $b) && isel_fits_i32(iarr_get($c->def_val, $b) * $sc)) {
+            isel_bump_fold($fcnt, $b);
+        }
+        return;
+    }
     /* Memory load/store with direct alloca [rbp+off] */
     if ($op == 64 || $op == 65 || $op == 71 || $op == 72) {
         if (isel_is_alloca($c, $a) && isel_fits_i32(iarr_get($c->def_val, $a) + $ins->imm_i)) {
@@ -661,7 +669,8 @@ fn isel_prescan_func(IrFunc $fn, X86Func $xf, IselCtx $c): void {
                 }
             } else if (($op >= 13 && $op <= 24 && $op != 17 && $op != 21) ||
                        ($op >= 39 && $op <= 44) || $op == 51 || $op == 52 || $op == 87 ||
-                       $op == 60 || $op == 70 || $op == 79 || $op == 80 || $op == 83) {
+                       $op == 60 || ($op >= 66 && $op <= 70) || $op == 79 || $op == 80 ||
+                       $op == 83 || $op == 88 || $op == 89) {
                 isel_prescan_fold_inst($c, $ins);
             }
             $ii = $ii + 1;
@@ -1386,33 +1395,42 @@ fn isel_emit_mem_store(IselCtx $c, X86Block $xb, IrInst $ins, int $bi): void {
 fn isel_emit_raw_mem(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
     $op = $ins->op;
     $base = iarr_get($c->lo_map, $ins->a);
-    $idx = iarr_get($c->lo_map, $ins->b);
+    $sc = ($op == 68 || $op == 69) ? 8 : 1;
+    $idx = -1;
+    $disp = 0;
+    if (isel_is_const_i($c, $ins->b) && isel_fits_i32(iarr_get($c->def_val, $ins->b) * $sc)) {
+        $disp = iarr_get($c->def_val, $ins->b) * $sc;
+        $sc = 1;
+    } else {
+        $idx = iarr_get($c->lo_map, $ins->b);
+    }
     $unchecked = ($ins->flags & 1) != 0;
-    if ($op == 66 || $op == 68) {
+    if ($op == 66 || $op == 68 || $op == 88 || $op == 89) {
         $dst = iarr_get($c->lo_map, $ins->dst);
-        $sc = ($op == 66) ? 1 : 8;
-        $mop = ($op == 66) ? 7 : 3;
+        $mop = 3;
+        if ($op == 66) { $mop = 7; }
+        else if ($op == 88) { $mop = 19; }
+        else if ($op == 89) { $mop = 5; }
         if ($unchecked) {
-            x86_emit_mem($xb, $mop, $dst, $base, $idx, $sc, 0);
+            x86_emit_mem($xb, $mop, $dst, $base, $idx, $sc, $disp);
         } else {
             $done = x86_func_new_label($xf);
             x86_emit_ri($xb, 2, $dst, 0);
             x86_emit_rr($xb, 52, $base, $base);
             x86_emit_jcc($xb, 4, $done);
-            x86_emit_mem($xb, $mop, $dst, $base, $idx, $sc, 0);
+            x86_emit_mem($xb, $mop, $dst, $base, $idx, $sc, $disp);
             x86_emit_label($xb, $done);
         }
     } else {
         $val = iarr_get($c->lo_map, $ins->c);
-        $sc = ($op == 67) ? 1 : 8;
         $mop = ($op == 67) ? 8 : 4;
         if ($unchecked) {
-            x86_emit_mem($xb, $mop, $val, $base, $idx, $sc, 0);
+            x86_emit_mem($xb, $mop, $val, $base, $idx, $sc, $disp);
         } else {
             $done = x86_func_new_label($xf);
             x86_emit_rr($xb, 52, $base, $base);
             x86_emit_jcc($xb, 4, $done);
-            x86_emit_mem($xb, $mop, $val, $base, $idx, $sc, 0);
+            x86_emit_mem($xb, $mop, $val, $base, $idx, $sc, $disp);
             x86_emit_label($xb, $done);
         }
         if ($ins->dst >= 0) {
@@ -1936,7 +1954,7 @@ fn isel_lower_block(IrFunc $fn, IrBlock $ib, X86Func $xf, IselCtx $c, X86Block $
             isel_emit_float_op($xf, $c, $xb, $ins);
         } else if ($op >= 30 && $op <= 38) {
             isel_emit_i128_op($xf, $c, $xb, $ins);
-        } else if ($op >= 66 && $op <= 69) {
+        } else if (($op >= 66 && $op <= 69) || $op == 88 || $op == 89) {
             isel_emit_raw_mem($xf, $c, $xb, $ins);
         } else if ($op == 70) {
             isel_emit_gep($xf, $c, $xb, $ins);

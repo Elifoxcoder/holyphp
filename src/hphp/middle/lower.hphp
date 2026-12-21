@@ -2661,6 +2661,13 @@ fn lower_typed_twin_sig(string $name): string {
         case "sb_int": return "ii:b";
         case "sb_json": return "iii:b";
         case "sb_json_str": return "is:b";
+        case "sb_reset": return "i:b";
+        case "sb_utc_now": return "i:b";
+        case "sb_http_header": return "iii:b";
+        case "http_parse_req": return "si:i";
+        case "jwt_auth_range": return "siisii:i";
+        case "json_parse_post_body": return "siii:i";
+        case "mlock_hot_text": return ":i";
         case "stream_send_sb": return "ii:i";
         case "stream_send_nb": return "is:i";
         case "stream_send2_nb": return "iss:i";
@@ -2688,13 +2695,21 @@ fn lower_typed_twin_sig(string $name): string {
         case "bt_col_int": return "i:i";
         case "bt_col_int_at": return "ii:i";
         case "bt_read": return "iii:i";
+        case "bt_count_key": return "ii:i";
+        case "bt_count_range": return "iiii:i";
+        case "bt_seek_slot": return "iii:i";
+        case "bt_fetch_slot": return "iiii:i";
         case "str_at_eq": return "siis:b";
         case "str_to_int": return "s:i";
         case "str_to_int_range": return "sii:i";
         case "http_request_bounds": return "s:i";
         case "str_find_range": return "ssi:i";
+        case "sqlite_bind_bytes": return "iiii:b";
         case "sqlite_bind_int": return "iii:b";
         case "sqlite_bind_text": return "iis:b";
+        case "sqlite_configure_cache": return "i:b";
+        case "sqlite_drop_os_cache": return "i:b";
+        case "sqlite_last_insert_rowid": return "i:i";
         case "sqlite_step": return "i:i";
         case "sqlite_reset": return "i:i";
         case "sqlite_clear_bindings": return "i:b";
@@ -2907,25 +2922,35 @@ fn lower_builtin_unset(LowerCtx $c, array $args, AstType $ret): LowerVal {
 }
 
 fn lower_builtin_raw_mem(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
-    $na = count($args);
-    $p0 = lower_expr($c, $args[0]);
-    $p1 = lower_expr($c, $args[1]);
+    $e0: AstExpr = $args[0];
+    $e1: AstExpr = $args[1];
+    $p0 = lower_coerce_val($c, lower_expr($c, $e0), $e0->type, ast_ty_int())->vreg;
+    $p1 = lower_coerce_val($c, lower_expr($c, $e1), $e1->type, ast_ty_int())->vreg;
     if ($name === "u8_at") {
-        $dst = lower_emit_bin($c, ir_op_load_u8(), ir_ty_i64(), $p0->vreg, $p1->vreg);
+        $dst = lower_emit_bin($c, ir_op_load_u8(), ir_ty_i64(), $p0, $p1);
+        return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
+    }
+    if ($name === "u16_at") {
+        $dst = lower_emit_bin($c, ir_op_load_u16(), ir_ty_i64(), $p0, $p1);
+        return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
+    }
+    if ($name === "u32_at") {
+        $dst = lower_emit_bin($c, ir_op_load_u32(), ir_ty_i64(), $p0, $p1);
         return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
     }
     if ($name === "i64_at") {
-        $dst = lower_emit_bin($c, ir_op_load_i64_idx(), ir_ty_i64(), $p0->vreg, $p1->vreg);
+        $dst = lower_emit_bin($c, ir_op_load_i64_idx(), ir_ty_i64(), $p0, $p1);
         return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
     }
-    $p2 = lower_expr($c, $args[2]);
+    $e2: AstExpr = $args[2];
+    $p2 = lower_coerce_val($c, lower_expr($c, $e2), $e2->type, ast_ty_int())->vreg;
     $op = ($name === "u8_set") ? ir_op_store_u8() : ir_op_store_i64_idx();
     $ins = ir_inst_new($op, ir_ty_void(), -1);
-    $ins->a = $p0->vreg;
-    $ins->b = $p1->vreg;
-    $ins->c = $p2->vreg;
+    $ins->a = $p0;
+    $ins->b = $p1;
+    $ins->c = $p2;
     lower_emit($c, $ins);
-    return lower_coerce_val($c, lower_val($p2->vreg, ir_ty_i64()), ast_ty_int(), $ret);
+    return lower_coerce_val($c, lower_val($p2, ir_ty_i64()), ast_ty_int(), $ret);
 }
 
 fn lower_builtin_try_twin(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
@@ -3157,6 +3182,9 @@ fn lower_builtin_special_fast(LowerCtx $c, string $name, array $args, AstType $r
             $ln = lower_emit_un($c, ir_op_arr_len(), ir_ty_i64(), $av->vreg);
             return lower_coerce_val($c, lower_val($ln, ir_ty_i64()), ast_ty_int(), $ret);
         }
+    }
+    if (($name === "u16_at" || $name === "u32_at") && $na == 2) {
+        return lower_builtin_raw_mem($c, $name, $args, $ret);
     }
     if (($name === "u8_at" && $na == 2) || ($name === "i64_at" && $na == 2) ||
         ($name === "u8_set" && $na == 3) || ($name === "i64_set" && $na == 3)) {

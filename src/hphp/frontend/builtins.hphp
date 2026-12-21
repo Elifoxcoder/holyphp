@@ -704,6 +704,7 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "accept_emfile", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
     bi_add($r, "arr_clear", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "arr_free", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "bt_check_tail_parity", BI_SHAPE_MISC(), $t_str, false, false, "sqlite");
     bi_add($r, "bt_close", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
     bi_add($r, "bt_col_int", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_col_int_at", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
@@ -712,6 +713,7 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "bt_cols", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_count_key", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_count_range", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_fetch_slot", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_first", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_last", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_multi_keys", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
@@ -730,6 +732,7 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "bt_root", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
     bi_add($r, "bt_rowid", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_seek", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_seek_slot", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_tail", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
     bi_add($r, "epoll_add", BI_SHAPE_MISC(), $t_int, false, false, "uring");
     bi_add($r, "epoll_del", BI_SHAPE_MISC(), $t_int, false, false, "uring");
@@ -738,6 +741,7 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "epoll_wait_iarr2", BI_SHAPE_MISC(), $t_bool, true, false, "uring");
     bi_add($r, "epoll_wait_iarr2_safe", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
     bi_add($r, "epoll_wait_into", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "http_parse_req", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "http_request_bounds", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "iarr_data_ptr", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "iarr_get", BI_SHAPE_MISC(), $t_int, false, false, "core");
@@ -750,7 +754,9 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "iarr_set_fast", BI_SHAPE_MISC(), $t_bool, true, false, "core");
     bi_add($r, "int_digits", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "json_num_field", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "json_parse_post_body", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "json_str_field", BI_SHAPE_MISC(), $t_str, false, false, "core");
+    bi_add($r, "jwt_auth_range", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "jwt_verifier_new", BI_SHAPE_MISC(), $t_str, false, false, "core");
     bi_add($r, "jwt_verify", BI_SHAPE_MISC(), $t_str, false, false, "core");
 }
@@ -768,6 +774,7 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "jwt_verify_prepared", BI_SHAPE_MISC(), $t_str, false, false, "core");
     bi_add($r, "live_allocs", BI_SHAPE_MISC(), $t_mix, false, false, "core");
     bi_add($r, "live_bytes", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "mlock_hot_text", BI_SHAPE_ZERO(), $t_int, false, false, "core");
     bi_add($r, "nofile_limit", BI_SHAPE_MISC(), $t_int, false, false, "uring");
     bi_add($r, "object_free", BI_SHAPE_MISC(), $t_bool, true, false, "core");
     bi_add($r, "runtime_diag_write", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
@@ -775,6 +782,7 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "sb_bytes", BI_SHAPE_MISC(), $t_bool, true, false, "core");
     bi_add($r, "sb_data_ptr", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "sb_discard", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "sb_http_header", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "sb_int", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "sb_json", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "sb_json_str", BI_SHAPE_MISC(), $t_int, false, false, "core");
@@ -783,6 +791,8 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "sb_prepend", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "sb_put", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "sb_reserve", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "sb_reset", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "sb_utc_now", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "scalar_binop", BI_SHAPE_MISC(), $t_mix, false, false, "core");
     bi_add($r, "scope_begin", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "scope_end", BI_SHAPE_MISC(), $t_bool, true, false, "core");
@@ -790,6 +800,7 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "sqlite_bg_checkpoint_hold", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
     bi_add($r, "sqlite_bg_checkpoint_start", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
     bi_add($r, "sqlite_bg_checkpoint_tick", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
+    bi_add($r, "sqlite_bind_bytes", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
     bi_add($r, "sqlite_bind_int", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
     bi_add($r, "sqlite_bind_text", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
     bi_add($r, "sqlite_busy_timeout", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
@@ -798,6 +809,8 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "sqlite_close", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
     bi_add($r, "sqlite_column_int", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "sqlite_column_text", BI_SHAPE_MISC(), $t_str, false, false, "sqlite");
+    bi_add($r, "sqlite_configure_cache", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
+    bi_add($r, "sqlite_drop_os_cache", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
     bi_add($r, "sqlite_errmsg", BI_SHAPE_MISC(), $t_mix, false, false, "sqlite");
     bi_add($r, "sqlite_exec", BI_SHAPE_MISC(), $t_bool, false, false, "sqlite");
     bi_add($r, "sqlite_extended_errcode", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
@@ -835,11 +848,14 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "uring_active", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
     bi_add($r, "uring_direct", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
     bi_add($r, "uring_direct_slots", BI_SHAPE_MISC(), $t_int, false, false, "uring");
+    bi_add($r, "utc_now_iso", BI_SHAPE_ZERO(), $t_str, false, false, "core");
     bi_add($r, "sb_take", BI_SHAPE_MISC(), $t_str, true, false, "core");
     bi_add($r, "sb_take_safe", BI_SHAPE_MISC(), $t_str, false, false, "core");
     bi_add($r, "u8_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "str_u8_at", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "u8_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "u16_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "u32_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "i64_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "str_i64_at", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "i64_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
@@ -905,6 +921,13 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "sb_int", "hp_sb_int_t", "ii", "b");
     bi_set_twin($r, "sb_json", "hp_sb_json_t", "iii", "b");
     bi_set_twin($r, "sb_json_str", "hp_sb_json_str_t", "is", "b");
+    bi_set_twin($r, "sb_reset", "hp_sb_reset_t", "i", "b");
+    bi_set_twin($r, "sb_utc_now", "hp_sb_utc_now_t", "i", "b");
+    bi_set_twin($r, "sb_http_header", "hp_sb_http_header_t", "iii", "b");
+    bi_set_twin($r, "http_parse_req", "hp_http_parse_req_t", "si", "i");
+    bi_set_twin($r, "jwt_auth_range", "hp_jwt_auth_range_t", "siisii", "i");
+    bi_set_twin($r, "json_parse_post_body", "hp_json_parse_post_body_t", "siii", "i");
+    bi_set_twin($r, "mlock_hot_text", "hp_mlock_hot_text_t", "", "i");
     bi_set_twin($r, "stream_send_sb", "hp_stream_send_sb_t", "ii", "i");
     bi_set_twin($r, "stream_send_nb", "hp_stream_send_nb_t", "is", "i");
     bi_set_twin($r, "stream_send2_nb", "hp_stream_send2_nb_t", "iss", "i");
@@ -932,13 +955,21 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "bt_col_int", "hp_bt_col_int_t", "i", "i");
     bi_set_twin($r, "bt_col_int_at", "hp_bt_col_int_at_t", "ii", "i");
     bi_set_twin($r, "bt_read", "hp_bt_read_t", "iii", "i");
+    bi_set_twin($r, "bt_count_key", "hp_bt_count_key_t", "ii", "i");
+    bi_set_twin($r, "bt_count_range", "hp_bt_count_range_t", "iiii", "i");
+    bi_set_twin($r, "bt_seek_slot", "hp_bt_seek_slot_t", "iii", "i");
+    bi_set_twin($r, "bt_fetch_slot", "hp_bt_fetch_slot_t", "iiii", "i");
     bi_set_twin($r, "str_at_eq", "hp_str_at_eq_t", "siis", "b");
     bi_set_twin($r, "str_to_int", "hp_str_to_int_t", "s", "i");
     bi_set_twin($r, "str_to_int_range", "hp_str_to_int_range_t", "sii", "i");
     bi_set_twin($r, "http_request_bounds", "hp_http_request_bounds_t", "s", "i");
     bi_set_twin($r, "str_find_range", "hp_str_find_range_t", "ssi", "i");
+    bi_set_twin($r, "sqlite_bind_bytes", "hp_sqlite_bind_bytes_t", "iiii", "b");
     bi_set_twin($r, "sqlite_bind_int", "hp_sqlite_bind_int_t", "iii", "b");
     bi_set_twin($r, "sqlite_bind_text", "hp_sqlite_bind_text_t", "iis", "b");
+    bi_set_twin($r, "sqlite_configure_cache", "hp_sqlite_configure_cache_t", "i", "b");
+    bi_set_twin($r, "sqlite_drop_os_cache", "hp_sqlite_drop_os_cache_t", "i", "b");
+    bi_set_twin($r, "sqlite_last_insert_rowid", "hp_sqlite_last_insert_rowid_t", "i", "i");
     bi_set_twin($r, "sqlite_step", "hp_sqlite_step_t", "i", "i");
     bi_set_twin($r, "sqlite_reset", "hp_sqlite_reset_t", "i", "i");
     bi_set_twin($r, "sqlite_clear_bindings", "hp_sqlite_clear_bindings_t", "i", "b");

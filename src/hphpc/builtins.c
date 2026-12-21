@@ -740,7 +740,8 @@ void builtins_init(void) {
 }
 
 const Builtin *builtin_lookup(const char *name) {
+    const char *in = intern(name);
     for (size_t i = 0; i < tbl_len; i++)
-        if (tbl[i].name == intern(name)) return &tbl[i];
+        if (tbl[i].name == in) return &tbl[i];
     return NULL;
 }
