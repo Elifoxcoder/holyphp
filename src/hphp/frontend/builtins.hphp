@@ -714,12 +714,14 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "bt_count_key", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_count_range", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_fetch_slot", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
+    bi_add($r, "bt_fetch_sorted", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_first", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_last", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_multi_keys", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_multi_payloads", BI_SHAPE_MISC(), $t_bool, true, false, "sqlite");
     bi_add($r, "bt_multi_release", BI_SHAPE_MISC(), $t_bool, true, false, "sqlite");
     bi_add($r, "bt_multi_seek", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_multi_seek_slots", BI_SHAPE_MISC(), $t_bool, true, false, "sqlite");
     bi_add($r, "bt_next", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_open", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
     bi_add($r, "bt_open_safe", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
@@ -734,6 +736,7 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "bt_seek", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_seek_slot", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_tail", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_tail_into", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
     bi_add($r, "epoll_add", BI_SHAPE_MISC(), $t_int, false, false, "uring");
     bi_add($r, "epoll_del", BI_SHAPE_MISC(), $t_int, false, false, "uring");
     bi_add($r, "epoll_mod", BI_SHAPE_MISC(), $t_int, false, false, "uring");
@@ -934,13 +937,16 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "stream_recv_release", "hp_stream_recv_release_t", "i", "i");
     bi_set_twin($r, "int_digits", "hp_int_digits_t", "i", "i");
     bi_set_twin($r, "json_num_field", "hp_json_num_field_t", "ss", "i");
+    bi_set_twin($r, "bt_close", "hp_bt_close_t", "i", "b");
     bi_set_twin($r, "bt_last", "hp_bt_last_t", "i", "i");
     bi_set_twin($r, "bt_first", "hp_bt_first_t", "i", "i");
     bi_set_twin($r, "bt_prev", "hp_bt_prev_t", "i", "i");
     bi_set_twin($r, "bt_next", "hp_bt_next_t", "i", "i");
     bi_set_twin($r, "bt_seek", "hp_bt_seek_t", "ii", "i");
     bi_set_twin($r, "bt_multi_seek", "hp_bt_multi_seek_t", "iii", "i");
+    bi_set_twin($r, "bt_multi_seek_slots", "hp_bt_multi_seek_slots_t", "iiiii", "b");
     bi_set_twin($r, "bt_tail", "hp_bt_tail_t", "ii", "i");
+    bi_set_twin($r, "bt_tail_into", "hp_bt_tail_into_t", "iiii", "i");
     bi_set_twin($r, "bt_multi_payloads", "hp_bt_multi_payloads_t", "ii", "b");
     bi_set_twin($r, "bt_multi_keys", "hp_bt_multi_keys_t", "ii", "i");
     bi_set_twin($r, "bt_multi_release", "hp_bt_multi_release_t", "i", "b");
@@ -959,6 +965,7 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "bt_count_range", "hp_bt_count_range_t", "iiii", "i");
     bi_set_twin($r, "bt_seek_slot", "hp_bt_seek_slot_t", "iii", "i");
     bi_set_twin($r, "bt_fetch_slot", "hp_bt_fetch_slot_t", "iiii", "i");
+    bi_set_twin($r, "bt_fetch_sorted", "hp_bt_fetch_sorted_t", "iii", "i");
     bi_set_twin($r, "str_at_eq", "hp_str_at_eq_t", "siis", "b");
     bi_set_twin($r, "str_to_int", "hp_str_to_int_t", "s", "i");
     bi_set_twin($r, "str_to_int_range", "hp_str_to_int_range_t", "sii", "i");
@@ -975,6 +982,10 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "sqlite_clear_bindings", "hp_sqlite_clear_bindings_t", "i", "b");
     bi_set_twin($r, "sqlite_column_int", "hp_sqlite_column_int_t", "ii", "i");
     bi_set_twin($r, "sqlite_changes", "hp_sqlite_changes_t", "i", "i");
+    bi_set_twin($r, "sqlite_is_lock_error", "hp_sqlite_is_lock_error_t", "i", "b");
+    bi_set_twin($r, "sqlite_bg_checkpoint_active", "hp_sqlite_bg_checkpoint_active_t", "i", "b");
+    bi_set_twin($r, "sqlite_bg_checkpoint_hold", "hp_sqlite_bg_checkpoint_hold_t", "i", "b");
+    bi_set_twin($r, "sqlite_bg_checkpoint_tick", "hp_sqlite_bg_checkpoint_tick_t", "i", "b");
 }
 
 fn bi_init_c_meta(BiRegistry $r): void {

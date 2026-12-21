@@ -1989,12 +1989,31 @@ fn opt_elide_dead_cleanups_func(IrFunc $fn): bool {
 }
 
 fn opt_is_nothrow_rt_sym(string $s): bool {
-    return $s === "hp_region_reset" || $s === "hp_region_begin" || $s === "hp_val_rc_inc" ||
-           $s === "hp_iarr_data_t" || $s === "hp_iarr_cap_t" || $s === "hp_iarr_len_t" ||
-           $s === "hp_iarr_get_t" || $s === "hp_iarr_set_t" ||
-           $s === "hp_iarr_get_fast_t" || $s === "hp_iarr_set_fast_t" ||
-           $s === "hp_iarr_get_slow_rt" || $s === "hp_iarr_set_slow_rt" ||
-           $s === "hp_iarr_oob_rt" || $s === "hp_iarr_data_ptr_t";
+    if ($s === "hp_region_reset" || $s === "hp_region_begin" || $s === "hp_val_rc_inc" ||
+        $s === "hp_str_eq" || $s === "hp_ident_eq" || $s === "hp_null_str" ||
+        $s === "hp_arg_keep_ptr" || $s === "hp_val_to_bool" || $s === "hp_str_join_v" ||
+        $s === "hp_cleanup_register_ptr" || $s === "hp_cleanup_register_hval" ||
+        $s === "hp_cleanup_pop_to_slow" || $s === "hp_assign_ptr" || $s === "hp_assign_hval" ||
+        $s === "hp_val_rc_dec") {
+        return true;
+    }
+    if (str_starts_with($s, "hp_iarr_") || str_starts_with($s, "hp_sarr_") ||
+        str_starts_with($s, "hp_sb_") || str_starts_with($s, "hpbi_sb_") ||
+        str_starts_with($s, "hp_bt_") || str_starts_with($s, "hpbi_bt_") ||
+        str_starts_with($s, "hp_sqlite_") || str_starts_with($s, "hpbi_sqlite_") ||
+        str_starts_with($s, "hp_ur_") || str_starts_with($s, "hp_uring_") ||
+        str_starts_with($s, "hp_stream_") || str_starts_with($s, "hpbi_stream_") ||
+        str_starts_with($s, "hp_epoll_") || str_starts_with($s, "hpbi_epoll_") ||
+        str_starts_with($s, "hp_tcp_") || str_starts_with($s, "hpbi_tcp_") ||
+        str_starts_with($s, "hp_http_") || str_starts_with($s, "hpbi_http_") ||
+        str_starts_with($s, "hp_jwt_") || str_starts_with($s, "hpbi_jwt_") ||
+        str_starts_with($s, "hp_json_parse_post_body") || str_starts_with($s, "hpbi_json_parse_post_body") ||
+        str_starts_with($s, "hp_now_") || str_starts_with($s, "hpbi_now_") ||
+        str_starts_with($s, "hp_utc_") || str_starts_with($s, "hpbi_utc_") ||
+        str_starts_with($s, "hp_mlock_") || str_starts_with($s, "hpbi_mlock_")) {
+        return true;
+    }
+    return false;
 }
 
 fn opt_inst_may_observe_loc(IrInst $ins): bool {
@@ -4683,6 +4702,26 @@ fn opt_raw_guard_extract(IrInst $cmp, [int] $is_ci, [int] $cval, int $nv, int $t
     return -1;
 }
 
+fn opt_alloca_unwritten_under(IrFunc $fn, [int] $idom, int $al, int $root_blk, int $guard_blk, int $load_ii): bool {
+    $ginsts = $fn->blocks[$guard_blk]->insts;
+    $gni = count($ginsts);
+    for ($ii = $load_ii + 1; $ii < $gni; $ii++) {
+        $ins = $ginsts[$ii];
+        if ($ins->op == 65 && $ins->a == $al) { return false; }
+    }
+    $nb = count($fn->blocks);
+    for ($k = 0; $k < $nb; $k++) {
+        if ($idom[$k] < 0 || !opt_dominates($idom, $root_blk, $k)) { continue; }
+        $insts = $fn->blocks[$k]->insts;
+        $ni = count($insts);
+        for ($ii = 0; $ii < $ni; $ii++) {
+            $ins = $insts[$ii];
+            if ($ins->op == 65 && $ins->a == $al) { return false; }
+        }
+    }
+    return true;
+}
+
 fn opt_elim_raw_null_checks_func(IrFunc $fn): bool {
     if ($fn->is_external) { return false; }
     $nb = count($fn->blocks);
@@ -4706,12 +4745,15 @@ fn opt_elim_raw_null_checks_func(IrFunc $fn): bool {
 
     ir_compute_cfg($fn);
     $idom = opt_compute_idom($fn);
+    $allocas = opt_find_nonescaping_allocas_arr($fn);
+    $nal = count($allocas);
 
     $is_ci = opt_make_int_array($nv, 0);
     $cval = opt_make_int_array($nv, 0);
     $known_nn = opt_make_int_array($nv, 0);
     $def_b = opt_make_int_array($nv, -1);
     $def_i = opt_make_int_array($nv, -1);
+    $load_al = opt_make_int_array($nv, -1);
 
     for ($bi = 0; $bi < $nb; $bi++) {
         $insts = $fn->blocks[$bi]->insts;
@@ -4729,8 +4771,11 @@ fn opt_elim_raw_null_checks_func(IrFunc $fn): bool {
                     if ($ins->imm_i != 0) { $known_nn[$d] = 1; }
                 } elseif ($op == 5 || $op == 6 || $op == 8 || $op == 9 || $op == 63) {
                     $known_nn[$d] = 1;
-                } elseif ($op == 10 && $ins->a >= 0 && $ins->a < $nv && $known_nn[$ins->a] != 0) {
-                    $known_nn[$d] = 1;
+                } elseif ($op == 10 && $ins->a >= 0 && $ins->a < $nv) {
+                    if ($known_nn[$ins->a] != 0) { $known_nn[$d] = 1; }
+                    if ($load_al[$ins->a] >= 0) { $load_al[$d] = $load_al[$ins->a]; }
+                } elseif ($op == 64 && $ins->imm_i == 0 && $ins->a >= 0 && $ins->a < $nal && $allocas[$ins->a] == 1) {
+                    $load_al[$d] = $ins->a;
                 }
             }
         }
@@ -4738,6 +4783,8 @@ fn opt_elim_raw_null_checks_func(IrFunc $fn): bool {
 
     $g_blk = opt_empty_ints();
     $g_vreg = opt_empty_ints();
+    $ga_blk = opt_empty_ints();
+    $ga_al = opt_empty_ints();
     for ($bi = 0; $bi < $nb; $bi++) {
         if ($idom[$bi] < 0) { continue; }
         $insts = $fn->blocks[$bi]->insts;
@@ -4762,11 +4809,17 @@ fn opt_elim_raw_null_checks_func(IrFunc $fn): bool {
                 $fn->blocks[$nzb]->preds[0] == $bi) {
                 array_push($g_blk, $nzb);
                 array_push($g_vreg, $nzv);
+                if ($nzv >= 0 && $nzv < $nv && $load_al[$nzv] >= 0 && $def_b[$nzv] == $bi &&
+                    opt_alloca_unwritten_under($fn, $idom, $load_al[$nzv], $nzb, $bi, $def_i[$nzv])) {
+                    array_push($ga_blk, $nzb);
+                    array_push($ga_al, $load_al[$nzv]);
+                }
             }
         }
     }
 
     $ng = count($g_blk);
+    $nga = count($ga_blk);
     $changed = false;
     for ($bi = 0; $bi < $nb; $bi++) {
         if ($idom[$bi] < 0) { continue; }
@@ -4781,6 +4834,15 @@ fn opt_elim_raw_null_checks_func(IrFunc $fn): bool {
             if (!$ok) {
                 for ($gi = 0; $gi < $ng; $gi++) {
                     if ($g_vreg[$gi] == $base && opt_dominates($idom, $g_blk[$gi], $bi)) {
+                        $ok = true;
+                        break;
+                    }
+                }
+            }
+            if (!$ok && $load_al[$base] >= 0) {
+                $bal = $load_al[$base];
+                for ($gi = 0; $gi < $nga; $gi++) {
+                    if ($ga_al[$gi] == $bal && opt_dominates($idom, $ga_blk[$gi], $bi)) {
                         $ok = true;
                         break;
                     }

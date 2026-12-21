@@ -38,18 +38,24 @@ static inline void hbuf_copy(char *d, const char *s, size_t n) {
         uint64_t a, z;
         memcpy(&a, s, 8); memcpy(&z, s + n - 8, 8);
         memcpy(d, &a, 8); memcpy(d + n - 8, &z, 8);
+    } else if (n > 16 && n <= 32) {
+        uint64_t a0, a1, z0, z1;
+        memcpy(&a0, s, 8); memcpy(&a1, s + 8, 8);
+        memcpy(&z0, s + n - 16, 8); memcpy(&z1, s + n - 8, 8);
+        memcpy(d, &a0, 8); memcpy(d + 8, &a1, 8);
+        memcpy(d + n - 16, &z0, 8); memcpy(d + n - 8, &z1, 8);
     } else if (n >= 4 && n < 8) {
         uint32_t a, z;
         memcpy(&a, s, 4); memcpy(&z, s + n - 4, 4);
         memcpy(d, &a, 4); memcpy(d + n - 4, &z, 4);
     } else if (n > 0 && n < 4) {
         d[0] = s[0]; d[n / 2] = s[n / 2]; d[n - 1] = s[n - 1];
-    } else if (n > 16) {
+    } else if (n > 32) {
         memcpy(d, s, n);
     }
 }
 static inline void hbuf_write(Buf *b, const char *s, size_t n) {
-    if (b->len + n + 1 > b->cap) hbuf_grow_slow(b, n);
+    if (__builtin_expect(b->len + n + 1 > b->cap, 0)) hbuf_grow_slow(b, n);
     hbuf_copy(b->data + b->len, s, n);
     b->len += n;
     b->data[b->len] = 0;

@@ -36,6 +36,7 @@ mkdir -p "$OUT_DIR" "$OBJ_DIR"
 HPHP_MARCH="${HPHP_MARCH:-x86-64-v3}"
 HPHP_MTUNE="${HPHP_MTUNE:-native}"
 HPHP_LTO="${HPHP_LTO:-1}"
+HPHP_LTO_BUNDLE="${HPHP_LTO_BUNDLE:-0}"
 HPHP_PGO_GEN="${HPHP_PGO_GEN:-}"
 HPHP_PGO_USE="${HPHP_PGO_USE:-}"
 HPHP_SQLITE_OMIT_JSON="${HPHP_SQLITE_OMIT_JSON:-0}"
@@ -53,6 +54,14 @@ ARCH_FLAGS=(
     -fno-pic
     -fno-semantic-interposition
     -fno-plt
+    -fno-stack-protector
+    -fno-asynchronous-unwind-tables
+    -fno-unwind-tables
+    -fcf-protection=none
+    -fno-stack-clash-protection
+    -U_FORTIFY_SOURCE
+    -fomit-frame-pointer
+    -DNDEBUG
     -ffunction-sections
     -fdata-sections
     -std=c11
@@ -64,6 +73,7 @@ if [[ -n "$HPHP_PGO_GEN" ]]; then
     PGO_FLAGS=(-fprofile-generate -fprofile-update=prefer-atomic "-fprofile-dir=${HPHP_PGO_GEN}" -DHP_PGO_GEN_DUMP)
     # Keep profile-gen non-LTO so .gcda instrumentation is fast and clean
     HPHP_LTO=0
+    HPHP_LTO_BUNDLE=0
     PGO_LABEL="gen:$HPHP_PGO_GEN"
 elif [[ -n "$HPHP_PGO_USE" ]]; then
     PGO_FLAGS=(
@@ -85,25 +95,15 @@ COMMON_FLAGS=(
     -include "$RT_DIR/hphp_ext.h"
 )
 
-echo "build-runtime: compiling runtime objects into $OBJ_DIR (march=$HPHP_MARCH, lto=$HPHP_LTO, pgo=$PGO_LABEL)..."
+echo "build-runtime: compiling runtime objects into $OBJ_DIR (march=$HPHP_MARCH, lto=$HPHP_LTO, bundle=$HPHP_LTO_BUNDLE, pgo=$PGO_LABEL)..."
 
-# 1. Core runtime: single-threaded (no thread-mode checks in RC) & multi-threaded
-$CC "${COMMON_FLAGS[@]}" -DHP_RUNTIME_NO_THREADS -c "$RT_DIR/hphp_rt.c"  -o "$OBJ_DIR/hphp_rt_st.o"
-$CC "${COMMON_FLAGS[@]}"                         -c "$RT_DIR/hphp_rt.c"  -o "$OBJ_DIR/hphp_rt_mt.o"
-# Compile hphp_abi.c without PGO instrumentation so it stays free of extra libgcc/libgcov deps
+# Always verify hphp_abi.o (non-LTO) has ZERO libgcc (__divti3 / __modti3) references
 $CC "${ARCH_FLAGS[@]}" -I"$RT_DIR" -include "$RT_DIR/hphp_ext.h" -c "$RT_DIR/hphp_abi.c" -o "$OBJ_DIR/hphp_abi.o"
-$CC "${COMMON_FLAGS[@]}"                         -c "$RT_DIR/hphp_thr.c" -o "$OBJ_DIR/hphp_thr.o"
-
-# Verify hphp_abi.o has ZERO libgcc (__divti3 / __modti3 / __udivti3 / __umodti3) references
 if nm -u "$OBJ_DIR/hphp_abi.o" | grep -qE '__u?(div|mod)ti3'; then
     echo "build-runtime: ERROR: hphp_abi.o references libgcc ti3 symbols!" >&2
     exit 1
 fi
 
-# 2. Standard builtins + UI/WV2 stubs (+ cpuinfo.o from libgcc.a for __builtin_cpu_supports)
-$CC "${COMMON_FLAGS[@]}" -c "$RT_DIR/hphp_std.c" -o "$OBJ_DIR/hphp_std.o"
-$CC "${COMMON_FLAGS[@]}" -c "$RT_DIR/hphp_ui.c"  -o "$OBJ_DIR/hphp_ui.o"
-$CC "${COMMON_FLAGS[@]}" -c "$RT_DIR/hphp_wv2.c" -o "$OBJ_DIR/hphp_wv2.o"
 LIBGCC_A=$($CC -print-libgcc-file-name)
 (cd "$OBJ_DIR" && $AR x "$LIBGCC_A" cpuinfo.o)
 
@@ -124,8 +124,34 @@ if [[ -n "$HPHP_PGO_GEN" ]]; then
     shopt -u nullglob
 fi
 
-# 3. Optional epoll / io_uring transport
-$CC "${COMMON_FLAGS[@]}" -c "$RT_DIR/hphp_uring.c" -o "$OBJ_DIR/hphp_uring.o"
+if [[ "$HPHP_LTO_BUNDLE" != "1" ]]; then
+    # 1. Core runtime: single-threaded (no thread-mode checks in RC) & multi-threaded
+    if [[ "$HPHP_LTO" == "1" ]]; then
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -DHP_RUNTIME_NO_THREADS -c "$RT_DIR/hphp_rt.c"  -o "$OBJ_DIR/hphp_rt_st_lto.o"
+        $CC "${ARCH_FLAGS[@]}"   -flto=auto -I"$RT_DIR" -include "$RT_DIR/hphp_ext.h" -c "$RT_DIR/hphp_abi.c" -o "$OBJ_DIR/hphp_abi_lto.o"
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -r -nostdlib -flinker-output=nolto-rel \
+            -o "$OBJ_DIR/rt_st_final.o" "$OBJ_DIR/hphp_rt_st_lto.o" "$OBJ_DIR/hphp_abi_lto.o"
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -c "$RT_DIR/hphp_rt.c"  -o "$OBJ_DIR/hphp_rt_mt_lto.o"
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -c "$RT_DIR/hphp_thr.c" -o "$OBJ_DIR/hphp_thr_lto.o"
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -r -nostdlib -flinker-output=nolto-rel \
+            -o "$OBJ_DIR/rt_mt_final.o" "$OBJ_DIR/hphp_rt_mt_lto.o" "$OBJ_DIR/hphp_thr_lto.o" "$OBJ_DIR/hphp_abi_lto.o"
+        # 2. Standard builtins + UI/WV2 stubs (LTO merged)
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -c "$RT_DIR/hphp_std.c" -o "$OBJ_DIR/hphp_std_lto.o"
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -c "$RT_DIR/hphp_ui.c"  -o "$OBJ_DIR/hphp_ui_lto.o"
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -c "$RT_DIR/hphp_wv2.c" -o "$OBJ_DIR/hphp_wv2_lto.o"
+        $CC "${COMMON_FLAGS[@]}" -flto=auto -r -nostdlib -flinker-output=nolto-rel \
+            -o "$OBJ_DIR/std_final.o" "$OBJ_DIR/hphp_std_lto.o" "$OBJ_DIR/hphp_ui_lto.o" "$OBJ_DIR/hphp_wv2_lto.o"
+    else
+        $CC "${COMMON_FLAGS[@]}" -DHP_RUNTIME_NO_THREADS -c "$RT_DIR/hphp_rt.c"  -o "$OBJ_DIR/hphp_rt_st.o"
+        $CC "${COMMON_FLAGS[@]}"                         -c "$RT_DIR/hphp_rt.c"  -o "$OBJ_DIR/hphp_rt_mt.o"
+        $CC "${COMMON_FLAGS[@]}"                         -c "$RT_DIR/hphp_thr.c" -o "$OBJ_DIR/hphp_thr.o"
+        $CC "${COMMON_FLAGS[@]}"                         -c "$RT_DIR/hphp_std.c" -o "$OBJ_DIR/hphp_std.o"
+        $CC "${COMMON_FLAGS[@]}"                         -c "$RT_DIR/hphp_ui.c"  -o "$OBJ_DIR/hphp_ui.o"
+        $CC "${COMMON_FLAGS[@]}"                         -c "$RT_DIR/hphp_wv2.c" -o "$OBJ_DIR/hphp_wv2.o"
+    fi
+    # 3. Optional epoll / io_uring transport
+    $CC "${COMMON_FLAGS[@]}" -c "$RT_DIR/hphp_uring.c" -o "$OBJ_DIR/hphp_uring.o"
+fi
 
 # 4. Optional SQLite 3.54.1 (stock unmodified) + pure B-tree driver + hphp_sqlite.c
 SQLITE_H="${HPHP_SQLITE_H:-third_party/sqlite/sqlite3.h}"
@@ -176,14 +202,6 @@ fi
 SQLITE_HOT_FLAGS=(
     "${ARCH_FLAGS[@]}"
     "${PGO_FLAGS[@]}"
-    -fno-stack-protector
-    -fno-asynchronous-unwind-tables
-    -fno-unwind-tables
-    -fcf-protection=none
-    -fno-stack-clash-protection
-    -U_FORTIFY_SOURCE
-    -fomit-frame-pointer
-    -DNDEBUG
     -fno-strict-aliasing
 )
 
@@ -199,40 +217,85 @@ if [[ ! -f "$OBJ_DIR/sqlite_final.o" || ! -f "$SQLITE_STAMP" || \
     SQLITE_NEED_BUILD=1
 fi
 
-if [[ "$SQLITE_NEED_BUILD" == "1" ]]; then
-    echo "build-runtime: compiling stock SQLite 3.54.1 + pure hp_btree + hphp_sqlite (lto=$HPHP_LTO)..."
-    # Include unmodified sqlite3.c and hp_btree.c in one TU so SQLITE_PRIVATE remains static
-    # (internalizing all ~1,170 internal SQLite functions for full IPA/inlining).
+if [[ "$HPHP_LTO_BUNDLE" == "1" ]]; then
+    echo "build-runtime: whole-runtime LTO bundle (rt_st + std + uring + sqlite 3.54.1)..."
     cat > "$OBJ_DIR/sqlite3_all.c" <<EOF
 #include "$(pwd)/$SQLITE_C"
 #include "$(pwd)/$SQLITE_BTREE"
 EOF
-    if [[ "$HPHP_LTO" == "1" ]]; then
-        # LTO across sqlite3_all.c + hphp_sqlite.c via partial relocatable link (-r -flinker-output=nolto-rel).
-        # -fvisibility=hidden on sqlite3_all.c internalizes all sqlite3_* & hp_bt_*_impl symbols so LTO
-        # performs full IPA/inlining into hphp_sqlite.c, producing a plain native ELF64 .o that
-        # /usr/bin/ld links with ZERO GCC and ZERO LTO plugin!
-        $CC "${SQLITE_HOT_FLAGS[@]}" -flto=auto -fvisibility=hidden \
-            -I"$(dirname "$SQLITE_H")" "${SQLITE_DEFS[@]}" \
-            -c "$OBJ_DIR/sqlite3_all.c" -o "$OBJ_DIR/sqlite3_lto.o"
-        $CC "${COMMON_FLAGS[@]}" -flto=auto \
-            -I"$(dirname "$SQLITE_H")" \
-            -c "$RT_DIR/hphp_sqlite.c" -o "$OBJ_DIR/hphp_sqlite_lto.o"
-        if $CC "${SQLITE_HOT_FLAGS[@]}" -flto=auto -r -nostdlib \
-               -flinker-output=nolto-rel -Wno-stringop-overread \
-               -o "$OBJ_DIR/sqlite_final.o" \
-               "$OBJ_DIR/hphp_sqlite_lto.o" "$OBJ_DIR/sqlite3_lto.o"; then
-            # Localize all non-HolyPHP symbols so libhphp_sqlite.a exports strictly the hpbi_* / hp_*_t ABI.
-            if command -v "$OBJCOPY" >/dev/null 2>&1; then
-                nm -g --defined-only "$OBJ_DIR/sqlite_final.o" | awk '{print $3}' \
-                    | grep -E '^(hpbi_|hp_bt_.*_t$|hp_sqlite_.*_t$)' \
-                    > "$OBJ_DIR/sqlite_keep.syms" || true
-                if [[ -s "$OBJ_DIR/sqlite_keep.syms" ]]; then
-                    "$OBJCOPY" --keep-global-symbols="$OBJ_DIR/sqlite_keep.syms" "$OBJ_DIR/sqlite_final.o"
+    $CC "${COMMON_FLAGS[@]}" -flto=auto -DHP_RUNTIME_NO_THREADS -c "$RT_DIR/hphp_rt.c"    -o "$OBJ_DIR/b_rt_st.o"
+    $CC "${ARCH_FLAGS[@]}"   -flto=auto -I"$RT_DIR" -include "$RT_DIR/hphp_ext.h" -c "$RT_DIR/hphp_abi.c" -o "$OBJ_DIR/b_abi.o"
+    $CC "${COMMON_FLAGS[@]}" -flto=auto                         -c "$RT_DIR/hphp_std.c"   -o "$OBJ_DIR/b_std.o"
+    $CC "${COMMON_FLAGS[@]}" -flto=auto                         -c "$RT_DIR/hphp_ui.c"    -o "$OBJ_DIR/b_ui.o"
+    $CC "${COMMON_FLAGS[@]}" -flto=auto                         -c "$RT_DIR/hphp_wv2.c"   -o "$OBJ_DIR/b_wv2.o"
+    $CC "${COMMON_FLAGS[@]}" -flto=auto                         -c "$RT_DIR/hphp_uring.c" -o "$OBJ_DIR/b_uring.o"
+    $CC "${COMMON_FLAGS[@]}" -flto=auto -I"$(dirname "$SQLITE_H")" -c "$RT_DIR/hphp_sqlite.c" -o "$OBJ_DIR/b_sqlite.o"
+    $CC "${SQLITE_HOT_FLAGS[@]}" -flto=auto -fvisibility=hidden \
+        -I"$(dirname "$SQLITE_H")" "${SQLITE_DEFS[@]}" \
+        -c "$OBJ_DIR/sqlite3_all.c" -o "$OBJ_DIR/b_sqlite3.o"
+    $CC "${SQLITE_HOT_FLAGS[@]}" -flto=auto -r -nostdlib \
+        -flinker-output=nolto-rel -Wno-stringop-overread -Wno-stringop-overflow \
+        -o "$OBJ_DIR/runtime_bundle.o" \
+        "$OBJ_DIR/b_rt_st.o" "$OBJ_DIR/b_abi.o" "$OBJ_DIR/b_std.o" \
+        "$OBJ_DIR/b_ui.o" "$OBJ_DIR/b_wv2.o" "$OBJ_DIR/b_uring.o" \
+        "$OBJ_DIR/b_sqlite.o" "$OBJ_DIR/b_sqlite3.o"
+    if command -v "$OBJCOPY" >/dev/null 2>&1; then
+        nm -g --defined-only "$OBJ_DIR/runtime_bundle.o" | awk '{print $3}' \
+            | grep -vE '^(sqlite3|hp_bt_.*_impl$)' \
+            > "$OBJ_DIR/bundle_keep.syms" || true
+        if [[ -s "$OBJ_DIR/bundle_keep.syms" ]]; then
+            "$OBJCOPY" --keep-global-symbols="$OBJ_DIR/bundle_keep.syms" "$OBJ_DIR/runtime_bundle.o"
+        fi
+    fi
+    rm -f "$OUT_DIR"/libhphp_*.a
+    $AR rcs "$OUT_DIR/libhphp_std.a"    "$OBJ_DIR/runtime_bundle.o" "$OBJ_DIR/cpuinfo.o"
+    $AR rcs "$OUT_DIR/libhphp_rt_st.a"
+    $AR rcs "$OUT_DIR/libhphp_rt_mt.a"
+    $AR rcs "$OUT_DIR/libhphp_uring.a"
+    $AR rcs "$OUT_DIR/libhphp_sqlite.a"
+else
+    if [[ "$SQLITE_NEED_BUILD" == "1" ]]; then
+        echo "build-runtime: compiling stock SQLite 3.54.1 + pure hp_btree + hphp_sqlite (lto=$HPHP_LTO)..."
+        # Include unmodified sqlite3.c and hp_btree.c in one TU so SQLITE_PRIVATE remains static
+        # (internalizing all ~1,170 internal SQLite functions for full IPA/inlining).
+        cat > "$OBJ_DIR/sqlite3_all.c" <<EOF
+#include "$(pwd)/$SQLITE_C"
+#include "$(pwd)/$SQLITE_BTREE"
+EOF
+        if [[ "$HPHP_LTO" == "1" ]]; then
+            # LTO across sqlite3_all.c + hphp_sqlite.c via partial relocatable link (-r -flinker-output=nolto-rel).
+            # -fvisibility=hidden on sqlite3_all.c internalizes all sqlite3_* & hp_bt_*_impl symbols so LTO
+            # performs full IPA/inlining into hphp_sqlite.c, producing a plain native ELF64 .o that
+            # /usr/bin/ld links with ZERO GCC and ZERO LTO plugin!
+            $CC "${SQLITE_HOT_FLAGS[@]}" -flto=auto -fvisibility=hidden \
+                -I"$(dirname "$SQLITE_H")" "${SQLITE_DEFS[@]}" \
+                -c "$OBJ_DIR/sqlite3_all.c" -o "$OBJ_DIR/sqlite3_lto.o"
+            $CC "${COMMON_FLAGS[@]}" -flto=auto \
+                -I"$(dirname "$SQLITE_H")" \
+                -c "$RT_DIR/hphp_sqlite.c" -o "$OBJ_DIR/hphp_sqlite_lto.o"
+            if $CC "${SQLITE_HOT_FLAGS[@]}" -flto=auto -r -nostdlib \
+                   -flinker-output=nolto-rel -Wno-stringop-overread \
+                   -o "$OBJ_DIR/sqlite_final.o" \
+                   "$OBJ_DIR/hphp_sqlite_lto.o" "$OBJ_DIR/sqlite3_lto.o"; then
+                # Localize all non-HolyPHP symbols so libhphp_sqlite.a exports strictly the hpbi_* / hp_*_t ABI.
+                if command -v "$OBJCOPY" >/dev/null 2>&1; then
+                    nm -g --defined-only "$OBJ_DIR/sqlite_final.o" | awk '{print $3}' \
+                        | grep -E '^(hpbi_|hp_bt_.*_t$|hp_sqlite_.*_t$)' \
+                        > "$OBJ_DIR/sqlite_keep.syms" || true
+                    if [[ -s "$OBJ_DIR/sqlite_keep.syms" ]]; then
+                        "$OBJCOPY" --keep-global-symbols="$OBJ_DIR/sqlite_keep.syms" "$OBJ_DIR/sqlite_final.o"
+                    fi
                 fi
+            else
+                echo "build-runtime: LTO partial link unavailable, falling back to non-LTO objects"
+                $CC "${SQLITE_HOT_FLAGS[@]}" \
+                    -I"$(dirname "$SQLITE_H")" "${SQLITE_DEFS[@]}" \
+                    -c "$OBJ_DIR/sqlite3_all.c" -o "$OBJ_DIR/sqlite3.o"
+                $CC "${COMMON_FLAGS[@]}" -I"$(dirname "$SQLITE_H")" \
+                    -c "$RT_DIR/hphp_sqlite.c" -o "$OBJ_DIR/hphp_sqlite.o"
+                $LD -r -o "$OBJ_DIR/sqlite_final.o" "$OBJ_DIR/hphp_sqlite.o" "$OBJ_DIR/sqlite3.o"
             fi
         else
-            echo "build-runtime: LTO partial link unavailable, falling back to non-LTO objects"
             $CC "${SQLITE_HOT_FLAGS[@]}" \
                 -I"$(dirname "$SQLITE_H")" "${SQLITE_DEFS[@]}" \
                 -c "$OBJ_DIR/sqlite3_all.c" -o "$OBJ_DIR/sqlite3.o"
@@ -240,24 +303,23 @@ EOF
                 -c "$RT_DIR/hphp_sqlite.c" -o "$OBJ_DIR/hphp_sqlite.o"
             $LD -r -o "$OBJ_DIR/sqlite_final.o" "$OBJ_DIR/hphp_sqlite.o" "$OBJ_DIR/sqlite3.o"
         fi
-    else
-        $CC "${SQLITE_HOT_FLAGS[@]}" \
-            -I"$(dirname "$SQLITE_H")" "${SQLITE_DEFS[@]}" \
-            -c "$OBJ_DIR/sqlite3_all.c" -o "$OBJ_DIR/sqlite3.o"
-        $CC "${COMMON_FLAGS[@]}" -I"$(dirname "$SQLITE_H")" \
-            -c "$RT_DIR/hphp_sqlite.c" -o "$OBJ_DIR/hphp_sqlite.o"
-        $LD -r -o "$OBJ_DIR/sqlite_final.o" "$OBJ_DIR/hphp_sqlite.o" "$OBJ_DIR/sqlite3.o"
+        printf '%s\n' "$SQLITE_SIG" > "$SQLITE_STAMP"
     fi
-    printf '%s\n' "$SQLITE_SIG" > "$SQLITE_STAMP"
-fi
 
-# 5. Archive the 5 static libraries
-rm -f "$OUT_DIR"/libhphp_*.a
-$AR rcs "$OUT_DIR/libhphp_rt_st.a"  "$OBJ_DIR/hphp_rt_st.o" "$OBJ_DIR/hphp_abi.o" "${GCOV_OBJS[@]}"
-$AR rcs "$OUT_DIR/libhphp_rt_mt.a"  "$OBJ_DIR/hphp_rt_mt.o" "$OBJ_DIR/hphp_thr.o" "$OBJ_DIR/hphp_abi.o" "${GCOV_OBJS[@]}"
-$AR rcs "$OUT_DIR/libhphp_std.a"    "$OBJ_DIR/hphp_std.o"   "$OBJ_DIR/hphp_ui.o"  "$OBJ_DIR/hphp_wv2.o" "$OBJ_DIR/cpuinfo.o"
-$AR rcs "$OUT_DIR/libhphp_uring.a"  "$OBJ_DIR/hphp_uring.o"
-$AR rcs "$OUT_DIR/libhphp_sqlite.a" "$OBJ_DIR/sqlite_final.o"
+    # 5. Archive the 5 static libraries
+    rm -f "$OUT_DIR"/libhphp_*.a
+    if [[ "$HPHP_LTO" == "1" ]]; then
+        $AR rcs "$OUT_DIR/libhphp_rt_st.a"  "$OBJ_DIR/rt_st_final.o" "${GCOV_OBJS[@]}"
+        $AR rcs "$OUT_DIR/libhphp_rt_mt.a"  "$OBJ_DIR/rt_mt_final.o" "${GCOV_OBJS[@]}"
+        $AR rcs "$OUT_DIR/libhphp_std.a"    "$OBJ_DIR/std_final.o" "$OBJ_DIR/cpuinfo.o"
+    else
+        $AR rcs "$OUT_DIR/libhphp_rt_st.a"  "$OBJ_DIR/hphp_rt_st.o" "$OBJ_DIR/hphp_abi.o" "${GCOV_OBJS[@]}"
+        $AR rcs "$OUT_DIR/libhphp_rt_mt.a"  "$OBJ_DIR/hphp_rt_mt.o" "$OBJ_DIR/hphp_thr.o" "$OBJ_DIR/hphp_abi.o" "${GCOV_OBJS[@]}"
+        $AR rcs "$OUT_DIR/libhphp_std.a"    "$OBJ_DIR/hphp_std.o"   "$OBJ_DIR/hphp_ui.o"  "$OBJ_DIR/hphp_wv2.o" "$OBJ_DIR/cpuinfo.o"
+    fi
+    $AR rcs "$OUT_DIR/libhphp_uring.a"  "$OBJ_DIR/hphp_uring.o"
+    $AR rcs "$OUT_DIR/libhphp_sqlite.a" "$OBJ_DIR/sqlite_final.o"
+fi
 
 echo "build-runtime: archive sizes:"
 for a in libhphp_rt_st.a libhphp_rt_mt.a libhphp_std.a libhphp_uring.a libhphp_sqlite.a; do
@@ -357,7 +419,11 @@ if [[ "$OUT_ST" != "zero-gcc ok" ]]; then
     exit 1
 fi
 
-# Also test linking with MT + uring + sqlite archives (still zero GCC!)
+# Also test linking with MT (or ST in bundle mode) + uring + sqlite archives (still zero GCC!)
+SMOKE_FULL_RT="$OUT_DIR/libhphp_rt_mt.a"
+if [[ "$HPHP_LTO_BUNDLE" == "1" ]]; then
+    SMOKE_FULL_RT="$OUT_DIR/libhphp_rt_st.a"
+fi
 env -i PATH="$SMOKE_DIR/bin" ld -m elf_x86_64 --gc-sections \
     -dynamic-linker /lib64/ld-linux-x86-64.so.2 \
     -o "$SMOKE_DIR/smoke_full" \
@@ -368,7 +434,7 @@ env -i PATH="$SMOKE_DIR/bin" ld -m elf_x86_64 --gc-sections \
     "$OUT_DIR/libhphp_std.a" \
     "$OUT_DIR/libhphp_uring.a" \
     "$OUT_DIR/libhphp_sqlite.a" \
-    "$OUT_DIR/libhphp_rt_mt.a" \
+    "$SMOKE_FULL_RT" \
     --end-group \
     -L/usr/lib/x86_64-linux-gnu -lc -lm \
     /usr/lib/x86_64-linux-gnu/crtn.o

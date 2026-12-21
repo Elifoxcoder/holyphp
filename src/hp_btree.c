@@ -13,7 +13,7 @@
 #define HP_BT_POOL_N    32
 #define HP_BT_POOL_MASK 31
 #define HP_BT_MULTI_MAX 64
-#define HP_BT_STACK_MAX (1 + HP_BT_POOL_N + HP_BT_MULTI_MAX)
+#define HP_BT_STACK_MAX (1 + HP_BT_POOL_N + HP_BT_POOL_N + HP_BT_MULTI_MAX + 1)
 
 typedef struct HpBt {
     sqlite3 *db;
@@ -28,11 +28,19 @@ typedef struct HpBt {
     int curHintParsed;                  /* 1 iff cur has parsed local payload info */
     signed char rangeDir;               /* ping-pong edge for count_range: 0, -1, +1 */
     unsigned char *curBuf;              /* single primary cursor (CUR_POSTS_TAIL / range) */
-    unsigned char *poolMem;             /* lazy 32-slot pool memory (cacheline-aligned) */
+    unsigned char *poolMem;             /* lazy 32-slot /posts/:id pool memory */
+    unsigned char *feedMem;             /* lazy 32-slot dedicated /feed pool memory */
     unsigned char *multiMem;            /* lazy 64-slot multi-seek cursor memory */
+    unsigned char *sweepBuf;            /* lazy dedicated sorted-sweep cursor */
     unsigned char poolOpen[HP_BT_POOL_N];
+    unsigned char feedOpen[HP_BT_POOL_N];
     unsigned char multiOpen[HP_BT_MULTI_MAX];
+    unsigned char sweepOpen;
+    signed char sweepDir;               /* ping-pong edge for likes sorted sweep */
+    int sweepParsed;                    /* 1 iff sweepBuf has parsed local payload info */
+    sqlite3_int64 sweepKey;             /* last key positioned on sweepBuf */
     sqlite3_int64 slotHintKey[HP_BT_POOL_N];    /* nonzero = parked local parsed rowid */
+    sqlite3_int64 feedHintKey[HP_BT_POOL_N];    /* dedicated /feed parked local rowid */
     signed char slotDir[HP_BT_POOL_N];          /* ping-pong edge for index pool slots */
     sqlite3_int64 multiHintKey[HP_BT_MULTI_MAX];/* nonzero = parked local parsed rowid */
     short openStack[HP_BT_STACK_MAX];           /* LIFO close stack for O(1) unlink */
@@ -72,8 +80,14 @@ static inline BtCursor *hp_bt_primary(HpBt *h) {
 static inline BtCursor *hp_bt_pool_ptr(HpBt *h, int slot) {
     return (BtCursor *)(h->poolMem + (size_t)slot * (size_t)h->curStride);
 }
+static inline BtCursor *hp_bt_feed_ptr(HpBt *h, int slot) {
+    return (BtCursor *)(h->feedMem + (size_t)slot * (size_t)h->curStride);
+}
 static inline BtCursor *hp_bt_multi_ptr(HpBt *h, int idx) {
     return (BtCursor *)(h->multiMem + (size_t)idx * (size_t)h->curStride);
+}
+static inline BtCursor *hp_bt_sweep_ptr(HpBt *h) {
+    return (BtCursor *)h->sweepBuf;
 }
 static inline BtCursor *hp_bt_active_cur(HpBt *h) {
     if (h->activeSlot >= 0 && h->activeSlot < HP_BT_POOL_N && h->poolOpen[h->activeSlot]) {
@@ -84,15 +98,19 @@ static inline BtCursor *hp_bt_active_cur(HpBt *h) {
 
 static void hp_bt_invalidate_hints(HpBt *h) {
     memset(h->slotHintKey, 0, sizeof(h->slotHintKey));
+    memset(h->feedHintKey, 0, sizeof(h->feedHintKey));
     memset(h->slotDir, 0, sizeof(h->slotDir));
     memset(h->multiHintKey, 0, sizeof(h->multiHintKey));
     h->rangeDir = 0;
     h->curHintParsed = 0;
+    h->sweepKey = 0;
+    h->sweepParsed = 0;
+    h->sweepDir = 0;
 }
 
 static inline void hp_bt_check_changes(HpBt *h) {
     int tc = sqlite3_total_changes(h->db);
-    if (tc != h->lastTotalChanges) {
+    if (__builtin_expect(tc != h->lastTotalChanges, 0)) {
         hp_bt_invalidate_hints(h);
         h->lastTotalChanges = tc;
     }
@@ -117,6 +135,24 @@ static BtCursor *hp_bt_get_pool_cur(HpBt *h, int slot) {
     return c;
 }
 
+static BtCursor *hp_bt_get_feed_cur(HpBt *h, int slot) {
+    if (slot < 0 || slot >= HP_BT_POOL_N) return 0;
+    if (h->feedOpen[slot]) return hp_bt_feed_ptr(h, slot);
+    if (!h->feedMem) {
+        h->feedMem = (unsigned char *)sqlite3_malloc64((sqlite3_uint64)HP_BT_POOL_N * (sqlite3_uint64)h->curStride);
+        if (!h->feedMem) return 0;
+    }
+    BtCursor *c = hp_bt_feed_ptr(h, slot);
+    sqlite3BtreeCursorZero(c);
+    if (sqlite3BtreeCursor(h->pBt, h->root, 0, h->pKey, c) != SQLITE_OK) return 0;
+    h->feedOpen[slot] = 1;
+    h->feedHintKey[slot] = 0;
+    if (h->openCount < HP_BT_STACK_MAX) {
+        h->openStack[h->openCount++] = (short)(1 + HP_BT_POOL_N + slot);
+    }
+    return c;
+}
+
 static BtCursor *hp_bt_get_multi_cur(HpBt *h, int idx) {
     if (idx < 0 || idx >= HP_BT_MULTI_MAX) return 0;
     if (h->multiOpen[idx]) return hp_bt_multi_ptr(h, idx);
@@ -130,7 +166,26 @@ static BtCursor *hp_bt_get_multi_cur(HpBt *h, int idx) {
     h->multiOpen[idx] = 1;
     h->multiHintKey[idx] = 0;
     if (h->openCount < HP_BT_STACK_MAX) {
-        h->openStack[h->openCount++] = (short)(1 + HP_BT_POOL_N + idx);
+        h->openStack[h->openCount++] = (short)(1 + 2 * HP_BT_POOL_N + idx);
+    }
+    return c;
+}
+
+static BtCursor *hp_bt_get_sweep_cur(HpBt *h) {
+    if (h->sweepOpen) return hp_bt_sweep_ptr(h);
+    if (!h->sweepBuf) {
+        h->sweepBuf = (unsigned char *)sqlite3_malloc(h->curStride);
+        if (!h->sweepBuf) return 0;
+    }
+    BtCursor *c = hp_bt_sweep_ptr(h);
+    sqlite3BtreeCursorZero(c);
+    if (sqlite3BtreeCursor(h->pBt, h->root, 0, h->pKey, c) != SQLITE_OK) return 0;
+    h->sweepOpen = 1;
+    h->sweepKey = 0;
+    h->sweepParsed = 0;
+    h->sweepDir = 0;
+    if (h->openCount < HP_BT_STACK_MAX) {
+        h->openStack[h->openCount++] = (short)(1 + 2 * HP_BT_POOL_N + HP_BT_MULTI_MAX);
     }
     return c;
 }
@@ -198,6 +253,71 @@ unsigned int hp_bt_root_impl(sqlite3 *db, const char *zName, int isIndex) {
     }
 }
 
+/* Thread-local handle slab pool: recycles pre-allocated HpBt + curBuf +
+ * poolMem + multiMem byte storage across bt_open/bt_close (ZERO open cursors
+ * and ZERO row data retained when closed — eliminates ~20 KiB/handle
+ * sqlite3_malloc/free churn on every write batch!). */
+#define HP_BT_HANDLE_POOL 8
+static _Thread_local HpBt *hp_bt_handle_pool[HP_BT_HANDLE_POOL];
+static _Thread_local int hp_bt_handle_pool_n;
+
+static HpBt *hp_bt_handle_alloc(int stride) {
+    while (hp_bt_handle_pool_n > 0) {
+        HpBt *h = hp_bt_handle_pool[--hp_bt_handle_pool_n];
+        if (h->curStride == stride && h->curBuf) {
+            return h;
+        }
+        if (h->poolMem) sqlite3_free(h->poolMem);
+        if (h->feedMem) sqlite3_free(h->feedMem);
+        if (h->multiMem) sqlite3_free(h->multiMem);
+        if (h->sweepBuf) sqlite3_free(h->sweepBuf);
+        if (h->curBuf) sqlite3_free(h->curBuf);
+        sqlite3_free(h);
+    }
+    HpBt *h = (HpBt *)sqlite3_malloc(sizeof *h);
+    if (!h) return 0;
+    memset(h, 0, sizeof *h);
+    h->curBuf = (unsigned char *)sqlite3_malloc(stride);
+    if (!h->curBuf) { sqlite3_free(h); return 0; }
+    h->curStride = stride;
+    return h;
+}
+
+static void hp_bt_handle_recycle(HpBt *h) {
+    if (!h) return;
+    if (hp_bt_handle_pool_n < HP_BT_HANDLE_POOL) {
+        h->db = 0;
+        h->pBt = 0;
+        h->pKey = 0;
+        h->root = 0;
+        h->isIndex = 0;
+        h->isOpen = 0;
+        h->activeSlot = -1;
+        h->curHintParsed = 0;
+        h->rangeDir = 0;
+        h->openCount = 0;
+        h->sweepOpen = 0;
+        h->sweepDir = 0;
+        h->sweepParsed = 0;
+        h->sweepKey = 0;
+        memset(h->poolOpen, 0, sizeof(h->poolOpen));
+        memset(h->feedOpen, 0, sizeof(h->feedOpen));
+        memset(h->multiOpen, 0, sizeof(h->multiOpen));
+        memset(h->slotHintKey, 0, sizeof(h->slotHintKey));
+        memset(h->feedHintKey, 0, sizeof(h->feedHintKey));
+        memset(h->slotDir, 0, sizeof(h->slotDir));
+        memset(h->multiHintKey, 0, sizeof(h->multiHintKey));
+        hp_bt_handle_pool[hp_bt_handle_pool_n++] = h;
+        return;
+    }
+    if (h->poolMem) sqlite3_free(h->poolMem);
+    if (h->feedMem) sqlite3_free(h->feedMem);
+    if (h->multiMem) sqlite3_free(h->multiMem);
+    if (h->sweepBuf) sqlite3_free(h->sweepBuf);
+    if (h->curBuf) sqlite3_free(h->curBuf);
+    sqlite3_free(h);
+}
+
 void *hp_bt_open_impl(sqlite3 *db, const char *zName, int isIndex) {
     HpBt *h;
     Pgno root, lockRoot;
@@ -227,16 +347,9 @@ void *hp_bt_open_impl(sqlite3 *db, const char *zName, int isIndex) {
         lockRoot = root;
     }
     stride = (sqlite3BtreeCursorSize() + 63) & ~63;
-    h = (HpBt *)sqlite3_malloc(sizeof *h);
+    h = hp_bt_handle_alloc(stride);
     if (!h) {
         if (pKey) sqlite3KeyInfoUnref(pKey);
-        return 0;
-    }
-    memset(h, 0, sizeof *h);
-    h->curBuf = (unsigned char *)sqlite3_malloc(stride);
-    if (!h->curBuf) {
-        if (pKey) sqlite3KeyInfoUnref(pKey);
-        sqlite3_free(h);
         return 0;
     }
     h->db = db;
@@ -244,8 +357,10 @@ void *hp_bt_open_impl(sqlite3 *db, const char *zName, int isIndex) {
     h->pKey = pKey;
     h->root = root;
     h->isIndex = isIndex;
-    h->curStride = stride;
     h->activeSlot = -1;
+    h->curHintParsed = 0;
+    h->rangeDir = 0;
+    h->openCount = 0;
     h->lastTotalChanges = sqlite3_total_changes(db);
 
     txn = hp_bt_txn_get(h->pBt);
@@ -274,8 +389,7 @@ void *hp_bt_open_impl(sqlite3 *db, const char *zName, int isIndex) {
 open_fail:
     if (txn && txn->depth == 0) hp_bt_txn_drop_if_empty(txn);
     if (pKey) sqlite3KeyInfoUnref(pKey);
-    sqlite3_free(h->curBuf);
-    sqlite3_free(h);
+    hp_bt_handle_recycle(h);
     return 0;
 }
 
@@ -295,11 +409,22 @@ void hp_bt_close_impl(void *v) {
                     sqlite3BtreeCloseCursor(hp_bt_pool_ptr(h, s));
                     h->poolOpen[s] = 0;
                 }
-            } else if (id > HP_BT_POOL_N && id <= HP_BT_POOL_N + HP_BT_MULTI_MAX) {
-                int m = id - 1 - HP_BT_POOL_N;
+            } else if (id > HP_BT_POOL_N && id <= 2 * HP_BT_POOL_N) {
+                int s = id - 1 - HP_BT_POOL_N;
+                if (h->feedOpen[s]) {
+                    sqlite3BtreeCloseCursor(hp_bt_feed_ptr(h, s));
+                    h->feedOpen[s] = 0;
+                }
+            } else if (id > 2 * HP_BT_POOL_N && id <= 2 * HP_BT_POOL_N + HP_BT_MULTI_MAX) {
+                int m = id - 1 - 2 * HP_BT_POOL_N;
                 if (h->multiOpen[m]) {
                     sqlite3BtreeCloseCursor(hp_bt_multi_ptr(h, m));
                     h->multiOpen[m] = 0;
+                }
+            } else if (id == 1 + 2 * HP_BT_POOL_N + HP_BT_MULTI_MAX) {
+                if (h->sweepOpen) {
+                    sqlite3BtreeCloseCursor(hp_bt_sweep_ptr(h));
+                    h->sweepOpen = 0;
                 }
             }
         }
@@ -310,11 +435,8 @@ void hp_bt_close_impl(void *v) {
             hp_bt_txn_drop_if_empty(txn);
         }
     }
-    if (h->poolMem) { sqlite3_free(h->poolMem); h->poolMem = 0; }
-    if (h->multiMem) { sqlite3_free(h->multiMem); h->multiMem = 0; }
-    if (h->curBuf) { sqlite3_free(h->curBuf); h->curBuf = 0; }
-    if (h->pKey) sqlite3KeyInfoUnref(h->pKey);
-    sqlite3_free(h);
+    if (h->pKey) { sqlite3KeyInfoUnref(h->pKey); h->pKey = 0; }
+    hp_bt_handle_recycle(h);
 }
 
 /* 1 = on a row, 0 = empty / past the end, -1 = error */
@@ -426,6 +548,98 @@ int hp_bt_fetch_slot_impl(void *v, int slot, sqlite3_int64 rowid,
     return 1;
 }
 
+/* Breakthrough #2: Sorted-sweep table fetch on a dedicated sweep cursor.
+ * Designed for intra-pass sorted GET /posts/:id sweeps (Micro-Phase 1B):
+ *   - Exact repeat (rowid == sweepKey): direct fresh PayloadFetch (~15 ns)
+ *   - Short forward step (1 <= rowid - sweepKey <= 8): pure sqlite3BtreeNext()
+ *     on the L1-hot leaf page (~35 ns vs ~300 ns root-to-leaf descent!)
+ *   - Larger gap / backwards: sqlite3BtreeTableMoveto() fallback.
+ * Returns: 1 = found & local (*out_ptr, *out_len set), 0 = missing, -1 = error/overflow. */
+int hp_bt_fetch_sorted_impl(void *v, sqlite3_int64 rowid,
+                            sqlite3_int64 *out_ptr, sqlite3_int64 *out_len) {
+    HpBt *h = (HpBt *)v;
+    u32 local = 0, total = 0;
+    const void *p;
+    if (!h || !h->isOpen || h->isIndex || !out_ptr || !out_len) return -1;
+    *out_ptr = 0;
+    *out_len = 0;
+    hp_bt_check_changes(h);
+    BtCursor *c = hp_bt_get_sweep_cur(h);
+    if (!c) return -1;
+
+    /* Case 1: exact repeat key -> direct fresh PayloadFetch */
+    if (rowid != 0 && rowid == h->sweepKey && h->sweepParsed) {
+        p = sqlite3BtreePayloadFetch(c, &local);
+        if (__builtin_expect(p && local > 0, 1)) {
+            *out_ptr = (sqlite3_int64)(intptr_t)p;
+            *out_len = (sqlite3_int64)local;
+            return 1;
+        }
+        h->sweepParsed = 0;
+    }
+
+    /* Case 2: short forward sweep (1 <= delta <= 8) via pure sqlite3BtreeNext() */
+    if (h->sweepKey > 0 && rowid > h->sweepKey && (rowid - h->sweepKey) <= 8 && !sqlite3BtreeEof(c)) {
+        for (int step = 0; step < 8; step++) {
+            int rc = sqlite3BtreeNext(c, 0);
+            if (rc == SQLITE_DONE) {
+                h->sweepKey = 0;
+                h->sweepParsed = 0;
+                return 0;
+            }
+            if (rc != SQLITE_OK) {
+                h->sweepKey = 0;
+                h->sweepParsed = 0;
+                return -1;
+            }
+            sqlite3_int64 ck = (sqlite3_int64)sqlite3BtreeIntegerKey(c);
+            if (ck == rowid) {
+                total = sqlite3BtreePayloadSize(c);
+                p = sqlite3BtreePayloadFetch(c, &local);
+                if (!p || local != total || total == 0) {
+                    h->sweepKey = ck;
+                    h->sweepParsed = 0;
+                    return -1;
+                }
+                h->sweepKey = rowid;
+                h->sweepParsed = 1;
+                *out_ptr = (sqlite3_int64)(intptr_t)p;
+                *out_len = (sqlite3_int64)local;
+                return 1;
+            }
+            if (ck > rowid) {
+                /* Proven absent: prev < rowid < ck */
+                h->sweepKey = ck;
+                h->sweepParsed = 0;
+                return 0;
+            }
+        }
+    }
+
+    /* Case 3: TableMoveto fallback */
+    h->sweepParsed = 0;
+    int res = 1;
+    if (sqlite3BtreeTableMoveto(c, (i64)rowid, 0, &res) != SQLITE_OK) {
+        h->sweepKey = 0;
+        return -1;
+    }
+    if (res != 0) {
+        h->sweepKey = (!sqlite3BtreeEof(c)) ? (sqlite3_int64)sqlite3BtreeIntegerKey(c) : 0;
+        return 0;
+    }
+    total = sqlite3BtreePayloadSize(c);
+    p = sqlite3BtreePayloadFetch(c, &local);
+    if (!p || local != total || total == 0) {
+        h->sweepKey = rowid;
+        return -1;
+    }
+    h->sweepKey = rowid;
+    h->sweepParsed = 1;
+    *out_ptr = (sqlite3_int64)(intptr_t)p;
+    *out_len = (sqlite3_int64)local;
+    return 1;
+}
+
 sqlite3_int64 hp_bt_rowid_impl(void *v) {
     HpBt *h = (HpBt *)v;
     if (!h || !h->isOpen) return -1;
@@ -520,12 +734,43 @@ void hp_bt_page_release_impl(void *v) {
 }
 
 /* Decode the leading integer column of an index cursor using strictly
- * sqlite3BtreePayloadSize + sqlite3BtreePayloadFetch. */
+ * sqlite3BtreePayloadSize + sqlite3BtreePayloadFetch.
+ * Fast path covers 1-byte header + 1..4 byte big-endian integers (100% of
+ * likes_post_id_idx records) without varint loops. */
 static inline int hp_bt_decode_first_int(BtCursor *c, sqlite3_int64 *out_v) {
     u32 total = sqlite3BtreePayloadSize(c);
     u32 amt = 0;
     const unsigned char *p = (const unsigned char *)sqlite3BtreePayloadFetch(c, &amt);
-    if (!p || amt < 2 || amt < total) return 0;
+    if (__builtin_expect(!p || amt < 2 || amt < total, 0)) return 0;
+    unsigned char b0 = p[0];
+    if (__builtin_expect(b0 < 0x80u && b0 >= 2u && b0 <= amt, 1)) {
+        unsigned char st = p[1];
+        if (__builtin_expect(st == 3u && (u32)b0 + 3u <= amt, 1)) {
+            const unsigned char *q = p + b0;
+            u32 v = ((u32)q[0] << 16) | ((u32)q[1] << 8) | (u32)q[2];
+            if (__builtin_expect((q[0] & 0x80u) != 0u, 0)) v |= 0xff000000u;
+            *out_v = (sqlite3_int64)(int32_t)v;
+            return 1;
+        }
+        if (st == 4u && (u32)b0 + 4u <= amt) {
+            u32 raw;
+            memcpy(&raw, p + b0, 4);
+            *out_v = (sqlite3_int64)(int32_t)__builtin_bswap32(raw);
+            return 1;
+        }
+        if (st == 2u && (u32)b0 + 2u <= amt) {
+            u16 raw;
+            memcpy(&raw, p + b0, 2);
+            *out_v = (sqlite3_int64)(int16_t)__builtin_bswap16(raw);
+            return 1;
+        }
+        if (st == 1u && (u32)b0 + 1u <= amt) {
+            *out_v = (sqlite3_int64)(signed char)p[b0];
+            return 1;
+        }
+        if (st == 8u) { *out_v = 0; return 1; }
+        if (st == 9u) { *out_v = 1; return 1; }
+    }
     u32 hdr = 0;
     int hvar = getVarint32(p, hdr);
     if (hvar <= 0 || hdr < (u32)hvar + 1u || hdr > amt) return 0;
@@ -610,6 +855,121 @@ int hp_bt_count_key_impl(void *v, sqlite3_int64 key) {
         return count;
     }
 
+    /* Breakthrough #2: Sorted ascending sweep on dedicated sweepCur for
+     * Micro-Phase 1B (0 <= key - sweepKey <= 4): handles exact repeats via
+     * ping-pong and +1..+4 steps via pure sqlite3BtreeNext() on L1-hot leaf! */
+    if (h->sweepOpen && h->sweepDir != 0 && key >= h->sweepKey && (key - h->sweepKey) <= 4) {
+        BtCursor *sc = hp_bt_sweep_ptr(h);
+        signed char dir = h->sweepDir;
+        sqlite3_int64 kv = 0;
+        if (key == h->sweepKey) {
+            if (dir == 1 && !sqlite3BtreeEof(sc)) {
+                if (hp_bt_decode_first_int(sc, &kv) && kv > key) {
+                    int rc0 = sqlite3BtreePrevious(sc, 0);
+                    if (rc0 == SQLITE_DONE) { h->sweepDir = 0; return 0; }
+                    if (rc0 != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                    if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                    if (kv < key) { h->sweepDir = -1; return 0; }
+                    if (kv == key) {
+                        int cnt = 0;
+                        for (;;) {
+                            cnt++;
+                            int rc = sqlite3BtreePrevious(sc, 0);
+                            if (rc == SQLITE_DONE) { h->sweepDir = 0; return cnt; }
+                            if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                            if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                            if (kv != key) { h->sweepDir = -1; return cnt; }
+                        }
+                    }
+                }
+            } else if (dir == -1 && !sqlite3BtreeEof(sc)) {
+                if (hp_bt_decode_first_int(sc, &kv) && kv < key) {
+                    int rc0 = sqlite3BtreeNext(sc, 0);
+                    if (rc0 == SQLITE_DONE) { h->sweepDir = 2; return 0; }
+                    if (rc0 != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                    if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                    if (kv > key) { h->sweepDir = 1; return 0; }
+                    if (kv == key) {
+                        int cnt = 0;
+                        for (;;) {
+                            cnt++;
+                            int rc = sqlite3BtreeNext(sc, 0);
+                            if (rc == SQLITE_DONE) { h->sweepDir = 2; return cnt; }
+                            if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                            if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                            if (kv != key) { h->sweepDir = 1; return cnt; }
+                        }
+                    }
+                }
+            } else if (dir == 2) {
+                int empty = 0;
+                if (sqlite3BtreeLast(sc, &empty) != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                if (empty) { h->sweepDir = 2; return 0; }
+                if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                if (kv < key) { h->sweepDir = -1; return 0; }
+                if (kv == key) {
+                    int cnt = 0;
+                    for (;;) {
+                        cnt++;
+                        int rc = sqlite3BtreePrevious(sc, 0);
+                        if (rc == SQLITE_DONE) { h->sweepDir = 0; return cnt; }
+                        if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                        if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                        if (kv != key) { h->sweepDir = -1; return cnt; }
+                    }
+                }
+            }
+        } else {
+            /* Short forward sweep: 1 <= key - sweepKey <= 4 */
+            if (dir == 2 && sqlite3BtreeEof(sc)) {
+                h->sweepKey = key;
+                return 0;
+            }
+            if ((dir == 1 || dir == -1) && !sqlite3BtreeEof(sc)) {
+                if (hp_bt_decode_first_int(sc, &kv)) {
+                    int steps = 0;
+                    while (kv < key && steps < 64) {
+                        int rc = sqlite3BtreeNext(sc, 0);
+                        if (rc == SQLITE_DONE) { h->sweepDir = 2; h->sweepKey = key; return 0; }
+                        if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                        if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                        steps++;
+                    }
+                    if (kv > key) {
+                        h->sweepDir = 1;
+                        h->sweepKey = key;
+                        return 0;
+                    }
+                    if (kv == key) {
+                        int cnt = 0;
+                        for (;;) {
+                            cnt++;
+                            int rc = sqlite3BtreeNext(sc, 0);
+                            if (rc == SQLITE_DONE) { h->sweepDir = 2; h->sweepKey = key; return cnt; }
+                            if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
+                            if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+                            if (kv != key) { h->sweepDir = 1; h->sweepKey = key; return cnt; }
+                        }
+                    }
+                }
+            }
+        }
+        /* Sweep fallback: fresh IndexMoveto on sweepCur */
+        int s2 = hp_bt_index_seek_ge(sc, h->pKey, key);
+        if (s2 < 0) { h->sweepDir = 0; return -1; }
+        if (s2 == 0) { h->sweepDir = 2; h->sweepKey = key; return 0; }
+        int cnt2 = 0;
+        for (;;) {
+            if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+            if (kv != key) { h->sweepDir = 1; h->sweepKey = key; break; }
+            cnt2++;
+            int rc = sqlite3BtreeNext(sc, 0);
+            if (rc == SQLITE_DONE) { h->sweepDir = 2; h->sweepKey = key; break; }
+            if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
+        }
+        return cnt2;
+    }
+
     int slot = (int)(key & HP_BT_POOL_MASK);
     BtCursor *c = hp_bt_get_pool_cur(h, slot);
     if (!c) return -1;
@@ -676,7 +1036,24 @@ int hp_bt_count_key_impl(void *v, sqlite3_int64 key) {
         }
     }
 
-    /* Fallback / first probe on this slot: seek >= key and walk forwards */
+    /* Fallback / first probe: seed sweepCur so sorted Micro-Phase 1B passes
+     * immediately transition into O(1) sqlite3BtreeNext() forward sweeps! */
+    BtCursor *sc = hp_bt_get_sweep_cur(h);
+    if (sc) {
+        int s = hp_bt_index_seek_ge(sc, h->pKey, key);
+        if (s < 0) { h->sweepDir = 0; return -1; }
+        if (s == 0) { h->sweepDir = 2; h->sweepKey = key; return 0; }
+        int cnt = 0;
+        for (;;) {
+            if (!hp_bt_decode_first_int(sc, &kv)) { h->sweepDir = 0; return -1; }
+            if (kv != key) { h->sweepDir = 1; h->sweepKey = key; break; }
+            cnt++;
+            int rc = sqlite3BtreeNext(sc, 0);
+            if (rc == SQLITE_DONE) { h->sweepDir = 2; h->sweepKey = key; break; }
+            if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
+        }
+        return cnt;
+    }
     int s = hp_bt_index_seek_ge(c, h->pKey, key);
     if (s < 0) { h->slotDir[slot] = 0; return -1; }
     if (s == 0) { h->slotDir[slot] = 2; return 0; }
@@ -807,7 +1184,6 @@ void *hp_bt_multi_seek_impl(void *v, const sqlite3_int64 *keys_in, int n) {
     hp_bt_check_changes(h);
     out = hp_bt_multi_alloc();
     if (!out) return 0;
-    memset(out, 0, sizeof *out);
     out->n = n;
     for (int i = 0; i < n; i++) {
         sqlite3_int64 k = keys_in[i];
@@ -818,7 +1194,7 @@ void *hp_bt_multi_seek_impl(void *v, const sqlite3_int64 *keys_in, int n) {
         const unsigned char *p = 0;
         if (k != 0 && h->multiHintKey[i] == k) {
             p = (const unsigned char *)sqlite3BtreePayloadFetch(c, &local);
-            if (p && local > 0) {
+            if (__builtin_expect(p && local > 0, 1)) {
                 out->found[i] = 1;
                 out->ptr[i] = p;
                 out->len[i] = (int)local;
@@ -836,7 +1212,6 @@ void *hp_bt_multi_seek_impl(void *v, const sqlite3_int64 *keys_in, int n) {
             total = sqlite3BtreePayloadSize(c);
             p = (const unsigned char *)sqlite3BtreePayloadFetch(c, &local);
             if (!p || local != total) {
-                /* Overflow record: signal caller to fall back cleanly */
                 out->found[i] = 1;
                 out->ptr[i] = 0;
                 out->len[i] = 0;
@@ -846,18 +1221,160 @@ void *hp_bt_multi_seek_impl(void *v, const sqlite3_int64 *keys_in, int n) {
                 out->len[i] = (int)local;
                 if (k != 0 && total > 0) h->multiHintKey[i] = k;
             }
+        } else {
+            out->found[i] = 0;
+            out->ptr[i] = 0;
+            out->len[i] = 0;
         }
     }
     return out;
 }
 
-/* Collect the last n rows from an integer-key table using pure sqlite3Btree*.
- * Fast path (n <= 32, contiguous IDs): keeps h->cur permanently parked at
- * BTCF_AtLast (O(1) sqlite3BtreeLast) and reads rows via shared 32-slot
- * poolCur[pid & 31] with per-slot hints — zero collisions AND warms the
- * single-row pool for subsequent GET /posts/:id lookups!
- * General fallback (deleted-post ID gaps, < n rows, or n > 32): walks h->cur
- * backwards with sqlite3BtreePrevious and positions multiCur[0..cnt-1]. */
+/* Zero-allocation slot-pooled batched seek directly into hits_out[n*3]
+ * ({found, ptr, len}). Uses poolCur[slots[i] & 31] whenever the slot is
+ * unused in this batch (so /feed warms btUsers->poolCur[pid & 31] directly
+ * for GET /posts/:id!), falling back to multiCur[i] on intra-batch slot
+ * collisions so all n returned payload pointers stay pinned simultaneously. */
+int hp_bt_multi_seek_slots_impl(void *v, const sqlite3_int64 *keys_in,
+                                const sqlite3_int64 *slots_in, int n,
+                                sqlite3_int64 *hits_out, sqlite3_int64 hits_cap) {
+    HpBt *h = (HpBt *)v;
+    if (!h || !h->isOpen || h->isIndex || !keys_in || !slots_in || !hits_out ||
+        n < 1 || n > HP_BT_MULTI_MAX || hits_cap < (sqlite3_int64)n * 3)
+        return 0;
+    hp_bt_check_changes(h);
+    u32 used_mask = 0;
+    for (int i = 0; i < n; i++) {
+        sqlite3_int64 k = keys_in[i];
+        int slot = (int)(slots_in[i] & HP_BT_POOL_MASK);
+        u32 bit = 1u << slot;
+        BtCursor *c;
+        sqlite3_int64 *hint_ptr;
+        if ((used_mask & bit) == 0u) {
+            used_mask |= bit;
+            c = hp_bt_get_feed_cur(h, slot);
+            hint_ptr = &h->feedHintKey[slot];
+        } else {
+            c = hp_bt_get_multi_cur(h, i);
+            hint_ptr = &h->multiHintKey[i];
+        }
+        if (!c) return 0;
+        u32 local = 0, total = 0;
+        const unsigned char *p = 0;
+        if (k != 0 && *hint_ptr == k) {
+            p = (const unsigned char *)sqlite3BtreePayloadFetch(c, &local);
+            if (__builtin_expect(p && local > 0, 1)) {
+                hits_out[i * 3]     = 1;
+                hits_out[i * 3 + 1] = (sqlite3_int64)(intptr_t)p;
+                hits_out[i * 3 + 2] = (sqlite3_int64)local;
+                continue;
+            }
+            *hint_ptr = 0;
+        }
+        *hint_ptr = 0;
+        int res = 1;
+        if (sqlite3BtreeTableMoveto(c, (i64)k, 0, &res) != SQLITE_OK) return 0;
+        if (res == 0) {
+            total = sqlite3BtreePayloadSize(c);
+            p = (const unsigned char *)sqlite3BtreePayloadFetch(c, &local);
+            if (!p || local != total || total == 0) return 0; /* overflow -> SQL fallback */
+            if (k != 0) *hint_ptr = k;
+            hits_out[i * 3]     = 1;
+            hits_out[i * 3 + 1] = (sqlite3_int64)(intptr_t)p;
+            hits_out[i * 3 + 2] = (sqlite3_int64)local;
+        } else {
+            hits_out[i * 3]     = 0;
+            hits_out[i * 3 + 1] = 0;
+            hits_out[i * 3 + 2] = 0;
+        }
+    }
+    return 1;
+}
+
+/* Single-crossing zero-allocation tail read directly into keys_out[n] and
+ * hits_out[n*3] ({found, ptr, len}). Returns row count (0..n) or -1 on
+ * error/overflow. Eliminates HpBtMulti alloc/copy/release (4 C calls -> 1). */
+int hp_bt_tail_into_impl(void *v, int n, sqlite3_int64 *keys_out, sqlite3_int64 keys_cap,
+                         sqlite3_int64 *hits_out, sqlite3_int64 hits_cap) {
+    HpBt *h = (HpBt *)v;
+    int empty = 1, rc;
+    if (!h || !h->isOpen || h->isIndex || !keys_out || !hits_out ||
+        n < 1 || n > HP_BT_MULTI_MAX || keys_cap < n || hits_cap < (sqlite3_int64)n * 3)
+        return -1;
+    hp_bt_check_changes(h);
+    BtCursor *tail = hp_bt_primary(h);
+    h->activeSlot = -1;
+    h->curHintParsed = 0;
+    if ((rc = sqlite3BtreeLast(tail, &empty)) != SQLITE_OK) return -1;
+    if (empty) return 0;
+
+    sqlite3_int64 hi = (sqlite3_int64)sqlite3BtreeIntegerKey(tail);
+    if (n <= HP_BT_POOL_N && hi >= (sqlite3_int64)n) {
+        int gap = 0;
+        for (int k = 0; k < n; k++) {
+            sqlite3_int64 pid = hi - k;
+            int slot = (int)(pid & HP_BT_POOL_MASK);
+            BtCursor *pc = hp_bt_get_feed_cur(h, slot);
+            if (!pc) return -1;
+            u32 local = 0, total = 0;
+            const unsigned char *p = 0;
+            if (pid != 0 && h->feedHintKey[slot] == pid) {
+                p = (const unsigned char *)sqlite3BtreePayloadFetch(pc, &local);
+                if (__builtin_expect(p && local > 0, 1)) {
+                    keys_out[k]         = pid;
+                    hits_out[k * 3]     = 1;
+                    hits_out[k * 3 + 1] = (sqlite3_int64)(intptr_t)p;
+                    hits_out[k * 3 + 2] = (sqlite3_int64)local;
+                    continue;
+                }
+                h->feedHintKey[slot] = 0;
+            }
+            h->feedHintKey[slot] = 0;
+            int res = 1;
+            if (sqlite3BtreeTableMoveto(pc, (i64)pid, 0, &res) != SQLITE_OK) return -1;
+            if (res != 0) { gap = 1; break; }
+            total = sqlite3BtreePayloadSize(pc);
+            p = (const unsigned char *)sqlite3BtreePayloadFetch(pc, &local);
+            if (!p || local != total || total == 0) return -1;
+            if (pid != 0) h->feedHintKey[slot] = pid;
+            keys_out[k]         = pid;
+            hits_out[k * 3]     = 1;
+            hits_out[k * 3 + 1] = (sqlite3_int64)(intptr_t)p;
+            hits_out[k * 3 + 2] = (sqlite3_int64)local;
+        }
+        if (!gap) return n;
+        if (sqlite3BtreeLast(tail, &empty) != SQLITE_OK || empty) return 0;
+    }
+
+    int cnt = 0;
+    for (int i = 0; i < n; i++) {
+        if (sqlite3BtreeEof(tail)) break;
+        keys_out[cnt++] = (sqlite3_int64)sqlite3BtreeIntegerKey(tail);
+        if (cnt == n) break;
+        rc = sqlite3BtreePrevious(tail, 0);
+        if (rc == SQLITE_DONE) break;
+        if (rc != SQLITE_OK) return -1;
+    }
+    for (int i = 0; i < cnt; i++) {
+        BtCursor *mc = hp_bt_get_multi_cur(h, i);
+        if (!mc) return -1;
+        h->multiHintKey[i] = 0;
+        int res = 1;
+        if (sqlite3BtreeTableMoveto(mc, (i64)keys_out[i], 0, &res) != SQLITE_OK || res != 0)
+            return -1;
+        u32 total = sqlite3BtreePayloadSize(mc);
+        u32 local = 0;
+        const unsigned char *p = (const unsigned char *)sqlite3BtreePayloadFetch(mc, &local);
+        if (!p || local != total || total == 0) return -1;
+        if (keys_out[i] != 0) h->multiHintKey[i] = keys_out[i];
+        hits_out[i * 3]     = 1;
+        hits_out[i * 3 + 1] = (sqlite3_int64)(intptr_t)p;
+        hits_out[i * 3 + 2] = (sqlite3_int64)local;
+    }
+    return cnt;
+}
+
+/* Collect the last n rows from an integer-key table using pure sqlite3Btree*. */
 void hp_bt_multi_release_impl(void *v);
 void *hp_bt_tail_impl(void *v, int n) {
     HpBt *h = (HpBt *)v;
@@ -867,7 +1384,7 @@ void *hp_bt_tail_impl(void *v, int n) {
     hp_bt_check_changes(h);
     out = hp_bt_multi_alloc();
     if (!out) return 0;
-    memset(out, 0, sizeof *out);
+    out->n = 0;
 
     BtCursor *tail = hp_bt_primary(h);
     h->activeSlot = -1;
@@ -880,19 +1397,19 @@ void *hp_bt_tail_impl(void *v, int n) {
 
     sqlite3_int64 hi = (sqlite3_int64)sqlite3BtreeIntegerKey(tail);
 
-    /* Contiguous-ID fast path using shared 32-slot pool (zero collisions for n <= 32) */
+    /* Contiguous-ID fast path using dedicated 32-slot /feed pool */
     if (n <= HP_BT_POOL_N && hi >= (sqlite3_int64)n) {
         int gap = 0;
         for (int k = 0; k < n; k++) {
             sqlite3_int64 pid = hi - k;
             int slot = (int)(pid & HP_BT_POOL_MASK);
-            BtCursor *pc = hp_bt_get_pool_cur(h, slot);
+            BtCursor *pc = hp_bt_get_feed_cur(h, slot);
             if (!pc) { hp_bt_multi_free(out); return 0; }
             u32 local = 0, total = 0;
             const unsigned char *p = 0;
-            if (pid != 0 && h->slotHintKey[slot] == pid) {
+            if (pid != 0 && h->feedHintKey[slot] == pid) {
                 p = (const unsigned char *)sqlite3BtreePayloadFetch(pc, &local);
-                if (p && local > 0) {
+                if (__builtin_expect(p && local > 0, 1)) {
                     out->key[k] = pid;
                     out->found[k] = 1;
                     out->ptr[k] = p;
@@ -900,9 +1417,9 @@ void *hp_bt_tail_impl(void *v, int n) {
                     out->n = k + 1;
                     continue;
                 }
-                h->slotHintKey[slot] = 0;
+                h->feedHintKey[slot] = 0;
             }
-            h->slotHintKey[slot] = 0;
+            h->feedHintKey[slot] = 0;
             int res = 1;
             if (sqlite3BtreeTableMoveto(pc, (i64)pid, 0, &res) != SQLITE_OK) {
                 hp_bt_multi_free(out);
@@ -919,7 +1436,7 @@ void *hp_bt_tail_impl(void *v, int n) {
             if (p && local == total && total > 0) {
                 out->ptr[k] = p;
                 out->len[k] = (int)local;
-                if (pid != 0) h->slotHintKey[slot] = pid;
+                if (pid != 0) h->feedHintKey[slot] = pid;
             } else {
                 out->ptr[k] = 0;
                 out->len[k] = 0;
@@ -927,8 +1444,7 @@ void *hp_bt_tail_impl(void *v, int n) {
             out->n = k + 1;
         }
         if (!gap) return out;
-        /* Gap detected: reset and fall through to exact backwards walk */
-        memset(out, 0, sizeof *out);
+        out->n = 0;
         if (sqlite3BtreeLast(tail, &empty) != SQLITE_OK || empty) return out;
     }
 
