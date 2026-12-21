@@ -9,6 +9,20 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 2.5.0 — 2026-12-21
+
+- **Self-Hosted Native x86-64 Compiler (`-O3` & Codegen Upgrades):**
+  - Added `-O3` optimization level (`hphp build -O3` / `HPHP_OPT=-O3`) with leaf-only expanded inlining, 4× counted-loop unrolling for raw/field loads, large-function single-def Mem2Reg & demanded-bits, dominator-based non-null raw pointer propagation, and redundant mask folding.
+  - Added `u16_at`/`u32_at` (`load.u16`/`load.u32` IR + `movzwq` encoding) with constant-index `disp` folding, linear-scan regalloc copy-affinity hints and `i32` constant rematerialization, plus optional `HPHP_LD_EXTRA` linker flags.
+- **SQLite 3.54.1, Pure B-Tree Driver & Streaming WAL Checkpointing:**
+  - Upgraded vendored stock SQLite amalgamation to **3.54.1** and rewrote `src/hp_btree.c` to use pure `sqlite3Btree*` read cursor APIs (`bt_seek_slot`, `bt_fetch_slot`, `bt_check_tail_parity`).
+  - Added 2 MiB THP-backed `PCACHE2` page cache slab (`sqlite_configure_cache`, `sqlite_drop_os_cache`), streaming async WAL checkpointing (`sync_file_range` + `posix_fadvise(DONTNEED)`), and LTO/PGO runtime build support in `scripts/build-runtime.sh`.
+- **`io_uring` Zero-Copy, Runtime Fast Paths & Stage-0 Bootstrap:**
+  - Hardened `HPHP_RECV_ZEROCOPY=1` with sentinel RC + deferred-free drain and single-syscall `io_uring` taskrun batching.
+  - Added fused HTTP/JWT/JSON/UTC/StringBuilder fast paths (`http_parse_req`, `jwt_auth_range`, `json_parse_post_body`, `utc_now_iso`, `sb_utc_now`, `sb_reset`, `sb_http_header`, `mlock_hot_text`).
+  - Replaced Stage-0 C compiler O(N²) string interner with an 8192-bucket hash table and fixed GCC 13+ `-Wint-conversion` on bitwise NOT for dramatically faster clean-box bootstrapping.
+  - Added source-only `hphp-12-dollar/` high-throughput reference server.
+
 ## 2.4.0 — 2026-12-20
 
 - **HolyUI 1.2.0 — Cursors, Themes, and Cross-Platform CSS:**
