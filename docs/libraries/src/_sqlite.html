@@ -35,8 +35,7 @@
   <p><code>sqlite_open()</code> opens an existing file; it deliberately does not
   create one, so a typo in the path cannot silently produce an empty database.
   <code>touch()</code> creates the file, then SQL does the rest.</p>
-<pre><code class="hphp"><?php
-$path = sys_get_temp_dir() . "/notes.db";
+<pre><code class="hphp">$path = sys_get_temp_dir() . "/notes.db";
 touch($path);
 
 unsafe {

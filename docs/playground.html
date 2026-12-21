@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
   <title>HolyPHP Playground — Browser IDE + Execution</title>
-  <link rel="stylesheet" href="assets/style.css?v=7">
+  <link rel="stylesheet" href="assets/style.css?v=8">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/codemirror.min.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/theme/material-darker.min.css">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/addon/hint/show-hint.min.css">
@@ -122,20 +122,33 @@
       .playground-actions { gap: 5px; }
       .playground-actions .btn { padding: 5px 8px; }
     }
-    @media (max-width: 760px) {
+    .mobile-sidebar-btn { display: none; }
+    @media (max-width: 960px) {
       body { overflow: auto; }
       .playground-layout { min-height: 100vh; height: auto; }
-      .playground-title > span:last-child, .sidebar { display: none; }
-      .playground-actions .btn:not(.btn-primary):not(.theme-toggle) { display: none; }
-      .playground-main { flex-direction: column; overflow: visible; }
-      .editor-pane { min-height: 55vh; }
+      .info-banner { font-size: 12px; padding: 6px 12px; flex-wrap: wrap; text-align: center; }
+      .playground-header { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+      .playground-title { font-size: 15px; gap: 7px; }
+      .playground-title > span:last-child { display: none; }
+      .playground-actions { gap: 6px; flex-wrap: wrap; }
+      .playground-actions .btn { padding: 6px 10px; font-size: 12px; }
+      .playground-actions .btn:not(.btn-primary):not(.btn-check):not(.mobile-sidebar-btn):not(.theme-toggle) { display: none; }
+      .mobile-sidebar-btn { display: inline-flex; }
+      .playground-main { flex-direction: column; overflow: visible; position: relative; }
+      .sidebar { display: none; width: 100%; max-height: 45vh; border-right: 0; border-bottom: 1px solid var(--line); }
+      .sidebar.is-open { display: block; }
+      .editor-pane { min-height: 50vh; }
+      .editor-tabs { flex-wrap: wrap; gap: 4px; }
+      .editor-tools { flex-wrap: wrap; }
+      .editor-shortcuts { display: none; }
       .editor-container { min-height: 36vh; }
       .output-pane { width: 100%; min-height: 32vh; border-left: 0; border-top: 1px solid var(--line); }
       .output-content { min-height: 120px; }
       .editor-tools .btn { padding: 4px 7px; }
       .editor-tab { padding: 8px 10px; }
-      .status-bar { padding: 5px 8px; gap: 6px; font-size: 9px; }
+      .status-bar { flex-wrap: wrap; padding: 5px 10px; gap: 4px 10px; font-size: 10px; }
       #editorModeStatus { min-width: auto; }
+      #diagnosticsStatus { text-align: left; }
     }
   </style>
 </head>
@@ -173,11 +186,12 @@
         <span style="color: var(--dim); font-weight: 400;">| Browser IDE + Execution</span>
       </div>
       <div class="playground-actions">
+        <button class="btn mobile-sidebar-btn" type="button" onclick="document.querySelector('.sidebar').classList.toggle('is-open')"><svg class="ico" aria-hidden="true"><use href="#i-list"></use></svg>Examples</button>
         <button class="btn" onclick="showDocs()"><svg class="ico" aria-hidden="true"><use href="#i-book"></use></svg>Docs</button>
         <button class="btn" onclick="newFile()"><svg class="ico" aria-hidden="true"><use href="#i-file-plus"></use></svg>New</button>
         <button class="btn" onclick="saveFile()"><svg class="ico" aria-hidden="true"><use href="#i-save"></use></svg>Save</button>
         <button class="btn btn-primary" onclick="runCode()"><svg class="ico solid" aria-hidden="true"><use href="#i-play"></use></svg>Run (hphp run)</button>
-        <button class="btn" onclick="checkCode()"><svg class="ico" aria-hidden="true"><use href="#i-check"></use></svg>Check</button>
+        <button class="btn btn-check" onclick="checkCode()"><svg class="ico" aria-hidden="true"><use href="#i-check"></use></svg>Check</button>
         <button class="btn theme-toggle" type="button" data-theme-toggle aria-label="Switch to dark mode"><span class="theme-toggle-icon" aria-hidden="true">☾</span><span class="theme-toggle-label" data-theme-label>Dark mode</span></button>
       </div>
     </header>
@@ -985,7 +999,7 @@ import "holyui";    // hphp install holyui</code></pre>
       if (e.target.id === 'refModal') closeModal();
     });
   </script>
-  <script src="assets/site.js?v=4"></script>
+  <script src="assets/site.js?v=5"></script>
 <script src="assets/theme.js?v=1"></script>
 </body>
 

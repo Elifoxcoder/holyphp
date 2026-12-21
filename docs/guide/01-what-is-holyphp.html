@@ -25,32 +25,12 @@
       <p>Think of it this way: if you know PHP, you'll feel right at home. If you've ever wished PHP was faster, safer, or could compile to a standalone executable, HolyPHP is what you're looking for.</p>
 
       <h2>Key Features</h2>
-      <div class="concept-grid">
-        <div class="concept-card">
-          <h4>🐘 PHP Familiar</h4>
-          <p>Uses <code>$variables</code>, looks like PHP, has 558 compatible built-in functions</p>
-        </div>
-        <div class="concept-card">
-          <h4>⚡ Self-Hosted Native Code</h4>
-          <p>Self-hosted native x86-64 compiler on Linux (no GCC required); compiles directly to machine code with no interpreter or VM.</p>
-        </div>
-        <div class="concept-card">
-          <h4>🔒 Memory Safe</h4>
-          <p>Compile-time borrow checker prevents memory errors, use-after-free, and data races</p>
-        </div>
-        <div class="concept-card">
-          <h4>📦 Standalone Executables</h4>
-          <p>One command produces a single compact native executable with everything bundled</p>
-        </div>
-        <div class="concept-card">
-          <h4>🎯 Ownership & Borrowing</h4>
-          <p>Rust-inspired memory model without garbage collection</p>
-        </div>
-        <div class="concept-card">
-          <h4>🛠️ Batteries Included</h4>
-          <p>Built-in GUI, HTML/CSS engine, threading, async, WebSocket libraries</p>
-        </div>
-      </div>
+      <ul>
+        <li><strong>PHP-familiar syntax:</strong> Uses <code>$variables</code>, PHP-style control flow, and 595 compatible built-in functions.</li>
+        <li><strong>Self-hosted native code:</strong> Compiles directly to native x86-64 machine code on Linux (no GCC required) and standalone binaries on Windows — no interpreter or VM.</li>
+        <li><strong>Compile-time safety:</strong> Type inference plus a Rust-inspired ownership and borrow checker catch memory and mutation errors before your program runs.</li>
+        <li><strong>Core &amp; official libraries:</strong> 8 bundled core libraries (<code>http</code>, <code>async</code>, <code>thread</code>, <code>websocket</code>, <code>html</code>, <code>cli</code>, <code>dotenv</code>, <code>testing</code>) plus 52 official packages via <code>hphp install</code>.</li>
+      </ul>
 
       <h2>How Does It Work?</h2>
       <p>HolyPHP goes through a complete compilation pipeline:</p>
@@ -67,7 +47,7 @@
         <tr><td>Distribution</td><td>Needs PHP runtime installed</td><td>Single standalone executable</td></tr>
         <tr><td>Type System</td><td>Dynamic, optional types</td><td>Dynamic by default, strong when typed + ownership</td></tr>
         <tr><td>Concurrency</td><td>Limited</td><td>Real OS threads with channels</td></tr>
-        <tr><td>GUI</td><td>Not built-in</td><td>Native Win32 GUI library included</td></tr>
+        <tr><td>GUI</td><td>Not built-in</td><td>Cross-platform Linux (GTK 3) &amp; Windows (Win32) via <code>hphp install holyui</code></td></tr>
       </table>
 
       <h2>HolyPHP vs Rust</h2>

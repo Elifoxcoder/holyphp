@@ -2,7 +2,7 @@
 <section data-tab="overview">
 <p class="lead">Fixed-capacity Least Recently Used (LRU) cache for HolyPHP with hit/miss statistics and optional per-key TTL expiration.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install lru</span>
   <span class="pill">cache</span>
   <span class="pill">ttl</span>
   <span class="pill">eviction</span>
@@ -11,27 +11,13 @@
 <pre><code class="hphp">import &quot;lru&quot;;
 
 $cache = lru_create(2);
-
 $cache-&gt;set(&quot;a&quot;, &quot;alpha&quot;);
 $cache-&gt;set(&quot;b&quot;, &quot;beta&quot;);
+$cache-&gt;get(&quot;a&quot;);             // refreshes &quot;a&quot;
+$cache-&gt;set(&quot;c&quot;, &quot;gamma&quot;);    // evicts &quot;b&quot;
 
-// Access &quot;a&quot; so it becomes the most recently used key
-println($cache-&gt;get(&quot;a&quot;)); // &quot;alpha&quot;
-
-// Adding &quot;c&quot; evicts the least recently used key (&quot;b&quot;)
-$cache-&gt;set(&quot;c&quot;, &quot;gamma&quot;);
-
-println($cache-&gt;has(&quot;b&quot;)); // false
-println($cache-&gt;keys());   // [&quot;c&quot;, &quot;a&quot;]
-
-// Set a key with a 60-second TTL
-$cache-&gt;set(&quot;session&quot;, [&quot;user&quot; =&gt; &quot;alice&quot;], 60);
-
-// Inspect cache statistics
-$stats = $cache-&gt;stats();
-println($stats[&quot;hits&quot;]);     // 1
-println($stats[&quot;misses&quot;]);   // 0
-println($stats[&quot;hit_rate&quot;]); // 1.0</code></pre>
+println($cache-&gt;has(&quot;b&quot;));    // false
+$cache-&gt;set(&quot;session&quot;, &quot;tok&quot;, 60);  // optional 60s TTL</code></pre>
 </section>
 
 <section data-tab="documentation">

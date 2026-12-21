@@ -2,7 +2,7 @@
 <section data-tab="overview">
 <p class="lead">A lightweight, zero-dependency Finite State Machine (FSM) builder for HolyPHP with named states, transitions, transition history, and <code>onEnter</code> / <code>onExit</code> lifecycle hooks.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install fsm</span>
   <span class="pill">zero dependencies</span>
   <span class="pill">state</span>
   <span class="pill">machine</span>
@@ -13,22 +13,12 @@
 $door = fsm_create(&quot;closed&quot;)
     -&gt;addTransition(&quot;closed&quot;, &quot;open&quot;, &quot;open&quot;)
     -&gt;addTransition(&quot;open&quot;, &quot;close&quot;, &quot;closed&quot;)
-    -&gt;addTransition(&quot;closed&quot;, &quot;lock&quot;, &quot;locked&quot;)
-    -&gt;addTransition(&quot;locked&quot;, &quot;unlock&quot;, &quot;closed&quot;)
     -&gt;onEnter(&quot;open&quot;, function($from, $to, $event, $payload) {
         println(&quot;Door opened from &quot; . $from);
-    })
-    -&gt;onExit(&quot;closed&quot;, function($from, $to, $event, $payload) {
-        println(&quot;Leaving closed state via &quot; . $event);
     });
 
-println($door-&gt;state()); // &quot;closed&quot;
-println($door-&gt;can(&quot;open&quot;)); // true
-println($door-&gt;can(&quot;unlock&quot;)); // false
-
 $door-&gt;trigger(&quot;open&quot;, [&quot;by&quot; =&gt; &quot;alice&quot;]);
-println($door-&gt;state()); // &quot;open&quot;
-println(count($door-&gt;history())); // 1</code></pre>
+println($door-&gt;state());   // open</code></pre>
 </section>
 
 <section data-tab="documentation">

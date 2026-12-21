@@ -13,18 +13,19 @@
 <main>
   <h1><span class="ph">hphp</span> command line</h1>
   <p class="lead">One binary does everything: check, run, build, format, inspect docs, and serve LSP.
-  The runtime, lean core standard libraries, and all 624 builtin doc entries are embedded inside
-  <code>hphp</code> — additional official libraries install on demand with <code>hphp install &lt;name&gt;</code>.</p>
+  The runtime, 8 core standard libraries, and all 626 builtin doc entries are embedded inside
+  <code>hphp</code> — 52 additional official libraries install on demand with <code>hphp install &lt;name&gt;</code>.</p>
 
   <h2>Commands</h2>
   <table>
     <tr><th>Command</th><th>What it does</th></tr>
-    <tr><td><code>hphp check file.hphp</code></td><td>Type + borrow check only. Fastest feedback loop; prints <code>OK (types and borrows check)</code> or precise diagnostics with line numbers. Supports both <code>&lt;?hphp</code> and <code>&lt;?php</code> tags.</td></tr>
+    <tr><td><code>hphp check file.hphp</code></td><td>Type + borrow check only. Fastest feedback loop; prints diagnostics with line numbers.</td></tr>
     <tr><td><code>hphp run file.hphp</code></td><td>Compile to a temp binary and execute it. Perfect for scripts and quick iteration.</td></tr>
+    <tr><td><code>hphp dev file.hphp</code></td><td>Run in dev mode (faster builds with <code>-O0</code>).</td></tr>
     <tr><td><code>hphp build file.hphp -o app</code></td><td>Produce a standalone native executable. Ships with the runtime linked in — no dependencies on the target machine.</td></tr>
     <tr><td><code>hphp emit file.hphp</code></td><td>Print the compiler's internal representation (<code>--emit=ir</code> or <code>--emit=asm</code> on the self-hosted Linux compiler, generated C on the Windows C backend).</td></tr>
-    <tr><td><code>hphp fmt [file|dir] [--check] [--write]</code></td><td>Deterministic 4-space code formatter (preserves strings, interpolation, comments, docblocks, heredocs, and <code>&lt;?hphp</code>/<code>&lt;?php</code> tags).</td></tr>
-    <tr><td><code>hphp doc &lt;name&gt;</code> / <code>--search &lt;q&gt;</code></td><td>Instant offline documentation lookup and search across all 595 builtins (624 embedded entries).</td></tr>
+    <tr><td><code>hphp fmt [file|dir] [--check] [--write]</code></td><td>Deterministic 4-space code formatter preserving strings, interpolation, comments, docblocks, and heredocs.</td></tr>
+    <tr><td><code>hphp doc &lt;name&gt;</code> / <code>--search &lt;q&gt;</code></td><td>Instant offline documentation lookup and search across all 595 builtins (626 embedded entries).</td></tr>
     <tr><td><code>hphp doctor</code></td><td>Verify toolchain health: embedded runtime archives, core libraries, system linker (<code>ld</code>), CRT objects, and build cache.</td></tr>
     <tr><td><code>hphp lsp</code></td><td>Start the native compiler-backed Language Server Protocol (LSP 3.17) server over stdio.</td></tr>
     <tr><td><code>hphp help [cmd|topic]</code></td><td>Built-in manual for commands, flags, and topics (also available via <code>man hphp</code> on Linux).</td></tr>
@@ -67,9 +68,9 @@ hphp run app.hphp            # quick run
 hphp build app.hphp -o app   # ship it</code></pre>
 
   <h2>Editor support</h2>
-  <p>VS Code extension <code>0.4.0</code> (<code>packages/extension/hphp/holyphp-0.4.0.vsix</code>)
+  <p>VS Code extension <code>0.5.1</code> (<code>packages/extension/hphp/holyphp-0.5.1.vsix</code>)
   connects directly to native <code>hphp lsp</code> (with a zero-dependency Node.js fallback) for
-  <code>&lt;?hphp</code>/<code>&lt;?php</code> syntax highlighting, completions for all 595 builtins,
+  syntax highlighting, completions for all 595 builtins,
   method/class/builtin doc-comment hover, cross-file go-to-definition, formatting via
   <code>hphp fmt</code>, and real-time type &amp; borrow diagnostics.</p>
 
@@ -77,7 +78,7 @@ hphp build app.hphp -o app   # ship it</code></pre>
   <p>On Linux x86-64, HolyPHP 2.4.0 is <b>self-hosted in HolyPHP</b>: <b>lexer &rarr;
   recursive-descent parser &rarr; semantic analysis (types, borrows, ownership) &rarr;
   optimizing IR &amp; native x86-64 codegen (ELF64 <code>.o</code>) &rarr; <code>ld</code></b>.
-  Prebuilt runtime archives, lean core standard libraries, and the 624-entry builtin docs index
+  Prebuilt runtime archives, 8 core standard libraries, and the 626-entry builtin docs index
   are embedded inside the standalone <code>hphp</code> binary — no GCC or assembler required,
   with compact output binaries starting around 26 KB. On Windows, <code>hphp.exe</code> uses the
   C11 backend (<b>C codegen &rarr; cc + ld</b>).</p>

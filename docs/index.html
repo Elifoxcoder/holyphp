@@ -3,25 +3,25 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <script>try{document.documentElement.dataset.theme=localStorage.getItem("hphp-theme")==="dark"?"dark":"light"}catch(e){document.documentElement.dataset.theme="light"}</script>
-  <meta name="description" content="Meet HolyPHP 2.4.0: familiar PHP-inspired syntax (with <?hphp), compile-time borrow checks, native x86-64 compiler, HolyUI 1.2.0 cursors, themes and CSS, hphp lsp, and 597 builtins.">
+  <meta name="description" content="HolyPHP 2.4.0: PHP-style syntax compiled directly to standalone native executables, with compile-time borrow checks, 595 builtins, HolyUI 1.2.0, and a native LSP.">
   <link rel="canonical" href="https://hphp.ch/">
   <meta property="og:type" content="website"><meta property="og:site_name" content="HolyPHP">
   <meta property="og:title" content="HolyPHP 2.4.0 — Familiar code. Native software.">
-  <meta property="og:description" content="A PHP-inspired compiled language with a self-hosted native x86-64 compiler (zero GCC on Linux), native hphp lsp, 595 builtins, and compact native executables.">
+  <meta property="og:description" content="A PHP-inspired compiled language with a self-hosted native x86-64 compiler on Linux, compile-time type and borrow checks, 595 builtins, and standalone native executables.">
   <meta property="og:url" content="https://hphp.ch/">
   <meta name="twitter:card" content="summary">
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"HolyPHP","softwareVersion":"2.4.0","url":"https://hphp.ch/","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, Linux","description":"A PHP-inspired compiled language with a self-hosted native x86-64 compiler, native LSP, compile-time checks, and standalone native executables."}</script>
-  <title>HolyPHP — Familiar code. Native software.</title><link rel="stylesheet" href="assets/style.css?v=7"><link rel="stylesheet" href="assets/pages.css?v=2">
+  <title>HolyPHP — Familiar code. Native software.</title><link rel="stylesheet" href="assets/style.css?v=8"><link rel="stylesheet" href="assets/pages.css?v=5">
 </head>
 <body><script src="assets/nav.html.js?v=5"></script>
 <main class="site-page">
   <section class="home-hero">
     <div class="hero-copy">
-      <div class="eyebrow">HolyPHP 2.4.0 · Self-hosted native x86-64 compiler</div>
+      <div class="eyebrow">HolyPHP 2.4.0</div>
       <h1>Familiar code.<br><em>Native software.</em></h1>
-      <p class="hero-lead">HolyPHP brings the directness of PHP-style syntax to a compiled language. Check your code, build a native program, and use one toolchain from your first script to a larger application.</p>
+      <p class="hero-lead">PHP-style syntax compiled directly to standalone native executables — with compile-time type and borrow checks, zero VM, and one CLI toolchain.</p>
       <div class="hero-actions"><a class="button-link" href="playground.html" target="_blank" rel="noopener">Try the Playground <span aria-hidden="true">↗</span></a><a class="button-link secondary" href="#install">Download 2.4.0 <span aria-hidden="true">↓</span></a></div>
-      <div class="hero-note">Optional <code>&lt;?hphp</code> / <code>&lt;?php</code> tags. No interpreter or VM. Self-hosted on Linux — zero GCC required.</div>
+      <div class="hero-note">Self-hosted native x86-64 compiler on Linux (no GCC required) · Windows x64 installer · Open source.</div>
     </div>
     <div class="hero-code" aria-label="HolyPHP code sample">
       <div class="code-top"><span class="lights"><i></i><i></i><i></i></span><span>hello.hphp</span><span>HolyPHP</span></div>
@@ -38,75 +38,76 @@
   </section>
 
   <section class="proof-strip" aria-label="HolyPHP at a glance"><div class="proof-inner">
-    <div class="proof-item"><span class="proof-icon">01</span><div><b>Self-hosted x86-64</b><span>Written in HolyPHP, no GCC on Linux</span></div></div>
-    <div class="proof-item"><span class="proof-icon">02</span><div><b>Faster than Rust -O3</b><span>Radix/pdqsort, SwissTable, TRE &amp; LICM</span></div></div>
-    <div class="proof-item"><span class="proof-icon">03</span><div><b>Full CLI &amp; native LSP</b><span><code>fmt</code>, <code>doc</code>, <code>doctor</code>, <code>lsp</code> &amp; VS Code 0.4.0</span></div></div>
-    <div class="proof-item"><span class="proof-icon">04</span><div><b>595 PHP 8 builtins</b><span><code>&lt;?hphp</code> tag · lean core libs + <code>hphp install</code></span></div></div>
+    <div class="proof-item"><span class="proof-icon">01</span><div><b>Native binaries</b><span>Self-hosted x86-64 on Linux, C backend on Windows</span></div></div>
+    <div class="proof-item"><span class="proof-icon">02</span><div><b>Compile-time safety</b><span>Type inference plus ownership &amp; borrow checks</span></div></div>
+    <div class="proof-item"><span class="proof-icon">03</span><div><b>Batteries &amp; registry</b><span>595 PHP builtins, 8 core libs &amp; 52 official packages</span></div></div>
+    <div class="proof-item"><span class="proof-icon">04</span><div><b>Complete CLI</b><span><code>run</code>, <code>build</code>, <code>check</code>, <code>test</code>, <code>fmt</code>, <code>doc</code> &amp; <code>lsp</code></span></div></div>
   </div></section>
 
-  <section class="home-section home-start" id="start">
-    <div class="section-head"><div><div class="section-kicker">Start here</div><h2>Where do you want to go?</h2></div><p>Read what HolyPHP is, learn it step by step, look something up, or add a library to your program.</p></div>
-    <div class="start-grid">
-      <a class="start-card" href="#overview"><span class="start-num">01</span><h3>Overview</h3><p>What the language and the toolchain do, in five minutes.</p><span class="start-go">Read below ↓</span></a>
-      <a class="start-card" href="guide/index.html"><span class="start-num">02</span><h3>Tutorial</h3><p>Nine short chapters from installing to your first real program, then interactive lessons.</p><span class="start-go">Start learning →</span></a>
-      <a class="start-card" href="docs.html"><span class="start-num">03</span><h3>Documentation</h3><p>The language and every built-in by topic: strings, math, arrays, regex, time, files, SQLite.</p><span class="start-go">Open the docs →</span></a>
-      <a class="start-card" href="libraries/"><span class="start-num">04</span><h3>Libraries</h3><p>59 official bundled libraries: HTTP, YAML/TOML/CSV, JWT, collections, CLI, testing, threads and more.</p><span class="start-go">Browse libraries →</span></a>
-    </div>
-    <div class="start-cli"><code>hphp create myapp</code><span>new project with tests in one command — then <code>hphp run</code> and <code>hphp test</code></span></div>
-  </section>
-
   <section class="home-section" id="overview">
-    <div class="section-head"><div><div class="section-kicker">Overview · the workflow</div><h2>From first line to finished program</h2></div><p>Keep the fast feedback loop of a scripting language, with a compiler that can produce a standalone native executable.</p></div>
-    <div class="story-grid">
-      <article class="story-card"><h3>Write naturally</h3><p>Start with variables, arrays, functions and classes. Add explicit types where they communicate intent.</p></article>
-      <article class="story-card"><h3>Check as you go</h3><p>Use <code>hphp check</code> to surface type and borrow errors without having to run the program.</p></article>
-      <article class="story-card"><h3>Build for your machine</h3><p>Run a source file during development or build it into a native executable for distribution.</p></article>
-    </div>
-  </section>
-
-  <section class="home-section">
-    <div class="section-head"><div><div class="section-kicker">Language, runtime, libraries</div><h2>One toolchain. Several ways to build.</h2></div><p>HolyPHP is not PHP running through FPM. Its compiler and runtime power programs written in the language itself.</p></div>
-    <div class="capability-grid">
-      <a class="capability" href="docs.html#variables-and-types"><span class="glyph">$</span><h3>Expressive language</h3><p>Familiar variables, control flow, strings, arrays, classes, closures and typed function signatures.</p></a>
-      <a class="capability" href="docs.html#memory-model"><span class="glyph">&amp;</span><h3>Ownership and borrowing</h3><p>Compile-time rules help control aliases and mutation. Unsafe pointer operations are marked explicitly.</p></a>
-      <a class="capability" href="libraries/"><span class="glyph">{ }</span><h3>Libraries</h3><p>59 official libraries bundled with the compiler — web, data formats, data structures, security, CLI and desktop apps.</p></a>
-      <a class="capability" href="docs.html#command-line"><span class="glyph">&gt;_</span><h3>Compiler and CLI</h3><p>Check, run, build, format (<code>hphp fmt</code>), read offline docs (<code>hphp doc</code>), diagnose (<code>hphp doctor</code>), and manage packages.</p></a>
-      <a class="capability" href="docs.html#command-line"><span class="glyph">⌘</span><h3>Editor support &amp; LSP</h3><p>Native compiler-backed <code>hphp lsp</code> and VS Code extension 0.4.0 with hover doc-comments, completions, and live diagnostics.</p></a>
-      <a class="capability" href="docs.html#projects"><span class="glyph">□</span><h3>Projects and packages</h3><p><code>hphp create</code>, dependencies in <code>hphp.yaml</code>, a lock file and <code>hphp test</code>.</p></a>
+    <div class="section-head"><div><div class="section-kicker">Language &amp; toolchain</div><h2>Everything you need in one binary</h2></div><p>Start with a single script or scaffold a full project — no interpreter, no runtime install on the target machine.</p></div>
+    <div class="feature-list">
+      <div class="feature-row">
+        <h3>Scripts to full projects</h3>
+        <p>Run a single <code>.hphp</code> file during development, check it with <code>hphp check</code>, or scaffold a project with <code>hphp create</code>, <code>hphp.yaml</code>, and <code>hphp test</code>.</p>
+        <a href="guide/index.html">Follow the tutorial →</a>
+      </div>
+      <div class="feature-row">
+        <h3>Core &amp; official libraries</h3>
+        <p>8 essential libraries (<code>http</code>, <code>async</code>, <code>thread</code>, <code>websocket</code>, <code>cli</code>, <code>dotenv</code>, <code>testing</code>, <code>html</code>) ship inside the compiler; 52 official packages install on demand with <code>hphp install</code>.</p>
+        <a href="libraries/">Browse libraries →</a>
+      </div>
+      <div class="feature-row">
+        <h3>Native desktop UI with HolyUI 1.2.0</h3>
+        <p>Build cross-platform desktop apps for Linux (GTK 3) and Windows (Win32) with layouts, native cursors, built-in themes, and CSS styling via <code>hphp install holyui</code>.</p>
+        <a href="libraries/holyui/">Explore HolyUI →</a>
+      </div>
+      <div class="feature-row">
+        <h3>Editor support &amp; offline docs</h3>
+        <p>Compiler-backed <code>hphp lsp</code> with VS Code integration, deterministic <code>hphp fmt</code> formatting, and instant offline lookup via <code>hphp doc</code>.</p>
+        <a href="docs.html#command-line">CLI &amp; editor guide →</a>
+      </div>
     </div>
   </section>
 
   <section class="home-section"><div class="safety-panel">
-    <div><div class="section-kicker" style="color:#c5a4ee">Types &amp; memory</div><h2>Safety checks in the compiler</h2><p>HolyPHP offers inferred types for quick scripts and explicit signatures when you need them. Its borrow checker diagnoses supported conflicting uses before code generation.</p><a class="button-link secondary" href="docs.html#memory-model">How memory safety works →</a></div>
-    <pre><code><span class="code-comment">// Types can be inferred</span>
-$count = 3;
+    <div><div class="section-kicker" style="color:#c5a4ee">Types &amp; memory</div><h2>Checked before it runs</h2><p>Use inferred types for quick scripts and explicit signatures as your codebase grows. Compile-time borrow checking catches conflicting mutations before code generation.</p><a class="button-link secondary" href="docs.html#memory-model">How memory safety works →</a></div>
+    <pre><code><span class="code-comment">// Inferred locally, explicit at boundaries</span>
+$score = 41;
 
-<span class="code-comment">// Or stated in a signature</span>
-function total(int $a, int $b): int {
-    return $a + $b;
+function bump(int &amp;$value): void {
+    $value += 1;
 }
 
-echo total($count, 4);</code></pre>
+bump($score);
+echo "Score: {$score}";   // 42</code></pre>
   </div></section>
 
-  <section class="home-section" id="whats-new">
-    <div class="section-head"><div><div class="section-kicker">What's new in 2.4.0</div><h2>HolyUI 1.2.0: Cursors, Themes &amp; CSS</h2></div><p>Build styled desktop apps in HolyPHP across Linux (GTK 3) and Windows (Win32). Install with <code>hphp install holyui</code>.</p></div>
-    <div class="story-grid">
-      <article class="story-card"><h3>Cross-platform cursors</h3><p>Set <code>Cursor::HAND</code>, <code>TEXT</code>, <code>WAIT</code>, <code>CROSSHAIR</code>, <code>MOVE</code>, <code>NOT_ALLOWED</code> and resize cursors on any control or via CSS on Linux and Windows.</p></article>
-      <article class="story-card"><h3>Built-in themes</h3><p>Start minimal with <code>Theme::BAREBONES</code> (default), match the OS with <code>NATIVE</code>, or switch to <code>STUDIO</code>, <code>LIGHT</code>, or <code>DARK</code>.</p></article>
-      <article class="story-card"><h3>Cross-platform CSS</h3><p>Style nodes like JavaFX with <code>setId()</code>, <code>addStyleClass()</code>, stylesheets and <code>:hover</code>/<code>:focus</code>/<code>:active</code>/<code>:disabled</code>. <a href="libraries/holyui/#documentation">Read the docs</a>.</p></article>
+  <section class="home-section" id="install">
+    <div class="section-head"><div><div class="section-kicker">Get started locally</div><h2>Install HolyPHP 2.4.0</h2></div><p>On Linux x86-64, HolyPHP is self-hosted and emits native executables directly without GCC. On Windows, the installer uses a C compiler backend.</p></div>
+    <div class="install-list">
+      <a class="install-row" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.4.0/holyphp_2.4.0_amd64.deb" target="_blank" rel="noopener">
+        <span class="install-tag">Linux .deb</span>
+        <div><strong>Debian / Ubuntu</strong><span>Standalone self-hosted x86-64 compiler with <code>man hphp</code> — no GCC required.</span></div>
+        <span class="install-file">holyphp_2.4.0_amd64.deb ↓</span>
+      </a>
+      <a class="install-row" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.4.0/HolyPHP-2.4.0-x86_64.AppImage" target="_blank" rel="noopener">
+        <span class="install-tag">AppImage</span>
+        <div><strong>Portable Linux x86-64</strong><span>Single executable with runtime, core libraries, and offline builtin docs embedded.</span></div>
+        <span class="install-file">HolyPHP-2.4.0-x86_64.AppImage ↓</span>
+      </a>
+      <a class="install-row" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.4.0/HolyPHP-2.4.0-x64-setup.exe" target="_blank" rel="noopener">
+        <span class="install-tag">Windows</span>
+        <div><strong>Windows x64 Setup</strong><span>Per-user installer with optional PATH setup and uninstaller.</span></div>
+        <span class="install-file">HolyPHP-2.4.0-x64-setup.exe ↓</span>
+      </a>
+    </div>
+    <div class="home-quickstart">
+      <div class="home-quickstart-cmd"><span aria-hidden="true">$</span><code>hphp create myapp &amp;&amp; cd myapp &amp;&amp; hphp run</code></div>
+      <div class="home-quickstart-links"><a href="docs.html">Documentation →</a><a href="examples.html">Examples →</a><a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.4.0" target="_blank" rel="noopener">Release notes ↗</a></div>
     </div>
   </section>
 
-  <section class="home-section" id="install"><div class="section-head"><div><div class="section-kicker">Get started locally</div><h2>Install HolyPHP 2.4.0</h2></div><p>On Linux x86-64, HolyPHP is self-hosted and emits native executables directly — no GCC or assembler required. On Windows, the setup uses a C compiler backend.</p></div>
-    <div class="capability-grid">
-      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.4.0/holyphp_2.4.0_amd64.deb" target="_blank" rel="noopener"><span class="glyph">.deb</span><h3>Debian / Ubuntu</h3><p>Download <code>holyphp_2.4.0_amd64.deb</code> — standalone self-hosted x86-64 compiler with <code>man hphp</code>, zero GCC required.</p></a>
-      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.4.0/HolyPHP-2.4.0-x86_64.AppImage" target="_blank" rel="noopener"><span class="glyph">App</span><h3>Linux AppImage</h3><p>Download <code>HolyPHP-2.4.0-x86_64.AppImage</code> — portable self-hosted binary with runtime, core libraries, and builtin docs embedded.</p></a>
-      <a class="capability" href="https://github.com/Elifoxcoder/holyphp/releases/download/v2.4.0/HolyPHP-2.4.0-x64-setup.exe" target="_blank" rel="noopener"><span class="glyph">Win</span><h3>Windows setup</h3><p>Download <code>HolyPHP-2.4.0-x64-setup.exe</code> — per-user setup wizard with an optional PATH entry and uninstaller.</p></a>
-    </div>
-  </section>
-
-  <section class="home-section"><div class="cta-band"><div><div class="section-kicker">Start where you are</div><h2>Read, run, or explore the source.</h2><p>Follow a guided path, experiment in your browser, or see how the project is built.</p></div><a class="button-link" href="docs.html" target="_blank" rel="noopener">Open documentation ↗</a></div></section>
   <footer class="site-footer">HolyPHP · Open source language and toolchain · <a href="development.html">Development</a> · <a href="https://github.com/Elifoxcoder/holyphp" target="_blank" rel="noopener">GitHub ↗</a></footer>
-</main><script src="assets/site.js?v=4"></script><script src="assets/theme.js?v=1"></script>
+</main><script src="assets/site.js?v=5"></script><script src="assets/theme.js?v=1"></script>
 </body></html>

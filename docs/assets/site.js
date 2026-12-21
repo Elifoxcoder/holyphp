@@ -94,6 +94,23 @@ document.addEventListener("DOMContentLoaded", () => {
     el.innerHTML = hl_hphp(el.textContent);
   });
 
+  // Wrap tables in a horizontally scrollable container so wide API reference
+  // tables never push the page wider than the mobile viewport.
+  document.querySelectorAll("table").forEach(tbl => {
+    if (tbl.closest(".table-wrap") || tbl.closest(".CodeMirror")) return;
+    const wrap = document.createElement("div");
+    wrap.className = "table-wrap";
+    tbl.parentNode.insertBefore(wrap, tbl);
+    wrap.appendChild(tbl);
+  });
+
+  // Close the mobile docs topics drawer with Escape or backdrop/close button.
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    const docSide = document.querySelector(".doc-side.open");
+    if (docSide) docSide.classList.remove("open");
+  });
+
   // Copy only the code source. Reading pre.innerText would also copy the
   // button label and any other UI text placed inside the pre element.
   document.querySelectorAll("pre").forEach(pre => {

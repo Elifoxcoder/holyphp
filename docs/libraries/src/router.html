@@ -2,7 +2,7 @@
 <section data-tab="overview">
 <p class="lead">A zero-dependency HTTP/path URL router for HolyPHP with HTTP method matching, named route parameters, wildcard routes, route grouping/prefixing, sub-router mounting, and structured <code>404</code>/<code>405</code> match results.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install router</span>
   <span class="pill">zero dependencies</span>
   <span class="pill">http</span>
   <span class="pill">routes</span>
@@ -10,28 +10,14 @@
 <h2>Quick start</h2>
 <pre><code class="hphp">import &quot;router&quot;;
 
-$r = router_create();
+$r = router_create()
+    -&gt;get(&quot;/&quot;, &quot;home_handler&quot;)
+    -&gt;get(&quot;/users/:id&quot;, &quot;get_user&quot;)
+    -&gt;get(&quot;/files/*&quot;, &quot;serve_file&quot;);
 
-$r-&gt;get(&quot;/&quot;, &quot;home_handler&quot;)
-  -&gt;get(&quot;/users/:id&quot;, &quot;get_user&quot;)
-  -&gt;post(&quot;/users&quot;, &quot;create_user&quot;)
-  -&gt;get(&quot;/files/*&quot;, &quot;serve_file&quot;)
-  -&gt;any(&quot;/health&quot;, &quot;health_check&quot;);
-
-// Grouped routes with prefix
-$r-&gt;beginGroup(&quot;/api/v1&quot;)
-    -&gt;get(&quot;/status&quot;, &quot;api_status&quot;)
-    -&gt;delete(&quot;/sessions/:id&quot;, &quot;revoke_session&quot;)
-  -&gt;endGroup();
-
-$match = $r-&gt;resolve(&quot;GET&quot;, &quot;/users/42?expand=profile&quot;);
+$match = $r-&gt;resolve(&quot;GET&quot;, &quot;/users/42&quot;);
 if ($match-&gt;isMatched()) {
-    println(&quot;Handler: &quot; . $match-&gt;handler);
-    println(&quot;User ID: &quot; . $match-&gt;param(&quot;id&quot;));
-} else if ($match-&gt;isMethodNotAllowed()) {
-    println(&quot;405: &quot; . $match-&gt;error);
-} else {
-    println(&quot;404: &quot; . $match-&gt;error);
+    println($match-&gt;handler . &quot; #&quot; . $match-&gt;param(&quot;id&quot;));
 }</code></pre>
 </section>
 

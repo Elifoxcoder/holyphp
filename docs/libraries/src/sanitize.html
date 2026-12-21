@@ -2,7 +2,7 @@
 <section data-tab="overview">
 <p class="lead">Zero-dependency input sanitization utilities for HolyPHP.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install sanitize</span>
   <span class="pill">zero dependencies</span>
   <span class="pill">xss</span>
   <span class="pill">escape</span>
@@ -10,26 +10,10 @@
 <h2>Quick start</h2>
 <pre><code class="hphp">import &quot;sanitize&quot;;
 
-$safe_html = sanitize_html(&quot;&lt;script&gt;alert('xss')&lt;/script&gt;&quot;);
-// &quot;&amp;lt;script&amp;gt;alert(&amp;#039;xss&amp;#039;)&amp;lt;/script&amp;gt;&quot;
-
-$plain = sanitize_strip_tags(&quot;&lt;p&gt;Hello &lt;b&gt;world&lt;/b&gt;!&lt;/p&gt;&quot;);
-// &quot;Hello world!&quot;
-
-$file = sanitize_filename(&quot;../../etc/passwd&quot;);
-// &quot;passwd&quot;
-
-$path = sanitize_path(&quot;uploads/2026/../images/photo.png&quot;);
-// &quot;uploads/images/photo.png&quot;
-
-$col = sanitize_sql_ident(&quot;user_email&quot;);
-// &quot;user_email&quot;
-
-$slug = sanitize_alnum(&quot;Hello, World! 123&quot;, &quot;-&quot;);
-// &quot;HelloWorld123&quot;
-
-$text = sanitize_whitespace(&quot;  hello   \t\n  world  &quot;);
-// &quot;hello world&quot;</code></pre>
+println(sanitize_html(&quot;&lt;script&gt;alert('xss')&lt;/script&gt;&quot;));
+println(sanitize_filename(&quot;../../etc/passwd&quot;));           // passwd
+println(sanitize_path(&quot;uploads/2026/../photo.png&quot;));      // uploads/photo.png
+println(sanitize_whitespace(&quot;  hello   \t world  &quot;));     // hello world</code></pre>
 </section>
 
 <section data-tab="documentation">

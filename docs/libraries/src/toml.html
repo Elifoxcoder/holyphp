@@ -3,7 +3,7 @@
 <p class="lead">Practical, zero-dependency TOML parser and serializer for HolyPHP.</p>
 <p>Supports tables (<code>[section]</code>), nested dotted keys (<code>a.b.c = 1</code>), array of tables (<code>[[items]]</code>), inline tables (<code>{ x = 1, y = 2 }</code>), basic/literal/multiline strings, integers (with underscores), floats (decimal &amp; scientific), booleans, arrays (nested &amp; multiline), comments, and clear line-numbered syntax errors.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install toml</span>
   <span class="pill">zero dependencies</span>
   <span class="pill">config</span>
   <span class="pill">parse</span>
@@ -11,25 +11,11 @@
 <h2>Quick start</h2>
 <pre><code class="hphp">import &quot;toml&quot;;
 
-$src = &quot;title = \&quot;My App\&quot;\n&quot;
-    . &quot;port = 8080\n&quot;
-    . &quot;enabled = true\n&quot;
-    . &quot;\n&quot;
-    . &quot;[database]\n&quot;
-    . &quot;host = \&quot;localhost\&quot;\n&quot;
-    . &quot;ports = [5432, 5433]\n&quot;;
+$doc = TomlDoc::parse(&quot;title = \&quot;My App\&quot;\n[database]\nhost = \&quot;localhost\&quot;\nport = 5432\n&quot;);
 
-$data = toml_parse($src);
-println($data[&quot;title&quot;]);            // My App
-println($data[&quot;database&quot;][&quot;host&quot;]); // localhost
-
-// Using the TomlDoc helper
-$doc = TomlDoc::parse($src);
-println($doc-&gt;get(&quot;database.host&quot;));               // localhost
-println($doc-&gt;get(&quot;database.user&quot;, &quot;postgres&quot;));   // postgres
-
-$doc-&gt;set(&quot;database.pool.max&quot;, 16);
-println($doc-&gt;toString());</code></pre>
+println($doc-&gt;get(&quot;title&quot;));                     // My App
+println($doc-&gt;get(&quot;database.host&quot;));             // localhost
+println($doc-&gt;get(&quot;database.user&quot;, &quot;postgres&quot;)); // postgres</code></pre>
 </section>
 
 <section data-tab="documentation">

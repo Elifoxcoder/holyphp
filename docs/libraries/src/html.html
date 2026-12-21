@@ -22,7 +22,7 @@ $cv  = ui_add($win, 18, "", 0, 0, 640, 360);      // 18 = canvas
 
 $view = new HtmlView($cv, 640, 360, html_theme_dark());
 $view->load(
-    "<div class='card'>Hello, <b>HolyHTML</b></div>",
+    "&lt;div class='card'&gt;Hello, &lt;b&gt;HolyHTML&lt;/b&gt;&lt;/div&gt;",
     ".card { padding: 16px; background-color: #252526; color: #ffffff; }");
 
 $view->paint();
@@ -40,7 +40,7 @@ $cv  = ui_add($win, 18, "", 0, 0, 640, 360);      // 18 = canvas
 
 $view = new HtmlView($cv, 640, 360, html_theme_dark());
 $view->load(
-    "<div class='card'>Hello, <b>HolyHTML</b></div>",
+    "&lt;div class='card'&gt;Hello, &lt;b&gt;HolyHTML&lt;/b&gt;&lt;/div&gt;",
     ".card { padding: 16px; background-color: #252526; color: #ffffff; }");
 
 $view->paint();
@@ -64,8 +64,8 @@ ui_run_main();</code></pre>
 
 $view = new HtmlView(0, 640, 360, html_theme_dark());   // 0 = headless
 $view->load(
-    "<div class='list'><div class='row' id='a'>one</div>" .
-    "<div class='row' id='b'>two</div></div>",
+    "&lt;div class='list'&gt;&lt;div class='row' id='a'&gt;one&lt;/div&gt;" .
+    "&lt;div class='row' id='b'&gt;two&lt;/div&gt;&lt;/div&gt;",
     ".row { height: 24px; }");
 $view->ensure();
 
@@ -101,7 +101,7 @@ echo count($rows);                      // 2</code></pre>
 <pre><code class="hphp">import "html";
 
 $view = new HtmlView(0, 400, 200, html_theme_dark());
-$view->load("<div class='row' id='a'>open me</div>", ".row { height: 22px; }");
+$view->load("&lt;div class='row' id='a'&gt;open me&lt;/div&gt;", ".row { height: 22px; }");
 $view->ensure();
 
 $ev = $view->mouse("click", 10, 10, 1, 0);
@@ -118,7 +118,7 @@ if ($ev->node != null) {
 <pre><code class="hphp">import "html";
 
 $view = new HtmlView(0, 320, 160, html_theme_dark());
-$view->load("<div class='box'>x</div>", ".box { width: 100px; height: 40px; background-color: #007acc; }");
+$view->load("&lt;div class='box'&gt;x&lt;/div&gt;", ".box { width: 100px; height: 40px; background-color: #007acc; }");
 $view->ensure();
 
 $paint = new Painter(0, true);
@@ -137,7 +137,7 @@ $th->accent = 0xd13438;
 $th->fontPx = 14;
 
 $view = new HtmlView(0, 400, 200, $th);
-$view->load("<div class='card'>red accent</div>", ".card { padding: 8px; }");</code></pre>
+$view->load("&lt;div class='card'&gt;red accent&lt;/div&gt;", ".card { padding: 8px; }");</code></pre>
 
 </section>
 

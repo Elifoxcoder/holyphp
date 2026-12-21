@@ -204,13 +204,13 @@ echo $clicks;    // 2</code></pre>
   helper, so no <code>volatile</code> tricks appear in generated code and -O2 is safe.</p>
 
   <h2 id="enums">Enums</h2>
-<pre><code class="hphp">enum Farbe: int { Rot, Gruen, Blau }
+<pre><code class="hphp">enum Color: int { Red, Green, Blue }
 
-function colorName(Farbe $f): string {
-    return match ($f) {
-        Farbe::Rot   =&gt; "red",
-        Farbe::Gruen =&gt; "green",
-        Farbe::Blau  =&gt; "blue",
+function colorName(Color $c): string {
+    return match ($c) {
+        Color::Red   =&gt; "red",
+        Color::Green =&gt; "green",
+        Color::Blue  =&gt; "blue",
     };
 }</code></pre>
 
@@ -230,19 +230,19 @@ function colorName(Farbe $f): string {
     <tr><td>Memory safety mode</td><td><code>declare(enforce_memory_safety=1);</code></td><td>rejects unsafe blocks and calls to builtins marked unsafe</td></tr>
   </table>
 <pre><code class="hphp">// borrow checker at compile time:
-function laenge(string $text): int {     // takes an immutable borrow
+function length(string $text): int {     // takes an immutable borrow
     return strlen($text);
 }
-$w = "borrowed";
-echo laenge($w);        // owner keeps $w
+$word = "borrowed";
+echo length($word);                      // owner keeps $word
 
-// this is a compile ERROR (two mutable borrows):
+// compile ERROR (conflicting mutable borrows):
 // function bump(int &amp;$r): void { $r += 1; }
 // bump(&amp;$n); bump(&amp;$n); ...  =&gt; rejected by hphp check</code></pre>
 <pre><code class="hphp">unsafe {
-    $geheim: int = 42;
-    $zeiger: &amp;int = &amp;$geheim;      // raw pointer
-    echo "deref = " . (*$zeiger);
+    $secret: int = 42;
+    $ptr: &amp;int = &amp;$secret;               // raw pointer
+    echo "deref = " . (*$ptr);
 }</code></pre>
   <div class="note warn"><b>unsafe:</b> raw pointer operations need an unsafe block. The
   compiler cannot guarantee memory safety for code that uses raw pointers or escapes the
@@ -258,23 +258,12 @@ echo laenge($w);        // owner keeps $w
   keep its target alive; it reads as a nullable value and becomes <code>null</code> after
   collection. See the <a href="guide/memory-model.md">memory model guide</a> for ownership
   rules and remaining limits.</p>
-  <p><b>Runtime cost:</b> before a program starts a thread, reference counts use a
-  single-thread path and cycle-collector registry operations avoid the mutex. Starting
-  a thread switches those operations to synchronized mode. Generated string-literal
-  sites cache their handle after first use, and owner cleanup registrations reuse a
-  per-thread buffer. In safety mode, parameters used only by read-only builtins such as
-  <code>count()</code>, <code>array_sum()</code>, and <code>strlen()</code>, or forwarded
-  to another proven borrowing parameter, can omit the call-boundary retain/release pair.
-  Unknown calls, writes, returns, stores, methods, and closures keep the normal RC path.
-  A function-local array made from scalar literals also uses a short-lived arena when
-  every use is read-only; returning, storing, or mutating it keeps normal ownership.
-  In canonical counted loops, the same proof can also remove array index checks
-  when the body only passes the stable array to a proven borrower. Safety mode
-  also uses reusable iteration regions for local scalar arrays and strings
-  whose uses stay inside the loop, including method bodies. Calls on concrete
-  class receivers may borrow direct local arguments when every reachable
-  override proves the parameter read-only and nonescaping. Interface or unknown
-  dispatch keeps normal reference counting.</p>
+  <p><b>Runtime cost optimizations:</b></p>
+  <ul>
+    <li><b>Single-thread fast path:</b> before a program starts a thread, reference counts and cycle-collector registry operations avoid atomic/mutex overhead; spawning a thread switches them to synchronized mode.</li>
+    <li><b>Literal &amp; cleanup caching:</b> string literals cache their handle after first use, and owner cleanup registrations reuse a per-thread buffer.</li>
+    <li><b>Borrow &amp; arena elision (safety mode):</b> parameters used only by read-only builtins (such as <code>count()</code>, <code>array_sum()</code>, <code>strlen()</code>) or forwarded to proven borrowers can omit retain/release pairs. Read-only function-local scalar arrays use short-lived arenas, and canonical counted loops reuse iteration regions and elide proven bounds checks.</li>
+  </ul>
   <p><b>Unsafe pointers:</b> raw addresses are integers outside the managed-object
   reference-count path. <code>memset()</code> and <code>memcpy()</code> return their
   input address; <code>stream_recv()</code> copies data out of reusable io_uring

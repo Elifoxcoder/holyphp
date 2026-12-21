@@ -2,7 +2,7 @@
 <section data-tab="overview">
 <p class="lead">Declarative schema and input validator for HolyPHP. Provides a <code>Validator</code> class and <code>validate_data</code> / <code>validate_or_throw</code> helpers with structured per-field error messages.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install validate</span>
   <span class="pill">schema</span>
   <span class="pill">rules</span>
   <span class="pill">form</span>
@@ -13,29 +13,16 @@
 $rules = [
     &quot;username&quot; =&gt; &quot;required|string|alnum|min:3|max:20&quot;,
     &quot;email&quot;    =&gt; &quot;required|email&quot;,
-    &quot;age&quot;      =&gt; &quot;required|int|min:18|max:120&quot;,
-    &quot;website&quot;  =&gt; &quot;url&quot;,
-    &quot;role&quot;     =&gt; &quot;required|in:admin,editor,viewer&quot;
+    &quot;age&quot;      =&gt; &quot;required|int|min:18&quot;,
 ];
 
-$data = [
+$result = validate_data([
     &quot;username&quot; =&gt; &quot;alice99&quot;,
     &quot;email&quot;    =&gt; &quot;alice@example.com&quot;,
     &quot;age&quot;      =&gt; 28,
-    &quot;website&quot;  =&gt; &quot;https://alice.dev&quot;,
-    &quot;role&quot;     =&gt; &quot;editor&quot;
-];
+], $rules);
 
-$result = validate_data($data, $rules);
-if ($result[&quot;valid&quot;]) {
-    println(&quot;Valid!&quot;);
-} else {
-    println(json_encode($result[&quot;errors&quot;]));
-}
-
-// Or throw an Exception on failure:
-$v = new Validator($rules);
-$validated = $v-&gt;validateOrThrow($data);</code></pre>
+println($result[&quot;valid&quot;] ? &quot;Valid!&quot; : json_encode($result[&quot;errors&quot;]));</code></pre>
 </section>
 
 <section data-tab="documentation">

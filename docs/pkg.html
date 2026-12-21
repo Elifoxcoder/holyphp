@@ -80,9 +80,9 @@ require-dev: {}</code></pre>
   and <code>#</code> comments.</p>
   <p><code>import "async";</code> looks in the importing file's project
   (<code>.hphp/packages/async/</code>) before the per-user package home and the
-  libraries bundled in the compiler. Packages come from the registry; when it is
-  unreachable or does not have them, from the libraries bundled in
-  <code>hphp</code> (works offline). The registry serves the newest version of a
+  essential libraries bundled in the compiler. Bundled libraries work offline
+  inside <code>hphp</code>; official and community packages come from the
+  registry. The registry serves the newest version of a
   package only, so a constraint it cannot meet fails with a clear message
   instead of installing something else. <code>hphp.lock</code> records an FNV-1a
   checksum of every archive; a package that changed under the same version
@@ -93,13 +93,14 @@ require-dev: {}</code></pre>
   <code>hphp.json</code> to the archive, so registries and older clients understand
   it; <code>.hphp/</code>, <code>.git/</code> and <code>build/</code> are left out.</p>
 
-  <h2>Official and community packages</h2>
-  <p>Every package is one of three kinds; <code>hphp deps</code> and <code>hphp.lock</code>
+  <h2>Bundled, official and community packages</h2>
+  <p>Every package is one of four kinds; <code>hphp deps</code> and <code>hphp.lock</code>
   show which (<code>trust:</code>).</p>
   <table>
     <tr><th>Kind</th><th>Where it comes from</th><th>On install</th></tr>
-    <tr><td><b>official</b></td><td>the <a href="libraries/">libraries</a> bundled with <code>hphp</code></td><td>installed from the compiler itself, never from a registry: a registry package can not take an official name, and the registry refuses to publish one</td></tr>
-    <tr><td><b>community</b></td><td>a registry or a <code>.hpx</code> file</td><td>reviewed first: you see where it is from, its author (as it claims), and what its code can do, then answer <code>y</code> to install</td></tr>
+    <tr><td><b>bundled</b></td><td>the 8 essential <a href="libraries/?source=bundled">libraries</a> embedded in <code>hphp</code></td><td>installed directly from the compiler binary, works offline; never replaced by a registry package</td></tr>
+    <tr><td><b>official</b></td><td>first-party <a href="libraries/?source=official">libraries</a> hosted at <code>http://hphp.ch:8930</code></td><td>installed from the official registry without a community-trust prompt; names are reserved so nobody can publish look-alikes</td></tr>
+    <tr><td><b>community</b></td><td>any package pushed with <code>hphp pkg publish</code>, or a <code>.hpx</code> file</td><td>reviewed first: you see where it is from, its author (as it claims), and what its code can do, then answer <code>y</code> to install</td></tr>
     <tr><td><b>local</b></td><td><code>path:../mylib</code></td><td>your own code, installed without asking</td></tr>
   </table>
 <pre><code class="bash">$ hphp install leftpad
@@ -169,13 +170,17 @@ echo "clamped: " . clampi(42, 0, 10);   // 10</code></pre>
   package downloads under <code>/pkg/&lt;name&gt;</code>, and accepts uploads via
   <code>POST /publish</code>.</p>
 <pre><code class="bash">cd registry
-../hphp.exe run server.hphp          # listens on http://localhost:8930
-HPHP_HOME=../store ../hphp.exe run server.hphp --store /var/hphp-packages
+hphp run server.hphp          # listens on http://localhost:8930
+HPHP_HOME=../store hphp run server.hphp --store /var/hphp-packages
 </code></pre>
-  <p>The public community registry runs at
+  <p>The public registry runs at
   <code>http://hphp.ch:8930</code> and is the compiled-in default of the
-  released installers — <code>hphp pkg install thread</code> works out of the box.
-  You can also <a href="libraries/?source=community">browse the community packages online</a>.</p>
+  released installers — <code>hphp pkg install yaml</code> and
+  <code>hphp pkg install mathx</code> install official libraries directly, while
+  any package pushed via <code>hphp pkg publish</code> is listed as a
+  community package.
+  You can also <a href="libraries/?source=official">browse official libraries</a> or
+  <a href="libraries/?source=community">browse community packages online</a>.</p>
   <p>Packages live as <code>&lt;name&gt;.hpx</code> + <code>&lt;name&gt;.json</code> metadata
   in the store directory, so a registry can be backed up, synced, or moved to another
   machine by copying one folder. Point clients at it from any device:</p>

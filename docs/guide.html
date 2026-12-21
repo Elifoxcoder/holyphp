@@ -325,7 +325,7 @@ echo $cat->name . " says " . $cat->speak() . " (age: " . $cat->getAge() . ")";</
         </div>
 
         <div class="note">
-          <b>Visibility:</b> <code>pub</code> for public, <code>private</code> for private. No <code>protected</code> keyword mentioned in the docs, check the language reference.
+          <b>Visibility:</b> Use <code>pub</code> (or <code>public</code>) for public members and <code>private</code> for class-internal members. See the <a href="docs.html#classes-and-oop">language reference</a> for details.
         </div>
         <div class="challenge"><strong class="exercise-title">Practice · lesson 6</strong><b>Build a counter.</b> Create a <code>Counter</code> class with public integer <code>$value</code>, initialize it to 0, and add an <code>increment()</code> method.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>class Counter {</code><br><code>&nbsp;&nbsp;pub int $value;</code><br><code>&nbsp;&nbsp;pub function __construct() { $this-&gt;value = 0; }</code><br><code>&nbsp;&nbsp;pub function increment(): void { $this-&gt;value += 1; }</code><br><code>}</code><br><code>$counter = new Counter(); $counter-&gt;increment(); echo $counter-&gt;value;</code></div></details></div>
       </div>
@@ -392,66 +392,33 @@ echo "Read gives: {$result}";</textarea>
         <h2><span class="step-number">8</span> Going Further</h2>
         <p>HolyPHP comes with powerful built-in libraries and tools. Explore them!</p>
 
-        <h3>Built-in Libraries</h3>
-        <div class="concept-grid">
-          <div class="concept-card">
-            <h4><a href="libraries/holyui/">HolyUI</a> - Desktop GUI</h4>
-            <p>Linux and Windows · hphp install holyui</p>
-            <pre><code class="hphp">import "holyui";
-
-$root = new VBox(10);
-$root->setPadding(20);
-$root->add(new Label("Welcome to HolyUI"));
-$stage = new Stage();
-$stage->setScene(new Scene($root, 420, 180));
-$stage->show();
-ui_run_main();</code></pre>
-          </div>
-          <div class="concept-card">
-            <h4><a href="libraries/html/">html</a> - HolyHTML Engine</h4>
-            <p>HTML/CSS parser, layout engine, and painter</p>
-            <p>Render web-like UIs natively without a browser!</p>
-          </div>
-          <div class="concept-card">
-            <h4><a href="docs.html#holyide">HolyIDE</a> - an IDE written in HolyPHP</h4>
-            <p>Full IDE for HolyPHP written in HolyPHP itself</p>
-            <pre><code class="bash">hphp run holyide/holyide.hphp</code></pre>
-          </div>
-          <div class="concept-card">
-            <h4><a href="libraries/async/">async</a> - Event Loop</h4>
-            <p>Cooperative async with timers, sockets, HTTP</p>
-          </div>
-          <div class="concept-card">
-            <h4><a href="libraries/thread/">thread</a> - Concurrency</h4>
-            <p>Real OS threads with channels, mutexes, atomics</p>
-          </div>
-          <div class="concept-card">
-            <h4><a href="libraries/websocket/">websocket</a> - RFC 6455</h4>
-            <p>WebSocket server, browser-compatible</p>
-          </div>
-          <div class="concept-card">
-            <h4><a href="docs.html#sqlite">sqlite</a> - Embedded Database</h4>
-            <p>Built-in SQLite 3.46.1, WAL and B-tree cursors, no install</p>
-          </div>
-        </div>
+        <h3>Core &amp; Official Libraries</h3>
+        <ul>
+          <li><a href="libraries/holyui/"><strong>HolyUI</strong></a> — Cross-platform desktop GUI for Linux (GTK 3) and Windows (Win32) with themes, cursors, and CSS (<code>hphp install holyui</code>).</li>
+          <li><a href="libraries/http/"><strong>http</strong></a> &amp; <a href="libraries/async/"><strong>async</strong></a> — Bundled HTTP/1.1 router, server, timers, and cooperative event loop.</li>
+          <li><a href="libraries/thread/"><strong>thread</strong></a> — Bundled OS threads with channels, mutexes, and worker pools.</li>
+          <li><a href="libraries/websocket/"><strong>websocket</strong></a> — Bundled RFC 6455 WebSocket server.</li>
+          <li><a href="libraries/html/"><strong>html</strong></a> — Bundled HTML/CSS parser, layout engine, and canvas painter.</li>
+          <li><a href="docs.html#sqlite"><strong>SQLite</strong></a> — Built-in SQLite 3.46.1 with WAL and B-tree cursors, no install needed.</li>
+          <li><a href="libraries/"><strong>52 more official packages</strong></a> — YAML, TOML, CSV, JWT, TOTP, logging, validation, and more via <code>hphp install &lt;name&gt;</code>.</li>
+        </ul>
 
         <h3>Essential CLI Commands</h3>
         <table>
           <tr><th>Command</th><th>Purpose</th></tr>
           <tr><td><code>hphp run file.hphp</code></td><td>Compile and run</td></tr>
-          <tr><td><code>hphp build file.hphp -o app.exe</code></td><td>Build standalone executable</td></tr>
+          <tr><td><code>hphp build file.hphp -o app</code></td><td>Build standalone executable</td></tr>
           <tr><td><code>hphp check file.hphp</code></td><td>Type and borrow check only</td></tr>
-          <tr><td><code>hphp emit file.hphp</code></td><td>Inspect internal representation</td></tr>
-          <tr><td><code>hphp pkg search/install</code></td><td>Package management</td></tr>
+          <tr><td><code>hphp fmt file.hphp --write</code></td><td>Format source code</td></tr>
+          <tr><td><code>hphp install &lt;pkg&gt;</code></td><td>Add an official or community library</td></tr>
         </table>
 
         <h3>Next Steps</h3>
         <ul>
-          <li><a href="playground.html">Try the Playground</a> — Interactive IDE-style environment</li>
-          <li><a href="examples.html">Browse Examples</a> — Real programs from the repository</li>
-          <li><a href="lang.html">Language Reference</a> — Complete language documentation</li>
-          <li><a href="builtins.html">Built-in Functions</a> — All 305 functions</li>
-          <li><a href="cli.html">CLI Documentation</a> — Toolchain details</li>
+          <li><a href="playground.html">Try the Playground</a> — Interactive browser IDE with live execution</li>
+          <li><a href="examples.html">Browse Examples</a> — Runnable programs from the repository</li>
+          <li><a href="docs.html">Documentation</a> — Language reference, CLI, and all 595 built-in functions</li>
+          <li><a href="libraries/">Libraries</a> — Browse all 60 bundled and official packages</li>
         </ul>
         <div class="challenge"><strong class="exercise-title">Practice · lesson 8</strong><b>Take your next step.</b> Choose an example, save a copy as a <code>.hphp</code> file, explain what its variables store, change one message, then check and run it.<details class="solution"><summary>Show one possible solution</summary><p>Try the steps yourself first. Then compare this small example with your code:</p><div class="solution-lines"><code>hphp check my-example.hphp</code><br><code>hphp run my-example.hphp</code><br><code>hphp build my-example.hphp -o my-app</code></div></details></div>
       </div>

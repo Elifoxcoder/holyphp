@@ -2,7 +2,7 @@
 <section data-tab="overview">
 <p class="lead">Zero-dependency INI configuration file parser and writer for HolyPHP with sections, comments, quoted values, typed getters, and clear line-numbered syntax errors.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install ini</span>
   <span class="pill">zero dependencies</span>
   <span class="pill">config</span>
   <span class="pill">sections</span>
@@ -10,26 +10,11 @@
 <h2>Quick start</h2>
 <pre><code class="hphp">import &quot;ini&quot;;
 
-$raw = &quot;
-app_name = MyApp
+$config = IniConfig::parse(&quot;[database]\nhost = 127.0.0.1\nport = 5432\nssl = true\n&quot;);
 
-[database]
-host = 127.0.0.1
-port = 5432
-ssl = true
-password = \&quot;s3cr3t;value\&quot; ; inline comment
-&quot;;
-
-$config = IniConfig::parse($raw);
-
-println($config-&gt;get(&quot;&quot;, &quot;app_name&quot;));              // MyApp
-println($config-&gt;get(&quot;database&quot;, &quot;host&quot;));          // 127.0.0.1
-println($config-&gt;getInt(&quot;database&quot;, &quot;port&quot;));       // 5432
-println($config-&gt;getBool(&quot;database&quot;, &quot;ssl&quot;));       // true
-println($config-&gt;get(&quot;database&quot;, &quot;password&quot;));      // s3cr3t;value
-
-$config-&gt;set(&quot;database&quot;, &quot;pool_size&quot;, 10);
-println($config-&gt;stringify());</code></pre>
+println($config-&gt;get(&quot;database&quot;, &quot;host&quot;));       // 127.0.0.1
+println($config-&gt;getInt(&quot;database&quot;, &quot;port&quot;));    // 5432
+println($config-&gt;getBool(&quot;database&quot;, &quot;ssl&quot;));    // true</code></pre>
 </section>
 
 <section data-tab="documentation">

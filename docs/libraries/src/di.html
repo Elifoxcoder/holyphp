@@ -3,7 +3,7 @@
 <p class="lead">Lightweight Dependency Injection / Service Container for HolyPHP.</p>
 <p>Supports transient bindings (<code>bind</code>), lazy singletons (<code>singleton</code>), pre-built values (<code>instance</code>), service resolution (<code>make</code> / <code>get</code>), introspection (<code>has</code>, <code>keys</code>), and automatic circular dependency detection with clear error messages.</p>
 <div>
-  <span class="pill e">bundled — works offline</span>
+  <span class="pill p">official — hphp install di</span>
   <span class="pill">container</span>
   <span class="pill">ioc</span>
   <span class="pill">singleton</span>
@@ -11,38 +11,16 @@
 <h2>Quick start</h2>
 <pre><code class="hphp">import &quot;di&quot;;
 
-class Config {
-    public string $dsn;
-    public function __construct(string $dsn) {
-        $this-&gt;dsn = $dsn;
-    }
-}
-
-class Database {
-    public string $dsn;
-    public function __construct(string $dsn) {
-        $this-&gt;dsn = $dsn;
-    }
-}
-
 $c = di_container();
+$c-&gt;instance(&quot;dsn&quot;, &quot;postgres://localhost/app&quot;);
 
-// Register a pre-built instance
-$c-&gt;instance(&quot;config&quot;, new Config(&quot;postgres://localhost/app&quot;));
-
-// Register a lazy singleton
-$c-&gt;singleton(&quot;db&quot;, function (Container $container) {
-    $cfg = $container-&gt;get(&quot;config&quot;);
-    return [&quot;dsn&quot; =&gt; $cfg[&quot;dsn&quot;]];
-});
-
-// Register a transient factory (new value on every make/get)
-$c-&gt;bind(&quot;request_id&quot;, function (Container $container) {
-    return &quot;req-&quot; . microtime(true);
+// Lazy singleton resolved on first access
+$c-&gt;singleton(&quot;db&quot;, function (Container $c) {
+    return [&quot;dsn&quot; =&gt; $c-&gt;get(&quot;dsn&quot;), &quot;connected&quot; =&gt; true];
 });
 
 $db = $c-&gt;get(&quot;db&quot;);
-println($db-&gt;dsn); // postgres://localhost/app</code></pre>
+println($db[&quot;dsn&quot;]);   // postgres://localhost/app</code></pre>
 </section>
 
 <section data-tab="documentation">
@@ -113,7 +91,7 @@ $c-&gt;instance(&quot;config&quot;, new Config(&quot;postgres://localhost/app&qu
 // Register a lazy singleton
 $c-&gt;singleton(&quot;db&quot;, function (Container $container) {
     $cfg = $container-&gt;get(&quot;config&quot;);
-    return [&quot;dsn&quot; =&gt; $cfg[&quot;dsn&quot;]];
+    return new Database($cfg-&gt;dsn);
 });
 
 // Register a transient factory (new value on every make/get)
