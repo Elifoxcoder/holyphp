@@ -246,9 +246,9 @@ class Server {
         if (getenv("HPHP_STATS") == "1") { $this->statsmode = true; }
         if (getenv("HPHP_FEED") == "json") { $this->feedJsonOnly = true; }
 
-        /* Pre-allocate 2 MiB-aligned THP 50 MiB SQLite pagecache + custom PCACHE2
+        /* Pre-allocate 2 MiB-aligned THP 150 MiB SQLite pagecache + custom PCACHE2
          * direct-mapped L2 + L1 bitset CLOCK cache BEFORE opening the database. */
-        $pcSlots = 11872;
+        $pcSlots = 35616;
         $pcEnv = getenv("HPHP_SQLITE_PCACHE_SLOTS");
         if ($pcEnv !== false && $pcEnv != "") {
             $psv = intval($pcEnv);
@@ -302,13 +302,22 @@ class Server {
         else { sqlite_exec($db, "PRAGMA mmap_size=0"); }
         sqlite_exec($db, "PRAGMA foreign_keys=OFF");
 
-        /* MRU warmup of hot index/user pages, then immediately evict OS page
-         * cache strictly on $SQLITE_PATH so RSS/file cache starts near 0 MiB. */
+        /* Warm hot indexes + users + recent posts tail into the THP PCACHE2 slab.
+         * Only evict OS page cache if HPHP_DBDROP_MS > 0; when 0, keep warm read-side
+         * pages in OS cache as a zero-disk-I/O L2 safety net while streaming ckpt
+         * still evicts every written checkpoint slice & copied WAL range. */
         if (getenv("HPHP_SQLITE_WARM") == "1") {
             sqlite_exec($db, "SELECT sum(user_id) FROM likes INDEXED BY sqlite_autoindex_likes_1");
+            sqlite_exec($db, "SELECT sum(post_id) FROM likes INDEXED BY likes_post_id_idx");
             sqlite_exec($db, "SELECT sum(user_id) FROM posts INDEXED BY posts_user_id_idx");
             sqlite_exec($db, "SELECT sum(length(username)) FROM users");
-            sqlite_drop_os_cache($db);
+            sqlite_exec($db, "SELECT sum(length(body)) FROM (SELECT body FROM posts ORDER BY id DESC LIMIT 2000)");
+            sqlite_exec($db, "SELECT sum(id) FROM (SELECT id FROM posts INDEXED BY posts_created_at_id_idx ORDER BY created_at DESC, id DESC LIMIT 2000)");
+            $dbDropEnv = getenv("HPHP_DBDROP_MS");
+            $dbDropMs = ($dbDropEnv !== false && $dbDropEnv != "") ? intval($dbDropEnv) : 0;
+            if ($dbDropMs > 0) {
+                sqlite_drop_os_cache($db);
+            }
         }
 
         if ($bgCheckpoint) {

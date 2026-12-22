@@ -8,8 +8,9 @@ export HPHP_DIRECT="${HPHP_DIRECT:-1}"
 export HPHP_RINGS="${HPHP_RINGS:-6}"
 export HPHP_LISTENERS="${HPHP_LISTENERS:-8}"
 
-# Zero-copy receive from IOU_PBUF_RING_MMAP provided buffer rings
+# Zero-copy receive from IOU_PBUF_RING_MMAP provided buffer rings (4096 x 512 B/ring)
 export HPHP_RECV_ZEROCOPY="${HPHP_RECV_ZEROCOPY:-1}"
+export HPHP_PBUF_N="${HPHP_PBUF_N:-4096}"
 
 # Bounded accept queue with single-ring handover & 16 KiB SO_RCVBUF
 export HPHP_ACCEPT_DEPTH="${HPHP_ACCEPT_DEPTH:-512}"
@@ -32,9 +33,10 @@ export HPHP_BATCH_N="${HPHP_BATCH_N:-128}"
 export HPHP_BATCH_US="${HPHP_BATCH_US:-2000}"
 
 # Storage & 2 GB memory-wall immunity:
-# - Custom SQLITE_CONFIG_PCACHE2 direct-mapped L2 + L1 bitset CLOCK over 50 MiB THP slab
+# - Custom SQLITE_CONFIG_PCACHE2 direct-mapped L2 + L1 bitset CLOCK over 150 MiB THP slab
 # - 2 MiB anonymous THP .text.hot mremap (scripts/hot.lds)
 # - unix-excl + WAL commit coalescing + passive streaming checkpointer (zero 135 MiB write holds)
+# - HPHP_DBDROP_MS=0 keeps read-side feed.db pages warm in OS cache (streaming ckpt still evicts written slices)
 export HPHP_MLOCK="${HPHP_MLOCK:-1}"
 export HPHP_THP_TEXT="${HPHP_THP_TEXT:-1}"
 export HPHP_CUSTOM_PCACHE2="${HPHP_CUSTOM_PCACHE2:-1}"
@@ -46,10 +48,10 @@ export HPHP_CKPT_NICE="${HPHP_CKPT_NICE:-19}"
 export HPHP_CKPT_FRAMES="${HPHP_CKPT_FRAMES:-8000}"
 export HPHP_CKPT_HOLD_FRAMES="${HPHP_CKPT_HOLD_FRAMES:-1048576}"
 export HPHP_CKPT_FORCE_FRAMES="${HPHP_CKPT_FORCE_FRAMES:-0}"
-export HPHP_SQLITE_PCACHE_SLOTS="${HPHP_SQLITE_PCACHE_SLOTS:-11872}"
-export HPHP_SQLITE_CACHE_PAGES="${HPHP_SQLITE_CACHE_PAGES:-11856}"
+export HPHP_SQLITE_PCACHE_SLOTS="${HPHP_SQLITE_PCACHE_SLOTS:-35616}"
+export HPHP_SQLITE_CACHE_PAGES="${HPHP_SQLITE_CACHE_PAGES:-35600}"
 export HPHP_WALKICK_MB="${HPHP_WALKICK_MB:-2}"
-export HPHP_DBDROP_MS="${HPHP_DBDROP_MS:-2000}"
+export HPHP_DBDROP_MS="${HPHP_DBDROP_MS:-0}"
 export HPHP_SQLITE_WARM="${HPHP_SQLITE_WARM:-1}"
 
 # Durable group commit write window (WWIN) & batch cap

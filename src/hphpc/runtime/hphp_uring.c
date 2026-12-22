@@ -4093,8 +4093,12 @@ static int hp_ur_run_readq(HpFdList *in, uint32_t *out_cqes) {
             }
             if (issued) {
                 total_issued += issued;
+                hp_ur_pbuf_publish(rg);
                 long to_submit = (long)(rg->sqtail - rg->sq_pushed);
-                hp_ur_enter(to_submit > 0 ? to_submit : 0, 0, -1);
+                uint32_t mc = hp_ur_cq_ready_cnt(rg) + issued;
+                uint32_t mc_cap = rg->cq_entries ? (rg->cq_entries >> 1) : 8192U;
+                if (mc > mc_cap) mc = mc_cap;
+                hp_ur_enter(to_submit > 0 ? to_submit : 0, (long)mc, 0);
                 any_drained |= hp_ur_drain_ring(in, out_cqes);
             }
         }

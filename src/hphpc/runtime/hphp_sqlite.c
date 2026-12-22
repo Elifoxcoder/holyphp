@@ -1947,11 +1947,11 @@ static int hp_sqlite_wal_hook(void *arg, sqlite3 *db, const char *name, int nfra
 }
 
 static void hp_ckpt_maybe_drop_db_cache(HpSqliteCkpt *w, bool force) {
-    if (w->db_ro_fd < 0) return;
+    if (w->db_ro_fd < 0 || w->db_drop_ms <= 0) return;
     if (!force && __atomic_load_n(&w->copied_mark, __ATOMIC_ACQUIRE) == 0u) return;
     int64_t now = hp_mono_ms();
     int64_t last = __atomic_load_n(&w->last_db_drop_ms, __ATOMIC_ACQUIRE);
-    if (force || (w->db_drop_ms > 0 && (now - last) >= w->db_drop_ms)) {
+    if (force || (now - last) >= w->db_drop_ms) {
         (void)posix_fadvise(w->db_ro_fd, 0, 0, POSIX_FADV_DONTNEED);
         __atomic_store_n(&w->last_db_drop_ms, now, __ATOMIC_RELEASE);
         w->db_drops++;
@@ -2252,7 +2252,7 @@ static bool hp_sqlite_ckpt_tick(sqlite3 *db) {
     bool full = rc == SQLITE_OK && nlog >= 0 && ndone >= nlog;
     if (rc == SQLITE_OK && ndone > 0) {
         hp_ckpt_drop_copied_wal(w, ndone);
-        if (full && w->db_ro_fd >= 0) {
+        if (full && w->db_drop_ms > 0 && w->db_ro_fd >= 0) {
             (void)posix_fadvise(w->db_ro_fd, 0, 0, POSIX_FADV_DONTNEED);
         }
     }
