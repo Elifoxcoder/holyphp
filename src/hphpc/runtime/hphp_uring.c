@@ -859,13 +859,9 @@ struct hp_uring_ring {
     uint32_t sync_sub;    /* SEND/CLOSE SQEs queued since last enter (deducted from CQ ready) */
     struct hp_urfds *dirs;
     uint32_t dircap;
-    size_t dirs_mapsz;
-    int dirs_collapsed;
     struct hp_uring_buf_ring *pbuf;
     char *pbuf_mem;
     size_t pbuf_mapsz;
-    size_t pbuf_mem_mapsz;
-    int pbuf_collapsed;
     uint32_t pbuf_n, pbuf_mask, pbuf_tail, pbuf_blen, pbuf_pending, pbuf_borrowed;
     size_t pbuf_stride;
     uint32_t read_inflight;               /* buffer-select recovery reads in flight */
@@ -2330,29 +2326,6 @@ static void *hp_ur_mmap_thp(size_t bytes, bool collapse) {
 #endif
 }
 
-static void hp_ur_ring_collapse_thp(struct hp_uring_ring *rg) {
-#if defined(__linux__) && defined(MAP_ANONYMOUS)
-    if (!rg) return;
-#ifndef HP_UR_MADV_COLLAPSE
-#define HP_UR_MADV_COLLAPSE 25
-#endif
-    if (!rg->dirs_collapsed && rg->dirs && rg->dirs_mapsz >= ((size_t)2u << 20)) {
-        volatile char *p = (volatile char *)(void *)rg->dirs;
-        for (size_t off = 0; off < rg->dirs_mapsz; off += 4096u) p[off] = p[off];
-        (void)madvise(rg->dirs, rg->dirs_mapsz, HP_UR_MADV_COLLAPSE);
-        rg->dirs_collapsed = 1;
-    }
-    if (!rg->pbuf_collapsed && rg->pbuf_mem && rg->pbuf_mem_mapsz >= ((size_t)2u << 20)) {
-        volatile char *p = (volatile char *)(void *)rg->pbuf_mem;
-        for (size_t off = 0; off < rg->pbuf_mem_mapsz; off += 4096u) p[off] = p[off];
-        (void)madvise(rg->pbuf_mem, rg->pbuf_mem_mapsz, HP_UR_MADV_COLLAPSE);
-        rg->pbuf_collapsed = 1;
-    }
-#else
-    (void)rg;
-#endif
-}
-
 static bool hp_uring_pbuf_setup(void) {
     uint32_t n = HP_UR_PBUF_N_DEF;
     const char *e = getenv("HPHP_PBUF_N");
@@ -2437,19 +2410,12 @@ static bool hp_uring_pbuf_setup(void) {
     }
 
     size_t pbuf_mem_sz = (size_t)n * stride;
-    bool pbuf_is_r0 = (hp_ur_cur == &hp_ur_rings[0]);
+    int pbuf_ri = (int)(hp_ur_cur - &hp_ur_rings[0]);
+    bool pbuf_precollapse = (pbuf_ri >= 0 && pbuf_ri < 5);
     char *mem = (pbuf_mem_sz >= ((size_t)2u << 20))
-        ? (char *)hp_ur_mmap_thp(pbuf_mem_sz, pbuf_is_r0)
+        ? (char *)hp_ur_mmap_thp(pbuf_mem_sz, pbuf_precollapse)
         : NULL;
-    if (mem) {
-        hp_ur_cur->pbuf_mem_mapsz = (pbuf_mem_sz + (((size_t)2u << 20) - 1u)) &
-                                    ~(((size_t)2u << 20) - 1u);
-        hp_ur_cur->pbuf_collapsed = pbuf_is_r0 ? 1 : 0;
-    } else {
-        hp_ur_cur->pbuf_mem_mapsz = 0;
-        hp_ur_cur->pbuf_collapsed = 1;
-        mem = (char *)malloc(pbuf_mem_sz);
-    }
+    if (!mem) mem = (char *)malloc(pbuf_mem_sz);
     if (!mem) {
         munmap(ring, ring_sz);
         return false;
@@ -2523,17 +2489,9 @@ static bool hp_uring_direct_setup(void) {
         }
         size_t dirs_sz = (size_t)n * sizeof *hp_ur_dirs;
         hp_ur_dirs = (dirs_sz >= ((size_t)2u << 20))
-            ? (struct hp_urfds *)hp_ur_mmap_thp(dirs_sz, ri == 0)
+            ? (struct hp_urfds *)hp_ur_mmap_thp(dirs_sz, ri < 5)
             : NULL;
-        if (hp_ur_dirs) {
-            hp_ur_cur->dirs_mapsz = (dirs_sz + (((size_t)2u << 20) - 1u)) &
-                                    ~(((size_t)2u << 20) - 1u);
-            hp_ur_cur->dirs_collapsed = (ri == 0) ? 1 : 0;
-        } else {
-            hp_ur_cur->dirs_mapsz = 0;
-            hp_ur_cur->dirs_collapsed = 1;
-            hp_ur_dirs = (struct hp_urfds *)calloc(n, sizeof *hp_ur_dirs);
-        }
+        if (!hp_ur_dirs) hp_ur_dirs = (struct hp_urfds *)calloc(n, sizeof *hp_ur_dirs);
         if (!hp_ur_dirs) break;
         hp_ur_dircap = n;
         if (hp_diag_enabled()) {
@@ -3028,7 +2986,6 @@ static void hp_ur_arm_all_accepts(void) {
                 }
                 rg->accepting = 1;
                 rg->accept_resume = 0;
-                hp_ur_ring_collapse_thp(rg);
                 hp_ur_cur = rg;
                 hp_ur_fill_accept_quota(r);
             }
@@ -3068,7 +3025,6 @@ static void hp_ur_arm_all_accepts(void) {
                     rg->accept_full = 0;
                     rg->accept_resume = 0;
                     rg->accepting = 1;
-                    hp_ur_ring_collapse_thp(rg);
                     hp_ur_accept_lane = r;
                     hp_ur_accept_last_lane = r;
                     lane = r;
@@ -3109,7 +3065,6 @@ static void hp_ur_arm_all_accepts(void) {
                 struct hp_uring_ring *rg = &hp_ur_rings[r];
                 if (rg->accept_full) continue;
                 rg->accepting = 1;
-                hp_ur_ring_collapse_thp(rg);
                 if (hp_ur_accept_diag && rg->accept_armed == 0)
                     fprintf(stderr, "[ur] accept-start ring=%d live=%u margin=%u slots=%u\n",
                             r, rg->live, rg->accept_margin, rg->dircap);

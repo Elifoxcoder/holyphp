@@ -6054,7 +6054,7 @@ static inline int hp_resp_arena_is_on(void) {
     return hp_resp_arena_enabled;
 }
 
-static char *hp_resp_arena_mmap_2m(void) {
+static char *hp_resp_arena_mmap_2m(bool collapse) {
 #if defined(__linux__) && defined(MAP_ANONYMOUS)
     const size_t align = (size_t)2u << 20;
     const size_t sz = align;
@@ -6071,16 +6071,32 @@ static char *hp_resp_arena_mmap_2m(void) {
 #ifdef MADV_HUGEPAGE
     (void)madvise(res, sz, MADV_HUGEPAGE);
 #endif
-    /* Fault first byte so THP allocation binds immediately; best-effort collapse. */
-    res[0] = 0;
+    if (collapse) {
+        for (size_t off = 0; off < sz; off += 4096u) res[off] = 0;
 #ifndef HP_MADV_COLLAPSE
 #define HP_MADV_COLLAPSE 25
 #endif
-    (void)madvise(res, sz, HP_MADV_COLLAPSE);
+        (void)madvise(res, sz, HP_MADV_COLLAPSE);
+    }
     return res;
 #else
+    (void)collapse;
     return NULL;
 #endif
+}
+
+static void hp_resp_arena_prewarm(int nchunks) {
+    if (!hp_resp_arena_is_on()) return;
+    if (nchunks > HP_RESP_ARENA_CHUNKS) nchunks = HP_RESP_ARENA_CHUNKS;
+    while (hp_resp_arena_nchunks < nchunks) {
+        char *mem = hp_resp_arena_mmap_2m(true);
+        if (!mem) break;
+        int i0 = hp_resp_arena_nchunks * 2;
+        hp_resp_arenas[i0]     = (hp_resp_arena_t){ mem, 0, NULL, 0, 0 };
+        hp_resp_arenas[i0 + 1] = (hp_resp_arena_t){ mem + HP_RESP_ARENA_SIZE, 0, NULL, 0, 0 };
+        hp_resp_arena_nchunks++;
+        if (hp_resp_arena_cur < 0) hp_resp_arena_cur = 0;
+    }
 }
 
 static inline int hp_resp_arena_find(const char *p) {
@@ -6155,7 +6171,7 @@ static char *hp_resp_arena_alloc(size_t need, size_t *out_cap) {
         return p;
     }
     if (hp_resp_arena_nchunks < HP_RESP_ARENA_CHUNKS) {
-        char *mem = hp_resp_arena_mmap_2m();
+        char *mem = hp_resp_arena_mmap_2m(false);
         if (mem) {
             int i0 = hp_resp_arena_nchunks * 2;
             hp_resp_arena_nchunks++;
@@ -8470,6 +8486,7 @@ static int64_t hp_mlock_present_range(int pm_fd, uint64_t addr_lo, size_t sz, si
 
 __attribute__((section(".text.unlikely"), noinline))
 int64_t hp_mlock_hot_text(void) {
+    hp_resp_arena_prewarm(2);
 #if defined(__linux__)
     int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;
