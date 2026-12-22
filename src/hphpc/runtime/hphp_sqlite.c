@@ -1450,6 +1450,54 @@ hval hpbi_bt_records_parse_batch(hval hits, hval count, hval out, hval cols_per_
         (int64_t)(intptr_t)ao, hp_val_to_int(cols_per_row)));
 }
 
+/* General-purpose descending monotonicity check over a parsed batch of SQLite
+ * binary records (hits: stride-3 {found, ptr, len}; cols: stride ints/row from
+ * bt_records_parse_batch). Validates text serial type (st >= 13 && (st & 1) == 1)
+ * and payload bounds for column col_idx across 0..count-1, then checks non-increasing
+ * lexicographical order (cur <= prev). Returns: 1 = monotonic descending,
+ * 0 = out-of-order, -1 = invalid bounds/type/unfound row. */
+int64_t hp_bt_records_check_mono_t(int64_t hits, int64_t cols, int64_t count,
+                                   int64_t col_idx, int64_t stride) {
+    hp_iarr_t *ah = (hp_iarr_t *)(intptr_t)hits;
+    hp_iarr_t *ac = (hp_iarr_t *)(intptr_t)cols;
+    if (__builtin_expect(!ah || !ac || !ah->leased || !ac->leased ||
+                         count < 0 || col_idx < 0 || stride < 4 ||
+                         col_idx > (stride - 4) / 4 ||
+                         count > ah->cap / 3 || count > ac->cap / stride, 0))
+        return -1;
+    const int64_t *hv = ah->v;
+    const int64_t *cv = ac->v + col_idx * 4;
+    const unsigned char *prev = NULL;
+    int64_t prev_len = 0;
+    for (int64_t i = 0; i < count; i++, hv += 3, cv += stride) {
+        if (__builtin_expect(hv[0] == 0 || hv[1] == 0 || hv[2] < 0, 0)) return -1;
+        int64_t st = cv[0];
+        if (__builtin_expect(st < 13 || (st & 1) == 0, 0)) return -1;
+        int64_t hit_len = hv[2];
+        int64_t off = cv[1];
+        int64_t len = cv[2];
+        if (__builtin_expect(off < 0 || len < 0 || off > hit_len || len > hit_len - off, 0))
+            return -1;
+        const unsigned char *cur = (const unsigned char *)(intptr_t)hv[1] + off;
+        if (__builtin_expect(i > 0, 1)) {
+            size_t min_len = (size_t)(len < prev_len ? len : prev_len);
+            int cmp = min_len ? memcmp(cur, prev, min_len) : 0;
+            if (__builtin_expect(cmp > 0 || (cmp == 0 && len > prev_len), 0)) return 0;
+        }
+        prev = cur;
+        prev_len = len;
+    }
+    return 1;
+}
+hval hpbi_bt_records_check_mono(hval hits, hval cols, hval count, hval col_idx, hval stride) {
+    hp_iarr_t *ah = iarr_of(hits);
+    hp_iarr_t *ac = iarr_of(cols);
+    if (!ah || !ac) return hp_of_int(-1);
+    return hp_of_int(hp_bt_records_check_mono_t(
+        (int64_t)(intptr_t)ah, (int64_t)(intptr_t)ac,
+        hp_val_to_int(count), hp_val_to_int(col_idx), hp_val_to_int(stride)));
+}
+
 /* Startup parity check for table-tail scan safety:
  * Compares SELECT id, <col> FROM <table> ORDER BY <col> DESC, id DESC LIMIT <limit>
  * against  SELECT id, <col> FROM <table> ORDER BY id DESC LIMIT <limit>.

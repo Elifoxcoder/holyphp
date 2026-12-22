@@ -1048,28 +1048,21 @@ class Server {
                 return false;
             }
 
-            $prevCatPtr = 0;
-            $prevCatLen = 0;
+            /* Single-call runtime monotonic created_at guard + col 3 validation */
+            $mono = bt_records_check_mono($this->fPostHits, $this->fRecCols, $n, 3, 16);
+            if ($mono <= 0) {
+                if ($mono == 0) { $this->tailSafe = false; }
+                return false;
+            }
+
             $i = 0;
             while ($i < $n) {
                 $r = $i << 4;
                 $uid = i64_at($fRecPtr, $r + 7);
                 $st2 = i64_at($fRecPtr, $r + 8);
-                $st3 = i64_at($fRecPtr, $r + 12);
-                if ($uid <= 0 || $st2 < 13 || ($st2 & 1) == 0 || $st3 < 13 || ($st3 & 1) == 0) {
+                if ($uid <= 0 || $st2 < 13 || ($st2 & 1) == 0) {
                     return false;
                 }
-                $p = i64_at($pHitData, $i * 3 + 1);
-                $co = i64_at($fRecPtr, $r + 13);
-                $cl = i64_at($fRecPtr, $r + 14);
-
-                /* Runtime monotonic created_at guard */
-                if ($i > 0 && raw_cmp($p + $co, $cl, $prevCatPtr, $prevCatLen) > 0) {
-                    $this->tailSafe = false;
-                    return false;
-                }
-                $prevCatPtr = $p + $co;
-                $prevCatLen = $cl;
                 i64_set($uidData, $i, $uid);
                 $i = $i + 1;
             }
@@ -1090,7 +1083,7 @@ class Server {
                 return false;
             }
 
-            /* Single render loop into 2 MiB THP response arena with fused sb_kv_* */
+            /* Single render loop into 2 MiB THP response arena (3 C calls/row) */
             $sb = sb_new_reserve(8192);
             $i = 0;
             while ($i < $n) {
@@ -1110,19 +1103,17 @@ class Server {
                 $cl = i64_at($fRecPtr, $r + 14);
 
                 if ($i == 0) {
-                    sb_kv_int($sb, '{"posts":[{"id":', $id);
+                    sb_kv_int_json($sb, '{"posts":[{"id":', $id, ',"body":', $pp + $bo, $bl);
                 } else {
-                    sb_kv_int($sb, '},{"id":', $id);
+                    sb_kv_int_json($sb, '},{"id":', $id, ',"body":', $pp + $bo, $bl);
                 }
-                sb_kv_json($sb, ',"body":', $pp + $bo, $bl);
                 if ($cl == 24) {
                     sb_kv_bytes($sb, ',"created_at":"', $pp + $co, 24);
-                    sb_kv_json($sb, '","author":', $up + $ao, $al);
+                    sb_kv_json_int($sb, '","author":', $up + $ao, $al, ',"like_count":', i64_at($cntData, $id - $lo));
                 } else {
                     sb_kv_json($sb, ',"created_at":', $pp + $co, $cl);
-                    sb_kv_json($sb, ',"author":', $up + $ao, $al);
+                    sb_kv_json_int($sb, ',"author":', $up + $ao, $al, ',"like_count":', i64_at($cntData, $id - $lo));
                 }
-                sb_kv_int($sb, ',"like_count":', i64_at($cntData, $id - $lo));
                 $i = $i + 1;
             }
             sb_put($sb, '}]}');
@@ -1387,16 +1378,14 @@ class Server {
             }
 
             $sb = sb_new_reserve(1024);
-            sb_kv_int($sb, '{"post":{"id":', $id);
-            sb_kv_json($sb, ',"body":', $p + $bo, $bl);
+            sb_kv_int_json($sb, '{"post":{"id":', $id, ',"body":', $p + $bo, $bl);
             if ($cl == 24) {
                 sb_kv_bytes($sb, ',"created_at":"', $p + $co, 24);
-                sb_kv_json($sb, '","author":', $a, $al);
+                sb_kv_json_int($sb, '","author":', $a, $al, ',"like_count":', $n);
             } else {
                 sb_kv_json($sb, ',"created_at":', $p + $co, $cl);
-                sb_kv_json($sb, ',"author":', $a, $al);
+                sb_kv_json_int($sb, '","author":', $a, $al, ',"like_count":', $n);
             }
-            sb_kv_int($sb, ',"like_count":', $n);
             sb_put($sb, '}}');
             $this->send_sb_status($fd, $sb, 200, $reqClose);
             return true;

@@ -2690,8 +2690,10 @@ fn lower_typed_twin_sig(string $name): string {
         case "sb_json": return "iii:b";
         case "sb_json_str": return "is:b";
         case "sb_kv_int": return "isi:b";
+        case "sb_kv_int_json": return "isisii:b";
         case "sb_kv_bytes": return "isii:b";
         case "sb_kv_json": return "isii:b";
+        case "sb_kv_json_int": return "isiisi:b";
         case "sb_reset": return "i:b";
         case "sb_utc_now": return "i:b";
         case "sb_http_header": return "iii:b";
@@ -2736,6 +2738,7 @@ fn lower_typed_twin_sig(string $name): string {
         case "bt_fetch_slot": return "iiii:i";
         case "bt_fetch_sorted": return "iii:i";
         case "bt_record_parse": return "iiii:i";
+        case "bt_records_check_mono": return "iiiii:i";
         case "bt_records_parse_batch": return "iiii:i";
         case "str_at_eq": return "siis:b";
         case "str_to_int": return "s:i";

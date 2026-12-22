@@ -1226,6 +1226,10 @@ bool hp_sb_kv_bytes_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len);
 hval hpbi_sb_kv_bytes(hval h, hval pfx, hval ptr, hval len);
 bool hp_sb_kv_json_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len);
 hval hpbi_sb_kv_json(hval h, hval pfx, hval ptr, hval len);
+bool hp_sb_kv_int_json_t(int64_t h, hstr *pfx1, int64_t val1, hstr *pfx2, int64_t ptr2, int64_t len2);
+hval hpbi_sb_kv_int_json(hval h, hval pfx1, hval val1, hval pfx2, hval ptr2, hval len2);
+bool hp_sb_kv_json_int_t(int64_t h, hstr *pfx1, int64_t ptr1, int64_t len1, hstr *pfx2, int64_t val2);
+hval hpbi_sb_kv_json_int(hval h, hval pfx1, hval ptr1, hval len1, hval pfx2, hval val2);
 int64_t hp_mlock_hot_text(void);
 int64_t hp_mlock_hot_text_t(void);
 hval hpbi_mlock_hot_text(void);
@@ -1247,6 +1251,9 @@ bool hp_sb_reset_t(int64_t h);
 hval hpbi_sb_reset(hval h);
 bool hp_sb_http_header_t(int64_t h, int64_t status, int64_t keep_alive);
 hval hpbi_sb_http_header(hval h, hval status, hval keep_alive);
+int64_t hp_bt_records_check_mono_t(int64_t hits, int64_t cols, int64_t count,
+                                   int64_t col_idx, int64_t stride);
+hval hpbi_bt_records_check_mono(hval hits, hval cols, hval count, hval col_idx, hval stride);
 
 #ifdef __cplusplus
 }
