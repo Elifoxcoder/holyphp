@@ -714,8 +714,17 @@ static struct hp_urchunk *hp_ur_chunk_alloc(void) {
     return (struct hp_urchunk *)malloc(sizeof *c +
         (hp_diag_enabled() ? sizeof(uint64_t) : 0));
 }
+#define HP_UR_CAP_ARENA_BASE (SIZE_MAX - 64u)
+static inline void hp_ur_release_chunk_buf(char *data, size_t cap) {
+    if (cap == SIZE_MAX) return;
+    if (__builtin_expect(cap >= HP_UR_CAP_ARENA_BASE, 1)) {
+        hp_resp_buf_release_arena(data, 0, (int8_t)(cap - HP_UR_CAP_ARENA_BASE));
+    } else {
+        hp_resp_buf_release_arena(data, cap, -1);
+    }
+}
 static void hp_ur_chunk_release(struct hp_urchunk *c) {
-    if (c->cap != SIZE_MAX) hp_resp_buf_release(c->data, c->cap);
+    hp_ur_release_chunk_buf(c->data, c->cap);
     if (g_chunk_spare_n < 4096) {
         c->next = g_chunk_spare;
         g_chunk_spare = c;
@@ -2339,7 +2348,7 @@ static bool hp_uring_pbuf_setup(void) {
     size_t ring_sz = (size_t)n * sizeof(struct hp_uring_buf);
     ring_sz = (ring_sz + 4095) & ~(size_t)4095;
     size_t blen = hp_ur_rlen();
-    size_t stride = (offsetof(hstr, data) + blen + 1 + 15) & ~(size_t)15;
+    size_t stride = (offsetof(hstr, data) + blen + 1 + 63) & ~(size_t)63;
     const char *compat = getenv("HPHP_PBUF_COMPAT");
     const char *mmap_env = getenv("HPHP_PBUF_MMAP");
     int allow_mmap = !(mmap_env && mmap_env[0] == '0');
@@ -3227,14 +3236,14 @@ static inline struct hp_urfds *hp_ur_lookup_ring_st(hp_sock fd,
 static int64_t hp_uring_send_owned(hp_sock fd, char *buf, size_t off, size_t len, size_t cap) {
     struct hp_uring_ring *rg;
     struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
-    if (__builtin_expect(!st || st->reof, 0)) { hp_resp_buf_release(buf, cap); return -2; }
+    if (__builtin_expect(!st || st->reof, 0)) { hp_ur_release_chunk_buf(buf, cap); return -2; }
     if (__builtin_expect(st->squeued >= 64, 0)) {   /* a stalled peer */
         st->reof = 1;
-        hp_resp_buf_release(buf, cap);
+        hp_ur_release_chunk_buf(buf, cap);
         return -2;
     }
     struct hp_urchunk *c = hp_ur_chunk_alloc();
-    if (__builtin_expect(!c, 0)) { hp_resp_buf_release(buf, cap); st->reof = 1; hp_ur_drop_send_chain(st); return -2; }
+    if (__builtin_expect(!c, 0)) { hp_ur_release_chunk_buf(buf, cap); st->reof = 1; hp_ur_drop_send_chain(st); return -2; }
     c->data = buf; c->off = off; c->len = len; c->cap = cap; c->next = NULL;
     if (__builtin_expect(hp_diag_enabled(), 0)) {
         uint64_t *queued_ns = hp_ur_chunk_diag_ns(c);
@@ -4798,23 +4807,21 @@ hval hpbi_epoll_wait_into(hval outv, hval timeout_ms) {
  *   -2     : fatal (peer gone, no room, OOM); buffer freed; close the fd. */
 static int64_t hp_send_sb_impl(hp_sock fd, HpSb *sb) {
     if (!sb) return -2;
-    char *buf = sb->b.data;
-    size_t len = sb->b.len;
-    size_t cap = sb->b.cap;
-    size_t head = buf ? sb->head : 0;
-    sb->b.data = NULL;
-    sb->b.len = sb->b.cap = 0;
-    sb->head = 0;
-    hp_sb_free_struct(sb); /* return wrapper to thread-local freelist */
-    if (!buf) {                                   /* empty builder: send "" */
+    char *buf = NULL;
+    size_t head = 0, len = 0, cap = 0;
+    int8_t aidx = hp_sb_detach_for_send(sb, &buf, &head, &len, &cap);
+    if (__builtin_expect(!buf, 0)) {              /* empty builder: send "" */
         buf = (char *)malloc(1);
         if (!buf) return -2;
         cap = 0;
+        aidx = -1;
     }
 #ifdef HP_UR_CAN
     if (__builtin_expect(hp_uring_active(), 1)) {
-        hp_resp_buf_trim(buf, len);
-        return hp_uring_send_owned(fd, buf, head, len, cap);
+        size_t send_cap = (aidx >= 0)
+            ? (HP_UR_CAP_ARENA_BASE + (size_t)(unsigned char)aidx)
+            : cap;
+        return hp_uring_send_owned(fd, buf, head, len, send_cap);
     }
 #endif
     size_t off = head;
@@ -4828,10 +4835,10 @@ static int64_t hp_send_sb_impl(hp_sock fd, HpSb *sb) {
             continue;
         }
         if (r < 0) sockrec((intptr_t)fd, true)->eof = true;
-        hp_resp_buf_release(buf, cap);
+        hp_resp_buf_release_arena(buf, cap, aidx);
         return -2;
     }
-    hp_resp_buf_release(buf, cap);
+    hp_resp_buf_release_arena(buf, cap, aidx);
     return (int64_t)(len - head);
 }
 hval hpbi_stream_send_sb(hval s, hval h) {

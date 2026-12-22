@@ -322,8 +322,8 @@ static uint32_t hp_pc_alloc_free_slot(HpPcache *c) {
 }
 
 /* L1-resident 2-bit saturating CLOCK victim search (64 pages/word SWAR decay + tzcnt).
- * Cold write-once append pages enter at 00 and are evicted on pass 0; hot index/interior
- * pages promoted to 11 survive 2 full sweeps (11 -> 01 -> 00). */
+ * Newly inserted pages enter at 01 (one full sweep of protection); re-referenced hot
+ * pages promote to 11 and survive two full sweeps (11 -> 01 -> 00). */
 static uint32_t hp_pc_clock_evict(HpPcache *c) {
     uint32_t nw = c->n_words;
     uint32_t w = c->clock_word;
@@ -338,7 +338,7 @@ static uint32_t hp_pc_clock_evict(HpPcache *c) {
                 uint32_t idx = (w << 6) | b;
                 HpPcSlot *v = hp_pc_slot(c, idx);
                 hp_pc_map_remove(c, v->key);
-                c->clock_word = w;
+                c->clock_word = (w + 1u == nw) ? 0u : (w + 1u);
                 return idx;
             }
             if (avail != 0ULL) {
@@ -560,12 +560,12 @@ static sqlite3_pcache_page *hp_pc2_fetch(sqlite3_pcache *p, unsigned key, int cr
             c->n_used--;
             return NULL;
         }
-        /* Cold-insert at 00: write-once append pages are evicted first; any page
-         * re-fetched promotes 00 -> 01 -> 11 and stays protected from eviction. */
+        /* Insert referenced at 01: newly inserted pages survive at least one full
+         * clock sweep before eviction, while re-referenced hot pages promote to 11. */
         uint32_t w = idx >> 6;
         uint64_t bit = 1ULL << (idx & 63u);
         c->pin_bits[w] |= bit;
-        c->ref_lo[w] &= ~bit;
+        c->ref_lo[w] |= bit;
         c->ref_hi[w] &= ~bit;
         return &s->page;
     }

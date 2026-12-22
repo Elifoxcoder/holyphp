@@ -1211,6 +1211,11 @@ hval hpbi_holy_challenge_start(hval port, hval db_path);
 /* ---------- v2 high-performance HTTP / JWT / JSON / UTC / mlock runtime helpers ---------- */
 void hp_sb_free_struct(void *s);
 void hp_resp_buf_trim(char *data, size_t used_len);
+int8_t hp_sb_detach_for_send(void *sb, char **out_buf, size_t *out_head,
+                             size_t *out_len, size_t *out_cap);
+void hp_resp_buf_release_arena(char *data, size_t cap, int8_t arena_idx);
+int64_t hp_raw_cmp_t(int64_t p1, int64_t l1, int64_t p2, int64_t l2);
+hval hpbi_raw_cmp(hval p1, hval l1, hval p2, hval l2);
 int64_t hp_sb_new_reserve_t(int64_t cap);
 hval hpbi_sb_new_reserve(hval cap);
 bool hp_sb_kv_int_t(int64_t h, hstr *pfx, int64_t val);

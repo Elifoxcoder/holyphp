@@ -782,6 +782,7 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "mlock_hot_text", BI_SHAPE_ZERO(), $t_int, false, false, "core");
     bi_add($r, "nofile_limit", BI_SHAPE_MISC(), $t_int, false, false, "uring");
     bi_add($r, "object_free", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "raw_cmp", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "runtime_diag_write", BI_SHAPE_MISC(), $t_bool, false, false, "uring");
     bi_add($r, "runtime_stats", BI_SHAPE_MISC(), $t_str, false, false, "uring");
     bi_add($r, "sb_bytes", BI_SHAPE_MISC(), $t_bool, true, false, "core");
@@ -941,6 +942,7 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "jwt_auth_range", "hp_jwt_auth_range_t", "siisii", "i");
     bi_set_twin($r, "json_parse_post_body", "hp_json_parse_post_body_t", "siii", "i");
     bi_set_twin($r, "mlock_hot_text", "hp_mlock_hot_text_t", "", "i");
+    bi_set_twin($r, "raw_cmp", "hp_raw_cmp_t", "iiii", "i");
     bi_set_twin($r, "stream_send_sb", "hp_stream_send_sb_t", "ii", "i");
     bi_set_twin($r, "stream_send_nb", "hp_stream_send_nb_t", "is", "i");
     bi_set_twin($r, "stream_send2_nb", "hp_stream_send2_nb_t", "iss", "i");

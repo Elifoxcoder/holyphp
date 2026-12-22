@@ -1031,24 +1031,6 @@ class Server {
         $this->on_feed_sql($fd, $reqClose);
     }
 
-    public function raw_bytes_gt(int $p1, int $l1, int $p2, int $l2): bool {
-        unsafe {
-            if ($p1 == 0 || $p2 == 0) { return false; }
-            $m = $l1 < $l2 ? $l1 : $l2;
-            $k = 0;
-            while ($k + 4 <= $m && u32_at($p1, $k) == u32_at($p2, $k)) {
-                $k = $k + 4;
-            }
-            while ($k < $m) {
-                $b1 = u8_at($p1, $k);
-                $b2 = u8_at($p2, $k);
-                if ($b1 != $b2) { return $b1 > $b2; }
-                $k = $k + 1;
-            }
-            return $l1 > $l2;
-        }
-    }
-
     /* Ultra-tight single-crossing /feed:
      *  - bt_tail_into (1 C call, isolated feedCur[32], 0 allocs) -> fPostHits
      *  - bt_records_parse_batch (1 C call, ~135 ns for all 20 rows) -> fRecCols
@@ -1100,7 +1082,7 @@ class Server {
                 $cl = i64_at($fRecPtr, $r + 14);
 
                 /* Runtime monotonic created_at guard */
-                if ($i > 0 && $this->raw_bytes_gt($p + $co, $cl, $prevCatPtr, $prevCatLen)) {
+                if ($i > 0 && raw_cmp($p + $co, $cl, $prevCatPtr, $prevCatLen) > 0) {
                     $this->tailSafe = false;
                     return false;
                 }

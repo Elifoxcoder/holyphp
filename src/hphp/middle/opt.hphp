@@ -2010,7 +2010,8 @@ fn opt_is_nothrow_rt_sym(string $s): bool {
         str_starts_with($s, "hp_json_parse_post_body") || str_starts_with($s, "hpbi_json_parse_post_body") ||
         str_starts_with($s, "hp_now_") || str_starts_with($s, "hpbi_now_") ||
         str_starts_with($s, "hp_utc_") || str_starts_with($s, "hpbi_utc_") ||
-        str_starts_with($s, "hp_mlock_") || str_starts_with($s, "hpbi_mlock_")) {
+        str_starts_with($s, "hp_mlock_") || str_starts_with($s, "hpbi_mlock_") ||
+        str_starts_with($s, "hp_raw_") || str_starts_with($s, "hpbi_raw_")) {
         return true;
     }
     return false;
