@@ -8956,6 +8956,70 @@ hval hpbi_iarr_len(hval h) {
     hp_iarr_t *a = iarr_of(h);
     return hp_of_int(a && a->leased ? a->len : 0);
 }
+/* Sort keys[0..n-1] ascending in-place, permuting v1[0..n-1] and v2[0..n-1]
+ * in lockstep. Uses tight insertion sort for n <= 64 and Ciura gap-shell sort
+ * for larger n. General-purpose 3-way parallel integer array sort. */
+bool hp_iarr_sort3_t(int64_t keys, int64_t v1, int64_t v2, int64_t n) {
+    hp_iarr_t *ka = (hp_iarr_t *)(intptr_t)keys;
+    hp_iarr_t *a1 = (hp_iarr_t *)(intptr_t)v1;
+    hp_iarr_t *a2 = (hp_iarr_t *)(intptr_t)v2;
+    if (__builtin_expect(!ka || !a1 || !a2 ||
+                         !ka->leased || !a1->leased || !a2->leased, 0))
+        return false;
+    if (__builtin_expect(n < 0 || n > ka->cap || n > a1->cap || n > a2->cap, 0))
+        return false;
+    if (n <= 1) return true;
+    int64_t *kv = ka->v;
+    int64_t *p1 = a1->v;
+    int64_t *p2 = a2->v;
+    if (__builtin_expect(n <= 64, 1)) {
+        for (int64_t i = 1; i < n; i++) {
+            int64_t tk = kv[i], t1 = p1[i], t2 = p2[i];
+            int64_t j = i - 1;
+            while (j >= 0 && kv[j] > tk) {
+                kv[j + 1] = kv[j];
+                p1[j + 1] = p1[j];
+                p2[j + 1] = p2[j];
+                j--;
+            }
+            kv[j + 1] = tk;
+            p1[j + 1] = t1;
+            p2[j + 1] = t2;
+        }
+        return true;
+    }
+    static const int64_t ciura[] = { 1, 4, 10, 23, 57, 132, 301, 701, 1750 };
+    int64_t gaps[32];
+    int ng = 0;
+    for (int i = 0; i < (int)(sizeof(ciura) / sizeof(ciura[0])) && ciura[i] < n; i++)
+        gaps[ng++] = ciura[i];
+    while (ng < 32) {
+        int64_t next = (gaps[ng - 1] * 9) / 4;
+        if (next <= gaps[ng - 1] || next >= n) break;
+        gaps[ng++] = next;
+    }
+    for (int gi = ng - 1; gi >= 0; gi--) {
+        int64_t g = gaps[gi];
+        for (int64_t i = g; i < n; i++) {
+            int64_t tk = kv[i], t1 = p1[i], t2 = p2[i];
+            int64_t j = i;
+            while (j >= g && kv[j - g] > tk) {
+                kv[j] = kv[j - g];
+                p1[j] = p1[j - g];
+                p2[j] = p2[j - g];
+                j -= g;
+            }
+            kv[j] = tk;
+            p1[j] = t1;
+            p2[j] = t2;
+        }
+    }
+    return true;
+}
+hval hpbi_iarr_sort3(hval keys, hval v1, hval v2, hval n) {
+    return hp_of_bool(hp_iarr_sort3_t(hp_val_to_int(keys), hp_val_to_int(v1),
+                                      hp_val_to_int(v2), hp_val_to_int(n)));
+}
 
 /* Response buffer pool (generic): the io_uring send path and the string
  * builder share the capacity of completed responses. Moved here from the

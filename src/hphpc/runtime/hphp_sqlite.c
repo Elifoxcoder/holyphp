@@ -1181,7 +1181,8 @@ int64_t hp_bt_col_int_at_t(int64_t h, int64_t col) {
     return 0;
 }
 
-static inline int64_t hp_bt_read_payload_raw(const unsigned char *p, int n, int64_t *out, int64_t cap) {
+static inline __attribute__((always_inline)) int64_t
+hp_bt_read_payload_raw(const unsigned char *restrict p, int n, int64_t *restrict out, int64_t cap) {
     if (__builtin_expect(!p || !out || cap < 0 || n < 1, 0)) return -1;
     int k;
     int64_t hdr;
@@ -1193,77 +1194,124 @@ static inline int64_t hp_bt_read_payload_raw(const unsigned char *p, int n, int6
         hdr = hp_bt_varint_n(p, n, &k);
     }
     if (__builtin_expect(k <= 0 || hdr < k || hdr > n, 0)) return -1;
-    int64_t off = hdr, nc = 0;
-    while (k < (int)hdr && nc < cap) {
-        int64_t st;
+    int ihdr = (int)hdr;
+    size_t un = (size_t)n;
+    size_t off = (size_t)ihdr;
+    int64_t *o = out;
+    int64_t *o_end = out + cap * 4;
+    while (k < ihdr && o < o_end) {
+        uint64_t st;
         unsigned char s0 = p[k];
         if (__builtin_expect(!(s0 & 0x80), 1)) {
-            st = (int64_t)s0;
+            st = (uint64_t)s0;
             k++;
-        } else if (__builtin_expect(k + 1 < (int)hdr && !(p[k + 1] & 0x80), 1)) {
-            st = ((int64_t)(s0 & 0x7f) << 7) | (int64_t)p[k + 1];
+        } else if (__builtin_expect(k + 1 < ihdr && !(p[k + 1] & 0x80), 1)) {
+            st = ((uint64_t)(s0 & 0x7f) << 7) | (uint64_t)p[k + 1];
             k += 2;
         } else {
             int u2 = 0;
-            st = hp_bt_varint_n(p + k, (int)hdr - k, &u2);
-            if (u2 <= 0 || k + u2 > (int)hdr) return -1;
+            st = (uint64_t)hp_bt_varint_n(p + k, ihdr - k, &u2);
+            if (__builtin_expect(u2 <= 0 || k + u2 > ihdr, 0)) return -1;
             k += u2;
         }
-        int64_t len, value = 0;
-        if (st >= 12) {
-            len = (st - 12) >> 1;
-            if (__builtin_expect(off + len > n, 0)) return -1;
-        } else if (st == 0 || st == 8) {
-            len = 0;
-        } else if (st == 9) {
-            len = 0; value = 1;
-        } else if (st >= 1 && st <= 4) {
-            len = st;
-            if (__builtin_expect(off + len > n, 0)) return -1;
-            const unsigned char *q = p + off;
-            if (st == 2) {
-                value = (int64_t)(int16_t)(((uint16_t)q[0] << 8) | q[1]);
-            } else if (st == 1) {
-                value = (int64_t)(int8_t)q[0];
-            } else if (st == 3) {
-                uint32_t v = ((uint32_t)q[0] << 16) | ((uint32_t)q[1] << 8) | q[2];
+        /* Hottest cases first: TEXT/BLOB (st >= 12) and NULL/ROWID (st == 0). */
+        if (__builtin_expect(st >= 12ULL, 1)) {
+            uint64_t ulen = (st - 12ULL) >> 1;
+            if (__builtin_expect(ulen > (uint64_t)(un - off), 0)) return -1;
+            o[0] = (int64_t)st;
+            o[1] = (int64_t)off;
+            o[2] = (int64_t)ulen;
+            o[3] = 0;
+            off += (size_t)ulen;
+            o += 4;
+            continue;
+        }
+        if (__builtin_expect(st == 0ULL, 1)) {
+            o[0] = 0;
+            o[1] = (int64_t)off;
+            o[2] = 0;
+            o[3] = 0;
+            o += 4;
+            continue;
+        }
+        size_t len;
+        int64_t value = 0;
+        switch ((unsigned)st) {
+            case 2: {
+                len = 2;
+                if (__builtin_expect(un - off < 2, 0)) return -1;
+                uint16_t raw;
+                memcpy(&raw, p + off, 2);
+                value = (int64_t)(int16_t)__builtin_bswap16(raw);
+                break;
+            }
+            case 3: {
+                len = 3;
+                if (__builtin_expect(un - off < 3, 0)) return -1;
+                uint16_t hi16;
+                memcpy(&hi16, p + off, 2);
+                uint32_t v = ((uint32_t)__builtin_bswap16(hi16) << 8) | (uint32_t)p[off + 2];
                 if (v & 0x800000u) v |= 0xFF000000u;
                 value = (int64_t)(int32_t)v;
-            } else {
-                value = (int64_t)(int32_t)(((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) |
-                                           ((uint32_t)q[2] << 8)  | q[3]);
+                break;
             }
-        } else if (st == 5) {
-            len = 6;
-            if (__builtin_expect(off + 6 > n, 0)) return -1;
-            const unsigned char *q = p + off;
-            uint64_t v = ((uint64_t)q[0] << 40) | ((uint64_t)q[1] << 32) |
-                         ((uint64_t)q[2] << 24) | ((uint64_t)q[3] << 16) |
-                         ((uint64_t)q[4] << 8)  | q[5];
-            if (q[0] & 0x80) v |= 0xFFFF000000000000ULL;
-            value = (int64_t)v;
-        } else if (st == 6 || st == 7) {
-            len = 8;
-            if (__builtin_expect(off + 8 > n, 0)) return -1;
-            if (st == 6) {
-                const unsigned char *q = p + off;
-                uint64_t v = ((uint64_t)q[0] << 56) | ((uint64_t)q[1] << 48) |
-                             ((uint64_t)q[2] << 40) | ((uint64_t)q[3] << 32) |
-                             ((uint64_t)q[4] << 24) | ((uint64_t)q[5] << 16) |
-                             ((uint64_t)q[6] << 8)  | q[7];
+            case 1: {
+                len = 1;
+                if (__builtin_expect(un - off < 1, 0)) return -1;
+                value = (int64_t)(int8_t)p[off];
+                break;
+            }
+            case 4: {
+                len = 4;
+                if (__builtin_expect(un - off < 4, 0)) return -1;
+                uint32_t raw;
+                memcpy(&raw, p + off, 4);
+                value = (int64_t)(int32_t)__builtin_bswap32(raw);
+                break;
+            }
+            case 8:
+                len = 0;
+                break;
+            case 9:
+                len = 0;
+                value = 1;
+                break;
+            case 5: {
+                len = 6;
+                if (__builtin_expect(un - off < 6, 0)) return -1;
+                uint32_t hi32;
+                uint16_t lo16;
+                memcpy(&hi32, p + off, 4);
+                memcpy(&lo16, p + off + 4, 2);
+                uint64_t v = ((uint64_t)__builtin_bswap32(hi32) << 16) |
+                             (uint64_t)__builtin_bswap16(lo16);
+                if (v & (1ULL << 47)) v |= 0xFFFF000000000000ULL;
                 value = (int64_t)v;
+                break;
             }
-        } else {
-            return -1;
+            case 6: {
+                len = 8;
+                if (__builtin_expect(un - off < 8, 0)) return -1;
+                uint64_t raw;
+                memcpy(&raw, p + off, 8);
+                value = (int64_t)__builtin_bswap64(raw);
+                break;
+            }
+            case 7:
+                len = 8;
+                if (__builtin_expect(un - off < 8, 0)) return -1;
+                break;
+            default:
+                return -1;
         }
-        out[nc * 4]     = st;
-        out[nc * 4 + 1] = off;
-        out[nc * 4 + 2] = len;
-        out[nc * 4 + 3] = value;
+        o[0] = (int64_t)st;
+        o[1] = (int64_t)off;
+        o[2] = (int64_t)len;
+        o[3] = value;
         off += len;
-        nc++;
+        o += 4;
     }
-    return nc;
+    return (o - out) >> 2;
 }
 static int64_t hp_bt_read_raw(int64_t h, int64_t *out, int64_t cap) {
     int n = 0;
@@ -1376,19 +1424,18 @@ int64_t hp_bt_records_parse_batch_t(int64_t hits, int64_t count, int64_t out, in
         return -1;
     int64_t stride = cols_per_row * 4;
     const int64_t *hv = ah->v;
-    int64_t *ov = ao->v;
-    for (int64_t r = 0; r < count; r++) {
-        int64_t *dst = ov + r * stride;
-        if (__builtin_expect(hv[r * 3] == 0, 0)) {
+    int64_t *dst = ao->v;
+    for (int64_t r = 0; r < count; r++, hv += 3, dst += stride) {
+        if (__builtin_expect(hv[0] == 0, 0)) {
             memset(dst, 0, (size_t)stride * sizeof(int64_t));
             continue;
         }
-        int64_t p = hv[r * 3 + 1];
-        int64_t n = hv[r * 3 + 2];
+        int64_t p = hv[1];
+        int64_t n = hv[2];
         if (__builtin_expect(!p || n < 1 || n > 0x7fffffffLL, 0)) return -1;
         int64_t nc = hp_bt_read_payload_raw((const unsigned char *)(intptr_t)p, (int)n, dst, cols_per_row);
         if (__builtin_expect(nc < 0, 0)) return -1;
-        if (nc < cols_per_row) {
+        if (__builtin_expect(nc < cols_per_row, 0)) {
             memset(dst + nc * 4, 0, (size_t)((cols_per_row - nc) * 4) * sizeof(int64_t));
         }
     }

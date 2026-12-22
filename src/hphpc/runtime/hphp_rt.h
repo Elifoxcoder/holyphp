@@ -1216,6 +1216,8 @@ int8_t hp_sb_detach_for_send(void *sb, char **out_buf, size_t *out_head,
 void hp_resp_buf_release_arena(char *data, size_t cap, int8_t arena_idx);
 int64_t hp_raw_cmp_t(int64_t p1, int64_t l1, int64_t p2, int64_t l2);
 hval hpbi_raw_cmp(hval p1, hval l1, hval p2, hval l2);
+bool hp_iarr_sort3_t(int64_t keys, int64_t v1, int64_t v2, int64_t n);
+hval hpbi_iarr_sort3(hval keys, hval v1, hval v2, hval n);
 int64_t hp_sb_new_reserve_t(int64_t cap);
 hval hpbi_sb_new_reserve(hval cap);
 bool hp_sb_kv_int_t(int64_t h, hstr *pfx, int64_t val);

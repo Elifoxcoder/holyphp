@@ -1997,7 +1997,7 @@ fn opt_is_nothrow_rt_sym(string $s): bool {
         $s === "hp_val_rc_dec") {
         return true;
     }
-    if (str_starts_with($s, "hp_iarr_") || str_starts_with($s, "hp_sarr_") ||
+    if (str_starts_with($s, "hp_iarr_") || str_starts_with($s, "hpbi_iarr_") || str_starts_with($s, "hp_sarr_") ||
         str_starts_with($s, "hp_sb_") || str_starts_with($s, "hpbi_sb_") ||
         str_starts_with($s, "hp_bt_") || str_starts_with($s, "hpbi_bt_") ||
         str_starts_with($s, "hp_sqlite_") || str_starts_with($s, "hpbi_sqlite_") ||
@@ -2206,6 +2206,7 @@ fn opt_is_iarr_non_releasing_sym(string $s): bool {
            $s === "hp_iarr_get_fast_t" || $s === "hp_iarr_set_fast_t" ||
            $s === "hp_iarr_get_slow_rt" || $s === "hp_iarr_set_slow_rt" ||
            $s === "hp_iarr_oob_rt" || $s === "hp_iarr_data_ptr_t" ||
+           $s === "hp_iarr_sort3_t" ||
            $s === "hp_throw_str" || $s === "hp_val_rc_inc" ||
            $s === "hp_region_reset" || $s === "hp_region_begin";
 }

@@ -757,6 +757,7 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "iarr_release", BI_SHAPE_MISC(), $t_bool, true, false, "core");
     bi_add($r, "iarr_set", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "iarr_set_fast", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "iarr_sort3", BI_SHAPE_MISC(), $t_bool, true, false, "core");
     bi_add($r, "int_digits", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "json_num_field", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "json_parse_post_body", BI_SHAPE_MISC(), $t_int, false, false, "core");
@@ -918,6 +919,7 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "iarr_get_fast", "hp_iarr_get_fast_t", "ii", "i");
     bi_set_twin($r, "iarr_set_fast", "hp_iarr_set_fast_t", "iii", "b");
     bi_set_twin($r, "iarr_data_ptr", "hp_iarr_data_ptr_t", "i", "i");
+    bi_set_twin($r, "iarr_sort3", "hp_iarr_sort3_t", "iiii", "b");
     bi_set_twin($r, "epoll_wait_iarr2", "hp_epoll_wait_iarr2_t", "iii", "b");
     bi_set_twin($r, "epoll_mod", "hp_epoll_mod_t", "ii", "b");
     bi_set_twin($r, "sb_new", "hp_sb_new_t", "", "i");
