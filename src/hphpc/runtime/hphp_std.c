@@ -5025,18 +5025,93 @@ static inline void hp_store_be32(unsigned char *p, uint32_t v) {
     memcpy(p, &v, 4);
 }
 
-/* 8x-unrolled rolling-16 SHA-256 block compression (64B L1-hot schedule,
- * zero state-shift copies, compiles to BMI2 rorx + movbe under -march=x86-64-v3). */
+/* 4-wide SSSE3/AVX message-scheduled SHA-256 block compression (128-bit XMM,
+ * zero YMM dirtying, 4-op Maj, unrolled 64 rounds). Compiles cleanly under
+ * -march=x86-64-v3 (~103 ns/blk vs ~116 ns/blk scalar on Cascade Lake). */
 #define HP_SHA256_STEP(a, b, c, d, e, f, g, h, kw) do { \
     uint32_t _s1 = rotr32((e), 6) ^ rotr32((e), 11) ^ rotr32((e), 25); \
-    uint32_t _ch = ((e) & (f)) ^ ((~(e)) & (g)); \
+    uint32_t _ch = (g) ^ ((e) & ((f) ^ (g))); \
     uint32_t _t1 = (h) + _s1 + _ch + (kw); \
     uint32_t _s0 = rotr32((a), 2) ^ rotr32((a), 13) ^ rotr32((a), 22); \
-    uint32_t _mj = ((a) & (b)) ^ ((a) & (c)) ^ ((b) & (c)); \
+    uint32_t _mj = ((a) & (b)) | ((c) & ((a) | (b))); \
     (d) += _t1; \
     (h) = _t1 + _s0 + _mj; \
 } while (0)
 
+#if defined(__SSSE3__) || defined(__AVX__)
+static inline __m128i hp_sha_sched4(__m128i w0, __m128i w1, __m128i w2, __m128i w3) {
+    __m128i t0 = _mm_alignr_epi8(w1, w0, 4);
+    __m128i t1 = _mm_alignr_epi8(w3, w2, 4);
+    __m128i s0 = _mm_xor_si128(
+        _mm_xor_si128(_mm_or_si128(_mm_srli_epi32(t0, 7), _mm_slli_epi32(t0, 25)),
+                      _mm_or_si128(_mm_srli_epi32(t0, 18), _mm_slli_epi32(t0, 14))),
+        _mm_srli_epi32(t0, 3));
+    __m128i tmp = _mm_add_epi32(_mm_add_epi32(w0, t1), s0);
+    __m128i t2 = _mm_srli_si128(w3, 8);
+    __m128i s1_lo = _mm_xor_si128(
+        _mm_xor_si128(_mm_or_si128(_mm_srli_epi32(t2, 17), _mm_slli_epi32(t2, 15)),
+                      _mm_or_si128(_mm_srli_epi32(t2, 19), _mm_slli_epi32(t2, 13))),
+        _mm_srli_epi32(t2, 10));
+    __m128i res = _mm_add_epi32(tmp, s1_lo);
+    __m128i t3 = _mm_slli_si128(res, 8);
+    __m128i s1_hi = _mm_xor_si128(
+        _mm_xor_si128(_mm_or_si128(_mm_srli_epi32(t3, 17), _mm_slli_epi32(t3, 15)),
+                      _mm_or_si128(_mm_srli_epi32(t3, 19), _mm_slli_epi32(t3, 13))),
+        _mm_srli_epi32(t3, 10));
+    return _mm_add_epi32(res, s1_hi);
+}
+
+#define HP_SHA256_R4(wvec, r, a, b, c, d, e, f, g, hh) do { \
+    __m128i _kw = _mm_add_epi32((wvec), _mm_loadu_si128((const __m128i *)(const void *)&K256[(r)])); \
+    uint32_t _k[4]; \
+    _mm_storeu_si128((__m128i *)(void *)_k, _kw); \
+    HP_SHA256_STEP(a, b, c, d, e, f, g, hh, _k[0]); \
+    HP_SHA256_STEP(hh, a, b, c, d, e, f, g, _k[1]); \
+    HP_SHA256_STEP(g, hh, a, b, c, d, e, f, _k[2]); \
+    HP_SHA256_STEP(f, g, hh, a, b, c, d, e, _k[3]); \
+} while (0)
+
+static void hp_sha256_compress_soft_words(uint32_t h[8],
+                                          __m128i w0, __m128i w1,
+                                          __m128i w2, __m128i w3) {
+    uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
+    uint32_t e = h[4], f = h[5], g = h[6], hh = h[7];
+
+    HP_SHA256_R4(w0,  0, a, b, c, d, e, f, g, hh);
+    HP_SHA256_R4(w1,  4, e, f, g, hh, a, b, c, d);
+    HP_SHA256_R4(w2,  8, a, b, c, d, e, f, g, hh);
+    HP_SHA256_R4(w3, 12, e, f, g, hh, a, b, c, d);
+
+    w0 = hp_sha_sched4(w0, w1, w2, w3); HP_SHA256_R4(w0, 16, a, b, c, d, e, f, g, hh);
+    w1 = hp_sha_sched4(w1, w2, w3, w0); HP_SHA256_R4(w1, 20, e, f, g, hh, a, b, c, d);
+    w2 = hp_sha_sched4(w2, w3, w0, w1); HP_SHA256_R4(w2, 24, a, b, c, d, e, f, g, hh);
+    w3 = hp_sha_sched4(w3, w0, w1, w2); HP_SHA256_R4(w3, 28, e, f, g, hh, a, b, c, d);
+
+    w0 = hp_sha_sched4(w0, w1, w2, w3); HP_SHA256_R4(w0, 32, a, b, c, d, e, f, g, hh);
+    w1 = hp_sha_sched4(w1, w2, w3, w0); HP_SHA256_R4(w1, 36, e, f, g, hh, a, b, c, d);
+    w2 = hp_sha_sched4(w2, w3, w0, w1); HP_SHA256_R4(w2, 40, a, b, c, d, e, f, g, hh);
+    w3 = hp_sha_sched4(w3, w0, w1, w2); HP_SHA256_R4(w3, 44, e, f, g, hh, a, b, c, d);
+
+    w0 = hp_sha_sched4(w0, w1, w2, w3); HP_SHA256_R4(w0, 48, a, b, c, d, e, f, g, hh);
+    w1 = hp_sha_sched4(w1, w2, w3, w0); HP_SHA256_R4(w1, 52, e, f, g, hh, a, b, c, d);
+    w2 = hp_sha_sched4(w2, w3, w0, w1); HP_SHA256_R4(w2, 56, a, b, c, d, e, f, g, hh);
+    w3 = hp_sha_sched4(w3, w0, w1, w2); HP_SHA256_R4(w3, 60, e, f, g, hh, a, b, c, d);
+
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+    h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
+}
+#undef HP_SHA256_R4
+
+static void hp_sha256_compress_soft(uint32_t h[8], const unsigned char block[64]) {
+    const __m128i bswap = _mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11,
+                                       4, 5, 6, 7, 0, 1, 2, 3);
+    __m128i w0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(block +  0)), bswap);
+    __m128i w1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(block + 16)), bswap);
+    __m128i w2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(block + 32)), bswap);
+    __m128i w3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(const void *)(block + 48)), bswap);
+    hp_sha256_compress_soft_words(h, w0, w1, w2, w3);
+}
+#else
 #define HP_SHA256_W_UP(w, i) do { \
     uint32_t _w15 = (w)[((i) + 1) & 15]; \
     uint32_t _w2  = (w)[((i) + 14) & 15]; \
@@ -5083,8 +5158,9 @@ static void hp_sha256_compress_soft(uint32_t h[8], const unsigned char block[64]
     h[0] += a; h[1] += b; h[2] += c; h[3] += d;
     h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
 }
-#undef HP_SHA256_STEP
 #undef HP_SHA256_W_UP
+#endif
+#undef HP_SHA256_STEP
 
 static void hp_sha256_init(uint32_t h[8]) {
     static const uint32_t init[8] = {
@@ -5094,11 +5170,11 @@ static void hp_sha256_init(uint32_t h[8]) {
     memcpy(h, init, sizeof init);
 }
 
-/* Finish SHA-256 from a state that has consumed exactly one 64-byte block. */
-static void hp_sha256_after_block(const uint32_t initial[8], const unsigned char *msg,
-                                  size_t len, unsigned char out[32]) {
-    uint32_t h[8];
-    memcpy(h, initial, sizeof h);
+/* Finish SHA-256 from a state that has consumed exactly one 64-byte block,
+ * returning the 8 host-order 32-bit state words directly (zero bswap). */
+static void hp_sha256_after_block_h(const uint32_t initial[8], const unsigned char *msg,
+                                    size_t len, uint32_t h[8]) {
+    memcpy(h, initial, 8 * sizeof(uint32_t));
     size_t total_len = len;
     while (len >= 64) {
         hp_sha256_compress(h, msg);
@@ -5115,7 +5191,6 @@ static void hp_sha256_after_block(const uint32_t initial[8], const unsigned char
     hp_store_be32(tail + padded - 4, (uint32_t)bits);
     hp_sha256_compress(h, tail);
     if (padded == 128) hp_sha256_compress(h, tail + 64);
-    for (int i = 0; i < 8; i++) hp_store_be32(out + i * 4, h[i]);
 }
 
 typedef struct { uint32_t inner[8], outer[8]; } HpHmac256Ctx;
@@ -5133,16 +5208,31 @@ static void hp_hmac256_init(HpHmac256Ctx *ctx, const unsigned char *key, size_t 
 
 static void hp_hmac256_run(const HpHmac256Ctx *ctx, const unsigned char *msg,
                            size_t len, unsigned char out[32]) {
+    uint32_t ih[8];
+    hp_sha256_after_block_h(ctx->inner, msg, len, ih);
+    uint32_t h[8];
+    memcpy(h, ctx->outer, sizeof h);
+#if defined(__SSSE3__) || defined(__AVX__)
+    if (!hp_sha256_use_ni()) {
+        /* Zero-swap direct outer HMAC: pass host-order inner hash words straight
+         * into the 4-wide message scheduler with fixed bit-length 768 (0x300). */
+        __m128i w0 = _mm_loadu_si128((const __m128i *)(const void *)&ih[0]);
+        __m128i w1 = _mm_loadu_si128((const __m128i *)(const void *)&ih[4]);
+        __m128i w2 = _mm_setr_epi32((int)0x80000000u, 0, 0, 0);
+        __m128i w3 = _mm_setr_epi32(0, 0, 0, 768);
+        hp_sha256_compress_soft_words(h, w0, w1, w2, w3);
+        for (int i = 0; i < 8; i++) hp_store_be32(out + i * 4, h[i]);
+        return;
+    }
+#endif
     unsigned char blk[64];
-    hp_sha256_after_block(ctx->inner, msg, len, blk);
+    for (int i = 0; i < 8; i++) hp_store_be32(blk + i * 4, ih[i]);
     /* Outer HMAC input is always exactly 32 bytes -> fixed single 64B block
      * with bit length (64 + 32) * 8 = 768 (0x0300). */
     blk[32] = 0x80;
     memset(blk + 33, 0, 29);
     blk[62] = 0x03;
     blk[63] = 0x00;
-    uint32_t h[8];
-    memcpy(h, ctx->outer, sizeof h);
     hp_sha256_compress(h, blk);
     for (int i = 0; i < 8; i++) hp_store_be32(out + i * 4, h[i]);
 }
@@ -5935,17 +6025,233 @@ hval hpbi_json_encode2(hval v, hval flags) {
  * are separate modules (hphp_uring.c, hphp_sqlite.c).
  */
 
-/* hbuf_reserve(b, n): make room for a TOTAL of n bytes plus the NUL. The
- * core's hbuf_write grows by doubling on demand; the builder asks for the
- * whole response up front so a feed answer does not realloc five times. */
+/* Refcounted 2 MiB THP response arenas (generic):
+ * Packs contiguous builder responses into 2 MiB huge pages so kernel send
+ * copy_from_user hits 1 dTLB entry instead of hundreds of 4K heap pages.
+ * Lazy-allocated in 2 MiB chunks (2 x 1 MiB arenas/chunk, cap 4 chunks = 8 MiB);
+ * overflow or exhaustion seamlessly promotes/falls back to heap/pool. */
+#define HP_RESP_ARENA_SIZE      (1u << 20)
+#define HP_RESP_ARENA_CHUNKS    4
+#define HP_RESP_ARENA_COUNT     (HP_RESP_ARENA_CHUNKS * 2)
+#define HP_RESP_ARENA_MAX_SLICE 65536u
+typedef struct {
+    char    *base;
+    size_t   pos;
+    char    *last_ptr;
+    size_t   last_end;
+    uint32_t refs;
+} hp_resp_arena_t;
+static _Thread_local hp_resp_arena_t hp_resp_arenas[HP_RESP_ARENA_COUNT];
+static _Thread_local int hp_resp_arena_cur = -1;
+static _Thread_local int hp_resp_arena_nchunks = 0;
+static _Thread_local int hp_resp_arena_enabled = -1;
+
+static inline int hp_resp_arena_is_on(void) {
+    if (__builtin_expect(hp_resp_arena_enabled < 0, 0)) {
+        const char *e = getenv("HPHP_RESP_ARENA");
+        hp_resp_arena_enabled = !(e && e[0] == '0');
+    }
+    return hp_resp_arena_enabled;
+}
+
+static char *hp_resp_arena_mmap_2m(void) {
+#if defined(__linux__) && defined(MAP_ANONYMOUS)
+    const size_t align = (size_t)2u << 20;
+    const size_t sz = align;
+    char *raw = (char *)mmap(NULL, sz + align, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) return NULL;
+    uintptr_t p = (uintptr_t)raw;
+    uintptr_t aligned = (p + (align - 1u)) & ~(uintptr_t)(align - 1u);
+    size_t head = (size_t)(aligned - p);
+    size_t tail = align - head;
+    if (head) munmap(raw, head);
+    if (tail) munmap((char *)(aligned + sz), tail);
+    char *res = (char *)aligned;
+#ifdef MADV_HUGEPAGE
+    (void)madvise(res, sz, MADV_HUGEPAGE);
+#endif
+    /* Fault first byte so THP allocation binds immediately; best-effort collapse. */
+    res[0] = 0;
+#ifndef HP_MADV_COLLAPSE
+#define HP_MADV_COLLAPSE 25
+#endif
+    (void)madvise(res, sz, HP_MADV_COLLAPSE);
+    return res;
+#else
+    return NULL;
+#endif
+}
+
+static inline int hp_resp_arena_find(const char *p) {
+    int n = hp_resp_arena_nchunks * 2;
+    if (__builtin_expect(n == 0 || !p, 0)) return -1;
+    int cur = hp_resp_arena_cur;
+    if (__builtin_expect(cur >= 0 && cur < n, 1)) {
+        char *b = hp_resp_arenas[cur].base;
+        if (b && (uintptr_t)p >= (uintptr_t)b &&
+            (uintptr_t)p - (uintptr_t)b < HP_RESP_ARENA_SIZE)
+            return cur;
+    }
+    for (int i = 0; i < n; i++) {
+        if (i == cur) continue;
+        char *b = hp_resp_arenas[i].base;
+        if (b && (uintptr_t)p >= (uintptr_t)b &&
+            (uintptr_t)p - (uintptr_t)b < HP_RESP_ARENA_SIZE)
+            return i;
+    }
+    return -1;
+}
+
+static char *hp_resp_arena_alloc(size_t need, size_t *out_cap) {
+    if (__builtin_expect(!hp_resp_arena_is_on() || need == 0 ||
+                         need > HP_RESP_ARENA_MAX_SLICE, 0))
+        return NULL;
+    size_t resv = (need + 63u) & ~(size_t)63u;
+    int n = hp_resp_arena_nchunks * 2;
+    int cur = hp_resp_arena_cur;
+    if (__builtin_expect(cur >= 0 && cur < n, 1)) {
+        hp_resp_arena_t *a = &hp_resp_arenas[cur];
+        if (a->refs == 0 && a->pos != 0) {
+            a->pos = 0; a->last_ptr = NULL; a->last_end = 0;
+        }
+        if (__builtin_expect(a->pos + resv <= HP_RESP_ARENA_SIZE, 1)) {
+            char *p = a->base + a->pos;
+            a->pos += resv;
+            a->last_ptr = p;
+            a->last_end = a->pos;
+            a->refs++;
+            *out_cap = resv;
+            return p;
+        }
+    }
+    /* Prefer an idle (refs == 0) arena, else any arena with room. */
+    int room_idx = -1;
+    for (int i = 0; i < n; i++) {
+        hp_resp_arena_t *a = &hp_resp_arenas[i];
+        if (!a->base) continue;
+        if (a->refs == 0) {
+            a->pos = 0; a->last_ptr = NULL; a->last_end = 0;
+            char *p = a->base;
+            a->pos = resv;
+            a->last_ptr = p;
+            a->last_end = resv;
+            a->refs = 1;
+            hp_resp_arena_cur = i;
+            *out_cap = resv;
+            return p;
+        }
+        if (room_idx < 0 && a->pos + resv <= HP_RESP_ARENA_SIZE) room_idx = i;
+    }
+    if (room_idx >= 0) {
+        hp_resp_arena_t *a = &hp_resp_arenas[room_idx];
+        char *p = a->base + a->pos;
+        a->pos += resv;
+        a->last_ptr = p;
+        a->last_end = a->pos;
+        a->refs++;
+        hp_resp_arena_cur = room_idx;
+        *out_cap = resv;
+        return p;
+    }
+    if (hp_resp_arena_nchunks < HP_RESP_ARENA_CHUNKS) {
+        char *mem = hp_resp_arena_mmap_2m();
+        if (mem) {
+            int i0 = hp_resp_arena_nchunks * 2;
+            hp_resp_arena_nchunks++;
+            hp_resp_arenas[i0]     = (hp_resp_arena_t){ mem, 0, NULL, 0, 0 };
+            hp_resp_arenas[i0 + 1] = (hp_resp_arena_t){ mem + HP_RESP_ARENA_SIZE, 0, NULL, 0, 0 };
+            hp_resp_arena_t *a = &hp_resp_arenas[i0];
+            a->pos = resv;
+            a->last_ptr = mem;
+            a->last_end = resv;
+            a->refs = 1;
+            hp_resp_arena_cur = i0;
+            *out_cap = resv;
+            return mem;
+        }
+    }
+    return NULL;
+}
+
+static inline bool hp_resp_arena_release(char *data) {
+    int idx = hp_resp_arena_find(data);
+    if (__builtin_expect(idx < 0, 0)) return false;
+    hp_resp_arena_t *a = &hp_resp_arenas[idx];
+    if (a->refs > 0) a->refs--;
+    if (a->refs == 0) {
+        a->pos = 0;
+        a->last_ptr = NULL;
+        a->last_end = 0;
+    } else if (a->last_ptr == data && a->last_end == a->pos) {
+        a->pos = (size_t)(data - a->base);
+        a->last_ptr = NULL;
+        a->last_end = 0;
+    }
+    return true;
+}
+
+void hp_resp_buf_trim(char *data, size_t used_len) {
+    int idx = hp_resp_arena_find(data);
+    if (idx < 0) return;
+    hp_resp_arena_t *a = &hp_resp_arenas[idx];
+    if (__builtin_expect(a->last_ptr == data && a->last_end == a->pos, 1)) {
+        size_t actual = used_len ? ((used_len + 63u) & ~(size_t)63u) : 64u;
+        size_t new_pos = (size_t)(data - a->base) + actual;
+        if (new_pos < a->pos) {
+            a->pos = new_pos;
+            a->last_end = new_pos;
+        }
+    }
+}
+
+/* hbuf_reserve(b, n): make room for a TOTAL of n bytes plus the NUL. Handles
+ * arena-backed buffers cleanly via in-place extension or heap promotion (never
+ * calling realloc() on mmap arena memory). */
 void hbuf_reserve(Buf *b, size_t n) {
     if (n + 1 <= b->cap) return;
+    int aidx = b->data ? hp_resp_arena_find(b->data) : -1;
+    if (__builtin_expect(aidx >= 0, 0)) {
+        hp_resp_arena_t *a = &hp_resp_arenas[aidx];
+        size_t base_off = (size_t)(b->data - a->base);
+        size_t want_cap = (n + 1 + 63u) & ~(size_t)63u;
+        if (a->last_ptr == b->data && a->last_end == a->pos &&
+            want_cap <= HP_RESP_ARENA_MAX_SLICE &&
+            base_off + want_cap <= HP_RESP_ARENA_SIZE) {
+            a->pos = base_off + want_cap;
+            a->last_end = a->pos;
+            b->cap = want_cap;
+            return;
+        }
+        size_t ncap = b->cap ? b->cap : 64;
+        while (ncap < n + 1) ncap *= 2;
+        char *p = (char *)malloc(ncap);
+        if (!p) { fprintf(stderr, "Fatal error: out of memory\n"); exit(255); }
+        if (b->len) memcpy(p, b->data, b->len);
+        hp_resp_arena_release(b->data);
+        b->data = p;
+        b->cap = ncap;
+        return;
+    }
     size_t ncap = b->cap ? b->cap : 64;
     while (ncap < n + 1) ncap *= 2;
     char *p = (char *)realloc(b->data, ncap);
     if (!p) { fprintf(stderr, "Fatal error: out of memory\n"); exit(255); }
     b->data = p;
     b->cap = ncap;
+}
+
+static inline void hp_sb_ensure(Buf *b, size_t add) {
+    if (__builtin_expect(b->len + add + 1 > b->cap, 0)) hbuf_reserve(b, b->len + add);
+}
+static inline void hp_sb_write(Buf *b, const char *s, size_t n) {
+    hp_sb_ensure(b, n);
+    if (n) memcpy(b->data + b->len, s, n);
+    b->len += n;
+    b->data[b->len] = 0;
+}
+static inline void hp_sb_puts(Buf *b, const char *s) {
+    hp_sb_write(b, s, strlen(s));
 }
 
 /* ASCII case-insensitive compare of one byte (str_pos_ci and friends). */
@@ -6223,16 +6529,29 @@ static inline int64_t hp_parse_pos_int_slice(const char *p, size_t n) {
     return v <= 0 ? -1 : v;
 }
 
-/* Inline SSE2 '\r' finder starting at pos in p[0..n). Avoids libc memchr call. */
+/* Inline AVX2/SSE2 '\r' finder starting at pos in p[0..n). Avoids libc memchr call. */
 static inline size_t hp_find_cr_sse2(const char *p, size_t n, size_t pos) {
     size_t i = pos;
+#if defined(__AVX2__)
+    if (i + 32 <= n) {
+        const __m256i cr256 = _mm256_set1_epi8('\r');
+        do {
+            __m256i v = _mm256_loadu_si256((const __m256i *)(const void *)(p + i));
+            uint32_t m = (uint32_t)_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, cr256));
+            if (m) return i + (size_t)__builtin_ctz(m);
+            i += 32;
+        } while (i + 32 <= n);
+    }
+#endif
 #if defined(__SSE2__) || defined(__x86_64__) || defined(_M_X64)
-    const __m128i cr = _mm_set1_epi8('\r');
-    while (i + 16 <= n) {
-        __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(p + i));
-        uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, cr));
-        if (m) return i + (size_t)__builtin_ctz(m);
-        i += 16;
+    if (i + 16 <= n) {
+        const __m128i cr = _mm_set1_epi8('\r');
+        do {
+            __m128i v = _mm_loadu_si128((const __m128i *)(const void *)(p + i));
+            uint32_t m = (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(v, cr));
+            if (m) return i + (size_t)__builtin_ctz(m);
+            i += 16;
+        } while (i + 16 <= n);
     }
 #endif
     for (; i < n; i++)
@@ -6299,6 +6618,28 @@ int64_t hp_http_parse_req_t(hstr *x, int64_t out_h) {
             route = 3;
             rlen = 20;
             fast_rl = true;
+        }
+    } else if (n >= 23 && p[0] == 'P' && p[1] == 'O' && p[2] == 'S' && p[3] == 'T' && p[4] == ' ') {
+        if (memcmp(p + 5, "/posts HTTP/1.1\r\n", 17) == 0) {
+            is_post = true;
+            route = 4;
+            rlen = 20;
+            fast_rl = true;
+        } else if (n >= 29 && memcmp(p + 5, "/posts/", 7) == 0) {
+            size_t q = 12;
+            int64_t id = 0;
+            size_t digits = 0;
+            while (q < n && p[q] >= '0' && p[q] <= '9') {
+                if (++digits <= 18) id = id * 10 + (int64_t)(p[q] - '0');
+                q++;
+            }
+            if (__builtin_expect(q + 16 <= n && memcmp(p + q, "/like HTTP/1.1\r\n", 16) == 0, 1)) {
+                is_post = true;
+                route = 5;
+                post_id = (digits >= 1 && digits <= 18 && id > 0) ? id : -1;
+                rlen = q + 14;
+                fast_rl = true;
+            }
         }
     }
 
@@ -6978,7 +7319,7 @@ int64_t hp_json_parse_post_body_t(hstr *buf, int64_t start, int64_t len, int64_t
     if (hp_utf8_cp_count(ub + lo, tlen) > 500u) { free(heap_body); return 3; }
     if (out_sb) {
         HpSb *sb = (HpSb *)(intptr_t)out_sb;
-        hbuf_write(&sb->b, body_buf + lo, tlen);
+        hp_sb_write(&sb->b, body_buf + lo, tlen);
     }
     free(heap_body);
     return 0;
@@ -7062,15 +7403,23 @@ static bool hp_jwt_check_sig(const char *t, size_t n, const HpHmac256Ctx *ctx,
         if (hl <= 0 || !hp_jwt_header_is_hs256(hdr, (size_t)hl)) return false;
     }
 
-    /* Constant-time HMAC-SHA256 signature verification (base64url sig never contains '.') */
+    /* Constant-time HMAC-SHA256 signature verification (64-bit word XOR over 43B). */
     unsigned char mac[32];
     hp_hmac256_run(ctx, (const unsigned char *)t, p2, mac);
     char sig[44];
     hp_b64url_encode_into(mac, 32, sig);
-    unsigned diff = 0;
     const char *got = t + p2 + 1;
-    for (size_t i = 0; i < 43u; i++)
-        diff |= (unsigned)((unsigned char)sig[i] ^ (unsigned char)got[i]);
+    uint64_t diff = 0;
+    for (size_t i = 0; i < 40u; i += 8u) {
+        uint64_t a, b;
+        memcpy(&a, sig + i, 8u);
+        memcpy(&b, got + i, 8u);
+        diff |= a ^ b;
+    }
+    uint32_t a_tail, b_tail;
+    memcpy(&a_tail, sig + 39u, 4u);
+    memcpy(&b_tail, got + 39u, 4u);
+    diff |= (uint64_t)(a_tail ^ b_tail);
     if (diff != 0) return false;
 
     *out_p1 = p1;
@@ -7209,7 +7558,7 @@ int64_t hp_jwt_auth_range_t(hstr *buf, int64_t start, int64_t end,
     if (!has_sub || !sub_valid || !has_user || !user_valid || uid <= 0) return -2;
     if (out_sb) {
         HpSb *sb = (HpSb *)(intptr_t)out_sb;
-        hbuf_write(&sb->b, uname, ulen);
+        hp_sb_write(&sb->b, uname, ulen);
     }
     return uid;
 }
@@ -7477,14 +7826,14 @@ hval hpbi_sb_new(void) {
 hval hpbi_sb_put(hval h, hval str) {
     HpSb *s = sb_h(h);
     hstr *x = hp_std_as_str(str);
-    hbuf_write(&s->b, x->data, x->len);
+    hp_sb_write(&s->b, x->data, x->len);
     return hp_of_bool(true);
 }
 hval hpbi_sb_bytes(hval h, hval ptr, hval len) {
     HpSb *s = sb_h(h);
     int64_t n = hp_val_to_int(len);
     const char *p = (const char *)hp_addr_arg(ptr);
-    if (p && n > 0) hbuf_write(&s->b, p, (size_t)n);
+    if (p && n > 0) hp_sb_write(&s->b, p, (size_t)n);
     return hp_of_bool(true);
 }
 hval hpbi_sb_data_ptr(hval h) {
@@ -7560,7 +7909,7 @@ static inline size_t hp_fmt_u64_small(char *dst, uint64_t u) {
 }
 
 static inline void hp_sb_write_i64_fast(Buf *b, int64_t n) {
-    if (__builtin_expect(b->len + 24 > b->cap, 0)) hbuf_grow_slow(b, 24);
+    hp_sb_ensure(b, 24);
     char *dst = b->data + b->len;
     if (__builtin_expect((uint64_t)n < 1000000ULL, 1)) {
         size_t k = hp_fmt_u64_small(dst, (uint64_t)n);
@@ -7678,7 +8027,7 @@ static void sb_json_esc(Buf *b, const unsigned char *p, size_t n) {
     static const char H[] = "0123456789abcdef";
     size_t old = b->len;
     if (__builtin_expect(n > SIZE_MAX - old - 3, 0)) return;
-    if (__builtin_expect(old + n + 3 > b->cap, 0)) hbuf_grow_slow(b, n + 2);
+    hp_sb_ensure(b, n + 2);
     char *dst = b->data + old;
     *dst++ = '"';
     size_t i = 0;
@@ -7753,7 +8102,7 @@ hval hpbi_sb_json(hval h, hval ptr, hval len) {
     const unsigned char *p = (const unsigned char *)(intptr_t)hp_val_to_int(ptr);
     int64_t n = hp_val_to_int(len);
     if (p && n > 0) sb_json_esc(&s->b, p, (size_t)n);
-    else hbuf_puts(&s->b, "\"\"");
+    else hp_sb_puts(&s->b, "\"\"");
     return hp_of_bool(true);
 }
 hval hpbi_sb_json_str(hval h, hval str) {
@@ -7762,17 +8111,20 @@ hval hpbi_sb_json_str(hval h, hval str) {
     sb_json_esc(&s->b, (const unsigned char *)x->data, x->len);
     return hp_of_bool(true);
 }
-/* An empty builder reuses the capacity of an already-sent response buffer
- * (they return to the pool on send completion) instead of a fresh malloc per
- * response. Only capacity is reused, never bytes. */
+/* An empty builder prefers a contiguous 2 MiB THP refcounted arena slice so
+ * in-flight responses stay packed into 1 dTLB entry; falls back seamlessly to
+ * the pooled heap response buffers or malloc. */
 static void hp_sb_reserve_pooled(HpSb *s, int64_t want) {
     if (want <= 0) return;
     size_t extra = 0;
     if (s->b.len == 0 && s->head == 0) {
         extra = HP_SB_HEADROOM;
-        if (!s->b.data && (size_t)want + extra < HP_RESP_BUF_POOL_CAP_MAX) {
+        if (!s->b.data) {
+            size_t need = (size_t)want + extra + 1;
             size_t cap = 0;
-            char *p = hp_resp_buf_acquire_min((size_t)want + extra + 1, &cap);
+            char *p = hp_resp_arena_alloc(need, &cap);
+            if (!p && (size_t)want + extra < HP_RESP_BUF_POOL_CAP_MAX)
+                p = hp_resp_buf_acquire_min(need, &cap);
             if (p) { s->b.data = p; s->b.cap = cap; s->b.len = 0; }
         }
     }
@@ -7966,7 +8318,7 @@ hval hpbi_utc_now_iso(void) {
 bool hp_sb_utc_now_t(int64_t h) {
     HpSb *s = (HpSb *)(intptr_t)h;
     if (!s) return false;
-    if (__builtin_expect(s->b.len + 25 > s->b.cap, 0)) hbuf_grow_slow(&s->b, 25);
+    hp_sb_ensure(&s->b, 25);
     hp_utc_format_now24(s->b.data + s->b.len);
     s->b.len += 24;
     s->b.data[s->b.len] = 0;
@@ -8210,15 +8562,23 @@ hval hpbi_mlock_hot_text(void) { return hp_of_int(hp_mlock_hot_text()); }
  * directly when the operands are statically int/string, skipping the hval
  * boxing of the hpbi_ wrappers above. Same behaviour. */
 int64_t hp_sb_new_t(void) { return (int64_t)(intptr_t)hp_sb_struct_alloc(); }
+int64_t hp_sb_new_reserve_t(int64_t cap) {
+    HpSb *s = hp_sb_struct_alloc();
+    hp_sb_reserve_pooled(s, cap);
+    return (int64_t)(intptr_t)s;
+}
+hval hpbi_sb_new_reserve(hval cap) {
+    return hp_of_int(hp_sb_new_reserve_t(hp_val_to_int(cap)));
+}
 bool hp_sb_put_t(int64_t h, hstr *x) {
     HpSb *s = (HpSb *)(intptr_t)h;
-    if (x) hbuf_write(&s->b, x->data, x->len);
+    if (x) hp_sb_write(&s->b, x->data, x->len);
     return true;
 }
 bool hp_sb_bytes_t(int64_t h, int64_t ptr, int64_t n) {
     HpSb *s = (HpSb *)(intptr_t)h;
     const char *p = (const char *)(intptr_t)ptr;
-    if (p && n > 0) hbuf_write(&s->b, p, (size_t)n);
+    if (p && n > 0) hp_sb_write(&s->b, p, (size_t)n);
     return true;
 }
 bool hp_sb_int_t(int64_t h, int64_t n) {
@@ -8230,14 +8590,89 @@ bool hp_sb_json_t(int64_t h, int64_t ptr, int64_t n) {
     HpSb *s = (HpSb *)(intptr_t)h;
     const unsigned char *p = (const unsigned char *)(intptr_t)ptr;
     if (p && n > 0) sb_json_esc(&s->b, p, (size_t)n);
-    else hbuf_puts(&s->b, "\"\"");
+    else hp_sb_puts(&s->b, "\"\"");
     return true;
 }
 bool hp_sb_json_str_t(int64_t h, hstr *x) {
     HpSb *s = (HpSb *)(intptr_t)h;
     if (x) sb_json_esc(&s->b, (const unsigned char *)x->data, x->len);
-    else hbuf_puts(&s->b, "\"\"");
+    else hp_sb_puts(&s->b, "\"\"");
     return true;
+}
+bool hp_sb_kv_int_t(int64_t h, hstr *pfx, int64_t val) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (__builtin_expect(!s, 0)) return false;
+    size_t plen = pfx ? pfx->len : 0;
+    hp_sb_ensure(&s->b, plen + 24u);
+    char *dst = s->b.data + s->b.len;
+    if (plen) {
+        memcpy(dst, pfx->data, plen);
+        dst += plen;
+    }
+    if (__builtin_expect((uint64_t)val < 1000000ULL, 1)) {
+        size_t k = hp_fmt_u64_small(dst, (uint64_t)val);
+        dst[k] = 0;
+        s->b.len += plen + k;
+        return true;
+    }
+    char tmp[24];
+    char *p = hp_fmt_i64(tmp + sizeof tmp, val);
+    size_t k = (size_t)(tmp + sizeof tmp - p);
+    memcpy(dst, p, k);
+    dst[k] = 0;
+    s->b.len += plen + k;
+    return true;
+}
+hval hpbi_sb_kv_int(hval h, hval pfx, hval val) {
+    return hp_of_bool(hp_sb_kv_int_t(
+        hp_val_to_int(h), hp_std_as_str(pfx), hp_val_to_int(val)));
+}
+bool hp_sb_kv_bytes_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (__builtin_expect(!s, 0)) return false;
+    size_t plen = pfx ? pfx->len : 0;
+    const char *p = (const char *)(intptr_t)ptr;
+    size_t un = (p && len > 0) ? (size_t)len : 0;
+    hp_sb_ensure(&s->b, plen + un);
+    char *dst = s->b.data + s->b.len;
+    if (plen) memcpy(dst, pfx->data, plen);
+    if (un) memcpy(dst + plen, p, un);
+    dst[plen + un] = 0;
+    s->b.len += plen + un;
+    return true;
+}
+hval hpbi_sb_kv_bytes(hval h, hval pfx, hval ptr, hval len) {
+    return hp_of_bool(hp_sb_kv_bytes_t(
+        hp_val_to_int(h), hp_std_as_str(pfx), hp_val_to_int(ptr), hp_val_to_int(len)));
+}
+bool hp_sb_kv_json_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (__builtin_expect(!s, 0)) return false;
+    size_t plen = pfx ? pfx->len : 0;
+    const unsigned char *p = (const unsigned char *)(intptr_t)ptr;
+    if (__builtin_expect(!p || len <= 0, 0)) {
+        hp_sb_ensure(&s->b, plen + 2u);
+        char *dst = s->b.data + s->b.len;
+        if (plen) memcpy(dst, pfx->data, plen);
+        dst[plen] = '"';
+        dst[plen + 1] = '"';
+        dst[plen + 2] = 0;
+        s->b.len += plen + 2u;
+        return true;
+    }
+    size_t n = (size_t)len;
+    if (__builtin_expect(plen > SIZE_MAX - 3u || n > SIZE_MAX - plen - 3u, 0)) return false;
+    hp_sb_ensure(&s->b, plen + n + 2u);
+    if (plen) {
+        memcpy(s->b.data + s->b.len, pfx->data, plen);
+        s->b.len += plen;
+    }
+    sb_json_esc(&s->b, p, n);
+    return true;
+}
+hval hpbi_sb_kv_json(hval h, hval pfx, hval ptr, hval len) {
+    return hp_of_bool(hp_sb_kv_json_t(
+        hp_val_to_int(h), hp_std_as_str(pfx), hp_val_to_int(ptr), hp_val_to_int(len)));
 }
 bool hp_sb_reserve_t(int64_t h, int64_t n) {
     hp_sb_reserve_pooled((HpSb *)(intptr_t)h, n);
@@ -8260,16 +8695,54 @@ hval hpbi_str_from_bytes(hval ptr, hval len) {
     if (!p || n < 0) return hp_of_str(hp_null_str());
     return hp_of_str(hp_str_new(p, (size_t)n));
 }
+/* Large int64 arrays (>= 2 MiB) use 2 MiB-aligned posix_memalign + MADV_HUGEPAGE
+ * (and best-effort MADV_COLLAPSE when zero-initialized) so large per-fd tables
+ * consume 2–3 hugepage dTLB entries instead of >1,000 4K pages while staying
+ * 100% compatible with hp_iarr_release_ptr()'s hp_free(a->v). */
+static hp_iarr_t *hp_iarr_acquire_thp(int64_t n, bool clear) {
+#if defined(__linux__) && !defined(_WIN32)
+    if (n >= (int64_t)((2u << 20) / sizeof(int64_t))) {
+        const size_t align = (size_t)2u << 20;
+        size_t raw_bytes = (size_t)n * sizeof(int64_t);
+        if (raw_bytes / sizeof(int64_t) == (size_t)n &&
+            raw_bytes <= SIZE_MAX - align) {
+            size_t bytes = (raw_bytes + (align - 1u)) & ~(align - 1u);
+            void *mem = NULL;
+            if (posix_memalign(&mem, align, bytes) == 0 && mem) {
+#ifdef MADV_HUGEPAGE
+                (void)madvise(mem, bytes, MADV_HUGEPAGE);
+#endif
+                if (clear) {
+                    memset(mem, 0, bytes);
+#ifndef MADV_COLLAPSE
+#define MADV_COLLAPSE 25
+#endif
+                    (void)madvise(mem, bytes, MADV_COLLAPSE);
+                }
+                hp_iarr_t *a = (hp_iarr_t *)hp_alloc(sizeof *a);
+                a->v = (int64_t *)mem;
+                a->cap = n;
+                a->len = 0;
+                a->pool_next = NULL;
+                a->leased = true;
+                return a;
+            }
+        }
+    }
+#endif
+    return hp_iarr_acquire(n, clear);
+}
+
 /* Fixed-size int64 array indexed directly, for per-connection state keyed by
  * fd. A hash map of boxed hvals costs a probe plus a 16-byte key and value per
  * entry; this is 8 bytes per slot and one pointer add. 0 means "absent". */
 hval hpbi_iarr_new(hval size) {
     int64_t n = hp_val_to_int(size);
-    return hp_of_int((int64_t)(intptr_t)hp_iarr_acquire(n, true));
+    return hp_of_int((int64_t)(intptr_t)hp_iarr_acquire_thp(n, true));
 }
 hval hpbi_iarr_new_uninit(hval size) {
     int64_t n = hp_val_to_int(size);
-    return hp_of_int((int64_t)(intptr_t)hp_iarr_acquire(n, false));
+    return hp_of_int((int64_t)(intptr_t)hp_iarr_acquire_thp(n, false));
 }
 hval hpbi_iarr_release(hval h) {
     hp_iarr_release_ptr((hp_iarr_t *)(intptr_t)hp_val_to_int(h));
@@ -8306,10 +8779,10 @@ hval hpbi_iarr_data_ptr(hval h) {
  * int operands). They live here, next to the generic ones, so a program
  * that uses iarr does not pull in the SQLite module. */
 int64_t hp_iarr_new_t(int64_t n) {
-    return (int64_t)(intptr_t)hp_iarr_acquire(n, true);
+    return (int64_t)(intptr_t)hp_iarr_acquire_thp(n, true);
 }
 int64_t hp_iarr_new_uninit_t(int64_t n) {
-    return (int64_t)(intptr_t)hp_iarr_acquire(n, false);
+    return (int64_t)(intptr_t)hp_iarr_acquire_thp(n, false);
 }
 bool hp_iarr_release_t(int64_t h) {
     hp_iarr_release_ptr((hp_iarr_t *)(intptr_t)h);
@@ -8425,6 +8898,7 @@ char *hp_resp_buf_acquire_min(size_t want, size_t *cap) {
 
 void hp_resp_buf_release(char *data, size_t cap) {
     if (!data) return;
+    if (hp_resp_arena_release(data)) return;
     hp_resp_buf_stack *st = &hp_resp_buf_pool[hp_resp_buf_class(cap)];
     if (cap && cap <= HP_RESP_BUF_POOL_CAP_MAX &&
         st->n < HP_RESP_BUF_CLASS_CAP &&

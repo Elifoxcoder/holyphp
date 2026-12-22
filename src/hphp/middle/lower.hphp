@@ -976,7 +976,7 @@ fn lower_zero_init_val(LowerCtx $c, AstType $t, bool $fresh_arr): LowerVal {
         return lower_val(lower_emit_const_bool($c, false), ir_ty_bool());
     }
     if ($k == TY_STRING()) {
-        $v = lower_emit_call($c, ir_ty_ptr(), "hp_null_str", [], []);
+        $v = lower_emit_const_str($c, "");
         return lower_val($v, ir_ty_ptr());
     }
     if (lower_type_is_arr_kind($k)) {
@@ -2059,7 +2059,7 @@ fn lower_emit_class_new_fields(LowerCtx $c, LowerClassInfo $info, int $self, boo
         }
         if ($ft != null && !lower_type_is_hval_slot($ft)) {
             if ($ft->kind == TY_STRING()) {
-                $sv = lower_emit_call($c, ir_ty_ptr(), "hp_null_str", [], []);
+                $sv = lower_emit_const_str($c, "");
                 lower_emit_store_field($c, ir_ty_ptr(), $self, $off, $sv, $f->name);
             } elseif (lower_type_is_arr_kind($ft->kind)) {
                 $av = lower_emit_call($c, ir_ty_ptr(), "hp_arr_new", [], []);
@@ -2677,6 +2677,7 @@ fn lower_typed_twin_sig(string $name): string {
         case "epoll_wait_iarr2": return "iii:b";
         case "epoll_mod": return "ii:b";
         case "sb_new": return ":i";
+        case "sb_new_reserve": return "i:i";
         case "sb_reserve": return "ii:b";
         case "sb_len": return "i:i";
         case "sb_data_ptr": return "i:i";
@@ -2687,6 +2688,9 @@ fn lower_typed_twin_sig(string $name): string {
         case "sb_int": return "ii:b";
         case "sb_json": return "iii:b";
         case "sb_json_str": return "is:b";
+        case "sb_kv_int": return "isi:b";
+        case "sb_kv_bytes": return "isii:b";
+        case "sb_kv_json": return "isii:b";
         case "sb_reset": return "i:b";
         case "sb_utc_now": return "i:b";
         case "sb_http_header": return "iii:b";
@@ -2729,6 +2733,8 @@ fn lower_typed_twin_sig(string $name): string {
         case "bt_seek_slot": return "iii:i";
         case "bt_fetch_slot": return "iiii:i";
         case "bt_fetch_sorted": return "iii:i";
+        case "bt_record_parse": return "iiii:i";
+        case "bt_records_parse_batch": return "iiii:i";
         case "str_at_eq": return "siis:b";
         case "str_to_int": return "s:i";
         case "str_to_int_range": return "sii:i";
@@ -4218,11 +4224,21 @@ fn lower_expr_bin(LowerCtx $c, AstExpr $e): LowerVal {
         $br = lower_box_val($c, $rv, $rt);
         $res = lower_binop_dynamic($c, $op, $bl, $br, $e->type);
     } elseif ($is_str_pair && ($op == TOK_EQ() || $op == TOK_EQ2() || $op == TOK_NEQ() || $op == TOK_NEQ2())) {
-        $eq = lower_emit_call($c, ir_ty_bool(), "hp_str_eq", [$lv->vreg, $rv->vreg], [ir_ty_ptr(), ir_ty_ptr()]);
-        if ($op == TOK_NEQ() || $op == TOK_NEQ2()) {
-            $eq = lower_emit_un($c, ir_op_not_b(), ir_ty_bool(), $eq);
+        $is_empty_r = ($e->right->kind == EX_STR() && strlen($e->right->sval) == 0);
+        $is_empty_l = ($e->left->kind == EX_STR() && strlen($e->left->sval) == 0);
+        if ($is_empty_r || $is_empty_l) {
+            $sv = $is_empty_r ? $lv->vreg : $rv->vreg;
+            $slen = lower_emit_un($c, ir_op_str_len(), ir_ty_i64(), $sv);
+            $cmp_op = ($op == TOK_NEQ() || $op == TOK_NEQ2()) ? ir_op_ne_i() : ir_op_eq_i();
+            $eq = lower_emit_bin($c, $cmp_op, ir_ty_bool(), $slen, lower_emit_const_i64($c, 0));
+            $res = lower_val($eq, ir_ty_bool());
+        } else {
+            $eq = lower_emit_call($c, ir_ty_bool(), "hp_str_eq", [$lv->vreg, $rv->vreg], [ir_ty_ptr(), ir_ty_ptr()]);
+            if ($op == TOK_NEQ() || $op == TOK_NEQ2()) {
+                $eq = lower_emit_un($c, ir_op_not_b(), ir_ty_bool(), $eq);
+            }
+            $res = lower_val($eq, ir_ty_bool());
         }
-        $res = lower_val($eq, ir_ty_bool());
     } elseif (($lv->ty == ir_ty_i128() || $rv->ty == ir_ty_i128()) &&
               ($lv->ty == ir_ty_i128() || $lv->ty == ir_ty_i64()) &&
               ($rv->ty == ir_ty_i128() || $rv->ty == ir_ty_i64())) {

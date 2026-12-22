@@ -731,6 +731,8 @@ fn bi_init_chunk_5(BiRegistry $r): void {
     bi_add($r, "bt_payload_size", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_prev", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_read", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_record_parse", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
+    bi_add($r, "bt_records_parse_batch", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
     bi_add($r, "bt_root", BI_SHAPE_MISC(), $t_int, true, false, "sqlite");
     bi_add($r, "bt_rowid", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
     bi_add($r, "bt_seek", BI_SHAPE_MISC(), $t_int, false, false, "sqlite");
@@ -789,8 +791,12 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "sb_int", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "sb_json", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "sb_json_str", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "sb_kv_bytes", BI_SHAPE_MISC(), $t_bool, true, false, "core");
+    bi_add($r, "sb_kv_int", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "sb_kv_json", BI_SHAPE_MISC(), $t_bool, true, false, "core");
     bi_add($r, "sb_len", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "sb_new", BI_SHAPE_MISC(), $t_int, false, false, "core");
+    bi_add($r, "sb_new_reserve", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "sb_prepend", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "sb_put", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "sb_reserve", BI_SHAPE_MISC(), $t_bool, false, false, "core");
@@ -914,6 +920,7 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "epoll_wait_iarr2", "hp_epoll_wait_iarr2_t", "iii", "b");
     bi_set_twin($r, "epoll_mod", "hp_epoll_mod_t", "ii", "b");
     bi_set_twin($r, "sb_new", "hp_sb_new_t", "", "i");
+    bi_set_twin($r, "sb_new_reserve", "hp_sb_new_reserve_t", "i", "i");
     bi_set_twin($r, "sb_reserve", "hp_sb_reserve_t", "ii", "b");
     bi_set_twin($r, "sb_len", "hp_sb_len_t", "i", "i");
     bi_set_twin($r, "sb_data_ptr", "hp_sb_data_ptr_t", "i", "i");
@@ -924,6 +931,9 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "sb_int", "hp_sb_int_t", "ii", "b");
     bi_set_twin($r, "sb_json", "hp_sb_json_t", "iii", "b");
     bi_set_twin($r, "sb_json_str", "hp_sb_json_str_t", "is", "b");
+    bi_set_twin($r, "sb_kv_int", "hp_sb_kv_int_t", "isi", "b");
+    bi_set_twin($r, "sb_kv_bytes", "hp_sb_kv_bytes_t", "isii", "b");
+    bi_set_twin($r, "sb_kv_json", "hp_sb_kv_json_t", "isii", "b");
     bi_set_twin($r, "sb_reset", "hp_sb_reset_t", "i", "b");
     bi_set_twin($r, "sb_utc_now", "hp_sb_utc_now_t", "i", "b");
     bi_set_twin($r, "sb_http_header", "hp_sb_http_header_t", "iii", "b");
@@ -966,6 +976,8 @@ fn bi_init_twins(BiRegistry $r): void {
     bi_set_twin($r, "bt_seek_slot", "hp_bt_seek_slot_t", "iii", "i");
     bi_set_twin($r, "bt_fetch_slot", "hp_bt_fetch_slot_t", "iiii", "i");
     bi_set_twin($r, "bt_fetch_sorted", "hp_bt_fetch_sorted_t", "iii", "i");
+    bi_set_twin($r, "bt_record_parse", "hp_bt_record_parse_t", "iiii", "i");
+    bi_set_twin($r, "bt_records_parse_batch", "hp_bt_records_parse_batch_t", "iiii", "i");
     bi_set_twin($r, "str_at_eq", "hp_str_at_eq_t", "siis", "b");
     bi_set_twin($r, "str_to_int", "hp_str_to_int_t", "s", "i");
     bi_set_twin($r, "str_to_int_range", "hp_str_to_int_range_t", "sii", "i");

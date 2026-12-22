@@ -742,17 +742,17 @@ fn opt_try_promote_diamond_one(IrFunc $fn, int $av, int $lb, int $scnt, [int] $v
 fn opt_promote_diamond_allocas(IrFunc $fn): bool {
     $nb = count($fn->blocks);
     if ($nb < 3) { return false; }
-    // Fast zero-alloc scan: require at least one non-entry alloca
-    $has_non0_al = false;
-    for ($bi = 1; $bi < $nb; $bi++) {
+    // Fast zero-alloc scan: require at least one alloca
+    $has_al = false;
+    for ($bi = 0; $bi < $nb; $bi++) {
         $insts = $fn->blocks[$bi]->insts;
         $ni = count($insts);
         for ($ii = 0; $ii < $ni; $ii++) {
-            if ($insts[$ii]->op == 63) { $has_non0_al = true; break; }
+            if ($insts[$ii]->op == 63) { $has_al = true; break; }
         }
-        if ($has_non0_al) { break; }
+        if ($has_al) { break; }
     }
-    if (!$has_non0_al) { return false; }
+    if (!$has_al) { return false; }
 
     $allocas = opt_find_nonescaping_allocas_arr($fn);
     $nv = count($allocas);
@@ -781,7 +781,7 @@ fn opt_promote_diamond_allocas(IrFunc $fn): bool {
 
     $cands = opt_empty_ints();
     for ($v = 0; $v < $nv; $v++) {
-        if ($allocas[$v] == 1 && $load_cnt[$v] == 1 && $store_cnt[$v] >= 2 && $al_blk[$v] > 0) {
+        if ($allocas[$v] == 1 && $load_cnt[$v] == 1 && $store_cnt[$v] >= 2 && $al_blk[$v] >= 0) {
             array_push($cands, $v);
         }
     }
@@ -4948,13 +4948,263 @@ fn opt_verify_dominance_module(IrModule $mod): array {
     return $errs;
 }
 
+fn opt_inst_uses_vreg(IrInst $ins, int $v): bool {
+    if ($ins->a == $v || $ins->b == $v || $ins->c == $v) { return true; }
+    $na = count($ins->args);
+    for ($ai = 0; $ai < $na; $ai++) {
+        if ($ins->args[$ai] == $v) { return true; }
+    }
+    return false;
+}
+
+/* Rewrite first fresh-owned hp_assign_ptr(&slot, val, HV_STR, false) in bb0
+ * to a direct store when *slot is known to hold an immortal const.str literal. */
+fn opt_simplify_init_str_assign_func(IrFunc $fn): bool {
+    if ($fn->is_external || count($fn->blocks) == 0) { return false; }
+    $nv = $fn->next_vreg;
+    if ($nv <= 0) { return false; }
+    $b0 = $fn->blocks[0];
+    $insts = $b0->insts;
+    $ni = count($insts);
+    $has_assign = false;
+    for ($ii = 0; $ii < $ni; $ii++) {
+        $ins = $insts[$ii];
+        if ($ins->op == 79 && $ins->sym === "hp_assign_ptr") {
+            $has_assign = true;
+            break;
+        }
+    }
+    if (!$has_assign) { return false; }
+
+    $is_al = opt_make_int_array($nv, 0);
+    $is_cstr = opt_make_int_array($nv, 0);
+    $is_ci = opt_make_int_array($nv, 0);
+    $cval = opt_make_int_array($nv, 0);
+    $immortal = opt_make_int_array($nv, 0);
+    $touched = opt_make_int_array($nv, 0);
+    $uses = opt_make_int_array($nv, 0);
+
+    $nb = count($fn->blocks);
+    for ($bi = 0; $bi < $nb; $bi++) {
+        $bi_insts = $fn->blocks[$bi]->insts;
+        $bni = count($bi_insts);
+        for ($ii = 0; $ii < $bni; $ii++) {
+            $ins = $bi_insts[$ii];
+            if ($ins->a >= 0 && $ins->a < $nv) { $uses[$ins->a] = $uses[$ins->a] + 1; }
+            if ($ins->b >= 0 && $ins->b < $nv) { $uses[$ins->b] = $uses[$ins->b] + 1; }
+            if ($ins->c >= 0 && $ins->c < $nv) { $uses[$ins->c] = $uses[$ins->c] + 1; }
+            $na = count($ins->args);
+            for ($ai = 0; $ai < $na; $ai++) {
+                $av = $ins->args[$ai];
+                if ($av >= 0 && $av < $nv) { $uses[$av] = $uses[$av] + 1; }
+            }
+        }
+    }
+
+    $changed = false;
+    for ($ii = 0; $ii < $ni; $ii++) {
+        $ins = $insts[$ii];
+        $op = $ins->op;
+        $d = $ins->dst;
+        if ($d >= 0 && $d < $nv) {
+            if ($op == 63) { $is_al[$d] = 1; continue; }
+            if ($op == 5) { $is_cstr[$d] = 1; continue; }
+            if ($op == 1 || $op == 3) { $is_ci[$d] = 1; $cval[$d] = $ins->imm_i; continue; }
+        }
+        if ($op == 65 && $ins->imm_i == 0 && $ins->a >= 0 && $ins->a < $nv && $is_al[$ins->a] == 1) {
+            if ($touched[$ins->a] == 0 && $ins->b >= 0 && $ins->b < $nv && $is_cstr[$ins->b] == 1) {
+                $immortal[$ins->a] = 1;
+            } else {
+                $immortal[$ins->a] = 0;
+            }
+            $touched[$ins->a] = 1;
+            continue;
+        }
+        if ($op == 79 && $ins->sym === "hp_cleanup_register_ptr" && count($ins->args) == 2) {
+            continue;
+        }
+        if ($op == 79 && $ins->sym === "hp_assign_ptr" && count($ins->args) == 4) {
+            $slot = $ins->args[0];
+            $val = $ins->args[1];
+            $kv = $ins->args[2];
+            $rv = $ins->args[3];
+            $dst_dead = ($d < 0 || ($d < $nv && $uses[$d] == 0));
+            if ($dst_dead && $slot >= 0 && $slot < $nv && $immortal[$slot] == 1 &&
+                $val >= 0 && $val != $slot &&
+                $kv >= 0 && $kv < $nv && $is_ci[$kv] == 1 && $cval[$kv] == 4 &&
+                $rv >= 0 && $rv < $nv && $is_ci[$rv] == 1 && $cval[$rv] == 0) {
+                $ins->op = 65;
+                $ins->ty = ir_ty_ptr();
+                $ins->dst = -1;
+                $ins->a = $slot;
+                $ins->b = $val;
+                $ins->c = -1;
+                $ins->imm_i = 0;
+                $ins->sym = "";
+                $ins->args = [];
+                $ins->arg_types = [];
+                $immortal[$slot] = 0;
+                $touched[$slot] = 1;
+                $changed = true;
+                continue;
+            }
+        }
+        if ($ins->a >= 0 && $ins->a < $nv && $is_al[$ins->a] == 1) { $immortal[$ins->a] = 0; $touched[$ins->a] = 1; }
+        if ($ins->b >= 0 && $ins->b < $nv && $is_al[$ins->b] == 1) { $immortal[$ins->b] = 0; $touched[$ins->b] = 1; }
+        if ($ins->c >= 0 && $ins->c < $nv && $is_al[$ins->c] == 1) { $immortal[$ins->c] = 0; $touched[$ins->c] = 1; }
+        $na = count($ins->args);
+        for ($ai = 0; $ai < $na; $ai++) {
+            $av = $ins->args[$ai];
+            if ($av >= 0 && $av < $nv && $is_al[$av] == 1) { $immortal[$av] = 0; $touched[$av] = 1; }
+        }
+    }
+    return $changed;
+}
+
+fn opt_block_in_any_cycle(IrFunc $fn, int $start_bi): bool {
+    $nb = count($fn->blocks);
+    $vis = opt_make_int_array($nb, 0);
+    $wl = opt_empty_ints();
+    $succs = $fn->blocks[$start_bi]->succs;
+    $ns = count($succs);
+    for ($i = 0; $i < $ns; $i++) {
+        $s = $succs[$i];
+        if ($s == $start_bi) { return true; }
+        if ($s >= 0 && $s < $nb && $vis[$s] == 0) {
+            $vis[$s] = 1;
+            array_push($wl, $s);
+        }
+    }
+    $qh = 0;
+    while ($qh < count($wl)) {
+        $cur = $wl[$qh];
+        $qh = $qh + 1;
+        $cs = $fn->blocks[$cur]->succs;
+        $ncs = count($cs);
+        for ($i = 0; $i < $ncs; $i++) {
+            $nx = $cs[$i];
+            if ($nx == $start_bi) { return true; }
+            if ($nx >= 0 && $nx < $nb && $vis[$nx] == 0) {
+                $vis[$nx] = 1;
+                array_push($wl, $nx);
+            }
+        }
+    }
+    return false;
+}
+
+/* Sink bb0 hp_cleanup_register_ptr(&slot, 4) into a single non-loop cold block
+ * when *slot is initialized to immortal const.str and never touched on fast path. */
+fn opt_sink_cold_cleanup_reg_func(IrFunc $fn): bool {
+    $nb = count($fn->blocks);
+    if ($fn->is_external || !$fn->has_cleanups || $nb < 3) { return false; }
+    $nv = $fn->next_vreg;
+    if ($nv <= 0) { return false; }
+    $b0 = $fn->blocks[0];
+    $insts0 = $b0->insts;
+    $ni0 = count($insts0);
+
+    $is_al = opt_make_int_array($nv, 0);
+    $is_cstr = opt_make_int_array($nv, 0);
+    $is_ci = opt_make_int_array($nv, 0);
+    $cval = opt_make_int_array($nv, 0);
+    $init_cstr = opt_make_int_array($nv, 0);
+    $b0_other = opt_make_int_array($nv, 0);
+    $reg_ii = opt_make_int_array($nv, -1);
+    $n_cand = 0;
+
+    for ($ii = 0; $ii < $ni0; $ii++) {
+        $ins = $insts0[$ii];
+        $op = $ins->op;
+        $d = $ins->dst;
+        if ($d >= 0 && $d < $nv) {
+            if ($op == 63) { $is_al[$d] = 1; continue; }
+            if ($op == 5) { $is_cstr[$d] = 1; continue; }
+            if ($op == 1 || $op == 3) { $is_ci[$d] = 1; $cval[$d] = $ins->imm_i; continue; }
+        }
+        if ($op == 65 && $ins->imm_i == 0 && $ins->a >= 0 && $ins->a < $nv && $is_al[$ins->a] == 1 &&
+            $ins->b >= 0 && $ins->b < $nv && $is_cstr[$ins->b] == 1 && $init_cstr[$ins->a] == 0) {
+            $init_cstr[$ins->a] = 1;
+            continue;
+        }
+        if ($op == 79 && $ins->sym === "hp_cleanup_register_ptr" && count($ins->args) == 2 &&
+            $ins->args[0] >= 0 && $ins->args[0] < $nv && $is_al[$ins->args[0]] == 1 &&
+            $ins->args[1] >= 0 && $ins->args[1] < $nv && $is_ci[$ins->args[1]] == 1 && $cval[$ins->args[1]] == 4 &&
+            $reg_ii[$ins->args[0]] < 0) {
+            $reg_ii[$ins->args[0]] = $ii;
+            $n_cand = $n_cand + 1;
+            continue;
+        }
+        if ($ins->a >= 0 && $ins->a < $nv && $is_al[$ins->a] == 1) { $b0_other[$ins->a] = 1; }
+        if ($ins->b >= 0 && $ins->b < $nv && $is_al[$ins->b] == 1) { $b0_other[$ins->b] = 1; }
+        if ($ins->c >= 0 && $ins->c < $nv && $is_al[$ins->c] == 1) { $b0_other[$ins->c] = 1; }
+        $na = count($ins->args);
+        for ($ai = 0; $ai < $na; $ai++) {
+            $av = $ins->args[$ai];
+            if ($av >= 0 && $av < $nv && $is_al[$av] == 1) { $b0_other[$av] = 1; }
+        }
+    }
+    if ($n_cand == 0) { return false; }
+
+    ir_compute_cfg($fn);
+    $changed = false;
+    for ($v = 0; $v < $nv; $v++) {
+        $rii = $reg_ii[$v];
+        if ($rii < 0 || $init_cstr[$v] != 1 || $b0_other[$v] != 0) { continue; }
+        $only_blk = -1;
+        $multi = false;
+        for ($bi = 1; $bi < $nb && !$multi; $bi++) {
+            $bi_insts = $fn->blocks[$bi]->insts;
+            $bni = count($bi_insts);
+            for ($ii = 0; $ii < $bni; $ii++) {
+                if (opt_inst_uses_vreg($bi_insts[$ii], $v)) {
+                    if ($only_blk < 0) { $only_blk = $bi; }
+                    elseif ($only_blk != $bi) { $multi = true; break; }
+                }
+            }
+        }
+        if ($multi || $only_blk <= 0) { continue; }
+        /* Exact cycle check: $only_blk executes at most once iff it cannot reach itself */
+        if (opt_block_in_any_cycle($fn, $only_blk)) { continue; }
+        $tb = $fn->blocks[$only_blk];
+        $tinsts = $tb->insts;
+        $tni = count($tinsts);
+        $has_mark = false;
+        for ($ii = 0; $ii < $tni; $ii++) {
+            if ($tinsts[$ii]->op == 76) { $has_mark = true; break; }
+        }
+        if ($has_mark) { continue; }
+        /* Move cleanup registration from bb0 to start of $tb (after any phis) */
+        $reg_ins = $insts0[$rii];
+        $moved = ir_inst_new(79, ir_ty_void(), -1);
+        $moved->sym = $reg_ins->sym;
+        $moved->args = [$reg_ins->args[0], $reg_ins->args[1]];
+        $moved->arg_types = [$reg_ins->arg_types[0], $reg_ins->arg_types[1]];
+        opt_tombstone_inst($reg_ins);
+        $new_t = opt_empty_insts();
+        $inserted = false;
+        for ($ii = 0; $ii < $tni; $ii++) {
+            if (!$inserted && $tinsts[$ii]->op != 11) {
+                array_push($new_t, $moved);
+                $inserted = true;
+            }
+            array_push($new_t, $tinsts[$ii]);
+        }
+        if (!$inserted) { array_push($new_t, $moved); }
+        $tb->insts = $new_t;
+        $changed = true;
+    }
+    return $changed;
+}
+
 fn opt_func_o2_ex(IrFunc $fn, bool $do_mem2reg, bool $do_setloc, int $opt_level): void {
     if ($fn->is_external || count($fn->blocks) == 0) {
         return;
     }
     opt_set_cur_fn($fn);
-    // Pass 1: initial dead cleanup elision (in-place tombstones, swept for free by DCE)
+    // Pass 1: initial dead cleanup elision + init-str assign folding (in-place, swept by DCE)
     opt_elide_dead_cleanups_inplace($fn);
+    opt_simplify_init_str_assign_func($fn);
 
     // Fixed-point scalar + CFG simplification loop (max 4 iterations for fast compile)
     $iter = 0;
@@ -5012,6 +5262,11 @@ fn opt_func_o2_ex(IrFunc $fn, bool $do_mem2reg, bool $do_setloc, int $opt_level)
         opt_simplify_cfg_func($fn);
     }
     ir_compute_cfg($fn);
+    if ($opt_level >= 3 && $fn->has_cleanups) {
+        if (opt_sink_cold_cleanup_reg_func($fn)) {
+            opt_dce_func($fn);
+        }
+    }
     if ($do_setloc) {
         opt_elide_dead_set_loc_func($fn);
     }

@@ -121,24 +121,25 @@ typedef struct {
 } HpPcOvfEntry;
 
 typedef struct {
-    /* Cache line 0 (64 B): every field read/written on hot xFetch & xUnpin */
+    /* Cache line 0 (64 B exact): every field read/written on hot xFetch & xUnpin */
     uint32_t magic;
     uint32_t direct_cap;
     uint16_t *direct;
     unsigned char *slot_base;            /* slab + hdr_off */
-    size_t slot_stride;
     uint64_t *pin_bits;
-    uint64_t *ref_bits;
+    uint64_t *ref_lo;                    /* 2-bit saturating CLOCK low bit */
+    uint64_t *ref_hi;                    /* 2-bit saturating CLOCK high bit */
+    uint32_t slot_stride;
     uint32_t cache_limit;
     uint32_t n_used;
-    uint64_t *free_bits;
+    uint32_t max_slots;
     /* Cache line 1+: eviction / overflow / teardown metadata */
+    uint64_t *free_bits;
     unsigned char *slab;
     size_t hdr_off;
     int is_thp_slab;
     int sz_page;
     int sz_extra;
-    uint32_t max_slots;
     uint32_t ovf_heap_used;
     uint32_t n_words;
     uint32_t clock_word;
@@ -296,7 +297,8 @@ static inline void hp_pc_release_slab_slot(HpPcache *c, HpPcSlot *s) {
     uint64_t bit = 1ULL << (idx & 63u);
     hp_pc_map_remove(c, s->key);
     c->pin_bits[w] &= ~bit;
-    c->ref_bits[w] &= ~bit;
+    c->ref_lo[w] &= ~bit;
+    c->ref_hi[w] &= ~bit;
     c->free_bits[w] |= bit;
     if (w < c->free_hint) c->free_hint = w;
     c->n_used--;
@@ -319,14 +321,18 @@ static uint32_t hp_pc_alloc_free_slot(HpPcache *c) {
     return HP_PC_HEAP_IDX;
 }
 
-/* L1-resident 2-pass bitset CLOCK victim search (scans 64 pages/word via tzcnt). */
+/* L1-resident 2-bit saturating CLOCK victim search (64 pages/word SWAR decay + tzcnt).
+ * Cold write-once append pages enter at 00 and are evicted on pass 0; hot index/interior
+ * pages promoted to 11 survive 2 full sweeps (11 -> 01 -> 00). */
 static uint32_t hp_pc_clock_evict(HpPcache *c) {
     uint32_t nw = c->n_words;
     uint32_t w = c->clock_word;
-    for (uint32_t pass = 0; pass < 2u; pass++) {
+    for (uint32_t pass = 0; pass < 3u; pass++) {
         for (uint32_t step = 0; step < nw; step++) {
             uint64_t avail = ~(c->pin_bits[w] | c->free_bits[w]);
-            uint64_t cold = avail & ~c->ref_bits[w];
+            uint64_t lo = c->ref_lo[w];
+            uint64_t hi = c->ref_hi[w];
+            uint64_t cold = avail & ~(lo | hi);
             if (cold != 0ULL) {
                 uint32_t b = (uint32_t)__builtin_ctzll(cold);
                 uint32_t idx = (w << 6) | b;
@@ -336,7 +342,9 @@ static uint32_t hp_pc_clock_evict(HpPcache *c) {
                 return idx;
             }
             if (avail != 0ULL) {
-                c->ref_bits[w] &= ~avail;
+                /* Branchless 64-page saturating decrement: 11->01, 01->00 */
+                c->ref_lo[w] = (lo & ~avail) | (hi & avail);
+                c->ref_hi[w] = hi & ~avail;
             }
             w = (w + 1u == nw) ? 0u : (w + 1u);
         }
@@ -377,7 +385,7 @@ static sqlite3_pcache *hp_pc2_create(int szPage, int szExtra, int bPurgeable) {
         c->is_thp_slab = claim_thp;
         c->sz_page = szPage;
         c->sz_extra = szExtra;
-        c->slot_stride = hp_pc_thp_slot_stride;
+        c->slot_stride = (uint32_t)hp_pc_thp_slot_stride;
         c->hdr_off = hdr_off;
         c->max_slots = max_slots;
         c->cache_limit = max_slots;
@@ -398,9 +406,10 @@ static sqlite3_pcache *hp_pc2_create(int szPage, int szExtra, int bPurgeable) {
             if (!hp_pc_ovf_grow(c, 128u)) goto fast_fail;
         }
         c->pin_bits  = (uint64_t *)calloc(n_words, sizeof(uint64_t));
-        c->ref_bits  = (uint64_t *)calloc(n_words, sizeof(uint64_t));
+        c->ref_lo    = (uint64_t *)calloc(n_words, sizeof(uint64_t));
+        c->ref_hi    = (uint64_t *)calloc(n_words, sizeof(uint64_t));
         c->free_bits = (uint64_t *)malloc((size_t)n_words * sizeof(uint64_t));
-        if (!c->pin_bits || !c->ref_bits || !c->free_bits) goto fast_fail;
+        if (!c->pin_bits || !c->ref_lo || !c->ref_hi || !c->free_bits) goto fast_fail;
         memset(c->free_bits, 0xFF, (size_t)n_words * sizeof(uint64_t));
         /* Mask off phantom tail bits >= max_slots so tzcnt never overflows. */
         uint32_t rem = max_slots & 63u;
@@ -421,7 +430,8 @@ static sqlite3_pcache *hp_pc2_create(int szPage, int szExtra, int bPurgeable) {
 
     fast_fail:
         free(c->pin_bits);
-        free(c->ref_bits);
+        free(c->ref_lo);
+        free(c->ref_hi);
         free(c->free_bits);
         free(c->direct);
         free(c->ovf);
@@ -460,7 +470,8 @@ static void hp_pc2_cachesize(sqlite3_pcache *p, int nCachesize) {
         if (idx == HP_PC_HEAP_IDX) break;
         uint32_t w = idx >> 6;
         uint64_t bit = 1ULL << (idx & 63u);
-        c->ref_bits[w] &= ~bit;
+        c->ref_lo[w] &= ~bit;
+        c->ref_hi[w] &= ~bit;
         c->free_bits[w] |= bit;
         if (w < c->free_hint) c->free_hint = w;
         c->n_used--;
@@ -481,14 +492,16 @@ static sqlite3_pcache_page *hp_pc2_fetch(sqlite3_pcache *p, unsigned key, int cr
         return hp_pc_default_methods.xFetch(((HpPcacheFallback *)p)->inner, key, createFlag);
     }
 
-    /* Ultra-fast hit path: 1 L2 table load + 2 L1 bit sets (~6 instructions!) */
+    /* Ultra-fast hit path: 1 L2 table load + branchless 2-bit CLOCK promotion */
     if (__builtin_expect(key < c->direct_cap, 1)) {
         uint16_t idx = c->direct[key];
         if (__builtin_expect(idx < HP_PC_DIRECT_OVF, 1)) {
             uint32_t w = (uint32_t)idx >> 6;
             uint64_t bit = 1ULL << (idx & 63u);
+            uint64_t lo = c->ref_lo[w];
             c->pin_bits[w] |= bit;
-            c->ref_bits[w] |= bit;
+            c->ref_hi[w] |= (lo & bit);
+            c->ref_lo[w] = lo | bit;
             return &hp_pc_slot(c, idx)->page;
         }
         if (__builtin_expect(idx == HP_PC_DIRECT_OVF, 0)) {
@@ -499,8 +512,10 @@ static sqlite3_pcache_page *hp_pc2_fetch(sqlite3_pcache *p, unsigned key, int cr
         uint16_t idx = c->temp_lock_slot;
         uint32_t w = (uint32_t)idx >> 6;
         uint64_t bit = 1ULL << (idx & 63u);
+        uint64_t lo = c->ref_lo[w];
         c->pin_bits[w] |= bit;
-        c->ref_bits[w] |= bit;
+        c->ref_hi[w] |= (lo & bit);
+        c->ref_lo[w] = lo | bit;
         return &hp_pc_slot(c, idx)->page;
     } else {
         HpPcSlot *os = hp_pc_ovf_find(c, key);
@@ -508,8 +523,10 @@ static sqlite3_pcache_page *hp_pc2_fetch(sqlite3_pcache *p, unsigned key, int cr
             if (os->idx != HP_PC_HEAP_IDX) {
                 uint32_t w = os->idx >> 6;
                 uint64_t bit = 1ULL << (os->idx & 63u);
+                uint64_t lo = c->ref_lo[w];
                 c->pin_bits[w] |= bit;
-                c->ref_bits[w] |= bit;
+                c->ref_hi[w] |= (lo & bit);
+                c->ref_lo[w] = lo | bit;
             }
             return &os->page;
         }
@@ -543,10 +560,13 @@ static sqlite3_pcache_page *hp_pc2_fetch(sqlite3_pcache *p, unsigned key, int cr
             c->n_used--;
             return NULL;
         }
+        /* Cold-insert at 00: write-once append pages are evicted first; any page
+         * re-fetched promotes 00 -> 01 -> 11 and stays protected from eviction. */
         uint32_t w = idx >> 6;
         uint64_t bit = 1ULL << (idx & 63u);
         c->pin_bits[w] |= bit;
-        c->ref_bits[w] |= bit;
+        c->ref_lo[w] &= ~bit;
+        c->ref_hi[w] &= ~bit;
         return &s->page;
     }
 
@@ -623,7 +643,8 @@ static void hp_pc2_truncate(sqlite3_pcache *p, unsigned iLimit) {
         uint32_t w = ls->idx >> 6;
         uint64_t bit = 1ULL << (ls->idx & 63u);
         c->pin_bits[w] &= ~bit;
-        c->ref_bits[w] &= ~bit;
+        c->ref_lo[w] &= ~bit;
+        c->ref_hi[w] &= ~bit;
         c->free_bits[w] |= bit;
         if (w < c->free_hint) c->free_hint = w;
         c->n_used--;
@@ -647,7 +668,8 @@ static void hp_pc2_truncate(sqlite3_pcache *p, unsigned iLimit) {
         }
         c->ovf_heap_used = 0;
         memset(c->pin_bits, 0, (size_t)c->n_words * sizeof(uint64_t));
-        memset(c->ref_bits, 0, (size_t)c->n_words * sizeof(uint64_t));
+        memset(c->ref_lo, 0, (size_t)c->n_words * sizeof(uint64_t));
+        memset(c->ref_hi, 0, (size_t)c->n_words * sizeof(uint64_t));
         memset(c->free_bits, 0xFF, (size_t)c->n_words * sizeof(uint64_t));
         uint32_t rem = c->max_slots & 63u;
         if (rem != 0u) {
@@ -672,7 +694,8 @@ static void hp_pc2_truncate(sqlite3_pcache *p, unsigned iLimit) {
                 uint32_t w = (uint32_t)idx >> 6;
                 uint64_t bit = 1ULL << (idx & 63u);
                 c->pin_bits[w] &= ~bit;
-                c->ref_bits[w] &= ~bit;
+                c->ref_lo[w] &= ~bit;
+                c->ref_hi[w] &= ~bit;
                 c->free_bits[w] |= bit;
                 if (w < c->free_hint) c->free_hint = w;
                 c->n_used--;
@@ -700,7 +723,8 @@ static void hp_pc2_truncate(sqlite3_pcache *p, unsigned iLimit) {
                         uint32_t w = s->idx >> 6;
                         uint64_t bit = 1ULL << (s->idx & 63u);
                         c->pin_bits[w] &= ~bit;
-                        c->ref_bits[w] &= ~bit;
+                        c->ref_lo[w] &= ~bit;
+                        c->ref_hi[w] &= ~bit;
                         c->free_bits[w] |= bit;
                         if (w < c->free_hint) c->free_hint = w;
                         c->n_used--;
@@ -732,7 +756,8 @@ static void hp_pc2_destroy(sqlite3_pcache *p) {
         }
     }
     free(c->pin_bits);
-    free(c->ref_bits);
+    free(c->ref_lo);
+    free(c->ref_hi);
     free(c->free_bits);
     free(c->direct);
     free(c->ovf);
@@ -1156,29 +1181,82 @@ int64_t hp_bt_col_int_at_t(int64_t h, int64_t col) {
     return 0;
 }
 
-static int64_t hp_bt_read_payload_raw(const unsigned char *p, int n, int64_t *out, int64_t cap) {
-    if (!p || !out || cap < 0 || n < 1) return -1;
-    int used = 0;
-    int64_t hdr = hp_bt_varint(p, &used);
-    if (hdr < used || hdr > n) return -1;
-    int k = used;
+static inline int64_t hp_bt_read_payload_raw(const unsigned char *p, int n, int64_t *out, int64_t cap) {
+    if (__builtin_expect(!p || !out || cap < 0 || n < 1, 0)) return -1;
+    int k;
+    int64_t hdr;
+    unsigned char c0 = p[0];
+    if (__builtin_expect(!(c0 & 0x80), 1)) {
+        hdr = (int64_t)c0;
+        k = 1;
+    } else {
+        hdr = hp_bt_varint_n(p, n, &k);
+    }
+    if (__builtin_expect(k <= 0 || hdr < k || hdr > n, 0)) return -1;
     int64_t off = hdr, nc = 0;
-    while (k < hdr && nc < cap) {
-        int u2 = 0;
-        int64_t st = hp_bt_varint(p + k, &u2);
-        if (u2 <= 0 || k + u2 > hdr) return -1;
-        k += u2;
-        int64_t len = hp_bt_st_len(st), value = 0;
-        if (off < hdr || len < 0 || off + len > n) return -1;
-        if (st == 9) value = 1;
-        else if (st >= 1 && st <= 6 && len > 0) {
-            const unsigned char *q = p + off;
-            uint64_t v = 0;
-            for (int64_t j = 0; j < len; j++) v = (v << 8) | q[j];
-            if (len < 8 && (q[0] & 0x80)) v |= ~0ULL << (len * 8);
-            value = (int64_t)v;
+    while (k < (int)hdr && nc < cap) {
+        int64_t st;
+        unsigned char s0 = p[k];
+        if (__builtin_expect(!(s0 & 0x80), 1)) {
+            st = (int64_t)s0;
+            k++;
+        } else if (__builtin_expect(k + 1 < (int)hdr && !(p[k + 1] & 0x80), 1)) {
+            st = ((int64_t)(s0 & 0x7f) << 7) | (int64_t)p[k + 1];
+            k += 2;
+        } else {
+            int u2 = 0;
+            st = hp_bt_varint_n(p + k, (int)hdr - k, &u2);
+            if (u2 <= 0 || k + u2 > (int)hdr) return -1;
+            k += u2;
         }
-        out[nc * 4] = st;
+        int64_t len, value = 0;
+        if (st >= 12) {
+            len = (st - 12) >> 1;
+            if (__builtin_expect(off + len > n, 0)) return -1;
+        } else if (st == 0 || st == 8) {
+            len = 0;
+        } else if (st == 9) {
+            len = 0; value = 1;
+        } else if (st >= 1 && st <= 4) {
+            len = st;
+            if (__builtin_expect(off + len > n, 0)) return -1;
+            const unsigned char *q = p + off;
+            if (st == 2) {
+                value = (int64_t)(int16_t)(((uint16_t)q[0] << 8) | q[1]);
+            } else if (st == 1) {
+                value = (int64_t)(int8_t)q[0];
+            } else if (st == 3) {
+                uint32_t v = ((uint32_t)q[0] << 16) | ((uint32_t)q[1] << 8) | q[2];
+                if (v & 0x800000u) v |= 0xFF000000u;
+                value = (int64_t)(int32_t)v;
+            } else {
+                value = (int64_t)(int32_t)(((uint32_t)q[0] << 24) | ((uint32_t)q[1] << 16) |
+                                           ((uint32_t)q[2] << 8)  | q[3]);
+            }
+        } else if (st == 5) {
+            len = 6;
+            if (__builtin_expect(off + 6 > n, 0)) return -1;
+            const unsigned char *q = p + off;
+            uint64_t v = ((uint64_t)q[0] << 40) | ((uint64_t)q[1] << 32) |
+                         ((uint64_t)q[2] << 24) | ((uint64_t)q[3] << 16) |
+                         ((uint64_t)q[4] << 8)  | q[5];
+            if (q[0] & 0x80) v |= 0xFFFF000000000000ULL;
+            value = (int64_t)v;
+        } else if (st == 6 || st == 7) {
+            len = 8;
+            if (__builtin_expect(off + 8 > n, 0)) return -1;
+            if (st == 6) {
+                const unsigned char *q = p + off;
+                uint64_t v = ((uint64_t)q[0] << 56) | ((uint64_t)q[1] << 48) |
+                             ((uint64_t)q[2] << 40) | ((uint64_t)q[3] << 32) |
+                             ((uint64_t)q[4] << 24) | ((uint64_t)q[5] << 16) |
+                             ((uint64_t)q[6] << 8)  | q[7];
+                value = (int64_t)v;
+            }
+        } else {
+            return -1;
+        }
+        out[nc * 4]     = st;
         out[nc * 4 + 1] = off;
         out[nc * 4 + 2] = len;
         out[nc * 4 + 3] = value;
@@ -1268,6 +1346,61 @@ int64_t hp_bt_read_t(int64_t h, int64_t out, int64_t cols) {
     hp_iarr_t *a = (hp_iarr_t *)(intptr_t)out;
     if (!a || cols < 0 || cols > a->cap / 4) return -1;
     return hp_bt_read_raw(h, a->v, cols);
+}
+/* General-purpose raw SQLite binary record decoder: parses (ptr, len) directly
+ * into out[c*4 + {serial_type, byte_off, byte_len, int_val}], returning column count or -1. */
+int64_t hp_bt_record_parse_t(int64_t ptr, int64_t len, int64_t out, int64_t max_cols) {
+    hp_iarr_t *a = (hp_iarr_t *)(intptr_t)out;
+    if (__builtin_expect(!ptr || len < 1 || len > 0x7fffffffLL || !a || !a->leased ||
+                         max_cols < 1 || max_cols > a->cap / 4, 0)) return -1;
+    return hp_bt_read_payload_raw((const unsigned char *)(intptr_t)ptr, (int)len, a->v, max_cols);
+}
+hval hpbi_bt_record_parse(hval ptr, hval len, hval out, hval max_cols) {
+    hp_iarr_t *a = iarr_of(out);
+    int64_t p = hp_val_to_int(ptr);
+    int64_t n = hp_val_to_int(len);
+    int64_t c = hp_val_to_int(max_cols);
+    if (!p || n < 1 || n > 0x7fffffffLL || !a || !a->leased || c < 1 || c > a->cap / 4)
+        return hp_of_int(-1);
+    return hp_of_int(hp_bt_read_payload_raw((const unsigned char *)(intptr_t)p, (int)n, a->v, c));
+}
+/* General-purpose batched SQLite binary record decoder over a stride-3 {found, ptr, len}
+ * hits iarr (from bt_tail_into / bt_multi_seek_slots): decodes count rows into out
+ * at stride cols_per_row * 4 ints/row. Returns count on success or -1 on malformed record. */
+int64_t hp_bt_records_parse_batch_t(int64_t hits, int64_t count, int64_t out, int64_t cols_per_row) {
+    hp_iarr_t *ah = (hp_iarr_t *)(intptr_t)hits;
+    hp_iarr_t *ao = (hp_iarr_t *)(intptr_t)out;
+    if (__builtin_expect(!ah || !ao || !ah->leased || !ao->leased ||
+                         count < 0 || cols_per_row < 1 || cols_per_row > 64 ||
+                         count * 3 > ah->cap || count * cols_per_row * 4 > ao->cap, 0))
+        return -1;
+    int64_t stride = cols_per_row * 4;
+    const int64_t *hv = ah->v;
+    int64_t *ov = ao->v;
+    for (int64_t r = 0; r < count; r++) {
+        int64_t *dst = ov + r * stride;
+        if (__builtin_expect(hv[r * 3] == 0, 0)) {
+            memset(dst, 0, (size_t)stride * sizeof(int64_t));
+            continue;
+        }
+        int64_t p = hv[r * 3 + 1];
+        int64_t n = hv[r * 3 + 2];
+        if (__builtin_expect(!p || n < 1 || n > 0x7fffffffLL, 0)) return -1;
+        int64_t nc = hp_bt_read_payload_raw((const unsigned char *)(intptr_t)p, (int)n, dst, cols_per_row);
+        if (__builtin_expect(nc < 0, 0)) return -1;
+        if (nc < cols_per_row) {
+            memset(dst + nc * 4, 0, (size_t)((cols_per_row - nc) * 4) * sizeof(int64_t));
+        }
+    }
+    return count;
+}
+hval hpbi_bt_records_parse_batch(hval hits, hval count, hval out, hval cols_per_row) {
+    hp_iarr_t *ah = iarr_of(hits);
+    hp_iarr_t *ao = iarr_of(out);
+    if (!ah || !ao) return hp_of_int(-1);
+    return hp_of_int(hp_bt_records_parse_batch_t(
+        (int64_t)(intptr_t)ah, hp_val_to_int(count),
+        (int64_t)(intptr_t)ao, hp_val_to_int(cols_per_row)));
 }
 
 /* Startup parity check for table-tail scan safety:

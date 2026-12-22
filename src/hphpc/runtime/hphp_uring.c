@@ -859,9 +859,13 @@ struct hp_uring_ring {
     uint32_t sync_sub;    /* SEND/CLOSE SQEs queued since last enter (deducted from CQ ready) */
     struct hp_urfds *dirs;
     uint32_t dircap;
+    size_t dirs_mapsz;
+    int dirs_collapsed;
     struct hp_uring_buf_ring *pbuf;
     char *pbuf_mem;
     size_t pbuf_mapsz;
+    size_t pbuf_mem_mapsz;
+    int pbuf_collapsed;
     uint32_t pbuf_n, pbuf_mask, pbuf_tail, pbuf_blen, pbuf_pending, pbuf_borrowed;
     size_t pbuf_stride;
     uint32_t read_inflight;               /* buffer-select recovery reads in flight */
@@ -2295,6 +2299,60 @@ static inline void hp_ur_pbuf_return_lazy(uint32_t bid) {
     hp_ur_buf_add_lazy(hp_ur_pbuf_data(bid), hp_ur_pbuf_blen, (uint16_t)bid);
 }
 
+static void *hp_ur_mmap_thp(size_t bytes, bool collapse) {
+#if defined(__linux__) && defined(MAP_ANONYMOUS)
+    const size_t align = (size_t)2u << 20;
+    size_t sz = (bytes + (align - 1u)) & ~(align - 1u);
+    char *raw = (char *)mmap(NULL, sz + align, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) return NULL;
+    uintptr_t p = (uintptr_t)raw;
+    uintptr_t aligned = (p + (align - 1u)) & ~(uintptr_t)(align - 1u);
+    size_t head = (size_t)(aligned - p);
+    size_t tail = align - head;
+    if (head) munmap(raw, head);
+    if (tail) munmap((char *)(aligned + sz), tail);
+    char *res = (char *)aligned;
+#ifdef MADV_HUGEPAGE
+    (void)madvise(res, sz, MADV_HUGEPAGE);
+#endif
+    if (collapse) {
+        for (size_t off = 0; off < sz; off += 4096u) res[off] = 0;
+#ifndef HP_UR_MADV_COLLAPSE
+#define HP_UR_MADV_COLLAPSE 25
+#endif
+        (void)madvise(res, sz, HP_UR_MADV_COLLAPSE);
+    }
+    return res;
+#else
+    (void)bytes; (void)collapse;
+    return NULL;
+#endif
+}
+
+static void hp_ur_ring_collapse_thp(struct hp_uring_ring *rg) {
+#if defined(__linux__) && defined(MAP_ANONYMOUS)
+    if (!rg) return;
+#ifndef HP_UR_MADV_COLLAPSE
+#define HP_UR_MADV_COLLAPSE 25
+#endif
+    if (!rg->dirs_collapsed && rg->dirs && rg->dirs_mapsz >= ((size_t)2u << 20)) {
+        volatile char *p = (volatile char *)(void *)rg->dirs;
+        for (size_t off = 0; off < rg->dirs_mapsz; off += 4096u) p[off] = p[off];
+        (void)madvise(rg->dirs, rg->dirs_mapsz, HP_UR_MADV_COLLAPSE);
+        rg->dirs_collapsed = 1;
+    }
+    if (!rg->pbuf_collapsed && rg->pbuf_mem && rg->pbuf_mem_mapsz >= ((size_t)2u << 20)) {
+        volatile char *p = (volatile char *)(void *)rg->pbuf_mem;
+        for (size_t off = 0; off < rg->pbuf_mem_mapsz; off += 4096u) p[off] = p[off];
+        (void)madvise(rg->pbuf_mem, rg->pbuf_mem_mapsz, HP_UR_MADV_COLLAPSE);
+        rg->pbuf_collapsed = 1;
+    }
+#else
+    (void)rg;
+#endif
+}
+
 static bool hp_uring_pbuf_setup(void) {
     uint32_t n = HP_UR_PBUF_N_DEF;
     const char *e = getenv("HPHP_PBUF_N");
@@ -2378,7 +2436,20 @@ static bool hp_uring_pbuf_setup(void) {
         ring = um;
     }
 
-    char *mem = (char *)malloc((size_t)n * stride);
+    size_t pbuf_mem_sz = (size_t)n * stride;
+    bool pbuf_is_r0 = (hp_ur_cur == &hp_ur_rings[0]);
+    char *mem = (pbuf_mem_sz >= ((size_t)2u << 20))
+        ? (char *)hp_ur_mmap_thp(pbuf_mem_sz, pbuf_is_r0)
+        : NULL;
+    if (mem) {
+        hp_ur_cur->pbuf_mem_mapsz = (pbuf_mem_sz + (((size_t)2u << 20) - 1u)) &
+                                    ~(((size_t)2u << 20) - 1u);
+        hp_ur_cur->pbuf_collapsed = pbuf_is_r0 ? 1 : 0;
+    } else {
+        hp_ur_cur->pbuf_mem_mapsz = 0;
+        hp_ur_cur->pbuf_collapsed = 1;
+        mem = (char *)malloc(pbuf_mem_sz);
+    }
     if (!mem) {
         munmap(ring, ring_sz);
         return false;
@@ -2450,7 +2521,19 @@ static bool hp_uring_direct_setup(void) {
                     ri, errno, strerror(errno));
             break;
         }
-        hp_ur_dirs = (struct hp_urfds *)calloc(n, sizeof *hp_ur_dirs);
+        size_t dirs_sz = (size_t)n * sizeof *hp_ur_dirs;
+        hp_ur_dirs = (dirs_sz >= ((size_t)2u << 20))
+            ? (struct hp_urfds *)hp_ur_mmap_thp(dirs_sz, ri == 0)
+            : NULL;
+        if (hp_ur_dirs) {
+            hp_ur_cur->dirs_mapsz = (dirs_sz + (((size_t)2u << 20) - 1u)) &
+                                    ~(((size_t)2u << 20) - 1u);
+            hp_ur_cur->dirs_collapsed = (ri == 0) ? 1 : 0;
+        } else {
+            hp_ur_cur->dirs_mapsz = 0;
+            hp_ur_cur->dirs_collapsed = 1;
+            hp_ur_dirs = (struct hp_urfds *)calloc(n, sizeof *hp_ur_dirs);
+        }
         if (!hp_ur_dirs) break;
         hp_ur_dircap = n;
         if (hp_diag_enabled()) {
@@ -2945,6 +3028,7 @@ static void hp_ur_arm_all_accepts(void) {
                 }
                 rg->accepting = 1;
                 rg->accept_resume = 0;
+                hp_ur_ring_collapse_thp(rg);
                 hp_ur_cur = rg;
                 hp_ur_fill_accept_quota(r);
             }
@@ -2984,6 +3068,7 @@ static void hp_ur_arm_all_accepts(void) {
                     rg->accept_full = 0;
                     rg->accept_resume = 0;
                     rg->accepting = 1;
+                    hp_ur_ring_collapse_thp(rg);
                     hp_ur_accept_lane = r;
                     hp_ur_accept_last_lane = r;
                     lane = r;
@@ -3024,6 +3109,7 @@ static void hp_ur_arm_all_accepts(void) {
                 struct hp_uring_ring *rg = &hp_ur_rings[r];
                 if (rg->accept_full) continue;
                 rg->accepting = 1;
+                hp_ur_ring_collapse_thp(rg);
                 if (hp_ur_accept_diag && rg->accept_armed == 0)
                     fprintf(stderr, "[ur] accept-start ring=%d live=%u margin=%u slots=%u\n",
                             r, rg->live, rg->accept_margin, rg->dircap);
@@ -3161,19 +3247,31 @@ static bool hp_uring_add_conn(hp_sock fd) {
     return hp_uring_arm_recv(fd, hp_ur_rlen());
 }
 
+/* Fused direct-descriptor lookup: resolves both ring and hp_urfds in one
+ * bounds check without separate hp_ur_ring_of() + hp_ur_st_of() calls. */
+static inline struct hp_urfds *hp_ur_lookup_ring_st(hp_sock fd,
+                                                    struct hp_uring_ring **out_rg) {
+    if (__builtin_expect(hp_ur_direct == 1 && fd >= (hp_sock)HP_UR_HANDLE_BASE, 1)) {
+        uint32_t off = (uint32_t)(fd - (hp_sock)HP_UR_HANDLE_BASE);
+        uint32_t r = off >> 16;
+        uint32_t slot = off & (HP_UR_SLOTS_PER_RING - 1U);
+        if (__builtin_expect(r < (uint32_t)hp_ur_nrings, 1)) {
+            struct hp_uring_ring *rg = &hp_ur_rings[r];
+            *out_rg = rg;
+            return __builtin_expect(rg->dirs && slot < rg->dircap, 1)
+                ? &rg->dirs[slot] : NULL;
+        }
+    }
+    *out_rg = &hp_ur_rings[0];
+    return hp_ur_st_of(fd);
+}
+
 /* Queue a response whose buffer the runtime already owns (stream_send_sb):
  * like hp_uring_send2, but there is nothing to copy -- the malloc'd builder
  * buffer becomes the chunk. -2 on a fatal path, buffer freed. */
 static int64_t hp_uring_send_owned(hp_sock fd, char *buf, size_t off, size_t len, size_t cap) {
-    int r = hp_ur_ring_of(fd);
-    struct hp_uring_ring *rg = &hp_ur_rings[r < 0 ? 0 : r];
-    struct hp_urfds *st;
-    if (__builtin_expect(r >= 0, 1)) {
-        uint32_t slot = (uint32_t)(fd - (hp_sock)HP_UR_HANDLE_BASE) & (HP_UR_SLOTS_PER_RING - 1U);
-        st = (rg->dirs && slot < rg->dircap) ? &rg->dirs[slot] : NULL;
-    } else {
-        st = hp_ur_st_of(fd);
-    }
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
     if (__builtin_expect(!st || st->reof, 0)) { hp_resp_buf_release(buf, cap); return -2; }
     if (__builtin_expect(st->squeued >= 64, 0)) {   /* a stalled peer */
         st->reof = 1;
@@ -3199,15 +3297,8 @@ static int64_t hp_uring_send_owned(hp_sock fd, char *buf, size_t off, size_t len
  * single-string literals (b->len == 0 && a->rc == UINT32_MAX) are sent
  * zero-copy straight from a->data with cap = SIZE_MAX sentinel. */
 static int64_t hp_uring_send2(hp_sock fd, hstr *a, hstr *b) {
-    int r = hp_ur_ring_of(fd);
-    struct hp_uring_ring *rg = &hp_ur_rings[r < 0 ? 0 : r];
-    struct hp_urfds *st;
-    if (__builtin_expect(r >= 0, 1)) {
-        uint32_t slot = (uint32_t)(fd - (hp_sock)HP_UR_HANDLE_BASE) & (HP_UR_SLOTS_PER_RING - 1U);
-        st = (rg->dirs && slot < rg->dircap) ? &rg->dirs[slot] : NULL;
-    } else {
-        st = hp_ur_st_of(fd);
-    }
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
     if (__builtin_expect(!st || st->reof, 0)) return -2;
     if (__builtin_expect(st->squeued >= 64, 0)) {   /* a stalled peer */
         st->reof = 1;
@@ -3276,8 +3367,10 @@ static int64_t hp_uring_send2(hp_sock fd, hstr *a, hstr *b) {
  * which copy because the block carries HP_F_SCOPED). The hash is reset
  * each handout since the bytes mutate. */
 static hstr *hp_uring_take_recv(hp_sock fd, size_t maxall) {
-    struct hp_urfds *st = hp_ur_st_of(fd);
-    if (!st) return hp_str_lit("");
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
+    (void)rg;
+    if (__builtin_expect(!st, 0)) return hp_str_lit("");
     if (st->epolled) {
         /* overflow connection: epoll reported readable, read it now */
         if (!st->rh) return hp_str_lit("");
@@ -4764,7 +4857,10 @@ static int64_t hp_send_sb_impl(hp_sock fd, HpSb *sb) {
         cap = 0;
     }
 #ifdef HP_UR_CAN
-    if (hp_uring_active()) return hp_uring_send_owned(fd, buf, head, len, cap);
+    if (__builtin_expect(hp_uring_active(), 1)) {
+        hp_resp_buf_trim(buf, len);
+        return hp_uring_send_owned(fd, buf, head, len, cap);
+    }
 #endif
     size_t off = head;
     int waited_ms = 0;
@@ -5155,19 +5251,20 @@ hstr *hp_stream_recv_t(int64_t fd, int64_t want) {
 }
 int64_t hp_stream_recv_release_t(int64_t fd) {
 #ifdef HP_UR_CAN
-    if (!hp_uring_active()) return 0;
-    hp_ur_use_ring((hp_sock)fd);
-    struct hp_urfds *st = hp_ur_st_of((hp_sock)fd);
-    if (!st || !st->direct || !st->rmshot || !hp_ur_cur->pbuf ||
-        st->rready || st->rlen != 0 || !st->rh)
+    if (__builtin_expect(!hp_uring_active(), 0)) return 0;
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st((hp_sock)fd, &rg);
+    if (__builtin_expect(!st || !st->direct || !st->rmshot || !rg->pbuf ||
+                         st->rready || st->rlen != 0 || !st->rh, 0))
         return 0;
-    if (st->rborrowed) {
+    if (__builtin_expect(st->rborrowed != 0, 1)) {
         uint32_t bid = st->rborrow_bid;
         st->rh = NULL;
         st->rcap = 0;
         st->rborrowed = 0;
         st->rborrow_bid = 0;
-        if (hp_ur_cur->pbuf_borrowed) hp_ur_cur->pbuf_borrowed--;
+        if (rg->pbuf_borrowed) rg->pbuf_borrowed--;
+        hp_ur_cur = rg;
         hp_ur_pbuf_return_lazy(bid);
         return 1;
     }
