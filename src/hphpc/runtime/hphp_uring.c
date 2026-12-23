@@ -21,6 +21,9 @@ static void hp_sock_graceful_close(hp_sock s);
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sched.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -1444,14 +1447,14 @@ static uint32_t hp_ur_slo_head_quota(uint32_t now_ms, uint32_t budget) {
         return share ? share : 1U;
     }
     if (oldest_age > 950U) {
-        uint32_t trickle = budget >> 3;
-        if (trickle < 4U) trickle = 4U;
-        if (trickle > 24U) trickle = 24U;
+        uint32_t trickle = budget >> 4;
+        if (trickle < 1U) trickle = 1U;
+        if (trickle > 8U) trickle = 8U;
         if (trickle > budget) trickle = budget;
         return trickle;
     }
-    if (oldest_age >= 350U) {
-        uint32_t share = budget >> 1;
+    if (oldest_age >= 400U) {
+        uint32_t share = budget >> 2;
         return share ? share : 1U;
     }
     return 0;
@@ -4175,6 +4178,35 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     for (int r = 0; r < hp_ur_nrings; r++)
         hp_ur_pbuf_publish(&hp_ur_rings[r]);
     hp_ur_pass_ms = hp_ur_now_ms();
+    {
+        static _Thread_local uint32_t hp_ur_start_ms = 0;
+        static _Thread_local uint8_t  hp_ur_libc_repin_mask = 0;
+        if (__builtin_expect(hp_ur_libc_repin_mask != 3u, 0)) {
+            if (hp_ur_start_ms == 0) hp_ur_start_ms = hp_ur_pass_ms ? hp_ur_pass_ms : 1u;
+            uint32_t up = hp_ur_pass_ms - hp_ur_start_ms;
+            if (!(hp_ur_libc_repin_mask & 1u) && up >= 15000u) {
+                hp_ur_libc_repin_mask |= 1u;
+                hp_mlock_libc_repin();
+            } else if (!(hp_ur_libc_repin_mask & 2u) && up >= 45000u) {
+                hp_ur_libc_repin_mask |= 2u;
+                hp_mlock_libc_repin();
+            }
+        }
+#if defined(__GLIBC__)
+        static _Thread_local uint32_t hp_ur_last_trim_ms = 0;
+        static _Thread_local uint8_t  hp_ur_had_backlog = 0;
+        if (hp_ur_answerq_head != hp_ur_answerq_tail) {
+            hp_ur_had_backlog = 1;
+        } else if (hp_ur_had_backlog) {
+            if (hp_ur_last_trim_ms == 0) hp_ur_last_trim_ms = hp_ur_pass_ms;
+            if ((uint32_t)(hp_ur_pass_ms - hp_ur_last_trim_ms) >= 5000u) {
+                hp_ur_last_trim_ms = hp_ur_pass_ms;
+                hp_ur_had_backlog = 0;
+                (void)malloc_trim(0);
+            }
+        }
+#endif
+    }
     hp_ur_qa_pass_budget = 16U;
     hp_ur_ready_bit ^= 1U;
     hp_ur_answer_budget = hp_ur_answer_budget_limit;

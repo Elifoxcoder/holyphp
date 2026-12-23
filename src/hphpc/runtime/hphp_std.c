@@ -8475,6 +8475,10 @@ hval hpbi_sb_utc_now(hval h) {
 extern char __hot_text_start[] __attribute__((weak));
 extern char __hot_text_end[]   __attribute__((weak));
 
+static int    hp_mlock_did_lock = 0;
+static size_t hp_mlock_budget_saved = 0;
+static size_t hp_mlock_used_saved = 0;
+
 /* Out-of-window trampoline: remaps 2 MiB-aligned .text.hot [__hot_text_start,
  * __hot_text_end) onto an anonymous 2 MiB THP (MADV_HUGEPAGE + MADV_COLLAPSE),
  * giving 1 single 2 MiB iTLB entry, 0 bytes RLIMIT_MEMLOCK, and 0 major faults.
@@ -8500,6 +8504,8 @@ static int64_t hp_remap_hot_text_thp(const char *maps_buf, size_t maps_len) {
     /* Safety #2: verify /proc/self/maps shows a single r-xp VMA covering
      * [lo, lo + map_sz) so we never remap over .rodata / .data / .bss! */
     bool vma_ok = false;
+    uint64_t matched_vlo = 0;
+    uint64_t matched_voff = 0;
     size_t pos = 0;
     while (pos < maps_len) {
         size_t ls = pos;
@@ -8512,11 +8518,15 @@ static int64_t hp_remap_hot_text_thp(const char *maps_buf, size_t maps_len) {
         const char *dash = (const char *)memchr(line, '-', llen);
         if (!dash) continue;
         const char *sp = (const char *)memchr(dash + 1, ' ', (size_t)(line + llen - (dash + 1)));
-        if (!sp || (size_t)(line + llen - sp) < 5) continue;
+        if (!sp || (size_t)(line + llen - sp) < 6) continue;
         uint64_t vlo = strtoull(line, NULL, 16);
         uint64_t vhi = strtoull(dash + 1, NULL, 16);
         if (sp[1] == 'r' && sp[2] == '-' && sp[3] == 'x' &&
             vlo <= (uint64_t)lo && vhi >= (uint64_t)(lo + map_sz)) {
+            const char *offp = sp + 5;
+            while (offp < line + llen && *offp == ' ') offp++;
+            matched_vlo = vlo;
+            matched_voff = (offp < line + llen) ? strtoull(offp, NULL, 16) : 0;
             vma_ok = true;
             break;
         }
@@ -8550,10 +8560,12 @@ static int64_t hp_remap_hot_text_thp(const char *maps_buf, size_t maps_len) {
         munmap(aligned, map_sz);
         return 0;
     }
-    /* Drop old file-backed /proc/self/exe pages from OS page cache. */
+    /* Drop only the remapped .text.hot slice from OS page cache so cold
+     * .text and .rodata remain resident while we pin them below. */
     int efd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
     if (efd >= 0) {
-        (void)posix_fadvise(efd, 0, 0, POSIX_FADV_DONTNEED);
+        off_t drop_off = (off_t)(matched_voff + ((uint64_t)lo - matched_vlo));
+        (void)posix_fadvise(efd, drop_off, (off_t)map_sz, POSIX_FADV_DONTNEED);
         close(efd);
     }
     return (int64_t)map_sz;
@@ -8610,19 +8622,28 @@ int64_t hp_mlock_hot_text(void) {
     close(fd);
 
     /* Breakthrough #3: Prefer remapping 2 MiB-aligned .text.hot onto an anonymous
-     * 2 MiB THP (1 iTLB entry, 0 bytes RLIMIT_MEMLOCK, 0 major faults). Fall
-     * back cleanly to best-effort mlock() if hot.lds symbols are absent or remap
-     * fails. */
+     * 2 MiB THP (1 iTLB entry, 0 bytes RLIMIT_MEMLOCK, 0 major faults). Then
+     * re-read /proc/self/maps and ALWAYS fall through to mlock() so cold .text,
+     * .rodata, libsqlite3, and PTE-present libc.so.6 pages are pinned too! */
     int64_t thp_mapped = hp_remap_hot_text_thp(buf, total);
     if (thp_mapped > 0) {
-        free(buf);
-        return thp_mapped;
+        int rfd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        if (rfd >= 0) {
+            total = 0;
+            while (total < 65535) {
+                ssize_t n = read(rfd, buf + total, 65535 - total);
+                if (n <= 0) break;
+                total += (size_t)n;
+            }
+            buf[total] = 0;
+            close(rfd);
+        }
     }
 
     size_t budget = 7u * 1024u * 1024u + 512u * 1024u; /* 7.5 MiB default cap */
     struct rlimit rl;
     if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
-        if (rl.rlim_cur <= 256u * 1024u) { free(buf); return 0; }
+        if (rl.rlim_cur <= 256u * 1024u) { free(buf); return thp_mapped; }
         size_t lim = (size_t)rl.rlim_cur - 256u * 1024u;
         if (lim < budget) budget = lim;
     }
@@ -8675,9 +8696,80 @@ int64_t hp_mlock_hot_text(void) {
     }
     if (pm_fd >= 0) close(pm_fd);
     free(buf);
-    return locked;
+    hp_mlock_did_lock = 1;
+    hp_mlock_budget_saved = budget;
+    hp_mlock_used_saved = (size_t)locked;
+    return thp_mapped + locked;
 #else
     return 0;
+#endif
+}
+
+__attribute__((section(".text.unlikely"), noinline))
+void hp_mlock_libc_repin(void) {
+#if defined(__linux__)
+    if (!hp_mlock_did_lock) return;
+    size_t budget = hp_mlock_budget_saved;
+    size_t used = hp_mlock_used_saved;
+    int sfd = open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+    if (sfd >= 0) {
+        char sbuf[4096];
+        ssize_t sn = read(sfd, sbuf, sizeof sbuf - 1);
+        close(sfd);
+        if (sn > 0) {
+            sbuf[sn] = 0;
+            const char *p = strstr(sbuf, "VmLck:");
+            if (p) {
+                unsigned long kb = strtoul(p + 6, NULL, 10);
+                used = (size_t)kb * 1024u;
+            }
+        }
+    }
+    if (used >= budget) return;
+    int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    char *buf = (char *)malloc(65536);
+    if (!buf) { close(fd); return; }
+    size_t total = 0;
+    while (total < 65535) {
+        ssize_t n = read(fd, buf + total, 65535 - total);
+        if (n <= 0) break;
+        total += (size_t)n;
+    }
+    buf[total] = 0;
+    close(fd);
+
+    int pm_fd = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+    if (pm_fd >= 0) {
+        size_t pos = 0;
+        while (pos < total && used < budget) {
+            size_t ls = pos;
+            while (pos < total && buf[pos] != '\n') pos++;
+            size_t le = pos;
+            if (pos < total) pos++;
+            char *line = buf + ls;
+            size_t llen = le - ls;
+            if (llen < 20) continue;
+            char *dash = (char *)memchr(line, '-', llen);
+            if (!dash) continue;
+            char *sp = (char *)memchr(dash + 1, ' ', (size_t)(line + llen - (dash + 1)));
+            if (!sp || (size_t)(line + llen - sp) < 6) continue;
+            bool is_rx = (sp[1] == 'r' && sp[2] == '-' && sp[3] == 'x');
+            bool is_ro = (sp[1] == 'r' && sp[2] == '-' && sp[3] == '-');
+            if (!is_rx && !is_ro) continue;
+            bool is_lc = (llen >= 10 && memcmp(line + llen - 10, "/libc.so.6", 10) == 0);
+            if (!is_lc) continue;
+            uint64_t lo = strtoull(line, NULL, 16);
+            uint64_t hi = strtoull(dash + 1, NULL, 16);
+            if (hi <= lo) continue;
+            size_t sz = (size_t)(hi - lo);
+            if (sz > 16u * 1024u * 1024u) continue;
+            used += (size_t)hp_mlock_present_range(pm_fd, lo, sz, budget - used);
+        }
+        close(pm_fd);
+    }
+    free(buf);
+    hp_mlock_used_saved = used;
 #endif
 }
 int64_t hp_mlock_hot_text_t(void) { return hp_mlock_hot_text(); }

@@ -1232,6 +1232,7 @@ bool hp_sb_kv_json_int_t(int64_t h, hstr *pfx1, int64_t ptr1, int64_t len1, hstr
 hval hpbi_sb_kv_json_int(hval h, hval pfx1, hval ptr1, hval len1, hval pfx2, hval val2);
 int64_t hp_mlock_hot_text(void);
 int64_t hp_mlock_hot_text_t(void);
+void hp_mlock_libc_repin(void);
 hval hpbi_mlock_hot_text(void);
 int64_t hp_http_parse_req_t(hstr *x, int64_t out_h);
 hval hpbi_http_parse_req(hval buf, hval out_iarr);

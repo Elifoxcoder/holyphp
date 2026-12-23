@@ -2176,7 +2176,6 @@ static int hp_sqlite_wal_hook(void *arg, sqlite3 *db, const char *name, int nfra
 
 static void hp_ckpt_maybe_drop_db_cache(HpSqliteCkpt *w, bool force) {
     if (w->db_ro_fd < 0 || w->db_drop_ms <= 0) return;
-    if (!force && __atomic_load_n(&w->copied_mark, __ATOMIC_ACQUIRE) == 0u) return;
     int64_t now = hp_mono_ms();
     int64_t last = __atomic_load_n(&w->last_db_drop_ms, __ATOMIC_ACQUIRE);
     if (force || (now - last) >= w->db_drop_ms) {
@@ -2428,8 +2427,7 @@ static bool hp_sqlite_ckpt_tick(sqlite3 *db) {
      * least one checkpoint has copied pages) + async WAL writeback. */
     if ((++w->tick_div & 63u) == 0u && !__atomic_load_n(&w->worker_busy, __ATOMIC_ACQUIRE)) {
         bool need_maint = false;
-        if (w->db_drop_ms > 0 && w->db_ro_fd >= 0 &&
-            __atomic_load_n(&w->copied_mark, __ATOMIC_ACQUIRE) > 0u) {
+        if (w->db_drop_ms > 0 && w->db_ro_fd >= 0) {
             int64_t now = hp_mono_ms();
             int64_t last = __atomic_load_n(&w->last_db_drop_ms, __ATOMIC_ACQUIRE);
             if ((now - last) >= w->db_drop_ms) need_maint = true;
