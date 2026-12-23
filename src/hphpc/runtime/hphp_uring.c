@@ -1963,7 +1963,7 @@ static long hp_ur_flush_taskrun(struct hp_uring_ring *rg) {
                          rg->enter_flags | HP_UR_ENTER_GET, 0L, 0L);
         }
         fl = __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE);
-        if (!(fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW))) break;
+        if (!(fl & HP_UR_SQ_CQ_OVERFLOW)) break;
     }
     return rc;
 }
