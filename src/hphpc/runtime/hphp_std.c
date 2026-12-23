@@ -8800,6 +8800,112 @@ hval hpbi_sb_kv_json(hval h, hval pfx, hval ptr, hval len) {
     return hp_of_bool(hp_sb_kv_json_t(
         hp_val_to_int(h), hp_std_as_str(pfx), hp_val_to_int(ptr), hp_val_to_int(len)));
 }
+bool hp_sb_kv_int_json_t(int64_t h, hstr *pfx1, int64_t val1,
+                         hstr *pfx2, int64_t ptr2, int64_t len2) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (__builtin_expect(!s, 0)) return false;
+    size_t plen1 = pfx1 ? pfx1->len : 0;
+    size_t plen2 = pfx2 ? pfx2->len : 0;
+    const unsigned char *p2 = (const unsigned char *)(intptr_t)ptr2;
+    size_t n2 = (p2 && len2 > 0) ? (size_t)len2 : 0;
+    size_t old = s->b.len;
+    if (__builtin_expect(plen1 > SIZE_MAX - 27u ||
+                         plen2 > SIZE_MAX - 27u - plen1 ||
+                         n2 > SIZE_MAX - 27u - plen1 - plen2 ||
+                         old > SIZE_MAX - 27u - plen1 - plen2 - n2, 0))
+        return false;
+    hp_sb_ensure(s, plen1 + 24u + plen2 + n2 + 2u);
+    char *dst = s->b.data + old;
+    if (plen1) {
+        hbuf_copy(dst, pfx1->data, plen1);
+        dst += plen1;
+    }
+    if (__builtin_expect((uint64_t)val1 < 1000000ULL, 1)) {
+        dst += hp_fmt_u64_small(dst, (uint64_t)val1);
+    } else {
+        char tmp[24];
+        char *p = hp_fmt_i64(tmp + sizeof tmp, val1);
+        size_t k = (size_t)(tmp + sizeof tmp - p);
+        hbuf_copy(dst, p, k);
+        dst += k;
+    }
+    if (plen2) {
+        hbuf_copy(dst, pfx2->data, plen2);
+        dst += plen2;
+    }
+    if (__builtin_expect(n2 == 0, 0)) {
+        dst[0] = '"';
+        dst[1] = '"';
+        dst[2] = 0;
+        s->b.len = (size_t)((dst + 2) - s->b.data);
+        return true;
+    }
+    sb_json_esc_inlined(s, dst, p2, n2);
+    return true;
+}
+hval hpbi_sb_kv_int_json(hval h, hval pfx1, hval val1,
+                         hval pfx2, hval ptr2, hval len2) {
+    return hp_of_bool(hp_sb_kv_int_json_t(
+        hp_val_to_int(h), hp_std_as_str(pfx1), hp_val_to_int(val1),
+        hp_std_as_str(pfx2), hp_val_to_int(ptr2), hp_val_to_int(len2)));
+}
+bool hp_sb_kv_json_int_t(int64_t h, hstr *pfx1, int64_t ptr1, int64_t len1,
+                         hstr *pfx2, int64_t val2) {
+    HpSb *s = (HpSb *)(intptr_t)h;
+    if (__builtin_expect(!s, 0)) return false;
+    size_t plen1 = pfx1 ? pfx1->len : 0;
+    size_t plen2 = pfx2 ? pfx2->len : 0;
+    const unsigned char *p1 = (const unsigned char *)(intptr_t)ptr1;
+    size_t n1 = (p1 && len1 > 0) ? (size_t)len1 : 0;
+    size_t old = s->b.len;
+    if (__builtin_expect(plen1 > SIZE_MAX - 27u ||
+                         n1 > SIZE_MAX - 27u - plen1 ||
+                         plen2 > SIZE_MAX - 27u - plen1 - n1 ||
+                         old > SIZE_MAX - 27u - plen1 - n1 - plen2, 0))
+        return false;
+    hp_sb_ensure(s, plen1 + n1 + 2u + plen2 + 24u);
+    char *dst = s->b.data + old;
+    if (plen1) {
+        hbuf_copy(dst, pfx1->data, plen1);
+        dst += plen1;
+    }
+    if (__builtin_expect(n1 == 0, 0)) {
+        dst[0] = '"';
+        dst[1] = '"';
+        dst += 2;
+    } else {
+        sb_json_esc_inlined(s, dst, p1, n1);
+        /* Re-ensure after sb_json_esc_inlined: dirty slow path may realloc s->b.data
+         * or consume extra bytes; single predicted-not-taken compare on clean path. */
+        if (__builtin_expect(plen2 > SIZE_MAX - 25u ||
+                             s->b.len > SIZE_MAX - 25u - plen2, 0))
+            return false;
+        hp_sb_ensure(s, plen2 + 24u);
+        dst = s->b.data + s->b.len;
+    }
+    if (plen2) {
+        hbuf_copy(dst, pfx2->data, plen2);
+        dst += plen2;
+    }
+    if (__builtin_expect((uint64_t)val2 < 1000000ULL, 1)) {
+        dst += hp_fmt_u64_small(dst, (uint64_t)val2);
+    } else {
+        char tmp[24];
+        char *p = hp_fmt_i64(tmp + sizeof tmp, val2);
+        size_t k = (size_t)(tmp + sizeof tmp - p);
+        hbuf_copy(dst, p, k);
+        dst += k;
+    }
+    *dst = 0;
+    s->b.len = (size_t)(dst - s->b.data);
+    return true;
+}
+hval hpbi_sb_kv_json_int(hval h, hval pfx1, hval ptr1, hval len1,
+                         hval pfx2, hval val2) {
+    return hp_of_bool(hp_sb_kv_json_int_t(
+        hp_val_to_int(h), hp_std_as_str(pfx1), hp_val_to_int(ptr1),
+        hp_val_to_int(len1), hp_std_as_str(pfx2), hp_val_to_int(val2)));
+}
 bool hp_sb_reserve_t(int64_t h, int64_t n) {
     hp_sb_reserve_pooled((HpSb *)(intptr_t)h, n);
     return true;
@@ -8955,6 +9061,70 @@ void hp_iarr_oob_rt(int64_t h, int64_t idx) {
 hval hpbi_iarr_len(hval h) {
     hp_iarr_t *a = iarr_of(h);
     return hp_of_int(a && a->leased ? a->len : 0);
+}
+/* Sort keys[0..n-1] ascending in-place, permuting v1[0..n-1] and v2[0..n-1]
+ * in lockstep. Uses tight insertion sort for n <= 64 and Ciura gap-shell sort
+ * for larger n. General-purpose 3-way parallel integer array sort. */
+bool hp_iarr_sort3_t(int64_t keys, int64_t v1, int64_t v2, int64_t n) {
+    hp_iarr_t *ka = (hp_iarr_t *)(intptr_t)keys;
+    hp_iarr_t *a1 = (hp_iarr_t *)(intptr_t)v1;
+    hp_iarr_t *a2 = (hp_iarr_t *)(intptr_t)v2;
+    if (__builtin_expect(!ka || !a1 || !a2 ||
+                         !ka->leased || !a1->leased || !a2->leased, 0))
+        return false;
+    if (__builtin_expect(n < 0 || n > ka->cap || n > a1->cap || n > a2->cap, 0))
+        return false;
+    if (n <= 1) return true;
+    int64_t *kv = ka->v;
+    int64_t *p1 = a1->v;
+    int64_t *p2 = a2->v;
+    if (__builtin_expect(n <= 64, 1)) {
+        for (int64_t i = 1; i < n; i++) {
+            int64_t tk = kv[i], t1 = p1[i], t2 = p2[i];
+            int64_t j = i - 1;
+            while (j >= 0 && kv[j] > tk) {
+                kv[j + 1] = kv[j];
+                p1[j + 1] = p1[j];
+                p2[j + 1] = p2[j];
+                j--;
+            }
+            kv[j + 1] = tk;
+            p1[j + 1] = t1;
+            p2[j + 1] = t2;
+        }
+        return true;
+    }
+    static const int64_t ciura[] = { 1, 4, 10, 23, 57, 132, 301, 701, 1750 };
+    int64_t gaps[32];
+    int ng = 0;
+    for (int i = 0; i < (int)(sizeof(ciura) / sizeof(ciura[0])) && ciura[i] < n; i++)
+        gaps[ng++] = ciura[i];
+    while (ng < 32) {
+        int64_t next = (gaps[ng - 1] * 9) / 4;
+        if (next <= gaps[ng - 1] || next >= n) break;
+        gaps[ng++] = next;
+    }
+    for (int gi = ng - 1; gi >= 0; gi--) {
+        int64_t g = gaps[gi];
+        for (int64_t i = g; i < n; i++) {
+            int64_t tk = kv[i], t1 = p1[i], t2 = p2[i];
+            int64_t j = i;
+            while (j >= g && kv[j - g] > tk) {
+                kv[j] = kv[j - g];
+                p1[j] = p1[j - g];
+                p2[j] = p2[j - g];
+                j -= g;
+            }
+            kv[j] = tk;
+            p1[j] = t1;
+            p2[j] = t2;
+        }
+    }
+    return true;
+}
+hval hpbi_iarr_sort3(hval keys, hval v1, hval v2, hval n) {
+    return hp_of_bool(hp_iarr_sort3_t(hp_val_to_int(keys), hp_val_to_int(v1),
+                                      hp_val_to_int(v2), hp_val_to_int(n)));
 }
 
 /* Response buffer pool (generic): the io_uring send path and the string

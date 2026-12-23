@@ -1216,6 +1216,8 @@ int8_t hp_sb_detach_for_send(void *sb, char **out_buf, size_t *out_head,
 void hp_resp_buf_release_arena(char *data, size_t cap, int8_t arena_idx);
 int64_t hp_raw_cmp_t(int64_t p1, int64_t l1, int64_t p2, int64_t l2);
 hval hpbi_raw_cmp(hval p1, hval l1, hval p2, hval l2);
+bool hp_iarr_sort3_t(int64_t keys, int64_t v1, int64_t v2, int64_t n);
+hval hpbi_iarr_sort3(hval keys, hval v1, hval v2, hval n);
 int64_t hp_sb_new_reserve_t(int64_t cap);
 hval hpbi_sb_new_reserve(hval cap);
 bool hp_sb_kv_int_t(int64_t h, hstr *pfx, int64_t val);
@@ -1224,6 +1226,10 @@ bool hp_sb_kv_bytes_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len);
 hval hpbi_sb_kv_bytes(hval h, hval pfx, hval ptr, hval len);
 bool hp_sb_kv_json_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len);
 hval hpbi_sb_kv_json(hval h, hval pfx, hval ptr, hval len);
+bool hp_sb_kv_int_json_t(int64_t h, hstr *pfx1, int64_t val1, hstr *pfx2, int64_t ptr2, int64_t len2);
+hval hpbi_sb_kv_int_json(hval h, hval pfx1, hval val1, hval pfx2, hval ptr2, hval len2);
+bool hp_sb_kv_json_int_t(int64_t h, hstr *pfx1, int64_t ptr1, int64_t len1, hstr *pfx2, int64_t val2);
+hval hpbi_sb_kv_json_int(hval h, hval pfx1, hval ptr1, hval len1, hval pfx2, hval val2);
 int64_t hp_mlock_hot_text(void);
 int64_t hp_mlock_hot_text_t(void);
 hval hpbi_mlock_hot_text(void);
@@ -1245,6 +1251,9 @@ bool hp_sb_reset_t(int64_t h);
 hval hpbi_sb_reset(hval h);
 bool hp_sb_http_header_t(int64_t h, int64_t status, int64_t keep_alive);
 hval hpbi_sb_http_header(hval h, hval status, hval keep_alive);
+int64_t hp_bt_records_check_mono_t(int64_t hits, int64_t cols, int64_t count,
+                                   int64_t col_idx, int64_t stride);
+hval hpbi_bt_records_check_mono(hval hits, hval cols, hval count, hval col_idx, hval stride);
 
 #ifdef __cplusplus
 }
