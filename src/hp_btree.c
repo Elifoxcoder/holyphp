@@ -551,7 +551,7 @@ int hp_bt_fetch_slot_impl(void *v, int slot, sqlite3_int64 rowid,
 /* Breakthrough #2: Sorted-sweep table fetch on a dedicated sweep cursor.
  * Designed for intra-pass sorted GET /posts/:id sweeps (Micro-Phase 1B):
  *   - Exact repeat (rowid == sweepKey): direct fresh PayloadFetch (~15 ns)
- *   - Short forward step (1 <= rowid - sweepKey <= 32): pure sqlite3BtreeNext()
+ *   - Short forward step (1 <= rowid - sweepKey <= 8): pure sqlite3BtreeNext()
  *     on the L1-hot leaf page (~35 ns vs ~300 ns root-to-leaf descent!)
  *   - Larger gap / backwards: sqlite3BtreeTableMoveto() fallback.
  * Returns: 1 = found & local (*out_ptr, *out_len set), 0 = missing, -1 = error/overflow. */
@@ -578,9 +578,9 @@ int hp_bt_fetch_sorted_impl(void *v, sqlite3_int64 rowid,
         h->sweepParsed = 0;
     }
 
-    /* Case 2: short forward sweep (1 <= delta <= 32) via pure sqlite3BtreeNext() */
-    if (h->sweepKey > 0 && rowid > h->sweepKey && (rowid - h->sweepKey) <= 32 && !sqlite3BtreeEof(c)) {
-        for (int step = 0; step < 32; step++) {
+    /* Case 2: short forward sweep (1 <= delta <= 8) via pure sqlite3BtreeNext() */
+    if (h->sweepKey > 0 && rowid > h->sweepKey && (rowid - h->sweepKey) <= 8 && !sqlite3BtreeEof(c)) {
+        for (int step = 0; step < 8; step++) {
             int rc = sqlite3BtreeNext(c, 0);
             if (rc == SQLITE_DONE) {
                 h->sweepKey = 0;
@@ -856,10 +856,9 @@ int hp_bt_count_key_impl(void *v, sqlite3_int64 key) {
     }
 
     /* Breakthrough #2: Sorted ascending sweep on dedicated sweepCur for
-     * Micro-Phase 1B (0 <= key - sweepKey <= 16): handles exact repeats via
-     * ping-pong and +1..+16 steps via pure sqlite3BtreeNext() on L1-hot leaf! */
-    if (h->sweepOpen && h->sweepDir != 0 && key >= h->sweepKey &&
-        ((uint64_t)key - (uint64_t)h->sweepKey) <= 16ULL) {
+     * Micro-Phase 1B (0 <= key - sweepKey <= 4): handles exact repeats via
+     * ping-pong and +1..+4 steps via pure sqlite3BtreeNext() on L1-hot leaf! */
+    if (h->sweepOpen && h->sweepDir != 0 && key >= h->sweepKey && (key - h->sweepKey) <= 4) {
         BtCursor *sc = hp_bt_sweep_ptr(h);
         signed char dir = h->sweepDir;
         sqlite3_int64 kv = 0;
@@ -921,7 +920,7 @@ int hp_bt_count_key_impl(void *v, sqlite3_int64 key) {
                 }
             }
         } else {
-            /* Short forward sweep: 1 <= key - sweepKey <= 16 */
+            /* Short forward sweep: 1 <= key - sweepKey <= 4 */
             if (dir == 2 && sqlite3BtreeEof(sc)) {
                 h->sweepKey = key;
                 return 0;
@@ -929,7 +928,7 @@ int hp_bt_count_key_impl(void *v, sqlite3_int64 key) {
             if ((dir == 1 || dir == -1) && !sqlite3BtreeEof(sc)) {
                 if (hp_bt_decode_first_int(sc, &kv)) {
                     int steps = 0;
-                    while (kv < key && steps < 128) {
+                    while (kv < key && steps < 64) {
                         int rc = sqlite3BtreeNext(sc, 0);
                         if (rc == SQLITE_DONE) { h->sweepDir = 2; h->sweepKey = key; return 0; }
                         if (rc != SQLITE_OK) { h->sweepDir = 0; return -1; }
