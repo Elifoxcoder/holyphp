@@ -1,0 +1,19 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import AccountDashboard from '@/islands/AccountDashboard';
+import { ALL_UNITS, LESSON_SEARCH_LINKS } from '@/content/lessons';
+
+const unitSummaries = ALL_UNITS.map((u) => ({
+  unitNum: u.unitNum,
+  unitSlug: u.unitSlug,
+  unitTitle: u.unitTitle,
+  lessons: u.lessons.map((l) => ({
+    slug: l.slug,
+    title: l.title,
+    exerciseId: l.exercise.id,
+  })),
+}));
+---
+<BaseLayout title="Account — HolyPHP" active="account" lessonLinks={LESSON_SEARCH_LINKS}>
+  <AccountDashboard client:load units={unitSummaries} />
+</BaseLayout>

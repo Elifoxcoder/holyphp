@@ -4,6 +4,8 @@ export interface User {
   email: string;
   avatarUrl?: string | null;
   hasGithub?: boolean;
+  hasPassword?: boolean;
+  sessionCount?: number;
   createdAt?: number;
 }
 
@@ -216,6 +218,7 @@ class AppStore {
       github_state: 'GitHub sign-in expired or failed verification. Please try again.',
       github_token: 'Could not exchange the GitHub authorization code.',
       github_profile: 'Could not load your GitHub profile.',
+      github_already_linked: 'This GitHub account is already linked to another HolyPHP account.',
     };
     if (authError) {
       this.toast('GitHub sign-in failed', errMessages[authError] || 'Please try again.', 'error');
@@ -232,6 +235,8 @@ class AppStore {
         if (authOk === 'github') {
           await this.syncProgress(merged);
           this.toast('Signed in with GitHub', `Welcome, ${data.user.username}`);
+        } else if (authOk === 'github_linked') {
+          this.toast('GitHub connected', 'Your GitHub account is now linked.');
         }
       } else {
         this.set({ user: null, authReady: true, githubEnabled });
@@ -257,6 +262,14 @@ class AppStore {
     try { await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch {}
     this.set({ user: null });
     this.toast('Signed out', 'Local course progress remains on this device.', 'info');
+  }
+
+  updateUser(user: User) {
+    this.set({ user });
+  }
+
+  clearSessionLocal() {
+    this.set({ user: null });
   }
 
   private saveLocal(p: ProgressState) {

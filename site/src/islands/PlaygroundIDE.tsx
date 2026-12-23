@@ -177,12 +177,32 @@ export default function PlaygroundIDE() {
     } catch {}
   }, [files, activeFile, projName]);
 
-  // Load cloud projects when signed in
+  // Load cloud projects when signed in (and open ?project=<id> if present)
   useEffect(() => {
     if (!state.user) { setCloudList([]); return; }
     fetch('/api/projects', { credentials: 'same-origin' })
       .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (Array.isArray(d?.projects)) setCloudList(d.projects); })
+      .then((d) => {
+        if (!Array.isArray(d?.projects)) return;
+        setCloudList(d.projects);
+        const url = new URL(window.location.href);
+        const wanted = url.searchParams.get('project');
+        if (wanted) {
+          const match = d.projects.find((p: CloudProj) => p.id === wanted);
+          if (match && match.files && Object.keys(match.files).length > 0) {
+            setFiles({ ...match.files });
+            setActiveFile(match.files['main.hphp'] !== undefined ? 'main.hphp' : Object.keys(match.files)[0]);
+            setProjName(match.name || 'Untitled');
+            setProjId(match.id);
+            setDirty(new Set());
+            setSaveLabel('Saved');
+            appStore.toast('Opened project', match.name, 'mint');
+          }
+          url.searchParams.delete('project');
+          const clean = url.pathname + (url.search ? url.search : '') + url.hash;
+          window.history.replaceState({}, '', clean);
+        }
+      })
       .catch(() => {});
   }, [state.user]);
 

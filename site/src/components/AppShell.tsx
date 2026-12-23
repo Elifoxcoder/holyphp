@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search, Sun, Moon, Trophy, Github, X, LogOut, Menu,
-  BookOpen, Terminal, Package, Code2, Check, ArrowRight, Sparkles,
+  BookOpen, Terminal, Package, Code2, Check, ArrowRight, Sparkles, User as UserIcon,
 } from 'lucide-react';
 import { appStore, ACHIEVEMENTS, computeXP } from '@/lib/appStore';
 import { useAppState } from '@/lib/useAppState';
@@ -31,7 +31,7 @@ const PKG_SEARCH = (packagesRaw as Array<{ name: string; description: string; so
 }));
 
 export interface AppShellProps {
-  active?: 'home' | 'learn' | 'reference' | 'packages' | 'playground';
+  active?: 'home' | 'learn' | 'reference' | 'packages' | 'playground' | 'account';
   slim?: boolean;
   lessonLinks?: Array<{ title: string; subtitle: string; href: string }>;
 }
@@ -83,6 +83,7 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
   const allEntries = useMemo<SearchEntry[]>(() => {
     const actions: SearchEntry[] = [
       { title: 'Open Playground IDE', subtitle: 'Full-screen CodeMirror 6 workspace', href: '/playground/', kind: 'Action' },
+      { title: 'Account overview', subtitle: 'Profile, progress, saved projects & security', href: '/account/', kind: 'Action' },
       { title: 'Switch Light / Dark theme', subtitle: `Current: ${state.theme}`, href: '#', kind: 'Action', action: () => appStore.toggleTheme() },
       { title: 'Installation', subtitle: '.deb, AppImage, winget, .exe', href: '/#install', kind: 'Action' },
     ];
@@ -172,12 +173,7 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
               className="flex items-center gap-2.5 shrink-0 no-underline"
               style={{ color: 'var(--text)' }}
             >
-              <svg width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-                <rect width="32" height="32" rx="7" fill="var(--surface)" stroke="var(--border)" strokeWidth="1.5" />
-                <path d="M12.5 9.5 6.5 16l6 6.5" stroke="var(--accent)" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M19.5 9.5 25.5 16l-6 6.5" stroke="var(--cyan)" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
-                <path d="M17.5 8 14.5 24" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" />
-              </svg>
+              <img src="/images/hphp-logo.png" alt="HolyPHP" className="h-7 w-auto object-contain" />
               <span className="font-display font-bold tracking-tight text-[15px]">HolyPHP</span>
               <span
                 className="hidden sm:inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-code border"
@@ -288,10 +284,23 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
                     className="absolute right-0 top-10 w-56 rounded-[var(--radius-md)] border p-1.5 z-50"
                     style={{ background: 'var(--raised)', borderColor: 'var(--border-high)', boxShadow: '0 16px 40px rgba(0,0,0,0.4)' }}
                   >
-                    <div className="px-2.5 py-2 border-b mb-1" style={{ borderColor: 'var(--border)' }}>
+                    <a
+                      href="/account/"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="block px-2.5 py-2 border-b mb-1 no-underline rounded-t hover:bg-[var(--hover)]"
+                      style={{ borderColor: 'var(--border)' }}
+                    >
                       <div className="text-xs font-semibold truncate" style={{ color: 'var(--text)' }}>{state.user.username}</div>
                       <div className="text-[11px] truncate" style={{ color: 'var(--muted)' }}>{state.user.email}</div>
-                    </div>
+                    </a>
+                    <a
+                      href="/account/"
+                      onClick={() => setUserMenuOpen(false)}
+                      className="flex w-full items-center gap-2 rounded px-2.5 py-1.5 text-xs no-underline hover:bg-[var(--hover)]"
+                      style={{ color: 'var(--text)' }}
+                    >
+                      <UserIcon size={13} /> Account overview
+                    </a>
                     <button
                       type="button"
                       onClick={() => { setUserMenuOpen(false); appStore.setDrawerOpen(true); }}
@@ -472,6 +481,7 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
+                <img src="/images/hphp-logo.png" alt="HolyPHP" className="h-7 w-auto object-contain mb-2" />
                 <h2 className="text-xl font-bold m-0">{state.authMode === 'register' ? 'Create account' : 'Log in'}</h2>
                 <p className="text-xs mt-1 m-0" style={{ color: 'var(--muted)' }}>{state.authReason}</p>
               </div>

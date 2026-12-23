@@ -10,6 +10,10 @@ declare(strict_types=1);
  *   POST   /api/auth/login      { identifier, password }
  *   POST   /api/auth/logout
  *   GET    /api/auth/me
+ *   POST   /api/auth/profile    { username }
+ *   POST   /api/auth/password   { currentPassword?, newPassword }
+ *   POST   /api/auth/sessions/revoke
+ *   DELETE /api/auth/account    { confirm }
  *   GET    /api/auth/github     (?next=/path)
  *   GET    /api/auth/github/callback
  *   GET    /api/progress
@@ -279,21 +283,30 @@ function hphp_current_user(): ?array
     try {
         $pdo = hphp_db();
         $stmt = $pdo->prepare('
-            SELECT u.id, u.username, u.email, u.avatar_url, u.github_id, u.created_at
+            SELECT u.id, u.username, u.email, u.password_hash, u.avatar_url, u.github_id, u.created_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ? AND s.expires_at > ?
         ');
         $stmt->execute([$token, time()]);
         $row = $stmt->fetch();
-        return $row ? [
-            'id' => (int) $row['id'],
+        if (!$row) {
+            return null;
+        }
+        $userId = (int) $row['id'];
+        $cnt = $pdo->prepare('SELECT COUNT(*) AS c FROM sessions WHERE user_id = ? AND expires_at > ?');
+        $cnt->execute([$userId, time()]);
+        $sessionCount = (int) ($cnt->fetch()['c'] ?? 1);
+        return [
+            'id' => $userId,
             'username' => (string) $row['username'],
             'email' => (string) $row['email'],
             'avatarUrl' => !empty($row['avatar_url']) ? (string) $row['avatar_url'] : null,
             'hasGithub' => $row['github_id'] !== null && $row['github_id'] !== '',
+            'hasPassword' => ((string) $row['password_hash'] !== ''),
+            'sessionCount' => $sessionCount,
             'createdAt' => (int) $row['created_at'],
-        ] : null;
+        ];
     } catch (Throwable $e) {
         return null;
     }
@@ -570,6 +583,20 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
             hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_profile']));
         }
 
+        $pdo = hphp_db();
+        $loggedIn = hphp_current_user();
+        if ($loggedIn !== null) {
+            $dupGh = $pdo->prepare('SELECT id FROM users WHERE github_id = ? AND id != ? LIMIT 1');
+            $dupGh->execute([$githubId, $loggedIn['id']]);
+            if ($dupGh->fetch()) {
+                hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_already_linked']));
+            }
+            $newAvatar = $avatarUrl !== '' ? $avatarUrl : ($loggedIn['avatarUrl'] ?? null);
+            $pdo->prepare('UPDATE users SET github_id = ?, avatar_url = ? WHERE id = ?')
+                ->execute([$githubId, $newAvatar, $loggedIn['id']]);
+            hphp_redirect(hphp_append_query($next, ['auth_ok' => 'github_linked']));
+        }
+
         if ($email === '') {
             $emails = hphp_http_json('https://api.github.com/user/emails', $ghHeaders);
             if (is_array($emails)) {
@@ -599,7 +626,6 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
             $emailVerified = false;
         }
 
-        $pdo = hphp_db();
         $stmt = $pdo->prepare('SELECT id, username, email FROM users WHERE github_id = ? LIMIT 1');
         $stmt->execute([$githubId]);
         $existing = $stmt->fetch();
@@ -669,7 +695,7 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
 
         hphp_respond([
             'success' => true,
-            'user' => ['id' => $userId, 'username' => $username, 'email' => $email, 'avatarUrl' => null, 'hasGithub' => false, 'createdAt' => $now],
+            'user' => ['id' => $userId, 'username' => $username, 'email' => $email, 'avatarUrl' => null, 'hasGithub' => false, 'hasPassword' => true, 'sessionCount' => 1, 'createdAt' => $now],
             'progress' => hphp_empty_progress(),
         ], 201);
     }
@@ -695,6 +721,9 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
 
         $userId = (int) $row['id'];
         hphp_create_session($pdo, $userId);
+        $cnt = $pdo->prepare('SELECT COUNT(*) AS c FROM sessions WHERE user_id = ? AND expires_at > ?');
+        $cnt->execute([$userId, time()]);
+        $sessionCount = (int) ($cnt->fetch()['c'] ?? 1);
 
         hphp_respond([
             'success' => true,
@@ -704,6 +733,8 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
                 'email' => (string) $row['email'],
                 'avatarUrl' => !empty($row['avatar_url']) ? (string) $row['avatar_url'] : null,
                 'hasGithub' => $row['github_id'] !== null && $row['github_id'] !== '',
+                'hasPassword' => ((string) $row['password_hash'] !== ''),
+                'sessionCount' => $sessionCount,
                 'createdAt' => (int) $row['created_at'],
             ],
             'progress' => hphp_load_progress($userId),
@@ -717,6 +748,80 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
                 hphp_db()->prepare('DELETE FROM sessions WHERE token = ?')->execute([$token]);
             } catch (Throwable $e) {}
         }
+        hphp_clear_session_cookie();
+        hphp_respond(['success' => true]);
+    }
+
+    if ($path === '/api/auth/profile' && $method === 'POST') {
+        $user = hphp_current_user();
+        if ($user === null) {
+            hphp_respond(['success' => false, 'authRequired' => true, 'error' => 'Sign in required.'], 401);
+        }
+        $body = hphp_json_body();
+        $username = trim((string) ($body['username'] ?? ''));
+        if (!preg_match('/^[A-Za-z0-9_-]{3,24}$/', $username)) {
+            hphp_respond(['success' => false, 'error' => 'Username must be 3–24 characters (letters, numbers, _ or -).'], 400);
+        }
+        $pdo = hphp_db();
+        $dup = $pdo->prepare('SELECT 1 FROM users WHERE username = ? AND id != ? LIMIT 1');
+        $dup->execute([$username, $user['id']]);
+        if ($dup->fetch()) {
+            hphp_respond(['success' => false, 'error' => 'That username is already taken.'], 409);
+        }
+        $pdo->prepare('UPDATE users SET username = ? WHERE id = ?')->execute([$username, $user['id']]);
+        hphp_respond(['success' => true, 'user' => hphp_current_user()]);
+    }
+
+    if ($path === '/api/auth/password' && $method === 'POST') {
+        $user = hphp_current_user();
+        if ($user === null) {
+            hphp_respond(['success' => false, 'authRequired' => true, 'error' => 'Sign in required.'], 401);
+        }
+        $body = hphp_json_body();
+        $newPw = (string) ($body['newPassword'] ?? '');
+        if (strlen($newPw) < 8 || strlen($newPw) > 200) {
+            hphp_respond(['success' => false, 'error' => 'New password must be between 8 and 200 characters.'], 400);
+        }
+        $pdo = hphp_db();
+        $stmt = $pdo->prepare('SELECT password_hash FROM users WHERE id = ? LIMIT 1');
+        $stmt->execute([$user['id']]);
+        $row = $stmt->fetch();
+        $existingHash = $row ? (string) $row['password_hash'] : '';
+        if ($existingHash !== '') {
+            $curPw = (string) ($body['currentPassword'] ?? '');
+            if ($curPw === '' || !password_verify($curPw, $existingHash)) {
+                hphp_respond(['success' => false, 'error' => 'Current password is incorrect.'], 401);
+            }
+        }
+        $newHash = password_hash($newPw, PASSWORD_DEFAULT);
+        $pdo->prepare('UPDATE users SET password_hash = ? WHERE id = ?')->execute([$newHash, $user['id']]);
+        hphp_respond(['success' => true, 'user' => hphp_current_user()]);
+    }
+
+    if ($path === '/api/auth/sessions/revoke' && $method === 'POST') {
+        $user = hphp_current_user();
+        if ($user === null) {
+            hphp_respond(['success' => false, 'authRequired' => true, 'error' => 'Sign in required.'], 401);
+        }
+        $curToken = (string) ($_COOKIE[HPHP_SESSION_COOKIE] ?? '');
+        $pdo = hphp_db();
+        $stmt = $pdo->prepare('DELETE FROM sessions WHERE user_id = ? AND token != ?');
+        $stmt->execute([$user['id'], $curToken]);
+        hphp_respond(['success' => true, 'revoked' => $stmt->rowCount(), 'sessionCount' => 1]);
+    }
+
+    if ($path === '/api/auth/account' && $method === 'DELETE') {
+        $user = hphp_current_user();
+        if ($user === null) {
+            hphp_respond(['success' => false, 'authRequired' => true, 'error' => 'Sign in required.'], 401);
+        }
+        $body = hphp_json_body();
+        $confirm = trim((string) ($body['confirm'] ?? ''));
+        if ($confirm !== $user['username']) {
+            hphp_respond(['success' => false, 'error' => 'Please type your exact username to confirm deletion.'], 400);
+        }
+        $pdo = hphp_db();
+        $pdo->prepare('DELETE FROM users WHERE id = ?')->execute([$user['id']]);
         hphp_clear_session_cookie();
         hphp_respond(['success' => true]);
     }
