@@ -14,9 +14,6 @@ export default function BenchmarksSection() {
     <section id="benchmarks" className="mx-auto max-w-[1240px] px-4 sm:px-6 py-20">
       <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-          <div className="text-xs font-code uppercase tracking-wider mb-2" style={{ color: 'var(--cyan)' }}>
-            Benchmarks
-          </div>
           <h2 className="text-[28px] font-semibold tracking-tight m-0">Measured performance</h2>
           <p className="text-sm mt-2 mb-0 max-w-xl" style={{ color: 'var(--secondary)' }}>
             Verified measurements from reproducible suites. Cells without a comparable official run are marked with an em dash.

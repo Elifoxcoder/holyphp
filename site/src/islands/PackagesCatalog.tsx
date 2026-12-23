@@ -40,9 +40,6 @@ export default function PackagesCatalog({ packages }: { packages: PkgSummary[] }
     <div className="mx-auto max-w-[1240px] px-4 sm:px-6 py-10">
       <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
         <div>
-          <div className="text-xs font-code uppercase tracking-wider mb-1.5" style={{ color: 'var(--cyan)' }}>
-            Package Registry
-          </div>
           <h1 className="text-4xl font-bold m-0">Packages</h1>
           <p className="text-sm mt-2 mb-0" style={{ color: 'var(--secondary)' }}>
             Search across {packages.length} packages and their auto-extracted classes, methods, and functions.

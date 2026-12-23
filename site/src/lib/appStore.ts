@@ -2,6 +2,8 @@ export interface User {
   id: number;
   username: string;
   email: string;
+  avatarUrl?: string | null;
+  hasGithub?: boolean;
   createdAt?: number;
 }
 
@@ -46,6 +48,7 @@ export interface ToastItem {
 export interface AppSnapshot {
   user: User | null;
   authReady: boolean;
+  githubEnabled: boolean;
   progress: ProgressState;
   theme: 'dark' | 'light';
   authOpen: boolean;
@@ -108,6 +111,7 @@ class AppStore {
   private state: AppSnapshot = {
     user: null,
     authReady: false,
+    githubEnabled: true,
     progress: emptyProgress(),
     theme: 'dark',
     authOpen: false,
@@ -186,17 +190,51 @@ class AppStore {
     return false;
   }
 
+  startGithubLogin(nextPath?: string) {
+    if (typeof window === 'undefined') return;
+    const next = nextPath || (window.location.pathname + window.location.search);
+    window.location.href = '/api/auth/github?next=' + encodeURIComponent(next);
+  }
+
   async checkSession() {
+    let authOk: string | null = null;
+    let authError: string | null = null;
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      authOk = url.searchParams.get('auth_ok');
+      authError = url.searchParams.get('auth_error');
+      if (authOk || authError) {
+        url.searchParams.delete('auth_ok');
+        url.searchParams.delete('auth_error');
+        const cleanUrl = url.pathname + (url.search ? url.search : '') + url.hash;
+        window.history.replaceState({}, '', cleanUrl);
+      }
+    }
+    const errMessages: Record<string, string> = {
+      github_not_configured: 'GitHub OAuth is not configured on this server yet.',
+      github_denied: 'GitHub sign-in was cancelled.',
+      github_state: 'GitHub sign-in expired or failed verification. Please try again.',
+      github_token: 'Could not exchange the GitHub authorization code.',
+      github_profile: 'Could not load your GitHub profile.',
+    };
+    if (authError) {
+      this.toast('GitHub sign-in failed', errMessages[authError] || 'Please try again.', 'error');
+    }
     try {
       const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
       if (!res.ok) { this.set({ authReady: true }); return; }
       const data = await res.json();
+      const githubEnabled = Boolean(data?.providers?.github ?? true);
       if (data?.authenticated && data.user) {
         const merged = mergeProgress(this.state.progress, normalizeProgress(data.progress));
         this.saveLocal(merged);
-        this.set({ user: data.user, progress: merged, authReady: true });
+        this.set({ user: data.user, progress: merged, authReady: true, githubEnabled });
+        if (authOk === 'github') {
+          await this.syncProgress(merged);
+          this.toast('Signed in with GitHub', `Welcome, ${data.user.username}`);
+        }
       } else {
-        this.set({ user: null, authReady: true });
+        this.set({ user: null, authReady: true, githubEnabled });
       }
     } catch {
       this.set({ authReady: true });

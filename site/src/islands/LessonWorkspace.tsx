@@ -227,9 +227,6 @@ export default function LessonWorkspace({
           {/* Quiz */}
           {lesson.quiz && (
             <section className="mt-8 rounded-[var(--radius-md)] border p-4" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
-              <div className="text-[11px] font-code uppercase tracking-wider mb-1.5" style={{ color: 'var(--cyan)' }}>
-                Quick check · +10 XP
-              </div>
               <div className="text-sm font-semibold mb-3">{renderInline(lesson.quiz.question)}</div>
               <div className="space-y-2">
                 {lesson.quiz.options.map((opt, idx) => {

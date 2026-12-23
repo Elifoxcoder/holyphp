@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Play, Square, Plus, Trash2, Save, FolderOpen, FileCode, Terminal,
-  AlertCircle, Lock, Sparkles, ChevronRight, ChevronDown, PanelLeftClose, PanelLeft,
+  AlertCircle, Lock, Sparkles, ChevronRight, ChevronDown, PanelLeftClose, PanelLeft, Github,
 } from 'lucide-react';
 import type { Diagnostic } from '@codemirror/lint';
 import CodeEditor from '@/editor/CodeEditor';
@@ -664,7 +664,17 @@ export default function PlaygroundIDE() {
                     <Lock size={18} style={{ color: 'var(--accent)' }} className="mb-2" />
                     <div className="text-sm font-semibold mb-1">Log in to execute code</div>
                     <p className="text-xs max-w-sm mb-3" style={{ color: 'var(--muted)' }}>{authGateMsg}</p>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => appStore.startGithubLogin()}
+                        disabled={!state.githubEnabled}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[var(--radius-sm)] border text-xs font-medium cursor-pointer disabled:opacity-50"
+                        style={{ background: 'var(--raised)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                      >
+                        <Github size={13} />
+                        Continue with GitHub
+                      </button>
                       <button
                         type="button"
                         onClick={() => appStore.openAuth('login', authGateMsg, execute)}

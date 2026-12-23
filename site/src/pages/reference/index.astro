@@ -31,7 +31,6 @@ const sections = [
     </aside>
 
     <main class="min-w-0">
-      <div class="text-xs font-code uppercase tracking-wider mb-2" style="color:var(--cyan);">Documentation</div>
       <h1 class="text-4xl font-bold tracking-tight m-0">HolyPHP 2.4.0 Reference</h1>
       <p class="text-base mt-3 mb-8" style="color:var(--secondary);">
         Concise language specification, runtime library index, and toolchain manual. Use <kbd class="px-1.5 py-0.5 rounded border text-xs" style="background:var(--raised);border-color:var(--border);">⌘K</kbd> from any page to jump directly to a function or package.
@@ -39,13 +38,11 @@ const sections = [
 
       <div class="grid sm:grid-cols-2 gap-3 mb-10">
         <a href="/reference/builtins/" class="rounded-[var(--radius-md)] border p-4 no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);color:var(--text);">
-          <div class="font-code text-xs mb-1" style="color:var(--accent);">{builtins.length} functions</div>
-          <div class="font-semibold text-sm">Built-in Function Manual →</div>
+          <div class="font-semibold text-sm">Built-in Function Manual ({builtins.length}) →</div>
           <p class="text-xs mt-1 mb-0" style="color:var(--muted);">php.net-style synopsis, parameter tables, return values, and runnable CodeMirror examples.</p>
         </a>
         <a href="/packages/" class="rounded-[var(--radius-md)] border p-4 no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);color:var(--text);">
-          <div class="font-code text-xs mb-1" style="color:var(--cyan);">{packages.length} packages</div>
-          <div class="font-semibold text-sm">Package Registry Explorer →</div>
+          <div class="font-semibold text-sm">Package Registry Explorer ({packages.length}) →</div>
           <p class="text-xs mt-1 mb-0" style="color:var(--muted);">Auto-extracted classes, methods, functions, and source previews from real .hphp files.</p>
         </a>
       </div>

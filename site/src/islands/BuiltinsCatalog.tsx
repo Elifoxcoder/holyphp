@@ -79,9 +79,6 @@ export default function BuiltinsCatalog({ builtins }: { builtins: BuiltinRow[] }
       <div className="min-w-0">
         <div className="flex flex-wrap items-end justify-between gap-4 mb-5">
           <div>
-            <div className="text-xs font-code uppercase tracking-wider mb-1" style={{ color: 'var(--cyan)' }}>
-              Reference / Builtins
-            </div>
             <h1 className="text-3xl font-bold m-0">Built-in functions</h1>
           </div>
           <span className="font-code text-xs tabular-nums" style={{ color: 'var(--muted)' }}>

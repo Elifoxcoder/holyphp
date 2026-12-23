@@ -270,7 +270,18 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
                   className="inline-flex items-center gap-2 h-8 px-2.5 rounded-[var(--radius-sm)] border text-xs font-medium cursor-pointer"
                   style={{ background: 'var(--accent-soft)', borderColor: 'color-mix(in srgb, var(--accent) 40%, var(--border))', color: 'var(--accent)' }}
                 >
-                  <span className="font-code uppercase">{state.user.username.slice(0, 2)}</span>
+                  {state.user.avatarUrl ? (
+                    <img
+                      src={state.user.avatarUrl}
+                      alt={state.user.username}
+                      className="w-5 h-5 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="font-code uppercase">{state.user.username.slice(0, 2)}</span>
+                  )}
+                  {state.user.avatarUrl && (
+                    <span className="hidden sm:inline max-w-[96px] truncate">{state.user.username}</span>
+                  )}
                 </button>
                 {userMenuOpen && (
                   <div
@@ -473,6 +484,24 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
               >
                 <X size={18} />
               </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => appStore.startGithubLogin()}
+              disabled={!state.githubEnabled}
+              title={state.githubEnabled ? 'Sign in with your GitHub account' : 'GitHub OAuth is not configured on this server'}
+              className="w-full h-10 mb-4 rounded-[var(--radius-sm)] border flex items-center justify-center gap-2 text-sm font-medium cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed hover:border-[var(--border-high)]"
+              style={{ background: 'var(--raised)', borderColor: 'var(--border)', color: 'var(--text)' }}
+            >
+              <Github size={16} />
+              Continue with GitHub
+            </button>
+
+            <div className="flex items-center gap-3 mb-4 text-[11px]" style={{ color: 'var(--muted)' }}>
+              <span className="h-px flex-1" style={{ background: 'var(--border)' }} />
+              <span>or continue with email</span>
+              <span className="h-px flex-1" style={{ background: 'var(--border)' }} />
             </div>
 
             <div className="grid grid-cols-2 gap-1 p-1 rounded-[var(--radius-sm)] mb-4" style={{ background: 'var(--raised)' }}>

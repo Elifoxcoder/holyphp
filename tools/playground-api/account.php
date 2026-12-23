@@ -10,6 +10,8 @@ declare(strict_types=1);
  *   POST   /api/auth/login      { identifier, password }
  *   POST   /api/auth/logout
  *   GET    /api/auth/me
+ *   GET    /api/auth/github     (?next=/path)
+ *   GET    /api/auth/github/callback
  *   GET    /api/progress
  *   POST   /api/progress        { chapters, exercises, quizzes, compiledOnce, achievements }
  *   GET    /api/projects
@@ -18,6 +20,7 @@ declare(strict_types=1);
  */
 
 const HPHP_SESSION_COOKIE = 'hphp_session';
+const HPHP_OAUTH_COOKIE   = 'hphp_oauth_state';
 const HPHP_SESSION_TTL    = 2592000; // 30 days
 const HPHP_MAX_PROJECTS   = 20;
 const HPHP_MAX_PROJ_BYTES = 131072;  // 128 KiB JSON
@@ -52,6 +55,8 @@ function hphp_db(): PDO
             username TEXT NOT NULL UNIQUE COLLATE NOCASE,
             email TEXT NOT NULL UNIQUE COLLATE NOCASE,
             password_hash TEXT NOT NULL,
+            github_id INTEGER,
+            avatar_url TEXT,
             created_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS sessions (
@@ -79,7 +84,161 @@ function hphp_db(): PDO
         );
         CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id);
     ');
+    $cols = [];
+    foreach ($pdo->query('PRAGMA table_info(users)')->fetchAll() as $col) {
+        $cols[(string) $col['name']] = true;
+    }
+    if (!isset($cols['github_id'])) {
+        $pdo->exec('ALTER TABLE users ADD COLUMN github_id INTEGER;');
+    }
+    if (!isset($cols['avatar_url'])) {
+        $pdo->exec('ALTER TABLE users ADD COLUMN avatar_url TEXT;');
+    }
+    $pdo->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_github_id ON users(github_id) WHERE github_id IS NOT NULL;');
     return $pdo;
+}
+
+function hphp_github_client_id(): string
+{
+    return trim((string) (getenv('GITHUB_CLIENT_ID') ?: ''));
+}
+
+function hphp_github_client_secret(): string
+{
+    return trim((string) (getenv('GITHUB_CLIENT_SECRET') ?: ''));
+}
+
+function hphp_github_configured(): bool
+{
+    return hphp_github_client_id() !== '' && hphp_github_client_secret() !== '';
+}
+
+function hphp_github_redirect_uri(): string
+{
+    $env = trim((string) (getenv('GITHUB_REDIRECT_URI') ?: ''));
+    if ($env !== '') {
+        return $env;
+    }
+    $scheme = hphp_is_https() ? 'https' : 'http';
+    $rawHost = (string) ($_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? 'hphp.ch');
+    $host = preg_replace('/[^A-Za-z0-9.:-]/', '', $rawHost) ?: 'hphp.ch';
+    return $scheme . '://' . $host . '/api/auth/github/callback';
+}
+
+function hphp_safe_next(string $raw): string
+{
+    if ($raw === '' || $raw[0] !== '/' || str_starts_with($raw, '//')) {
+        return '/';
+    }
+    if (str_contains($raw, "\r") || str_contains($raw, "\n")) {
+        return '/';
+    }
+    return $raw;
+}
+
+function hphp_append_query(string $url, array $params): string
+{
+    $hashPos = strpos($url, '#');
+    $frag = '';
+    if ($hashPos !== false) {
+        $frag = substr($url, $hashPos);
+        $url = substr($url, 0, $hashPos);
+    }
+    $sep = str_contains($url, '?') ? '&' : '?';
+    return $url . $sep . http_build_query($params) . $frag;
+}
+
+function hphp_redirect(string $url): void
+{
+    header('Location: ' . $url, true, 302);
+    exit;
+}
+
+function hphp_http_json(string $url, array $headers, ?string $postBody = null): ?array
+{
+    $raw = false;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return null;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT        => 10,
+            CURLOPT_HTTPHEADER     => $headers,
+            CURLOPT_FOLLOWLOCATION => false,
+        ]);
+        if ($postBody !== null) {
+            curl_setopt($ch, CURLOPT_POST, true);
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $postBody);
+        }
+        $raw = curl_exec($ch);
+        curl_close($ch);
+    } else {
+        $http = [
+            'method'        => $postBody !== null ? 'POST' : 'GET',
+            'header'        => implode("\r\n", $headers),
+            'timeout'       => 10,
+            'ignore_errors' => true,
+        ];
+        if ($postBody !== null) {
+            $http['content'] = $postBody;
+        }
+        $ctx = stream_context_create(['http' => $http]);
+        $raw = @file_get_contents($url, false, $ctx);
+    }
+    if (!is_string($raw) || $raw === '') {
+        return null;
+    }
+    $decoded = json_decode($raw, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+function hphp_create_session(PDO $pdo, int $userId): void
+{
+    $now = time();
+    $token = bin2hex(random_bytes(32));
+    $exp = $now + HPHP_SESSION_TTL;
+    $pdo->prepare('DELETE FROM sessions WHERE expires_at < ?')->execute([$now]);
+    $pdo->prepare('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+        ->execute([$token, $userId, $exp, $now]);
+    hphp_set_session_cookie($token, $exp);
+}
+
+function hphp_unique_username(PDO $pdo, string $preferred): string
+{
+    $base = (string) preg_replace('/[^A-Za-z0-9_-]/', '_', $preferred);
+    $base = trim($base, '_');
+    if (strlen($base) < 3) {
+        $base = 'gh_user';
+    }
+    if (strlen($base) > 20) {
+        $base = substr($base, 0, 20);
+    }
+    $chk = $pdo->prepare('SELECT 1 FROM users WHERE username = ? LIMIT 1');
+    $chk->execute([$base]);
+    if (!$chk->fetch()) {
+        return $base;
+    }
+    for ($i = 0; $i < 12; $i++) {
+        $cand = substr($base, 0, 18) . '_' . random_int(100, 9999);
+        $chk->execute([$cand]);
+        if (!$chk->fetch()) {
+            return $cand;
+        }
+    }
+    return 'gh_' . bin2hex(random_bytes(4));
+}
+
+function hphp_clear_oauth_cookie(): void
+{
+    setcookie(HPHP_OAUTH_COOKIE, '', [
+        'expires'  => time() - 3600,
+        'path'     => '/',
+        'secure'   => hphp_is_https(),
+        'httponly' => true,
+        'samesite' => 'Lax',
+    ]);
 }
 
 function hphp_is_https(): bool
@@ -121,7 +280,7 @@ function hphp_current_user(): ?array
     try {
         $pdo = hphp_db();
         $stmt = $pdo->prepare('
-            SELECT u.id, u.username, u.email, u.created_at
+            SELECT u.id, u.username, u.email, u.avatar_url, u.github_id, u.created_at
             FROM sessions s
             JOIN users u ON u.id = s.user_id
             WHERE s.token = ? AND s.expires_at > ?
@@ -132,6 +291,8 @@ function hphp_current_user(): ?array
             'id' => (int) $row['id'],
             'username' => (string) $row['username'],
             'email' => (string) $row['email'],
+            'avatarUrl' => !empty($row['avatar_url']) ? (string) $row['avatar_url'] : null,
+            'hasGithub' => $row['github_id'] !== null && $row['github_id'] !== '',
             'createdAt' => (int) $row['created_at'],
         ] : null;
     } catch (Throwable $e) {
@@ -311,15 +472,169 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
     }
 
     if ($path === '/api/auth/me' && $method === 'GET') {
+        $providers = ['github' => hphp_github_configured()];
         $user = hphp_current_user();
         if ($user === null) {
-            hphp_respond(['authenticated' => false, 'user' => null, 'progress' => null]);
+            hphp_respond(['authenticated' => false, 'user' => null, 'progress' => null, 'providers' => $providers]);
         }
         hphp_respond([
             'authenticated' => true,
             'user' => $user,
             'progress' => hphp_load_progress($user['id']),
+            'providers' => $providers,
         ]);
+    }
+
+    if ($path === '/api/auth/github' && $method === 'GET') {
+        $next = hphp_safe_next((string) ($_GET['next'] ?? '/'));
+        if (!hphp_github_configured()) {
+            hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_not_configured']));
+        }
+        $state = bin2hex(random_bytes(24));
+        $cookieVal = rtrim(strtr(base64_encode((string) json_encode(['state' => $state, 'next' => $next])), '+/', '-_'), '=');
+        setcookie(HPHP_OAUTH_COOKIE, $cookieVal, [
+            'expires'  => time() + 600,
+            'path'     => '/',
+            'secure'   => hphp_is_https(),
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
+        $authUrl = 'https://github.com/login/oauth/authorize?' . http_build_query([
+            'client_id'    => hphp_github_client_id(),
+            'redirect_uri' => hphp_github_redirect_uri(),
+            'scope'        => 'read:user user:email',
+            'state'        => $state,
+        ]);
+        hphp_redirect($authUrl);
+    }
+
+    if ($path === '/api/auth/github/callback' && $method === 'GET') {
+        $rawCookie = (string) ($_COOKIE[HPHP_OAUTH_COOKIE] ?? '');
+        hphp_clear_oauth_cookie();
+        $expectedState = '';
+        $next = '/';
+        if ($rawCookie !== '') {
+            $b64 = strtr($rawCookie, '-_', '+/');
+            $pad = strlen($b64) % 4;
+            if ($pad !== 0) {
+                $b64 .= str_repeat('=', 4 - $pad);
+            }
+            $decodedCookie = json_decode((string) base64_decode($b64, true), true);
+            if (is_array($decodedCookie)) {
+                $expectedState = (string) ($decodedCookie['state'] ?? '');
+                $next = hphp_safe_next((string) ($decodedCookie['next'] ?? '/'));
+            }
+        }
+        if (!empty($_GET['error'])) {
+            hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_denied']));
+        }
+        $code = (string) ($_GET['code'] ?? '');
+        $state = (string) ($_GET['state'] ?? '');
+        if ($code === '' || $expectedState === '' || !hash_equals($expectedState, $state)) {
+            hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_state']));
+        }
+        if (!hphp_github_configured()) {
+            hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_not_configured']));
+        }
+
+        $tok = hphp_http_json(
+            'https://github.com/login/oauth/access_token',
+            [
+                'Accept: application/json',
+                'Content-Type: application/x-www-form-urlencoded',
+                'User-Agent: HolyPHP-Web/2.4',
+            ],
+            http_build_query([
+                'client_id'     => hphp_github_client_id(),
+                'client_secret' => hphp_github_client_secret(),
+                'code'          => $code,
+                'redirect_uri'  => hphp_github_redirect_uri(),
+            ])
+        );
+        $accessToken = is_array($tok) ? (string) ($tok['access_token'] ?? '') : '';
+        if ($accessToken === '') {
+            hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_token']));
+        }
+
+        $ghHeaders = [
+            'Authorization: Bearer ' . $accessToken,
+            'Accept: application/vnd.github+json',
+            'User-Agent: HolyPHP-Web/2.4',
+        ];
+        $gh = hphp_http_json('https://api.github.com/user', $ghHeaders);
+        $githubId = is_array($gh) ? (int) ($gh['id'] ?? 0) : 0;
+        $login = is_array($gh) ? trim((string) ($gh['login'] ?? '')) : '';
+        $avatarUrl = is_array($gh) ? trim((string) ($gh['avatar_url'] ?? '')) : '';
+        $email = is_array($gh) ? strtolower(trim((string) ($gh['email'] ?? ''))) : '';
+        $emailVerified = false;
+        if ($githubId <= 0 || $login === '') {
+            hphp_redirect(hphp_append_query($next, ['auth_error' => 'github_profile']));
+        }
+
+        if ($email === '') {
+            $emails = hphp_http_json('https://api.github.com/user/emails', $ghHeaders);
+            if (is_array($emails)) {
+                $fallback = '';
+                foreach ($emails as $entry) {
+                    if (!is_array($entry) || empty($entry['email']) || empty($entry['verified'])) {
+                        continue;
+                    }
+                    $addr = strtolower(trim((string) $entry['email']));
+                    if (!empty($entry['primary'])) {
+                        $email = $addr;
+                        $emailVerified = true;
+                        break;
+                    }
+                    if ($fallback === '') {
+                        $fallback = $addr;
+                    }
+                }
+                if ($email === '' && $fallback !== '') {
+                    $email = $fallback;
+                    $emailVerified = true;
+                }
+            }
+        }
+        if ($email === '') {
+            $email = $githubId . '+' . $login . '@users.noreply.github.com';
+            $emailVerified = false;
+        }
+
+        $pdo = hphp_db();
+        $stmt = $pdo->prepare('SELECT id, username, email FROM users WHERE github_id = ? LIMIT 1');
+        $stmt->execute([$githubId]);
+        $existing = $stmt->fetch();
+        if ($existing) {
+            $userId = (int) $existing['id'];
+            $pdo->prepare('UPDATE users SET avatar_url = ? WHERE id = ?')->execute([$avatarUrl !== '' ? $avatarUrl : null, $userId]);
+        } else {
+            $linked = false;
+            if ($emailVerified) {
+                $byEmail = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
+                $byEmail->execute([$email]);
+                $emailRow = $byEmail->fetch();
+                if ($emailRow) {
+                    $userId = (int) $emailRow['id'];
+                    $pdo->prepare('UPDATE users SET github_id = ?, avatar_url = ? WHERE id = ?')
+                        ->execute([$githubId, $avatarUrl !== '' ? $avatarUrl : null, $userId]);
+                    $linked = true;
+                }
+            }
+            if (!$linked) {
+                $chkEmail = $pdo->prepare('SELECT 1 FROM users WHERE email = ? LIMIT 1');
+                $chkEmail->execute([$email]);
+                if ($chkEmail->fetch()) {
+                    $email = $githubId . '+' . $login . '@users.noreply.github.com';
+                }
+                $username = hphp_unique_username($pdo, $login);
+                $ins = $pdo->prepare('INSERT INTO users (username, email, password_hash, github_id, avatar_url, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+                $ins->execute([$username, $email, '', $githubId, $avatarUrl !== '' ? $avatarUrl : null, time()]);
+                $userId = (int) $pdo->lastInsertId();
+            }
+        }
+
+        hphp_create_session($pdo, $userId);
+        hphp_redirect(hphp_append_query($next, ['auth_ok' => 'github']));
     }
 
     if ($path === '/api/auth/register' && $method === 'POST') {
@@ -351,15 +666,11 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
         $ins->execute([$username, $email, $hash, $now]);
         $userId = (int) $pdo->lastInsertId();
 
-        $token = bin2hex(random_bytes(32));
-        $exp = $now + HPHP_SESSION_TTL;
-        $pdo->prepare('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-            ->execute([$token, $userId, $exp, $now]);
-        hphp_set_session_cookie($token, $exp);
+        hphp_create_session($pdo, $userId);
 
         hphp_respond([
             'success' => true,
-            'user' => ['id' => $userId, 'username' => $username, 'email' => $email, 'createdAt' => $now],
+            'user' => ['id' => $userId, 'username' => $username, 'email' => $email, 'avatarUrl' => null, 'hasGithub' => false, 'createdAt' => $now],
             'progress' => hphp_empty_progress(),
         ], 201);
     }
@@ -373,21 +684,18 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
         }
 
         $pdo = hphp_db();
-        $stmt = $pdo->prepare('SELECT id, username, email, password_hash, created_at FROM users WHERE email = ? OR username = ? LIMIT 1');
+        $stmt = $pdo->prepare('SELECT id, username, email, password_hash, avatar_url, github_id, created_at FROM users WHERE email = ? OR username = ? LIMIT 1');
         $stmt->execute([$identifier, $identifier]);
         $row = $stmt->fetch();
+        if ($row && (string) $row['password_hash'] === '') {
+            hphp_respond(['success' => false, 'error' => 'This account uses GitHub sign-in. Click "Continue with GitHub".'], 401);
+        }
         if (!$row || !password_verify($password, (string) $row['password_hash'])) {
             hphp_respond(['success' => false, 'error' => 'Invalid username/email or password.'], 401);
         }
 
-        $now = time();
         $userId = (int) $row['id'];
-        $token = bin2hex(random_bytes(32));
-        $exp = $now + HPHP_SESSION_TTL;
-        $pdo->prepare('DELETE FROM sessions WHERE expires_at < ?')->execute([$now]);
-        $pdo->prepare('INSERT INTO sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
-            ->execute([$token, $userId, $exp, $now]);
-        hphp_set_session_cookie($token, $exp);
+        hphp_create_session($pdo, $userId);
 
         hphp_respond([
             'success' => true,
@@ -395,6 +703,8 @@ function hphp_handle_account_routes(string $path, string $method, string $ip): b
                 'id' => $userId,
                 'username' => (string) $row['username'],
                 'email' => (string) $row['email'],
+                'avatarUrl' => !empty($row['avatar_url']) ? (string) $row['avatar_url'] : null,
+                'hasGithub' => $row['github_id'] !== null && $row['github_id'] !== '',
                 'createdAt' => (int) $row['created_at'],
             ],
             'progress' => hphp_load_progress($userId),

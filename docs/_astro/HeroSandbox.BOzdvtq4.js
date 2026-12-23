@@ -1,4 +1,4 @@
-import{j as e}from"./createLucideIcon.8obMBf1X.js";import{r as t}from"./index.BSQ5xiZn.js";import{P as w,C as N,b as S}from"./bridge.cty78If3.js";import{a as l}from"./appStore.CPYxR7Ed.js";import{F as H}from"./file-code.mOoCyLm_.js";import{T as $}from"./terminal.KRrhB4Os.js";import{C as P}from"./check.WVtnnZGY.js";import{C as E}from"./copy.BqfVRSuQ.js";import{A as R}from"./arrow-up-right.CK8i77c9.js";import"./packages.Bc1Ma_nl.js";const O=`// Compiled straight to native machine code
+import{j as e}from"./createLucideIcon.8obMBf1X.js";import{r as t}from"./index.BSQ5xiZn.js";import{P as w,C as N,b as S}from"./bridge.DBUGmC0D.js";import{a as l}from"./appStore.BRHBjywU.js";import{F as H}from"./file-code.mOoCyLm_.js";import{T as $}from"./terminal.KRrhB4Os.js";import{C as P}from"./check.WVtnnZGY.js";import{C as E}from"./copy.BqfVRSuQ.js";import{A as R}from"./arrow-up-right.CK8i77c9.js";import"./packages.Bc1Ma_nl.js";const O=`// Compiled straight to native machine code
 function greet(string $name, int $year): string {
     return "Hello, {$name}! Built with HolyPHP in {$year}.";
 }

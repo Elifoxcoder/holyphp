@@ -28,9 +28,6 @@ export default function LearnIndex({ units }: { units: UnitGroup[] }) {
   return (
     <div className="mx-auto max-w-[1240px] px-4 sm:px-6 py-12 grid gap-10 lg:grid-cols-[minmax(0,1fr)_300px] items-start">
       <div>
-        <div className="text-xs font-code uppercase tracking-wider mb-2" style={{ color: 'var(--cyan)' }}>
-          Interactive Course · 6 Units · {totalLessons} Lessons
-        </div>
         <h1 className="text-4xl font-bold tracking-tight m-0">Learn HolyPHP</h1>
         <p className="text-base mt-3 mb-8 max-w-2xl" style={{ color: 'var(--secondary)' }}>
           Learn by editing and running real compiled code. Each unit pairs concise explanations with interactive visualizers, Python/PHP comparisons, and guided exercises.
