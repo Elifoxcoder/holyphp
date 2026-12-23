@@ -170,11 +170,11 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
           <div className="flex items-center gap-6 min-w-0">
             <a
               href="/"
+              aria-label="HolyPHP Home"
               className="flex items-center gap-2.5 shrink-0 no-underline"
               style={{ color: 'var(--text)' }}
             >
-              <img src="/images/hphp-logo.png" alt="HolyPHP" className="hphp-mark h-7 w-auto object-contain" />
-              <span className="font-display font-bold tracking-tight text-[15px]">HolyPHP</span>
+              <img src="/images/hphp-logo.png" alt="HolyPHP" className={`hphp-mark ${slim ? 'h-7' : 'h-9'} w-auto object-contain`} />
               <span
                 className="hidden sm:inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-code border"
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--muted)' }}
@@ -481,7 +481,7 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
           >
             <div className="flex items-start justify-between gap-3 mb-4">
               <div>
-                <img src="/images/hphp-logo.png" alt="HolyPHP" className="hphp-mark h-7 w-auto object-contain mb-2" />
+                <img src="/images/hphp-logo.png" alt="HolyPHP" className="hphp-mark h-8 w-auto object-contain mb-2" />
                 <h2 className="text-xl font-bold m-0">{state.authMode === 'register' ? 'Create account' : 'Log in'}</h2>
                 <p className="text-xs mt-1 m-0" style={{ color: 'var(--muted)' }}>{state.authReason}</p>
               </div>
