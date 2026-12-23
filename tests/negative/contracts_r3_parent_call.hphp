@@ -1,0 +1,10 @@
+<?hphp
+class Base {
+    //@ in $x > 0
+    public function work(int $x): int { return $x; }
+}
+class Child extends Base {
+    public function work(int $x): int { return parent::work(-1); }
+}
+$c = new Child();
+echo strval($c->work(5)) . "\n";

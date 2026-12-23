@@ -152,6 +152,7 @@ class CtCtx {
     public int $errors;
     public AstFn $cur_fn;
     public array $cur_out; // [AstContract]
+    public array $cur_globals; // [string]
     public bool $has_any_contract;
     public int $eval_depth;
 
@@ -159,6 +160,7 @@ class CtCtx {
         $this->errors = 0;
         $this->cur_fn = null;
         $this->cur_out = [];
+        $this->cur_globals = [];
         $this->has_any_contract = false;
         $this->eval_depth = 0;
     }
@@ -894,9 +896,24 @@ fn ct_cmp_float_bounds(CtVal $lv, int $op, CtVal $rv): int {
     return CT_UNKNOWN();
 }
 
+fn ct_fill_float_from_int(CtVal $v): void {
+    if (!$v->has_flo && $v->has_lo) {
+        $v->has_flo = true;
+        $v->flo = floatval($v->lo);
+        $v->flo_strict = false;
+    }
+    if (!$v->has_fhi && $v->has_hi) {
+        $v->has_fhi = true;
+        $v->fhi = floatval($v->hi);
+        $v->fhi_strict = false;
+    }
+}
+
 fn ct_cmp_bounds(CtVal $lv, int $op, CtVal $rv): int {
-    // Float interval comparison if either operand carries float bounds
+    // Float interval comparison if either operand carries float bounds (incl. mixed int/float)
     if ($lv->has_flo || $lv->has_fhi || $rv->has_flo || $rv->has_fhi) {
+        ct_fill_float_from_int($lv);
+        ct_fill_float_from_int($rv);
         $fr = ct_cmp_float_bounds($lv, $op, $rv);
         if ($fr != CT_UNKNOWN()) {
             return $fr;
@@ -1010,7 +1027,11 @@ fn ct_eval_call_val(CtEnv $e, AstExpr $ex, CtVal $out): void {
 }
 
 fn ct_eval_callee_out_val(CtEnv $e, AstExpr $call, AstFn $callee, CtVal $out): void {
+    global $g_ct_eval_depth;
     if ($callee == null || count($callee->contracts) == 0) {
+        return;
+    }
+    if ($g_ct_eval_depth >= 4) {
         return;
     }
     $has_out = false;
@@ -1023,13 +1044,64 @@ fn ct_eval_callee_out_val(CtEnv $e, AstExpr $call, AstFn $callee, CtVal $out): v
         }
     }
     if (!$has_out) { return; }
+    $g_ct_eval_depth = $g_ct_eval_depth + 1;
     $tmp = ct_env_clone($e);
     ct_assume_callee_out_fn($tmp, $call, $callee, '$#call_res');
     $b = ct_find_bound($tmp, '$#call_res');
     ct_apply_bound($out, $b);
+    $g_ct_eval_depth = $g_ct_eval_depth - 1;
+}
+
+fn ct_eval_arith_float(int $tk, CtVal $lv, CtVal $rv, CtVal $out): void {
+    ct_fill_float_from_int($lv);
+    ct_fill_float_from_int($rv);
+    if ($tk == TOK_PLUS()) {
+        if ($lv->has_flo && $rv->has_flo) {
+            $out->has_flo = true;
+            $out->flo = $lv->flo + $rv->flo;
+            $out->flo_strict = $lv->flo_strict || $rv->flo_strict;
+        }
+        if ($lv->has_fhi && $rv->has_fhi) {
+            $out->has_fhi = true;
+            $out->fhi = $lv->fhi + $rv->fhi;
+            $out->fhi_strict = $lv->fhi_strict || $rv->fhi_strict;
+        }
+    } elseif ($tk == TOK_MINUS()) {
+        if ($lv->has_flo && $rv->has_fhi) {
+            $out->has_flo = true;
+            $out->flo = $lv->flo - $rv->fhi;
+            $out->flo_strict = $lv->flo_strict || $rv->fhi_strict;
+        }
+        if ($lv->has_fhi && $rv->has_flo) {
+            $out->has_fhi = true;
+            $out->fhi = $lv->fhi - $rv->flo;
+            $out->fhi_strict = $lv->fhi_strict || $rv->flo_strict;
+        }
+    } elseif ($tk == TOK_STAR()) {
+        $l_ex = $lv->has_flo && $lv->has_fhi && !$lv->flo_strict && !$lv->fhi_strict && $lv->flo == $lv->fhi;
+        $r_ex = $rv->has_flo && $rv->has_fhi && !$rv->flo_strict && !$rv->fhi_strict && $rv->flo == $rv->fhi;
+        if ($l_ex && $r_ex) {
+            $fp = $lv->flo * $rv->flo;
+            $out->has_flo = true; $out->flo = $fp; $out->flo_strict = false;
+            $out->has_fhi = true; $out->fhi = $fp; $out->fhi_strict = false;
+        } elseif ($lv->has_flo && $lv->flo >= 0.0 && $rv->has_flo && $rv->flo >= 0.0) {
+            $out->has_flo = true;
+            $out->flo = $lv->flo * $rv->flo;
+            $strict_lo = ($lv->flo_strict && $rv->flo > 0.0) || ($rv->flo_strict && $lv->flo > 0.0) || ($lv->flo_strict && $rv->flo_strict);
+            $out->flo_strict = $strict_lo;
+            if ($lv->has_fhi && $rv->has_fhi) {
+                $out->has_fhi = true;
+                $out->fhi = $lv->fhi * $rv->fhi;
+                $out->fhi_strict = ($lv->fhi_strict && $rv->fhi > 0.0) || ($rv->fhi_strict && $lv->fhi > 0.0);
+            }
+        }
+    }
 }
 
 fn ct_eval_arith(CtEnv $e, int $tk, CtVal $lv, CtVal $rv, CtVal $out): void {
+    if ($lv->has_flo || $lv->has_fhi || $rv->has_flo || $rv->has_fhi) {
+        ct_eval_arith_float($tk, $lv, $rv, $out);
+    }
     if ($tk == TOK_PLUS()) {
         if ($lv->has_lo && $rv->has_lo) { $out->has_lo = true; $out->lo = $lv->lo + $rv->lo; }
         if ($lv->has_hi && $rv->has_hi) { $out->has_hi = true; $out->hi = $lv->hi + $rv->hi; }
@@ -1063,6 +1135,20 @@ fn ct_eval_arith(CtEnv $e, int $tk, CtVal $lv, CtVal $rv, CtVal $out): void {
             if ($lv->has_hi && $rv->has_hi) {
                 $out->has_hi = true;
                 $out->hi = $lv->hi * $rv->hi;
+            }
+        }
+    } elseif ($tk == TOK_PERCENT()) {
+        if ($lv->has_lo && $lv->has_hi && $lv->lo == $lv->hi &&
+            $rv->has_lo && $rv->has_hi && $rv->lo == $rv->hi && $rv->lo != 0) {
+            $rm = $lv->lo % $rv->lo;
+            $out->has_lo = true; $out->lo = $rm;
+            $out->has_hi = true; $out->hi = $rm;
+        } elseif ($lv->has_lo && $lv->lo >= 0 && $rv->has_lo && $rv->lo >= 1) {
+            $out->has_lo = true;
+            $out->lo = 0;
+            if ($rv->has_hi) {
+                $out->has_hi = true;
+                $out->hi = $rv->hi - 1;
             }
         }
     }
@@ -1200,7 +1286,57 @@ fn ct_eval(CtEnv $e, AstExpr $ex): CtVal {
         ct_eval_callee_out_val($e, $ex, $ex->target_fn, $out);
         return $out;
     }
+    if ($k == EX_MATCH()) {
+        $has_arm = false;
+        $nm = count($ex->cases);
+        for ($i = 0; $i < $nm; $i++) {
+            $mc: AstMatchCase = $ex->cases[$i];
+            if ($mc == null || $mc->body == null) { continue; }
+            $av = ct_eval($e, $mc->body);
+            if (!$has_arm) {
+                $out->has_lo = $av->has_lo; $out->lo = $av->lo;
+                $out->has_hi = $av->has_hi; $out->hi = $av->hi;
+                $out->has_flo = $av->has_flo; $out->flo = $av->flo; $out->flo_strict = $av->flo_strict;
+                $out->has_fhi = $av->has_fhi; $out->fhi = $av->fhi; $out->fhi_strict = $av->fhi_strict;
+                $out->not_null = $av->not_null;
+                $has_arm = true;
+            } else {
+                if ($out->has_lo && $av->has_lo) { if ($av->lo < $out->lo) { $out->lo = $av->lo; } } else { $out->has_lo = false; }
+                if ($out->has_hi && $av->has_hi) { if ($av->hi > $out->hi) { $out->hi = $av->hi; } } else { $out->has_hi = false; }
+                if ($out->has_flo && $av->has_flo) {
+                    if ($av->flo < $out->flo) { $out->flo = $av->flo; $out->flo_strict = $av->flo_strict; }
+                    elseif ($av->flo == $out->flo) { $out->flo_strict = $out->flo_strict && $av->flo_strict; }
+                } else { $out->has_flo = false; }
+                if ($out->has_fhi && $av->has_fhi) {
+                    if ($av->fhi > $out->fhi) { $out->fhi = $av->fhi; $out->fhi_strict = $av->fhi_strict; }
+                    elseif ($av->fhi == $out->fhi) { $out->fhi_strict = $out->fhi_strict && $av->fhi_strict; }
+                } else { $out->has_fhi = false; }
+                $out->not_null = $out->not_null && $av->not_null;
+            }
+        }
+        if ($ex->third != null) {
+            $dv = ct_eval($e, $ex->third);
+            if (!$has_arm) {
+                $out->has_lo = $dv->has_lo; $out->lo = $dv->lo;
+                $out->has_hi = $dv->has_hi; $out->hi = $dv->hi;
+                $out->not_null = $dv->not_null;
+            } else {
+                if ($out->has_lo && $dv->has_lo) { if ($dv->lo < $out->lo) { $out->lo = $dv->lo; } } else { $out->has_lo = false; }
+                if ($out->has_hi && $dv->has_hi) { if ($dv->hi > $out->hi) { $out->hi = $dv->hi; } } else { $out->has_hi = false; }
+                $out->not_null = $out->not_null && $dv->not_null;
+            }
+        }
+        return $out;
+    }
     if ($k == EX_BIN() && $ex->op != null) {
+        if ($ex->op->kind == TOK_QUESTIONQUESTION() || $ex->is_nullcoal) {
+            $lv = ct_eval($e, $ex->left);
+            $rv = ct_eval($e, $ex->right);
+            $out->not_null = $lv->not_null || $rv->not_null;
+            if ($lv->has_lo && $rv->has_lo) { $out->has_lo = true; $out->lo = $lv->lo < $rv->lo ? $lv->lo : $rv->lo; }
+            if ($lv->has_hi && $rv->has_hi) { $out->has_hi = true; $out->hi = $lv->hi > $rv->hi ? $lv->hi : $rv->hi; }
+            return $out;
+        }
         $lv = ct_eval($e, $ex->left);
         $rv = ct_eval($e, $ex->right);
         ct_eval_arith($e, $ex->op->kind, $lv, $rv, $out);
@@ -1284,6 +1420,24 @@ fn ct_prove(CtEnv $e, AstExpr $ex): int {
             if ($op == CT_OP_EQ() && strlen($rv->key) > 0 && $lv->has_lo && $lv->has_hi && $lv->lo == $lv->hi) {
                 if (ct_bound_neq_int(ct_find_bound($e, $rv->key), $lv->lo)) {
                     return CT_FALSE();
+                }
+            }
+            // Symbolic offset comparison: $a - c < $b when $a <= $b and c >= 1
+            if ($ex->left != null && $ex->left->kind == EX_BIN() && $ex->left->op != null &&
+                $ex->left->op->kind == TOK_MINUS() && strlen($rv->key) > 0) {
+                $lk_off = ct_term_key($ex->left->left);
+                $cv_off = ct_eval($e, $ex->left->right);
+                if (strlen($lk_off) > 0 && $cv_off->has_lo && $cv_off->lo >= 1) {
+                    if (($op == CT_OP_LT() || $op == CT_OP_LE()) && ct_rel_holds($e, $lk_off, CT_OP_LE(), $rv->key)) {
+                        return CT_TRUE();
+                    }
+                } elseif (strlen($lk_off) > 0 && $cv_off->has_lo && $cv_off->lo >= 0) {
+                    if ($op == CT_OP_LE() && ct_rel_holds($e, $lk_off, CT_OP_LE(), $rv->key)) {
+                        return CT_TRUE();
+                    }
+                    if ($op == CT_OP_LT() && ct_rel_holds($e, $lk_off, CT_OP_LT(), $rv->key)) {
+                        return CT_TRUE();
+                    }
                 }
             }
             // Symbolic relation lookup (incl. 1-hop transitivity)
@@ -1426,7 +1580,74 @@ fn ct_assume(CtEnv $e, AstExpr $ex, bool $neg): void {
 // Section 6: Flow-Sensitive Checker
 // =====================================================================
 
+fn ct_bind_assign_rel_facts(CtEnv $e, string $dst_key, AstExpr $rhs): void {
+    if ($rhs == null || $rhs->kind != EX_BIN() || $rhs->op == null) { return; }
+    $tk = $rhs->op->kind;
+    $lk = ct_term_key($rhs->left);
+    $rk = ct_term_key($rhs->right);
+    if ($tk == TOK_MINUS()) {
+        if (strlen($lk) > 0 && strlen($rk) > 0 && !ct_key_mentions($lk, $dst_key) && !ct_key_mentions($rk, $dst_key)) {
+            array_push($e->diffs, new CtDiff($dst_key, $lk, $rk));
+        }
+        if (strlen($lk) > 0 && !ct_key_mentions($lk, $dst_key)) {
+            $rv2 = ct_eval($e, $rhs->right);
+            if ($rv2->has_lo && $rv2->lo >= 1) {
+                ct_add_rel($e, $dst_key, CT_OP_LT(), $lk);
+                ct_add_rel($e, $lk, CT_OP_GT(), $dst_key);
+            } elseif ($rv2->has_lo && $rv2->lo >= 0) {
+                ct_add_rel($e, $dst_key, CT_OP_LE(), $lk);
+                ct_add_rel($e, $lk, CT_OP_GE(), $dst_key);
+            }
+        }
+        return;
+    }
+    if ($tk == TOK_PLUS()) {
+        if (strlen($lk) > 0 && !ct_key_mentions($lk, $dst_key)) {
+            $rv2 = ct_eval($e, $rhs->right);
+            if ($rv2->has_lo && $rv2->lo >= 1) {
+                ct_add_rel($e, $dst_key, CT_OP_GT(), $lk);
+                ct_add_rel($e, $lk, CT_OP_LT(), $dst_key);
+            } elseif ($rv2->has_lo && $rv2->lo >= 0) {
+                ct_add_rel($e, $dst_key, CT_OP_GE(), $lk);
+                ct_add_rel($e, $lk, CT_OP_LE(), $dst_key);
+            }
+            // Midpoint pattern: $dst = $a + intdiv($b - $a, $c) where $c >= 1 && $b >= $a => $a <= $dst <= $b
+            $r = $rhs->right;
+            if ($r != null && $r->kind == EX_CALL() && $r->callee != null &&
+                $r->callee->kind == EX_VAR() && $r->callee->name === "intdiv" && count($r->args) == 2) {
+                $num: AstExpr = $r->args[0];
+                $den_v = ct_eval($e, $r->args[1]);
+                if ($num != null && $num->kind == EX_BIN() && $num->op != null &&
+                    $num->op->kind == TOK_MINUS() && $den_v->has_lo && $den_v->lo >= 1) {
+                    $nak = ct_term_key($num->right);
+                    $nbk = ct_term_key($num->left);
+                    if ($nak === $lk && strlen($nbk) > 0 && ct_rel_holds($e, $nbk, CT_OP_GE(), $lk)) {
+                        ct_add_rel($e, $dst_key, CT_OP_GE(), $lk);
+                        ct_add_rel($e, $lk, CT_OP_LE(), $dst_key);
+                        ct_add_rel($e, $dst_key, CT_OP_LE(), $nbk);
+                        ct_add_rel($e, $nbk, CT_OP_GE(), $dst_key);
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if ($tk == TOK_PERCENT()) {
+        $lv2 = ct_eval($e, $rhs->left);
+        $rv2 = ct_eval($e, $rhs->right);
+        if ($lv2->has_lo && $lv2->lo >= 0 && $rv2->has_lo && $rv2->lo >= 1) {
+            ct_add_lo($e, $dst_key, 0);
+            if (strlen($rk) > 0 && !ct_key_mentions($rk, $dst_key)) {
+                ct_add_rel($e, $dst_key, CT_OP_LT(), $rk);
+                ct_add_rel($e, $rk, CT_OP_GT(), $dst_key);
+            }
+        }
+    }
+}
+
 fn ct_bind_assign_facts(CtEnv $e, string $dst_key, AstExpr $rhs, CtVal $rv): void {
+    // Evaluate RHS relational facts BEFORE killing dst_key (for expressions like $return = $lo + intdiv($hi - $lo, 2))
+    $pre_env = ct_env_clone($e);
     ct_env_kill($e, $dst_key);
     if (strlen($dst_key) == 0) { return; }
     if ($rv->has_lo) { ct_add_lo($e, $dst_key, $rv->lo); }
@@ -1456,11 +1677,18 @@ fn ct_bind_assign_facts(CtEnv $e, string $dst_key, AstExpr $rhs, CtVal $rv): voi
         ct_add_lo($e, $zk, $al);
         ct_add_hi($e, $zk, $al);
     }
-    if ($rhs != null && $rhs->kind == EX_BIN() && $rhs->op != null && $rhs->op->kind == TOK_MINUS()) {
-        $lk = ct_term_key($rhs->left);
-        $rk = ct_term_key($rhs->right);
-        if (strlen($lk) > 0 && strlen($rk) > 0 && !ct_key_mentions($lk, $dst_key) && !ct_key_mentions($rk, $dst_key)) {
-            array_push($e->diffs, new CtDiff($dst_key, $lk, $rk));
+    ct_bind_assign_rel_facts($e, $dst_key, $rhs);
+    // Keep pre_env check for midpoint/modulo when dst_key shadowed a term on RHS
+    if ($rhs != null && $rhs->kind == EX_BIN() && $rhs->op != null && $rhs->op->kind == TOK_PERCENT()) {
+        $lvp = ct_eval($pre_env, $rhs->left);
+        $rvp = ct_eval($pre_env, $rhs->right);
+        $rkp = ct_term_key($rhs->right);
+        if ($lvp->has_lo && $lvp->lo >= 0 && $rvp->has_lo && $rvp->lo >= 1) {
+            ct_add_lo($e, $dst_key, 0);
+            if (strlen($rkp) > 0 && !ct_key_mentions($rkp, $dst_key)) {
+                ct_add_rel($e, $dst_key, CT_OP_LT(), $rkp);
+                ct_add_rel($e, $rkp, CT_OP_GT(), $dst_key);
+            }
         }
     }
 }
@@ -1613,7 +1841,167 @@ fn ct_expr_mutates_this(AstExpr $ex): bool {
     for ($i = 0; $i < $ne; $i++) {
         if (ct_expr_mutates_this($ex->elems[$i])) { return true; }
     }
+    $nt = count($ex->tpl_exprs);
+    for ($i = 0; $i < $nt; $i++) {
+        if (ct_expr_mutates_this($ex->tpl_exprs[$i])) { return true; }
+    }
+    $nk = count($ex->keys);
+    for ($i = 0; $i < $nk; $i++) {
+        if (ct_expr_mutates_this($ex->keys[$i])) { return true; }
+    }
+    $nv = count($ex->vals);
+    for ($i = 0; $i < $nv; $i++) {
+        if (ct_expr_mutates_this($ex->vals[$i])) { return true; }
+    }
+    if ($ex->callee != null && $ex->callee->kind != EX_VAR() && ct_expr_mutates_this($ex->callee)) {
+        return true;
+    }
     return false;
+}
+
+fn ct_collect_eq_aliases(CtEnv $e, string $key): array {
+    $out = [];
+    if (strlen($key) == 0) { return $out; }
+    $nr = count($e->rels);
+    for ($i = 0; $i < $nr; $i++) {
+        $r: CtRel = $e->rels[$i];
+        if ($r->op == CT_OP_EQ()) {
+            if ($r->lhs === $key && $r->rhs !== $key) {
+                array_push($out, $r->rhs);
+            } elseif ($r->rhs === $key && $r->lhs !== $key) {
+                array_push($out, $r->lhs);
+            }
+        }
+    }
+    return $out;
+}
+
+fn ct_kill_field_on_aliases(CtEnv $e, AstExpr $field_expr): void {
+    if ($field_expr == null || $field_expr->kind != EX_FIELD() || $field_expr->obj == null) {
+        return;
+    }
+    $ok = ct_term_key($field_expr->obj);
+    if (strlen($ok) == 0) { return; }
+    $aliases = ct_collect_eq_aliases($e, $ok);
+    $na = count($aliases);
+    for ($i = 0; $i < $na; $i++) {
+        $al = strval($aliases[$i]);
+        ct_env_kill($e, $al . "->" . $field_expr->name);
+    }
+}
+
+fn ct_kill_fields_on_aliases(CtEnv $e, string $obj_key): void {
+    if (strlen($obj_key) == 0) { return; }
+    ct_kill_fields($e, $obj_key);
+    $aliases = ct_collect_eq_aliases($e, $obj_key);
+    $na = count($aliases);
+    for ($i = 0; $i < $na; $i++) {
+        ct_kill_fields($e, strval($aliases[$i]));
+    }
+}
+
+fn ct_expr_mutates_param_field(AstExpr $ex, string $prefix): bool {
+    if ($ex == null) { return false; }
+    if ($ex->kind == EX_ASSIGN() && $ex->left != null) {
+        $dk = ct_term_key($ex->left);
+        if (str_starts_with($dk, $prefix . "->")) { return true; }
+    }
+    if ($ex->kind == EX_UN() && $ex->op != null && ($ex->op->kind == TOK_INCR() || $ex->op->kind == TOK_DECR())) {
+        $dk = ct_term_key($ex->operand);
+        if (str_starts_with($dk, $prefix . "->")) { return true; }
+    }
+    if ($ex->kind == EX_METHOD() && $ex->obj != null && ct_term_key($ex->obj) === $prefix) {
+        return true;
+    }
+    if (ct_expr_mutates_param_field($ex->left, $prefix)) { return true; }
+    if (ct_expr_mutates_param_field($ex->right, $prefix)) { return true; }
+    if (ct_expr_mutates_param_field($ex->third, $prefix)) { return true; }
+    if (ct_expr_mutates_param_field($ex->operand, $prefix)) { return true; }
+    if (ct_expr_mutates_param_field($ex->obj, $prefix)) { return true; }
+    if (ct_expr_mutates_param_field($ex->idx, $prefix)) { return true; }
+    $na = count($ex->args);
+    for ($i = 0; $i < $na; $i++) {
+        if (ct_expr_mutates_param_field($ex->args[$i], $prefix)) { return true; }
+    }
+    $ne = count($ex->elems);
+    for ($i = 0; $i < $ne; $i++) {
+        if (ct_expr_mutates_param_field($ex->elems[$i], $prefix)) { return true; }
+    }
+    $nt = count($ex->tpl_exprs);
+    for ($i = 0; $i < $nt; $i++) {
+        if (ct_expr_mutates_param_field($ex->tpl_exprs[$i], $prefix)) { return true; }
+    }
+    $nk = count($ex->keys);
+    for ($i = 0; $i < $nk; $i++) {
+        if (ct_expr_mutates_param_field($ex->keys[$i], $prefix)) { return true; }
+    }
+    $nv = count($ex->vals);
+    for ($i = 0; $i < $nv; $i++) {
+        if (ct_expr_mutates_param_field($ex->vals[$i], $prefix)) { return true; }
+    }
+    return false;
+}
+
+fn ct_stmts_mutate_param_field(array $stmts, string $prefix): bool {
+    $n = count($stmts);
+    for ($i = 0; $i < $n; $i++) {
+        $s: AstStmt = $stmts[$i];
+        if ($s == null) { continue; }
+        if (ct_expr_mutates_param_field($s->expr, $prefix)) { return true; }
+        $ne = count($s->exprs);
+        for ($j = 0; $j < $ne; $j++) {
+            if (ct_expr_mutates_param_field($s->exprs[$j], $prefix)) { return true; }
+        }
+        if (ct_stmts_mutate_param_field($s->body, $prefix)) { return true; }
+        if (ct_stmts_mutate_param_field($s->els, $prefix)) { return true; }
+        if (ct_stmts_mutate_param_field($s->for_init, $prefix)) { return true; }
+        if (ct_stmts_mutate_param_field($s->for_step, $prefix)) { return true; }
+        $nc = count($s->catches);
+        for ($j = 0; $j < $nc; $j++) {
+            $cc: AstCatchClause = $s->catches[$j];
+            if ($cc != null && ct_stmts_mutate_param_field($cc->body, $prefix)) { return true; }
+        }
+        $nsc = count($s->switch_cases);
+        for ($j = 0; $j < $nsc; $j++) {
+            $sc: AstSwitchCase = $s->switch_cases[$j];
+            if ($sc != null && ct_stmts_mutate_param_field($sc->body, $prefix)) { return true; }
+        }
+    }
+    return false;
+}
+
+fn ct_fn_mutates_param_field(AstFn $fn, string $pname): bool {
+    if ($fn == null || !$fn->has_body || strlen($pname) == 0) { return false; }
+    return ct_stmts_mutate_param_field($fn->body, "$" . $pname);
+}
+
+fn ct_collect_fn_globals(array $stmts, array $out): void {
+    $n = count($stmts);
+    for ($i = 0; $i < $n; $i++) {
+        $s: AstStmt = $stmts[$i];
+        if ($s == null) { continue; }
+        if ($s->kind == ST_GLOBAL()) {
+            $ng = count($s->global_names);
+            for ($j = 0; $j < $ng; $j++) {
+                $gn = strval($s->global_names[$j]);
+                if (strlen($gn) > 0) {
+                    array_push($out, str_starts_with($gn, "$") ? $gn : ("$" . $gn));
+                }
+            }
+        }
+        ct_collect_fn_globals($s->body, $out);
+        ct_collect_fn_globals($s->els, $out);
+        $nc = count($s->catches);
+        for ($j = 0; $j < $nc; $j++) {
+            $cc: AstCatchClause = $s->catches[$j];
+            if ($cc != null) { ct_collect_fn_globals($cc->body, $out); }
+        }
+        $nsc = count($s->switch_cases);
+        for ($j = 0; $j < $nsc; $j++) {
+            $sc: AstSwitchCase = $s->switch_cases[$j];
+            if ($sc != null) { ct_collect_fn_globals($sc->body, $out); }
+        }
+    }
 }
 
 fn ct_stmts_mutate_this(array $stmts): bool {
@@ -1709,12 +2097,16 @@ fn ct_check_expr(CtCtx $ctx, CtEnv $e, AstExpr $ex): void {
         }
         return;
     }
-    // Assignments: check RHS first (left-to-right semantics)
+    // Assignments: check LHS subexpressions (e.g. $arr[call()]) and RHS first
     if ($k == EX_ASSIGN() && $ex->left != null) {
+        ct_check_expr($ctx, $e, $ex->left);
         ct_check_expr($ctx, $e, $ex->right);
         $dk = ct_term_key($ex->left);
         if (strlen($dk) > 0 && $ex->op != null) {
             $otk = $ex->op->kind;
+            if ($ex->left->kind == EX_FIELD()) {
+                ct_kill_field_on_aliases($e, $ex->left);
+            }
             if ($otk == TOK_ASSIGN()) {
                 $rv = ct_eval($e, $ex->right);
                 ct_bind_assign_facts($e, $dk, $ex->right, $rv);
@@ -1744,6 +2136,9 @@ fn ct_check_expr(CtCtx $ctx, CtEnv $e, AstExpr $ex): void {
     ct_check_expr($ctx, $e, $ex->operand);
     ct_check_expr($ctx, $e, $ex->obj);
     ct_check_expr($ctx, $e, $ex->idx);
+    if ($ex->callee != null && $ex->callee->kind != EX_VAR()) {
+        ct_check_expr($ctx, $e, $ex->callee);
+    }
     $na = count($ex->args);
     for ($i = 0; $i < $na; $i++) {
         ct_check_expr($ctx, $e, $ex->args[$i]);
@@ -1752,21 +2147,69 @@ fn ct_check_expr(CtCtx $ctx, CtEnv $e, AstExpr $ex): void {
     for ($i = 0; $i < $ne; $i++) {
         ct_check_expr($ctx, $e, $ex->elems[$i]);
     }
+    $nt = count($ex->tpl_exprs);
+    for ($i = 0; $i < $nt; $i++) {
+        ct_check_expr($ctx, $e, $ex->tpl_exprs[$i]);
+    }
+    $nk = count($ex->keys);
+    for ($i = 0; $i < $nk; $i++) {
+        ct_check_expr($ctx, $e, $ex->keys[$i]);
+    }
+    $nv = count($ex->vals);
+    for ($i = 0; $i < $nv; $i++) {
+        ct_check_expr($ctx, $e, $ex->vals[$i]);
+    }
     if ($k == EX_CALL() || $k == EX_METHOD() || $k == EX_STATIC() || $k == EX_NEW()) {
         $callee = ct_call_callee($ex);
         if ($callee != null) {
             ct_check_call_contracts_fn($ctx, $e, $ex, $callee);
+            // Invalidate by-ref arguments & mutated object fields passed to callee
+            $np = count($callee->params);
+            for ($i = 0; $i < $np && $i < $na; $i++) {
+                $pm: AstParam = $callee->params[$i];
+                $ak = ct_term_key($ex->args[$i]);
+                if (strlen($ak) == 0) { continue; }
+                if ($pm->by_ref) {
+                    ct_env_kill($e, $ak);
+                } elseif (ct_fn_mutates_param_field($callee, $pm->name)) {
+                    ct_kill_fields_on_aliases($e, $ak);
+                }
+            }
         }
-        // Handle assert($cond) fallback
-        if ($k == EX_CALL() && $ex->callee != null && $ex->callee->kind == EX_VAR() &&
-            $ex->callee->name === "assert" && $na >= 1) {
-            ct_assume($e, $ex->args[0], false);
+        // Handle assert($cond) fallback & mutating array builtins
+        if ($k == EX_CALL() && $ex->callee != null && $ex->callee->kind == EX_VAR() && $na >= 1) {
+            $bnm = $ex->callee->name;
+            if ($bnm === "assert") {
+                ct_assume($e, $ex->args[0], false);
+            } elseif ($bnm === "array_pop" || $bnm === "array_shift" || $bnm === "array_splice") {
+                $ak = ct_term_key($ex->args[0]);
+                if (strlen($ak) > 0) {
+                    ct_env_kill($e, "count(" . $ak . ")");
+                    ct_env_kill($e, "sizeof(" . $ak . ")");
+                }
+            } elseif ($bnm === "array_push" || $bnm === "array_unshift") {
+                $ak = ct_term_key($ex->args[0]);
+                if (strlen($ak) > 0) {
+                    $ck = "count(" . $ak . ")";
+                    $zk = "sizeof(" . $ak . ")";
+                    $cb = ct_find_bound($e, $ck);
+                    $old_lo = ($cb != null && $cb->has_lo) ? $cb->lo : 0;
+                    ct_env_kill($e, $ck);
+                    ct_env_kill($e, $zk);
+                    ct_add_lo($e, $ck, $old_lo + 1);
+                    ct_add_lo($e, $zk, $old_lo + 1);
+                }
+            }
         }
-        // Field invalidation on possibly-mutating method call
+        // Conservatively invalidate globals declared in current function after any call
+        if (count($ctx->cur_globals) > 0 && !($k == EX_CALL() && $ex->callee != null && $ex->callee->kind == EX_VAR() && $ex->callee->name === "assert")) {
+            ct_kill_list($e, $ctx->cur_globals);
+        }
+        // Field invalidation on possibly-mutating method call (including equal aliases)
         if ($k == EX_METHOD() && $ex->obj != null) {
             $ok = ct_term_key($ex->obj);
             if (strlen($ok) > 0 && ct_method_mutates_this($ex->target_fn)) {
-                ct_kill_fields($e, $ok);
+                ct_kill_fields_on_aliases($e, $ok);
             }
             if ($ex->target_fn != null) {
                 ct_assume_callee_out_fn($e, $ex, $ex->target_fn, "");
@@ -1777,6 +2220,9 @@ fn ct_check_expr(CtCtx $ctx, CtEnv $e, AstExpr $ex): void {
     if ($k == EX_UN() && $ex->op != null && ($ex->op->kind == TOK_INCR() || $ex->op->kind == TOK_DECR())) {
         $dk = ct_term_key($ex->operand);
         if (strlen($dk) > 0) {
+            if ($ex->operand != null && $ex->operand->kind == EX_FIELD()) {
+                ct_kill_field_on_aliases($e, $ex->operand);
+            }
             $ov = ct_eval($e, $ex->operand);
             $delta = $ex->op->kind == TOK_INCR() ? 1 : -1;
             ct_env_kill($e, $dk);
@@ -1833,6 +2279,113 @@ fn ct_block_terminates(array $stmts): bool {
     return false;
 }
 
+fn ct_stmt_returns(AstStmt $s): bool {
+    if ($s == null) { return false; }
+    $k = $s->kind;
+    if ($k == ST_RETURN() || $k == ST_THROW()) { return true; }
+    if ($k == ST_EXPR() && $s->expr != null && $s->expr->kind == EX_CALL() &&
+        $s->expr->callee != null && $s->expr->callee->kind == EX_VAR()) {
+        $nm = $s->expr->callee->name;
+        if ($nm === "exit" || $nm === "die") { return true; }
+    }
+    if ($k == ST_BLOCK() || $k == ST_UNSAFE_BLOCK()) {
+        return ct_block_returns($s->body);
+    }
+    if ($k == ST_IF()) {
+        return count($s->els) > 0 && ct_block_returns($s->body) && ct_block_returns($s->els);
+    }
+    if ($k == ST_TRY()) {
+        if (count($s->els) > 0 && ct_block_returns($s->els)) { return true; }
+        if (ct_block_returns($s->body)) {
+            $nc = count($s->catches);
+            for ($i = 0; $i < $nc; $i++) {
+                $cc: AstCatchClause = $s->catches[$i];
+                if ($cc == null || !ct_block_returns($cc->body)) { return false; }
+            }
+            return true;
+        }
+    }
+    if ($k == ST_SWITCH()) {
+        $has_def = false;
+        $nsc = count($s->switch_cases);
+        for ($i = 0; $i < $nsc; $i++) {
+            $sc: AstSwitchCase = $s->switch_cases[$i];
+            if ($sc == null) { continue; }
+            if ($sc->is_default) { $has_def = true; }
+            // Empty case body falls through to the next case
+            if (count($sc->body) > 0 && !ct_block_returns($sc->body)) {
+                return false;
+            }
+        }
+        return $has_def;
+    }
+    return false;
+}
+
+fn ct_block_returns(array $stmts): bool {
+    $n = count($stmts);
+    for ($i = 0; $i < $n; $i++) {
+        if (ct_stmt_returns($stmts[$i])) { return true; }
+    }
+    return false;
+}
+
+fn ct_stmt_has_break(AstStmt $s): bool {
+    if ($s == null) { return false; }
+    $k = $s->kind;
+    if ($k == ST_BREAK()) { return true; }
+    if ($k == ST_WHILE() || $k == ST_DO() || $k == ST_FOR() || $k == ST_FOREACH() || $k == ST_SWITCH()) {
+        return false;
+    }
+    if (ct_block_has_break($s->body)) { return true; }
+    if (ct_block_has_break($s->els)) { return true; }
+    $nc = count($s->catches);
+    for ($i = 0; $i < $nc; $i++) {
+        $cc: AstCatchClause = $s->catches[$i];
+        if ($cc != null && ct_block_has_break($cc->body)) { return true; }
+    }
+    return false;
+}
+
+fn ct_block_has_break(array $stmts): bool {
+    $n = count($stmts);
+    for ($i = 0; $i < $n; $i++) {
+        if (ct_stmt_has_break($stmts[$i])) { return true; }
+    }
+    return false;
+}
+
+fn ct_for_step_dir(AstStmt $step, string $out_key_unused): int {
+    // Returns 1 (pure increment), -1 (pure decrement), 0 (other)
+    if ($step == null || $step->kind != ST_EXPR() || $step->expr == null) { return 0; }
+    $ex = $step->expr;
+    if ($ex->kind == EX_UN() && $ex->op != null) {
+        if ($ex->op->kind == TOK_INCR()) { return 1; }
+        if ($ex->op->kind == TOK_DECR()) { return -1; }
+    }
+    if ($ex->kind == EX_ASSIGN() && $ex->op != null && $ex->right != null) {
+        if ($ex->op->kind == TOK_PLUSASSIGN() && $ex->right->kind == EX_INT() && $ex->right->ival >= 0) { return 1; }
+        if ($ex->op->kind == TOK_MINUSASSIGN() && $ex->right->kind == EX_INT() && $ex->right->ival >= 0) { return -1; }
+        if ($ex->op->kind == TOK_ASSIGN() && $ex->right->kind == EX_BIN() && $ex->right->op != null) {
+            $lk = ct_term_key($ex->left);
+            if (strlen($lk) > 0 && ct_term_key($ex->right->left) === $lk &&
+                $ex->right->right != null && $ex->right->right->kind == EX_INT() && $ex->right->right->ival >= 0) {
+                if ($ex->right->op->kind == TOK_PLUS()) { return 1; }
+                if ($ex->right->op->kind == TOK_MINUS()) { return -1; }
+            }
+        }
+    }
+    return 0;
+}
+
+fn ct_for_step_var(AstStmt $step): string {
+    if ($step == null || $step->kind != ST_EXPR() || $step->expr == null) { return ""; }
+    $ex = $step->expr;
+    if ($ex->kind == EX_UN()) { return ct_term_key($ex->operand); }
+    if ($ex->kind == EX_ASSIGN()) { return ct_term_key($ex->left); }
+    return "";
+}
+
 fn ct_collect_mutated_expr(AstExpr $ex, array $out): void {
     if ($ex == null) { return; }
     if ($ex->kind == EX_ASSIGN() && $ex->left != null) {
@@ -1856,6 +2409,21 @@ fn ct_collect_mutated_expr(AstExpr $ex, array $out): void {
     $ne = count($ex->elems);
     for ($i = 0; $i < $ne; $i++) {
         ct_collect_mutated_expr($ex->elems[$i], $out);
+    }
+    $nt = count($ex->tpl_exprs);
+    for ($i = 0; $i < $nt; $i++) {
+        ct_collect_mutated_expr($ex->tpl_exprs[$i], $out);
+    }
+    $nk = count($ex->keys);
+    for ($i = 0; $i < $nk; $i++) {
+        ct_collect_mutated_expr($ex->keys[$i], $out);
+    }
+    $nv = count($ex->vals);
+    for ($i = 0; $i < $nv; $i++) {
+        ct_collect_mutated_expr($ex->vals[$i], $out);
+    }
+    if ($ex->callee != null && $ex->callee->kind != EX_VAR()) {
+        ct_collect_mutated_expr($ex->callee, $out);
     }
 }
 
@@ -2005,6 +2573,9 @@ fn ct_check_stmt(CtCtx $ctx, CtEnv $e, AstStmt $s): void {
         $loop_env = ct_env_clone($e);
         ct_assume($loop_env, $s->expr, false);
         ct_check_stmts($ctx, $loop_env, $s->body);
+        if ($s->expr != null && !ct_block_has_break($s->body)) {
+            ct_assume($e, $s->expr, true);
+        }
         return;
     }
     if ($k == ST_DO()) {
@@ -2018,15 +2589,50 @@ fn ct_check_stmt(CtCtx $ctx, CtEnv $e, AstStmt $s): void {
     }
     if ($k == ST_FOR()) {
         ct_check_stmts($ctx, $e, $s->for_init);
-        $mut = [];
-        ct_collect_mutated_stmts($s->body, $mut);
-        ct_collect_mutated_stmts($s->for_step, $mut);
-        ct_kill_list($e, $mut);
+        $pre_env = ct_env_clone($e);
+        $body_mut = [];
+        ct_collect_mutated_stmts($s->body, $body_mut);
+        $step_mut = [];
+        ct_collect_mutated_stmts($s->for_step, $step_mut);
+        ct_kill_list($e, $body_mut);
+        ct_kill_list($e, $step_mut);
+        // Preserve monotonic loop-variable bound when step is pure ++/-- and body does not mutate it
+        if (count($s->for_step) == 1) {
+            $st0: AstStmt = $s->for_step[0];
+            $sv = ct_for_step_var($st0);
+            $dir = ct_for_step_dir($st0, $sv);
+            if (strlen($sv) > 0 && $dir != 0 && !ct_key_in_list($body_mut, $sv)) {
+                $pb = ct_find_bound($pre_env, $sv);
+                if ($dir == 1 && $pb != null && $pb->has_lo) {
+                    ct_add_lo($e, $sv, $pb->lo);
+                } elseif ($dir == -1) {
+                    if ($pb != null && $pb->has_hi) {
+                        ct_add_hi($e, $sv, $pb->hi);
+                    }
+                    $nr = count($pre_env->rels);
+                    for ($ri = 0; $ri < $nr; $ri++) {
+                        $rr: CtRel = $pre_env->rels[$ri];
+                        if ($rr->lhs === $sv && ($rr->op == CT_OP_LT() || $rr->op == CT_OP_LE()) &&
+                            !ct_key_in_list($body_mut, $rr->rhs) && !ct_key_in_list($step_mut, $rr->rhs)) {
+                            ct_add_rel($e, $rr->lhs, $rr->op, $rr->rhs);
+                            ct_add_rel($e, $rr->rhs, ct_op_flip($rr->op), $rr->lhs);
+                        } elseif ($rr->rhs === $sv && ($rr->op == CT_OP_GT() || $rr->op == CT_OP_GE()) &&
+                            !ct_key_in_list($body_mut, $rr->lhs) && !ct_key_in_list($step_mut, $rr->lhs)) {
+                            ct_add_rel($e, $rr->lhs, $rr->op, $rr->rhs);
+                            ct_add_rel($e, $rr->rhs, ct_op_flip($rr->op), $rr->lhs);
+                        }
+                    }
+                }
+            }
+        }
         ct_check_expr($ctx, $e, $s->expr);
         $loop_env = ct_env_clone($e);
         ct_assume($loop_env, $s->expr, false);
         ct_check_stmts($ctx, $loop_env, $s->body);
         ct_check_stmts($ctx, $loop_env, $s->for_step);
+        if ($s->expr != null && !ct_block_has_break($s->body)) {
+            ct_assume($e, $s->expr, true);
+        }
         return;
     }
     if ($k == ST_FOREACH()) {
@@ -2041,6 +2647,8 @@ fn ct_check_stmt(CtCtx $ctx, CtEnv $e, AstStmt $s): void {
     if ($k == ST_SWITCH()) {
         ct_check_expr($ctx, $e, $s->expr);
         $nsc = count($s->switch_cases);
+        $fall_env: CtEnv = null;
+        $fall_mut = [];
         for ($i = 0; $i < $nsc; $i++) {
             $sc: AstSwitchCase = $s->switch_cases[$i];
             if ($sc == null) { continue; }
@@ -2049,7 +2657,17 @@ fn ct_check_stmt(CtCtx $ctx, CtEnv $e, AstStmt $s): void {
                 ct_check_expr($ctx, $e, $sc->patterns[$j]);
             }
             $ce = ct_env_clone($e);
+            if ($fall_env != null) {
+                ct_env_join($ce, $ce, $fall_env, $fall_mut);
+            }
             ct_check_stmts($ctx, $ce, $sc->body);
+            if (count($sc->body) > 0 && !ct_block_terminates($sc->body)) {
+                $fall_env = $ce;
+                ct_collect_mutated_stmts($sc->body, $fall_mut);
+            } elseif (count($sc->body) > 0) {
+                $fall_env = null;
+                $fall_mut = [];
+            }
         }
         $mut = [];
         ct_collect_mutated_stmts([$s], $mut);
@@ -2100,10 +2718,14 @@ fn ct_find_interface_decl(AstProgram $prog, string $name): AstClass {
 }
 
 fn ct_method_has_contract_tok(AstFn $m, Token $tok): bool {
+    if ($tok == null) { return false; }
     $n = count($m->contracts);
     for ($i = 0; $i < $n; $i++) {
         $ct: AstContract = $m->contracts[$i];
-        if ($ct->tok == $tok) { return true; }
+        if ($ct->tok != null && $ct->tok->file === $tok->file &&
+            $ct->tok->line == $tok->line && $ct->tok->col == $tok->col) {
+            return true;
+        }
     }
     return false;
 }
@@ -2116,7 +2738,7 @@ fn ct_copy_iface_contracts_to_class(AstClass $iface, AstClass $cls): void {
         $nc = count($cls->methods);
         for ($j = 0; $j < $nc; $j++) {
             $cm: AstFn = $cls->methods[$j];
-            if ($cm == null || $cm->name !== $im->name) { continue; }
+            if ($cm == null || $cm === $im || $cm->name !== $im->name) { continue; }
             $nct = count($im->contracts);
             for ($k = 0; $k < $nct; $k++) {
                 $ct: AstContract = $im->contracts[$k];
@@ -2134,13 +2756,23 @@ fn ct_inherit_interface_contracts(AstProgram $prog): void {
         $d: AstDecl = $prog->decls[$i];
         if ($d->kind != DK_CLASS() || $d->cls_decl == null) { continue; }
         $cls = $d->cls_decl;
-        $ni = count($cls->interfaces);
-        for ($j = 0; $j < $ni; $j++) {
-            $iname = strval($cls->interfaces[$j]);
-            $iface = ct_find_interface_decl($prog, $iname);
-            if ($iface != null) {
-                ct_copy_iface_contracts_to_class($iface, $cls);
+        // Inherit contracts from own & ancestor interfaces and superclass methods
+        $cur = $cls;
+        $steps = 0;
+        while ($cur != null && $steps < 64) {
+            if ($cur != $cls) {
+                ct_copy_iface_contracts_to_class($cur, $cls);
             }
+            $ni = count($cur->interfaces);
+            for ($j = 0; $j < $ni; $j++) {
+                $iname = strval($cur->interfaces[$j]);
+                $iface = ct_find_interface_decl($prog, $iname);
+                if ($iface != null) {
+                    ct_copy_iface_contracts_to_class($iface, $cls);
+                }
+            }
+            $cur = $cur->base;
+            $steps = $steps + 1;
         }
     }
 }
@@ -2148,6 +2780,9 @@ fn ct_inherit_interface_contracts(AstProgram $prog): void {
 fn ct_check_fn(CtCtx $ctx, AstFn $fn): void {
     if ($fn == null || !$fn->has_body) { return; }
     $ctx->cur_fn = $fn;
+    $globs = [];
+    ct_collect_fn_globals($fn->body, $globs);
+    $ctx->cur_globals = $globs;
     $out_cts = [];
     $e = new CtEnv();
     $nc = count($fn->contracts);
@@ -2163,7 +2798,7 @@ fn ct_check_fn(CtCtx $ctx, AstFn $fn): void {
     ct_check_stmts($ctx, $e, $fn->body);
     // Check fallthrough postconditions when function body may exit without returning
     $nout = count($out_cts);
-    if ($nout > 0 && !ct_block_terminates($fn->body)) {
+    if ($nout > 0 && !ct_block_returns($fn->body)) {
         for ($i = 0; $i < $nout; $i++) {
             $ct: AstContract = $out_cts[$i];
             if ($ct->expr == null) { continue; }
@@ -2208,6 +2843,8 @@ fn ct_prog_has_contracts(AstProgram $prog): bool {
 }
 
 fn contract_check(AstProgram $prog): bool {
+    global $g_ct_eval_depth;
+    $g_ct_eval_depth = 0;
     if ($prog == null || !ct_prog_has_contracts($prog)) {
         return true;
     }
@@ -2228,6 +2865,7 @@ fn contract_check(AstProgram $prog): bool {
     }
     $ctx->cur_fn = null;
     $ctx->cur_out = [];
+    $ctx->cur_globals = [];
     $top_env = new CtEnv();
     ct_check_stmts($ctx, $top_env, $prog->stmts);
     return $ctx->errors == 0;

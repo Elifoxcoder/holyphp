@@ -1,0 +1,53 @@
+<?hphp
+// Mini-App 6: 2D Matrix Grid & Safe Pixel Indexer
+
+class Grid {
+    public int $width;
+    public int $height;
+
+    //@ in $width > 0 && $height > 0
+    //@ out $this->width > 0 && $this->height > 0
+    public function __construct(int $width, int $height) {
+        $this->width = $width;
+        $this->height = $height;
+    }
+
+    //@ in $x >= 0 && $x < $w && $y >= 0 && $y < $h && $w > 0
+    //@ out $return >= 0
+    public static function linear_offset(int $x, int $y, int $w, int $h): int {
+        return $y * $w + $x;
+    }
+}
+
+//@ in $val >= 0
+//@ out $return >= 1 && $return <= 3
+function classify_bucket(int $val): int {
+    let mut $b = 0;
+    if ($val < 5) {
+        $b = 1;
+    } elseif ($val < 15) {
+        $b = 2;
+    } else {
+        $b = 3;
+    }
+    return $b;
+}
+
+//@ in $w > 0 && $h > 0 && $n > 0
+function fill_grid(int $w, int $h, int $n): int {
+    $g = new Grid($w, $h);
+    let mut $cells = [];
+    let mut $sum = 0;
+    for ($y = 0; $y < $h; $y++) {
+        for ($x = 0; $x < $w; $x++) {
+            $idx = Grid::linear_offset($x, $y, $w, $h);
+            $b = classify_bucket($idx);
+            array_push($cells, $b);
+            $sum = $sum + $b;
+        }
+    }
+    $mid = intdiv(count($cells), $n);
+    return $sum + $mid;
+}
+
+echo "grid=" . fill_grid(4, 3, 2) . "\n";

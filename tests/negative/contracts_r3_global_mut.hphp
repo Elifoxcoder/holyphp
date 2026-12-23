@@ -1,0 +1,15 @@
+<?hphp
+//@ in $v > 0
+function need_pos(int $v): int { return $v; }
+function reset_g(): void {
+    global $g;
+    $g = -1;
+}
+function run_g(): int {
+    global $g;
+    $g = 10;
+    reset_g();
+    return need_pos($g);
+}
+$g = 0;
+echo strval(run_g()) . "\n";

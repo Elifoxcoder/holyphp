@@ -1,0 +1,66 @@
+<?hphp
+// Mini-App 7: Float Billing, Tax & Currency Engine
+// (Adapted: HolyPHP parser does not support `use Trait;` inside class body)
+
+class Invoice {
+    public float $base;
+
+    //@ in $base > 0.0
+    //@ out $this->base > 0.0
+    public function __construct(float $base) {
+        $this->base = $base;
+    }
+
+    //@ in $net > 0.0 && $tax >= 0.0 && $tax <= 0.5
+    //@ out $return > 0.0
+    public function gross_price(float $net, float $tax): float {
+        return $net + ($net * $tax);
+    }
+}
+
+//@ in $price > 0 && $mult > 0.0
+//@ out $return > 0
+function apply_multiplier(float $price, float $mult): float {
+    return $price * $mult;
+}
+
+//@ in $rate > 0.0
+function use_rate(float $rate): float {
+    return $rate * 100.0;
+}
+
+//@ in $tier >= 1
+//@ out $return >= 5
+function tier_fee(int $tier): int {
+    $fee = match ($tier) {
+        1 => 5,
+        2 => 10,
+        default => 20,
+    };
+    return $fee;
+}
+
+//@ in $inv != null
+function total_for(Invoice $inv): float {
+    if ($inv->base > 0.0) {
+        return $inv->gross_price($inv->base, 0.08);
+    }
+    return 0.0;
+}
+
+function maybe_invoice(bool $ok): Invoice {
+    if ($ok) {
+        return new Invoice(100.0);
+    }
+    return null;
+}
+
+let mut $inv = maybe_invoice(false);
+if ($inv == null) {
+    $inv = new Invoice(19.99);
+}
+$gross = total_for($inv);
+$scaled = apply_multiplier(19.99, 2.0);
+$r = use_rate(20);
+$f = tier_fee(2);
+echo "pricing gross=" . $gross . " scaled=" . $scaled . " rate=" . $r . " fee=" . $f . "\n";

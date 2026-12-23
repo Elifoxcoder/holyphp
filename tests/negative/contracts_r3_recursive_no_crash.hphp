@@ -1,0 +1,4 @@
+<?hphp
+//@ out $return > self_fn($x)
+function self_fn(int $x): int { return $x + 1; }
+echo strval(self_fn(5)) . "\n";
