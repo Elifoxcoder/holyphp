@@ -20,7 +20,7 @@ const COMMANDS = {
     winget: {
       label: 'winget',
       cmd: 'winget install hphp',
-      note: 'Installs per-user without admin rights. Uses MinGW / MSYS2 C11 backend.',
+      note: 'Installs per-user on Windows x64 without admin rights.',
       url: 'https://github.com/Elifoxcoder/holyphp/releases/tag/v2.4.0',
     },
     exe: {

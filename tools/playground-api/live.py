@@ -375,12 +375,20 @@ class Handler(BaseHTTPRequestHandler):
     def _ip(self):
         return self.headers.get("X-Real-IP", self.client_address[0])
 
+    def _origin_ok(self):
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "").lower()
+        if not host:
+            return True
+        return urlparse(origin).netloc.lower() == host
+
     def _json(self, obj, status=200):
         body = json.dumps(obj).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
         self.wfile.write(body)
 
@@ -423,7 +431,6 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache, no-transform")
         self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
-        self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
 
         q = queue.Queue()
@@ -476,6 +483,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------- POST: start / input / stop ----------------
     def do_POST(self):
+        if not self._origin_ok():
+            self._json({"success": False, "error": "Cross-origin request blocked"}, 403)
+            return
         url = urlparse(self.path)
         body = self._body()
         ip = self._ip()

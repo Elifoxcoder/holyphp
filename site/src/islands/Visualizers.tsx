@@ -24,7 +24,7 @@ export function CompilationPipelineVisualizer() {
     {
       name: 'Native Codegen',
       cmd: '--emit=ir / asm',
-      desc: 'On Linux x86-64, emits ELF64 machine code directly without GCC. On Windows, emits C11.',
+      desc: 'Emits native x86-64 machine code directly to a standalone executable without GCC.',
       snippet: 'add:\n    leaq (%rdi,%rsi), %rax\n    ret',
     },
     {

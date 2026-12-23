@@ -175,8 +175,37 @@
   font-style: normal !important;
   margin-left: 10px !important;
 }
-.cm-diagnostic-error { color: var(--error); }
-.cm-diagnostic-warning { color: var(--warning); }
+.cm-tooltip {
+  background: var(--raised) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--border-high) !important;
+  border-radius: var(--radius-md) !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45) !important;
+}
+.cm-tooltip-lint {
+  max-width: 560px;
+  overflow: hidden;
+}
+.cm-diagnostic {
+  padding: 8px 12px !important;
+  font-family: var(--font-ui) !important;
+  font-size: 12.5px !important;
+  line-height: 1.5 !important;
+  color: var(--text) !important;
+  background: var(--raised) !important;
+}
+.cm-diagnostic-error {
+  border-left: 3px solid var(--error) !important;
+  color: var(--text) !important;
+}
+.cm-diagnostic-warning {
+  border-left: 3px solid var(--warning) !important;
+  color: var(--text) !important;
+}
+.cm-diagnostic-info {
+  border-left: 3px solid var(--cyan) !important;
+  color: var(--text) !important;
+}
 
 .hphp-mark {
   filter: invert(1);

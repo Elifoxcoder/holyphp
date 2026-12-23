@@ -35,6 +35,21 @@ if ($method === 'OPTIONS') {
     exit;
 }
 
+if ($method === 'POST' || $method === 'DELETE') {
+    $origin = trim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if ($origin !== '') {
+        $origHost = (string) (parse_url($origin, PHP_URL_HOST) ?? '');
+        $origPort = parse_url($origin, PHP_URL_PORT);
+        $origNetloc = strtolower($origHost . ($origPort ? ':' . $origPort : ''));
+        $reqHost = strtolower(trim((string) ($_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? '')));
+        if ($reqHost !== '' && $origNetloc !== $reqHost) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Cross-origin request blocked']);
+            exit;
+        }
+    }
+}
+
 // nginx is the only client of this socket, so REMOTE_ADDR would always be
 // 127.0.0.1 and every visitor would share one bucket. The real address arrives
 // in X-Real-IP, which nginx sets from the connection it accepted.
