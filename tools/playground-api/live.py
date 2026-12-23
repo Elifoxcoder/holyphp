@@ -24,14 +24,51 @@ import secrets
 import select
 import shutil
 import signal
+import sqlite3
 import struct
 import subprocess
 import tempfile
 import termios
 import threading
 import time
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+
+ACCOUNT_DB = os.environ.get("HPHP_ACCOUNT_DB", "/var/lib/hphp-playground/accounts/accounts.sqlite")
+ALLOW_ANON = os.environ.get("HPHP_ALLOW_ANON_API") == "1"
+
+
+def authenticate_session(cookie_header):
+    if ALLOW_ANON:
+        return 0
+    if not cookie_header:
+        return None
+    jar = SimpleCookie()
+    try:
+        jar.load(cookie_header)
+    except Exception:
+        return None
+    morsel = jar.get("hphp_session")
+    if morsel is None:
+        return None
+    token = morsel.value
+    if not re.fullmatch(r"[a-f0-9]{64}", token or ""):
+        return None
+    if not os.path.exists(ACCOUNT_DB):
+        return None
+    try:
+        con = sqlite3.connect(f"file:{ACCOUNT_DB}?mode=ro", uri=True, timeout=2.0)
+        try:
+            row = con.execute(
+                "SELECT user_id FROM sessions WHERE token = ? AND expires_at > ?",
+                (token, int(time.time())),
+            ).fetchone()
+            return int(row[0]) if row else None
+        finally:
+            con.close()
+    except Exception:
+        return None
 
 HOST = "127.0.0.1"
 PORT = 8093
@@ -137,9 +174,10 @@ def playground_policy_message(feature):
 
 
 class Session:
-    def __init__(self, sid, code, name, ip):
+    def __init__(self, sid, files_map, name, ip, user_id):
         self.sid = sid
         self.ip = ip
+        self.user_id = user_id
         self.slot_fd = None
         self.slot_lock = threading.Lock()
         self.started = time.time()
@@ -152,9 +190,11 @@ class Session:
         self.master = None
         self.proc = None
         self.tmpdir = tempfile.mkdtemp(prefix="hphp_live_", dir=JOB_DIR)
+        for fname, src in files_map.items():
+            fpath = os.path.join(self.tmpdir, fname)
+            with open(fpath, "w", encoding="utf-8") as fh:
+                fh.write(src)
         path = os.path.join(self.tmpdir, name)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(code)
         try:
             self.slot_fd = acquire_compile_slot()
             self._spawn(path)
@@ -373,6 +413,10 @@ class Handler(BaseHTTPRequestHandler):
         if sess is None:
             self._json({"success": False, "error": "unknown session"}, 410)
             return
+        uid = authenticate_session(self.headers.get("Cookie", ""))
+        if uid is None or (not ALLOW_ANON and sess.user_id != uid):
+            self._json({"success": False, "authRequired": True, "error": "Sign in required"}, 401)
+            return
 
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -437,20 +481,41 @@ class Handler(BaseHTTPRequestHandler):
         ip = self._ip()
 
         if url.path == "/api/live/start":
-            code = body.get("code") if isinstance(body.get("code"), str) else ""
-            if not code:
-                self._json({"success": False, "error": "No code provided"}, 400)
+            uid = authenticate_session(self.headers.get("Cookie", ""))
+            if uid is None:
+                self._json({"success": False, "authRequired": True, "error": "Sign in required"}, 401)
                 return
-            if len(code) > MAX_CODE:
-                self._json({"success": False, "error": "Code is too long (limit: 64 KiB)"}, 400)
-                return
-            blocked = blocked_playground_feature(code)
-            if blocked:
-                self._json({"success": False, "error": playground_policy_message(blocked)}, 403)
-                return
-            name = body.get("filename") if isinstance(body.get("filename"), str) else "main.hphp"
-            if not SAFE_NAME.match(os.path.basename(name)):
+            name = body.get("entry") if isinstance(body.get("entry"), str) else (
+                body.get("filename") if isinstance(body.get("filename"), str) else "main.hphp"
+            )
+            name = os.path.basename(name)
+            if not SAFE_NAME.match(name):
                 name = "main.hphp"
+            files_map = {}
+            raw_files = body.get("files")
+            if isinstance(raw_files, dict):
+                for fn, src in raw_files.items():
+                    if isinstance(fn, str) and isinstance(src, str):
+                        safe = os.path.basename(fn)
+                        if SAFE_NAME.match(safe):
+                            files_map[safe] = src
+            if not files_map:
+                code = body.get("code") if isinstance(body.get("code"), str) else ""
+                if not code:
+                    self._json({"success": False, "error": "No code provided"}, 400)
+                    return
+                files_map[name] = code
+            elif name not in files_map:
+                name = next(iter(files_map.keys()))
+            total_bytes = sum(len(v) for v in files_map.values())
+            if total_bytes > MAX_CODE * 2:
+                self._json({"success": False, "error": "Code is too long (limit: 128 KiB total)"}, 400)
+                return
+            for fn, src in files_map.items():
+                blocked = blocked_playground_feature(src)
+                if blocked:
+                    self._json({"success": False, "error": playground_policy_message(blocked) + " (%s)" % fn}, 403)
+                    return
             if not rate_ok(ip):
                 self._json({"success": False, "error": "Too many requests — wait a minute."}, 429)
                 return
@@ -463,7 +528,7 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 sid = secrets.token_urlsafe(12)
                 try:
-                    sess = Session(sid, code, name, ip)
+                    sess = Session(sid, files_map, name, ip, uid)
                 except NoCompileSlot:
                     self._json({"success": False, "error": "The playground is busy — wait a moment and try again."}, 429)
                     return
@@ -475,10 +540,14 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if url.path == "/api/live/input":
+            uid = authenticate_session(self.headers.get("Cookie", ""))
             sid = body.get("sid", "")
             sess = self._session(sid)
             if sess is None:
                 self._json({"success": False, "error": "unknown session"}, 410)
+                return
+            if uid is None or (not ALLOW_ANON and sess.user_id != uid):
+                self._json({"success": False, "authRequired": True, "error": "Sign in required"}, 401)
                 return
             data = body.get("data") if isinstance(body.get("data"), str) else ""
             ok = sess.write(data)
@@ -486,9 +555,10 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if url.path == "/api/live/stop":
+            uid = authenticate_session(self.headers.get("Cookie", ""))
             sid = body.get("sid", "")
             sess = self._session(sid)
-            if sess is not None:
+            if sess is not None and (ALLOW_ANON or (uid is not None and sess.user_id == uid)):
                 sess.kill()
                 sess._finish()
             self._json({"success": True})

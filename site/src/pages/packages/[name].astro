@@ -1,0 +1,18 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import PackageDetail from '@/islands/PackageDetail';
+import { LESSON_SEARCH_LINKS } from '@/content/lessons';
+import packages from '@/generated/packages.json';
+
+export function getStaticPaths() {
+  return packages.map((pkg) => ({
+    params: { name: pkg.name },
+    props: { pkg },
+  }));
+}
+
+const { pkg } = Astro.props;
+---
+<BaseLayout title={`${pkg.name} — HolyPHP Package`} description={pkg.description} active="packages" lessonLinks={LESSON_SEARCH_LINKS}>
+  <PackageDetail client:load pkg={pkg} />
+</BaseLayout>

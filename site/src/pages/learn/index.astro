@@ -1,0 +1,8 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import LearnIndex from '@/islands/LearnIndex';
+import { ALL_UNITS, LESSON_SEARCH_LINKS } from '@/content/lessons';
+---
+<BaseLayout title="Learn HolyPHP — Interactive Course" active="learn" lessonLinks={LESSON_SEARCH_LINKS}>
+  <LearnIndex client:load units={ALL_UNITS} />
+</BaseLayout>

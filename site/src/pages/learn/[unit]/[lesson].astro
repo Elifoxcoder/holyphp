@@ -1,0 +1,48 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import LessonWorkspace from '@/islands/LessonWorkspace';
+import { ALL_LESSONS, ALL_UNITS, LESSON_SEARCH_LINKS } from '@/content/lessons';
+
+export function getStaticPaths() {
+  return ALL_LESSONS.map((lesson, idx) => {
+    const unit = ALL_UNITS.find((u) => u.unitSlug === lesson.unitSlug)!;
+    const prev = idx > 0 ? ALL_LESSONS[idx - 1] : null;
+    const next = idx < ALL_LESSONS.length - 1 ? ALL_LESSONS[idx + 1] : null;
+    return {
+      params: { unit: lesson.unitSlug, lesson: lesson.slug },
+      props: {
+        lesson,
+        unitLessons: unit.lessons.map((l) => ({
+          slug: l.slug,
+          title: l.title,
+          lessonNum: l.lessonNum,
+          exerciseId: l.exercise.id,
+        })),
+        prevHref: prev ? `/learn/${prev.unitSlug}/${prev.slug}/` : undefined,
+        nextHref: next ? `/learn/${next.unitSlug}/${next.slug}/` : undefined,
+        lessonIndex: idx + 1,
+        totalLessons: ALL_LESSONS.length,
+      },
+    };
+  });
+}
+
+const { lesson, unitLessons, prevHref, nextHref, lessonIndex, totalLessons } = Astro.props;
+---
+<BaseLayout
+  title={`${lesson.title} — Learn HolyPHP`}
+  active="learn"
+  slim
+  hideFooter
+  lessonLinks={LESSON_SEARCH_LINKS}
+>
+  <LessonWorkspace
+    client:load
+    lesson={lesson}
+    unitLessons={unitLessons}
+    prevHref={prevHref}
+    nextHref={nextHref}
+    lessonIndex={lessonIndex}
+    totalLessons={totalLessons}
+  />
+</BaseLayout>

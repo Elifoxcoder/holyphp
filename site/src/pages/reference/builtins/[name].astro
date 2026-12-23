@@ -1,0 +1,164 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import SandboxSnippet from '@/islands/SandboxSnippet';
+import { LESSON_SEARCH_LINKS } from '@/content/lessons';
+import builtins from '@/generated/builtins.json';
+
+export function getStaticPaths() {
+  const byName = new Map(builtins.map((b) => [b.name, b]));
+  return builtins.map((b, i) => ({
+    params: { name: b.name },
+    props: {
+      fn: b,
+      prev: builtins[(i - 1 + builtins.length) % builtins.length].name,
+      next: builtins[(i + 1) % builtins.length].name,
+      seeAlso: (b.seeAlso || [])
+        .map((n) => byName.get(n))
+        .filter(Boolean)
+        .slice(0, 6)
+        .map((s) => ({ name: s!.name, desc: (s!.desc || '').split('.')[0] })),
+      categories: [...new Set(builtins.map((x) => x.category))].sort(),
+    },
+  }));
+}
+
+const { fn, prev, next, seeAlso, categories } = Astro.props;
+---
+<BaseLayout title={`${fn.name}() — HolyPHP Built-in Reference`} description={fn.desc || fn.sig} active="reference" lessonLinks={LESSON_SEARCH_LINKS}>
+  <div class="mx-auto max-w-[1440px] px-4 sm:px-6 py-8 grid lg:grid-cols-[240px_minmax(0,780px)_200px] gap-10 items-start">
+    <aside class="hidden lg:block sticky top-20 rounded-[var(--radius-md)] border p-3 text-xs space-y-0.5" style="background:var(--surface);border-color:var(--border);">
+      <a href="/reference/builtins/" class="block px-2.5 py-1.5 mb-1 no-underline font-medium" style="color:var(--cyan);">← All {builtins.length} built-ins</a>
+      <div class="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider" style="color:var(--muted);">Categories</div>
+      {categories.map((c: string) => (
+        <a
+          href="/reference/builtins/"
+          class="block px-2.5 py-1.5 rounded no-underline hover:bg-[var(--hover)]"
+          style={c === fn.category ? 'background:var(--accent-soft);color:var(--accent);font-weight:500;' : 'color:var(--secondary);'}
+        >
+          {c}
+        </a>
+      ))}
+    </aside>
+
+    <main class="min-w-0">
+      <div class="text-xs font-code mb-3" style="color:var(--muted);">
+        <a href="/reference/" class="no-underline hover:underline" style="color:var(--muted);">Reference</a> /
+        <a href="/reference/builtins/" class="no-underline hover:underline" style="color:var(--muted);">Builtins</a> /
+        <span>{fn.category}</span>
+      </div>
+
+      <div class="flex items-center gap-3 flex-wrap mb-2">
+        <h1 class="text-3xl font-bold font-code m-0" style="color:var(--text);">{fn.name}</h1>
+        {fn.unsafe ? (
+          <span class="text-[11px] font-code px-2 py-0.5 rounded border" style="border-color:color-mix(in srgb,var(--error) 45%,transparent);color:var(--error);">unsafe</span>
+        ) : (
+          <span class="text-[11px] font-code px-2 py-0.5 rounded border" style="background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 40%,transparent);color:var(--accent);">{fn.category}</span>
+        )}
+      </div>
+      {fn.desc && <p class="text-sm mb-6" style="color:var(--secondary);">{fn.desc}</p>}
+
+      <section id="synopsis" class="mb-7 scroll-mt-24">
+        <h2 class="text-sm font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">Synopsis</h2>
+        <div class="rounded-[var(--radius-md)] border border-l-[3px] px-4 py-3 font-code text-sm overflow-x-auto" style="background:var(--editor);border-color:var(--border);border-left-color:var(--accent);color:var(--text);">
+          {fn.sig}
+        </div>
+      </section>
+
+      <section id="parameters" class="mb-7 scroll-mt-24">
+        <h2 class="text-sm font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">Parameters</h2>
+        {fn.params.length === 0 ? (
+          <p class="text-sm" style="color:var(--muted);">Takes no arguments.</p>
+        ) : (
+          <div class="rounded-[var(--radius-md)] border overflow-x-auto" style="background:var(--surface);border-color:var(--border);">
+            <table class="w-full text-sm border-collapse">
+              <thead>
+                <tr class="text-[11px] uppercase tracking-wider border-b" style="background:var(--raised);border-color:var(--border);color:var(--muted);">
+                  <th class="text-left px-4 py-2 font-medium">Name</th>
+                  <th class="text-left px-4 py-2 font-medium">Type</th>
+                  <th class="text-left px-4 py-2 font-medium">Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fn.params.map((p: any) => (
+                  <tr class="border-b last:border-b-0" style="border-color:var(--border);">
+                    <td class="px-4 py-2.5 font-code text-xs whitespace-nowrap" style="color:var(--text);">{p.name}</td>
+                    <td class="px-4 py-2.5 font-code text-xs whitespace-nowrap" style="color:var(--cyan);">{p.type}</td>
+                    <td class="px-4 py-2.5 text-xs" style="color:var(--secondary);">
+                      {p.description}
+                      {p.optional && <span class="ml-2 text-[10px] px-1.5 py-0.5 rounded border" style="border-color:var(--border);color:var(--muted);">optional</span>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {fn.returns && (
+        <section id="returns" class="mb-7 scroll-mt-24">
+          <h2 class="text-sm font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">Return value</h2>
+          <p class="text-sm m-0" style="color:var(--secondary);">{fn.returns}</p>
+        </section>
+      )}
+
+      {fn.example && (
+        <section id="example" class="mb-7 scroll-mt-24">
+          <h2 class="text-sm font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">Example</h2>
+          <SandboxSnippet
+            client:visible
+            filename={`${fn.name}.hphp`}
+            initialCode={fn.example}
+            sampleOutput={fn.exampleOutput}
+            readOnly={!fn.runnable}
+          />
+          {!fn.runnable && (
+            <p class="text-xs" style="color:var(--muted);">
+              Shown read-only because it requires local filesystem, network, desktop window, stdin, or an <code>unsafe</code> block.
+            </p>
+          )}
+        </section>
+      )}
+
+      {seeAlso.length > 0 && (
+        <section id="see-also" class="mb-8 scroll-mt-24">
+          <h2 class="text-sm font-semibold uppercase tracking-wider mb-3" style="color:var(--muted);">See also</h2>
+          <div class="grid sm:grid-cols-2 gap-2.5">
+            {seeAlso.map((s: any) => (
+              <a
+                href={`/reference/builtins/${s.name}/`}
+                class="rounded-[var(--radius-sm)] border px-3.5 py-2.5 no-underline hover:border-[var(--border-high)]"
+                style="background:var(--surface);border-color:var(--border);"
+              >
+                <div class="font-code text-xs font-semibold" style="color:var(--syntax-function);">{s.name}()</div>
+                <div class="text-[11px] mt-0.5 truncate" style="color:var(--muted);">{s.desc}</div>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <nav class="grid grid-cols-2 gap-3 pt-6 border-t" style="border-color:var(--border);">
+        <a href={`/reference/builtins/${prev}/`} class="rounded-[var(--radius-md)] border p-3 no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);">
+          <div class="text-[10px]" style="color:var(--muted);">← Previous</div>
+          <div class="font-code text-xs font-semibold mt-0.5" style="color:var(--cyan);">{prev}()</div>
+        </a>
+        <a href={`/reference/builtins/${next}/`} class="rounded-[var(--radius-md)] border p-3 text-right no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);">
+          <div class="text-[10px]" style="color:var(--muted);">Next →</div>
+          <div class="font-code text-xs font-semibold mt-0.5" style="color:var(--cyan);">{next}()</div>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="hidden lg:block sticky top-20 text-xs">
+      <div class="text-[10px] font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">On this page</div>
+      <ul class="space-y-1.5 border-l pl-3" style="border-color:var(--border);">
+        <li><a href="#synopsis" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Synopsis</a></li>
+        <li><a href="#parameters" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Parameters</a></li>
+        {fn.returns && <li><a href="#returns" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Return value</a></li>}
+        {fn.example && <li><a href="#example" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Example</a></li>}
+        {seeAlso.length > 0 && <li><a href="#see-also" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">See also</a></li>}
+      </ul>
+    </aside>
+  </div>
+</BaseLayout>
