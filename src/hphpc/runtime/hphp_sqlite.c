@@ -1882,7 +1882,7 @@ static void hp_ck_clear_slices(HpCkFile *f) {
     for (int i = 0; i < 3; i++) { f->s_lo[i] = 0; f->s_hi[i] = 0; f->s_cnt[i] = 0; }
 }
 
-static void hp_ck_evict_range(int64_t lo, int64_t hi, int64_t written_bytes) {
+static void hp_ck_evict_range(int64_t lo, int64_t hi) {
     int fd = hp_sqlite_ckpt.db_ro_fd;
     if (fd < 0 || hi <= lo) return;
     int64_t p_lo = lo & ~(int64_t)4095;
@@ -1890,16 +1890,14 @@ static void hp_ck_evict_range(int64_t lo, int64_t hi, int64_t written_bytes) {
     int64_t span = p_hi - p_lo;
     if (span <= 0) return;
     (void)sync_file_range(fd, (off_t)p_lo, (off_t)span, SYNC_FILE_RANGE_WAIT_BEFORE);
-    if (written_bytes > 0 && span <= 2 * written_bytes) {
-        (void)posix_fadvise(fd, (off_t)p_lo, (off_t)span, POSIX_FADV_DONTNEED);
-        hp_sqlite_ckpt.ckpt_slices_evicted++;
-    }
+    (void)posix_fadvise(fd, (off_t)p_lo, (off_t)span, POSIX_FADV_DONTNEED);
+    hp_sqlite_ckpt.ckpt_slices_evicted++;
 }
 
 static void hp_ck_roll_slice(HpCkFile *f) {
     if (f->s_cnt[0] <= 0) return;
     if (f->s_cnt[2] > 0) {
-        hp_ck_evict_range(f->s_lo[2], f->s_hi[2], f->s_cnt[2]);
+        hp_ck_evict_range(f->s_lo[2], f->s_hi[2]);
     }
     int fd = hp_sqlite_ckpt.db_ro_fd;
     if (fd >= 0 && f->s_hi[0] > f->s_lo[0]) {
@@ -2034,9 +2032,9 @@ static int hp_ck_control(sqlite3_file *file, int op, void *arg) {
                     (void)sync_file_range(fd, (off_t)p_lo, (off_t)(p_hi - p_lo), SYNC_FILE_RANGE_WRITE);
                 }
             }
-            if (f->s_cnt[2] > 0) hp_ck_evict_range(f->s_lo[2], f->s_hi[2], f->s_cnt[2]);
-            if (f->s_cnt[1] > 0) hp_ck_evict_range(f->s_lo[1], f->s_hi[1], f->s_cnt[1]);
-            if (f->s_cnt[0] > 0) hp_ck_evict_range(f->s_lo[0], f->s_hi[0], f->s_cnt[0]);
+            if (f->s_cnt[2] > 0) hp_ck_evict_range(f->s_lo[2], f->s_hi[2]);
+            if (f->s_cnt[1] > 0) hp_ck_evict_range(f->s_lo[1], f->s_hi[1]);
+            if (f->s_cnt[0] > 0) hp_ck_evict_range(f->s_lo[0], f->s_hi[0]);
             hp_ck_clear_slices(f);
             if (hp_sqlite_ckpt.walkick_bytes > 0) {
                 hp_ckpt_worker_walkick(&hp_sqlite_ckpt, hp_sqlite_ckpt.walkick_bytes);
