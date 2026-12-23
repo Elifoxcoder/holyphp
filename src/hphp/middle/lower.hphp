@@ -2747,6 +2747,7 @@ fn lower_builtin_min_args(string $name): int {
         case "str_getcsv": return 1;
         case "file": return 1;
         case "hash": return 2;
+        case "assert": return 1;
         default: return 0;
     }
 }
@@ -2828,6 +2829,7 @@ fn lower_builtin_max_args(string $name): int {
         case "str_getcsv": return 4;
         case "file": return 2;
         case "hash": return 3;
+        case "assert": return 2;
         default: return -1;
     }
 }

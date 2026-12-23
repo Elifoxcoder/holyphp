@@ -1,0 +1,67 @@
+<?hphp
+// Normal comment and // @docblock with space must remain completely ignored!
+
+//@ in $amount > 0 && $balance >= $amount
+//@ out $return >= 0
+function withdraw(int $balance, int $amount): int {
+    return $balance - $amount;
+}
+
+//@ in $divisor != 0
+function safe_div(int $a, int $divisor): int {
+    return intdiv($a, $divisor);
+}
+
+//@ in $min <= $max
+//@ out $return >= $min && $return <= $max
+function clamp(int $val, int $min, int $max): int {
+    if ($val < $min) {
+        return $min;
+    }
+    if ($val > $max) {
+        return $max;
+    }
+    return $val;
+}
+
+//@ out $return > 0
+function make_post_id(): int {
+    return 42;
+}
+
+//@ in $id > 0
+function load_post(int $id): int {
+    return $id * 10;
+}
+
+//@ in strlen($s) >= 1 && strlen($s) <= 20
+function greet_name(string $s): int {
+    return strlen($s);
+}
+
+$left = withdraw(100, 35);
+$q = safe_div(100, 4);
+$c = clamp(150, 10, 100);
+
+// out -> in chaining (zero extra if-check needed!)
+$pid = make_post_id();
+$loaded = load_post($pid);
+
+// Constant strlen() proof
+$gl = greet_name("HolyPHP");
+
+// if-narrowing with dynamic input
+$dyn = intval(getenv("HPHP_NONEXISTENT_AMT"));
+if ($dyn > 0 && $dyn <= 100) {
+    $left = withdraw(100, $dyn);
+}
+
+// assert() runtime fallback (Stufe 2)
+$idx = 7;
+assert($idx > 0);
+$loaded2 = load_post($idx);
+
+if ($left != 65 || $q != 25 || $c != 100 || $loaded != 420 || $gl != 7 || $loaded2 != 70) {
+    exit(1);
+}
+echo "OK\n";

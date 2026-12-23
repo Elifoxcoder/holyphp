@@ -5927,6 +5927,32 @@ fn sema_check_block(SemaCtx $ctx, SemaScope $sc, array $stmts): void {
 // Function & Class Body Checking
 // =====================================================================
 
+fn sema_contract_uses_var(AstExpr $e, string $name): bool {
+    if ($e == null) {
+        return false;
+    }
+    $k = $e->kind;
+    if ($k == EX_VAR()) {
+        return $e->name === $name;
+    }
+    if (sema_contract_uses_var($e->left, $name)) { return true; }
+    if (sema_contract_uses_var($e->right, $name)) { return true; }
+    if (sema_contract_uses_var($e->third, $name)) { return true; }
+    if (sema_contract_uses_var($e->operand, $name)) { return true; }
+    if (sema_contract_uses_var($e->obj, $name)) { return true; }
+    if (sema_contract_uses_var($e->idx, $name)) { return true; }
+    if (sema_contract_uses_var($e->callee, $name)) { return true; }
+    $na = count($e->args);
+    for ($i = 0; $i < $na; $i++) {
+        if (sema_contract_uses_var($e->args[$i], $name)) { return true; }
+    }
+    $ne = count($e->elems);
+    for ($i = 0; $i < $ne; $i++) {
+        if (sema_contract_uses_var($e->elems[$i], $name)) { return true; }
+    }
+    return false;
+}
+
 fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_type): void {
     $sc = sema_scope_new($ctx, $parent);
     sema_sc_set_fn($sc, $fn);
@@ -5973,6 +5999,26 @@ fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_
     }
     if ($fn->ret == null && sema_fn_has_value_return($fn)) {
         $fn->ret = ast_ty_mixed();
+    }
+    $nct = count($fn->contracts);
+    if ($nct > 0) {
+        $out_sc = sema_scope_new($ctx, $sc);
+        $ret_ty = $fn->ret != null ? $fn->ret : ast_ty_mixed();
+        sema_scope_declare($ctx, $out_sc, "return", $ret_ty, $fn->name_tok, false);
+        for ($i = 0; $i < $nct; $i++) {
+            $ct: AstContract = $fn->contracts[$i];
+            if ($ct->expr == null) {
+                continue;
+            }
+            if ($ct->kind == CONTRACT_IN()) {
+                if (sema_contract_uses_var($ct->expr, "return")) {
+                    sema_error($ctx, $ct->tok, "\$return is only valid in //@ out contracts");
+                }
+                sema_check_expr($ctx, $sc, $ct->expr);
+            } else {
+                sema_check_expr($ctx, $out_sc, $ct->expr);
+            }
+        }
     }
     $rmark = sema_refine_mark($ctx);
     $nb = count($fn->body);

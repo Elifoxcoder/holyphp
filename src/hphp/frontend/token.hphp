@@ -135,6 +135,7 @@ fn TOK_HASH(): int { return 119; }
 fn TOK_BACKSLASH(): int { return 120; }
 fn TOK_NEWLINE(): int { return 121; }
 fn TOK_ANNOTATION(): int { return 122; }
+fn TOK_CONTRACT(): int { return 123; }
 
 // =====================================================================
 // Token class
@@ -373,6 +374,7 @@ fn tok_kind_name(int $k): string {
         case 114: return "'.'";
         case 115: return "'++'";
         case 116: return "'--'";
+        case 123: return "'//@'";
         default: return "token";
     }
 }

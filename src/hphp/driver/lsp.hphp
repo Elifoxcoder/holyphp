@@ -932,6 +932,7 @@ fn lsp_analyze_doc(LspServer $srv, LspDoc $doc): void {
             $sema_ok = sema_check($whole);
             if ($sema_ok && diag_errors() == 0) {
                 borrow_check($whole);
+                contract_check($whole);
             }
         } catch ($e) {
             // Never crash LSP on compiler internal exception

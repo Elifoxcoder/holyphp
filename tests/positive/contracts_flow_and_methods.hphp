@@ -1,0 +1,44 @@
+<?hphp
+class Counter {
+    public int $value;
+
+    public function __construct(int $v) {
+        $this->value = $v;
+    }
+
+    //@ in $base >= 0 && $delta > 0
+    //@ out $return > 0
+    public function next_after(int $base, int $delta): int {
+        return $base + $delta;
+    }
+}
+
+//@ in $divisor != 0
+function early_exit_div(int $x, int $divisor): int {
+    return intdiv($x, $divisor);
+}
+
+function caller_early_exit(int $d): int {
+    if ($d == 0) {
+        return 0;
+    }
+    // Early-exit guard proves $d != 0
+    return early_exit_div(100, $d);
+}
+
+//@ in $a <= $b && $b <= $c
+//@ out $a <= $c
+function transitivity_ok(int $a, int $b, int $c): int {
+    return $c - $a;
+}
+
+$ctr = new Counter(0);
+$n = $ctr->next_after(5, 3);
+$e1 = caller_early_exit(0);
+$e2 = caller_early_exit(5);
+$t = transitivity_ok(1, 5, 9);
+
+if ($n != 8 || $e1 != 0 || $e2 != 20 || $t != 8) {
+    exit(1);
+}
+echo "OK\n";

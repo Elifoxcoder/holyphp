@@ -544,6 +544,22 @@ class AstField {
     }
 }
 
+// ---- ContractKind ----
+fn CONTRACT_IN(): int { return 1; }
+fn CONTRACT_OUT(): int { return 2; }
+
+class AstContract {
+    public int $kind;
+    public AstExpr $expr;
+    public Token $tok;
+
+    public function __construct(int $kind, AstExpr $expr, Token $tok) {
+        $this->kind = $kind;
+        $this->expr = $expr;
+        $this->tok = $tok;
+    }
+}
+
 class AstFn {
     public string $name;
     public Token $name_tok;
@@ -579,6 +595,7 @@ class AstFn {
     public AstVarSym $this_sym;
     public bool $uses_this;
     public AstClass $owner_cls;
+    public array $contracts;         // [AstContract] //@ in / //@ out
 
     public function __construct(string $name, Token $name_tok) {
         $this->name = $name;
@@ -615,6 +632,7 @@ class AstFn {
         $this->this_sym = null;
         $this->uses_this = false;
         $this->owner_cls = null;
+        $this->contracts = [];
     }
 }
 

@@ -1236,6 +1236,10 @@ fn cli_do_check_file(string $path): int {
         diag_summary($path);
         return 1;
     }
+    if (!contract_check($prog)) {
+        diag_summary($path);
+        return 1;
+    }
     diag_ok($path);
     return 0;
 }
@@ -1563,6 +1567,10 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     $t3 = hrtime(true);
     $tm->borrow_ns = $t3 - $t2;
     if (!$borrow_ok) {
+        diag_summary($ca->file);
+        return 1;
+    }
+    if (!contract_check($prog)) {
         diag_summary($ca->file);
         return 1;
     }

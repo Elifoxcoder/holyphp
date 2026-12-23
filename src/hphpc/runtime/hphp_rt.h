@@ -812,6 +812,7 @@ hval hpbi_usleep(hval us);
 hval hpbi_sleep(hval s);
 hval hpbi_exit(hval code);
 hval hpbi_die(hval code);
+hval hpbi_assert(hval cond, hval msg);
 
 /* ---------- lifecycle ---------- */
 void hp_init(void);

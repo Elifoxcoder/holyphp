@@ -440,6 +440,10 @@ fn lex_skip_trivia(Lexer $lx): void {
         if ($c == 47 && ($pos + 1) < $len) {
             $c1 = str_u8_at($src, $pos + 1);
             if ($c1 == 47) {
+                // Preserve //@ contract directives for the parser (// @... with space stays a comment)
+                if (($pos + 2) < $len && str_u8_at($src, $pos + 2) == 64) {
+                    break;
+                }
                 $pos = $pos + 2;
                 $col = $col + 2;
                 while ($pos < $len && str_u8_at($src, $pos) != 10) {
@@ -971,6 +975,16 @@ fn lex_next(Lexer $lx): Token {
     }
     if ($c == 39) {
         lex_single_string($lx, $t, $sl, $sc);
+        return $t;
+    }
+    // Contract directive prefix: //@
+    if ($c == 47 && ($sp + 2) < $len && str_u8_at($src, $sp + 1) == 47 && str_u8_at($src, $sp + 2) == 64) {
+        $lx->pos = $sp + 3;
+        $lx->col = $sc + 3;
+        $t->kind = TOK_CONTRACT();
+        $t->text = "//@";
+        $t->raw = "//@";
+        $t->len = 3;
         return $t;
     }
     // Newline fast path (very frequent!)

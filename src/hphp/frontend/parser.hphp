@@ -162,6 +162,34 @@ fn parse_skip_attr(Parser $p): void {
     }
 }
 
+fn parse_contracts(Parser $p): array {
+    $out = [];
+    while (!$p->had_error && $p->check(TOK_CONTRACT())) {
+        $ctok = $p->adv();
+        $kind = 0;
+        if ($p->match_tok(TOK_KW_IN())) {
+            $kind = CONTRACT_IN();
+        } elseif ($p->check(TOK_IDENT()) && $p->peek()->text === "out") {
+            $p->adv();
+            $kind = CONTRACT_OUT();
+        } else {
+            $bad = $p->peek();
+            $btxt = strlen($bad->text) > 0 ? $bad->text : tok_kind_name($bad->kind);
+            $p->error_at($bad, "unknown contract directive '" . $btxt . "' (expected 'in' or 'out')");
+            while (!$p->check(TOK_NEWLINE()) && !$p->check(TOK_SEMI()) && !$p->check(TOK_EOF())) {
+                $p->adv();
+            }
+            $p->skip_nl();
+            continue;
+        }
+        $expr = parse_expr($p);
+        $p->expect_nl_or_semi();
+        $p->skip_nl();
+        array_push($out, new AstContract($kind, $expr, $ctok));
+    }
+    return $out;
+}
+
 fn parse_cast_type_name(Token $t): bool {
     if ($t->kind != TOK_IDENT()) {
         return false;
@@ -536,7 +564,13 @@ fn parse_class_body(Parser $p, AstClass $c): void {
             continue;
         }
         parse_skip_attr($p);
+        $cts = parse_contracts($p);
+        parse_skip_attr($p);
         if ($p->check(TOK_RBRACE()) || $p->check(TOK_EOF())) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             break;
         }
         $vis = VIS_PUBLIC();
@@ -557,11 +591,16 @@ fn parse_class_body(Parser $p, AstClass $c): void {
             $m->vis = $vis;
             if ($is_abs) { $m->is_abstract = true; }
             if ($nm->text === "__construct") { $m->is_ctor = true; }
+            $m->contracts = $cts;
             array_push($c->methods, $m);
         } elseif ($p->check(TOK_VAR()) || $p->check(TOK_KW_MUT()) || $p->check(TOK_KW_OWN()) ||
                   $p->check(TOK_KW_WEAK()) || $p->check(TOK_INT()) || $p->check(TOK_IDENT()) ||
                   $p->check(TOK_LBRACKET()) || $p->check(TOK_QUESTION()) ||
                   $lead_static || $p->check(TOK_KW_STATIC()) || $is_const) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             $f = parse_field($p, $vis, $is_const || $lead_static);
             array_push($c->fields, $f);
         } else {
@@ -1687,10 +1726,20 @@ fn parse_tokens([Token] $toks, string $file): AstProgram {
             continue;
         }
         parse_skip_attr($p);
+        $cts = parse_contracts($p);
+        parse_skip_attr($p);
         if ($p->cur_kind == 0) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             break;
         }
         if ($p->at_ident("declare")) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             $dir = $p->adv();
             $p->expect(TOK_LPAREN(), "'(' after declare");
             $key = $p->expect(TOK_IDENT(), "declare setting");
@@ -1726,9 +1775,21 @@ fn parse_tokens([Token] $toks, string $file): AstProgram {
             $p->cur_kind == 32 || $p->cur_kind == 44) {
             $d = parse_decl($p);
             if ($d != null) {
+                if (count($cts) > 0) {
+                    if ($d->kind == DK_FN() && $d->fn_decl != null) {
+                        $d->fn_decl->contracts = $cts;
+                    } else {
+                        $c0: AstContract = $cts[0];
+                        $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+                    }
+                }
                 array_push($prog->decls, $d);
             }
             continue;
+        }
+        if (count($cts) > 0) {
+            $c0: AstContract = $cts[0];
+            $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
         }
         array_push($prog->stmts, parse_stmt($p));
     }
