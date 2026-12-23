@@ -173,7 +173,6 @@ function hphp_http_json(string $url, array $headers, ?string $postBody = null): 
             curl_setopt($ch, CURLOPT_POSTFIELDS, $postBody);
         }
         $raw = curl_exec($ch);
-        curl_close($ch);
     } else {
         $http = [
             'method'        => $postBody !== null ? 'POST' : 'GET',
