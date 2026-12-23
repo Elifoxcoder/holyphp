@@ -1,0 +1,12 @@
+<?hphp
+//@ in $v >= 10
+function need_ge10(int $v): int { return $v; }
+function f(bool $flag): int {
+    let mut $i = 0;
+    while ($i < 10) {
+        if ($flag) { break; }
+        $i++;
+    }
+    return need_ge10($i);
+}
+echo strval(f(true)) . "\n";

@@ -1,0 +1,71 @@
+<?hphp
+// Mini-App 10: CSV Table Validator & Paginator
+
+//@ in strlen($cell) >= 1
+//@ out $return >= 1
+function cell_len(string $cell): int {
+    return strlen($cell);
+}
+
+//@ in count($rows) > 0
+//@ out $return >= 1
+function row_count(array $rows): int {
+    return count($rows);
+}
+
+//@ in $total >= 0 && $per_page >= 1
+//@ out $return >= 0
+function page_count(int $total, int $per_page): int {
+    if ($total == 0) {
+        return 0;
+    }
+    return intdiv($total + $per_page - 1, $per_page);
+}
+
+//@ in $idx >= 0 && $cols > 0
+//@ out $return >= 0 && $return < $cols
+function col_slot(int $idx, int $cols): int {
+    return $idx % $cols;
+}
+
+//@ in $min <= $max
+//@ out $return >= $min && $return <= $max
+function clamp_col(int $v, int $min, int $max): int {
+    if ($v < $min) {
+        return $min;
+    } elseif ($v > $max) {
+        return $max;
+    }
+    return $v;
+}
+
+function align_for(int $kind): string {
+    $code = match ($kind) {
+        1 => 1,
+        2 => 2,
+        default => 3,
+    };
+    if ($code == 1) { return "left"; }
+    if ($code == 2) { return "right"; }
+    return "center";
+}
+
+$rows = ["alice", "bob", "carol"];
+$rc = row_count($rows);
+$pc = page_count($rc, 2);
+$slot = col_slot(5, 3);
+$cl = clamp_col(9, 0, 5);
+let mut $total_chars = 0;
+for ($r = 0; $r < $rc; $r++) {
+    let mut $cell = "x";
+    $total_chars = $total_chars + cell_len($cell);
+}
+$dyn = intval(getenv("HPHP_CSV_PAGE"));
+let mut $safe_page = 1;
+try {
+    assert($dyn >= 1, "page must be >= 1");
+    $safe_page = page_count($dyn, 2);
+} catch ($e) {
+    $safe_page = $pc;
+}
+echo "csv rows=" . $rc . " pages=" . $pc . " slot=" . $slot . " cl=" . $cl . " chars=" . $total_chars . " sp=" . $safe_page . " al=" . align_for(2) . "\n";

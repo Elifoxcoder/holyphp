@@ -1,0 +1,13 @@
+<?hphp
+//@ in $i >= 0 && $i < $n
+function need_idx(int $i, int $n): int { return $i; }
+//@ in $n > 0
+function f(int $n): int {
+    let mut $s = 0;
+    for ($i = 0; $i < $n; $i++) {
+        $i = -5;
+        $s = $s + need_idx($i, $n);
+    }
+    return $s;
+}
+echo strval(f(5)) . "\n";

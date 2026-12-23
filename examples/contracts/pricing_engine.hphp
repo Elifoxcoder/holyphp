@@ -1,20 +1,23 @@
 <?hphp
 // Mini-App 7: Float Billing, Tax & Currency Engine
-// (Adapted: HolyPHP parser does not support `use Trait;` inside class body)
+
+trait Taxable {
+    //@ in $net > 0.0 && $tax >= 0.0 && $tax <= 0.5
+    //@ out $return > 0.0
+    public function gross_price(float $net, float $tax): float {
+        return $net + ($net * $tax);
+    }
+}
 
 class Invoice {
+    use Taxable;
+
     public float $base;
 
     //@ in $base > 0.0
     //@ out $this->base > 0.0
     public function __construct(float $base) {
         $this->base = $base;
-    }
-
-    //@ in $net > 0.0 && $tax >= 0.0 && $tax <= 0.5
-    //@ out $return > 0.0
-    public function gross_price(float $net, float $tax): float {
-        return $net + ($net * $tax);
     }
 }
 
@@ -55,10 +58,7 @@ function maybe_invoice(bool $ok): Invoice {
     return null;
 }
 
-let mut $inv = maybe_invoice(false);
-if ($inv == null) {
-    $inv = new Invoice(19.99);
-}
+$inv = maybe_invoice(false) ?? new Invoice(19.99);
 $gross = total_for($inv);
 $scaled = apply_multiplier(19.99, 2.0);
 $r = use_rate(20);

@@ -1,0 +1,73 @@
+<?hphp
+// Mini-App 11: Workflow State Machine (trait + ?? + switch/match + by-ref)
+
+trait Auditable {
+    //@ in $step >= 0 && $step <= 4
+    //@ out $return >= 0 && $return <= 4
+    public function record_step(int $step): int {
+        return $step;
+    }
+}
+
+class Workflow {
+    use Auditable;
+
+    public int $state;
+
+    //@ in $initial >= 0 && $initial <= 4
+    //@ out $this->state >= 0 && $this->state <= 4
+    public function __construct(int $initial) {
+        $this->state = $initial;
+    }
+}
+
+//@ in $state >= 0 && $state <= 4
+//@ out $return >= 0 && $return <= 4
+function next_state(int $state): int {
+    $nxt = match ($state) {
+        0 => 1,
+        1 => 2,
+        2 => 3,
+        3 => 4,
+        default => 4,
+    };
+    return $nxt;
+}
+
+//@ in $state >= 0 && $state <= 4
+//@ out $return >= 1
+function state_label_len(int $state): int {
+    switch ($state) {
+        case 0:
+            return 4;
+        case 1:
+            return 6;
+        case 2:
+            return 7;
+        case 3:
+            return 6;
+        default:
+            return 4;
+    }
+}
+
+function bump_counter(int &$n): void {
+    $n = $n + 1;
+}
+
+function maybe_wf(bool $ok): Workflow {
+    if ($ok) {
+        return new Workflow(2);
+    }
+    return null;
+}
+
+$wf = maybe_wf(false) ?? new Workflow(0);
+let mut $s = $wf->record_step(0);
+let mut $steps = 0;
+$s = next_state($s);
+bump_counter($steps);
+$s = next_state($s);
+bump_counter($steps);
+$ll = state_label_len($s);
+echo "sm state=" . $s . " steps=" . $steps . " label_len=" . $ll . "\n";

@@ -579,6 +579,22 @@ fn parse_class_body(Parser $p, AstClass $c): void {
             }
             break;
         }
+        if ($p->match_tok(TOK_KW_USE())) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
+            while (!$p->had_error) {
+                $tn = $p->expect(TOK_IDENT(), "trait name after 'use'");
+                array_push($c->traits, $tn->text);
+                if (!$p->match_tok(69)) {
+                    break;
+                }
+            }
+            $p->expect_nl_or_semi();
+            $p->skip_nl();
+            continue;
+        }
         $vis = VIS_PUBLIC();
         if ($p->match_tok(TOK_KW_PRIVATE())) { $vis = VIS_PRIVATE(); }
         elseif ($p->match_tok(TOK_KW_PROTECTED())) { $vis = VIS_PROTECTED(); }

@@ -1019,6 +1019,26 @@ fn lower_box_val(LowerCtx $c, LowerVal $v, AstType $t): int {
     if ($tag == ir_hv_clo()) {
         return lower_emit_call($c, ir_ty_hval(), "hp_of_clo", [$v->vreg], [ir_ty_ptr()]);
     }
+    if ($v->ty == ir_ty_ptr()) {
+        $nullp = lower_emit_const_null($c, ir_ty_ptr());
+        $is_null = lower_emit_bin($c, ir_op_eq_i(), ir_ty_bool(), $v->vreg, $nullp);
+        $slot = lower_emit_alloca($c, 16);
+        $null_bb = lower_new_blk($c, "box_null");
+        $ok_bb = lower_new_blk($c, "box_ok");
+        $done_bb = lower_new_blk($c, "box_done");
+        lower_emit_br_cond($c, $is_null, $null_bb->id, $ok_bb->id);
+
+        lower_set_blk($c, $null_bb);
+        lower_emit_store($c, ir_ty_hval(), $slot, 0, lower_emit_const_null($c, ir_ty_hval()));
+        lower_emit_br($c, $done_bb->id);
+
+        lower_set_blk($c, $ok_bb);
+        lower_emit_store($c, ir_ty_hval(), $slot, 0, lower_emit_box($c, $tag, $v->vreg));
+        lower_emit_br($c, $done_bb->id);
+
+        lower_set_blk($c, $done_bb);
+        return lower_emit_load($c, ir_ty_hval(), $slot, 0);
+    }
     return lower_emit_box($c, $tag, $v->vreg);
 }
 
@@ -3796,6 +3816,10 @@ fn lower_expr_static(LowerCtx $c, AstExpr $e): LowerVal {
     if ($m != null) {
         $cargs = [];
         $ctys = [];
+        if (!$m->is_static && $m->cls != null && $c->self_vreg >= 0) {
+            array_push($cargs, $c->self_vreg);
+            array_push($ctys, ir_ty_ptr());
+        }
         lower_emit_fn_call_args($c, $m, $e->args, $cargs, $ctys);
         $rt = $m->ret != null ? $m->ret : ast_ty_void();
         $irty = lower_ast_to_ir_ty($rt);

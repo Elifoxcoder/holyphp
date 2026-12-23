@@ -642,6 +642,7 @@ class AstClass {
     public int $class_id;            // deterministic runtime __cls id (1..N)
     public string $extends_name;
     public array $interfaces;        // [string]
+    public array $traits;            // [string]
     public array $fields;            // [AstField]
     public array $methods;           // [AstFn]
     public bool $is_interface;
@@ -657,6 +658,7 @@ class AstClass {
         $this->class_id = 0;
         $this->extends_name = "";
         $this->interfaces = [];
+        $this->traits = [];
         $this->fields = [];
         $this->methods = [];
         $this->is_interface = false;

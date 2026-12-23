@@ -2475,6 +2475,94 @@ fn sema_declare_decls(SemaCtx $ctx, AstProgram $prog): void {
             $steps = $steps + 1;
         }
     }
+    sema_expand_traits($ctx);
+}
+
+fn sema_clone_trait_param(AstParam $p): AstParam {
+    $c = new AstParam($p->name, $p->name_tok);
+    $c->type = $p->type;
+    $c->by_ref = $p->by_ref;
+    $c->is_mut = $p->is_mut;
+    $c->is_own = $p->is_own;
+    $c->variadic = $p->variadic;
+    $c->dflt = $p->dflt;
+    return $c;
+}
+
+fn sema_clone_trait_fn(AstFn $m, AstClass $dst): AstFn {
+    $c = new AstFn($m->name, $m->name_tok);
+    $np = count($m->params);
+    for ($i = 0; $i < $np; $i++) {
+        array_push($c->params, sema_clone_trait_param($m->params[$i]));
+    }
+    $c->ret = $m->ret;
+    $c->body = $m->body;
+    $nc = count($m->contracts);
+    for ($i = 0; $i < $nc; $i++) {
+        array_push($c->contracts, $m->contracts[$i]);
+    }
+    $c->is_method = $m->is_method;
+    $c->is_static = $m->is_static;
+    $c->is_abstract = $m->is_abstract;
+    $c->is_pub = $m->is_pub;
+    $c->has_body = $m->has_body;
+    $c->is_unsafe = $m->is_unsafe;
+    $c->is_ctor = $m->is_ctor;
+    $c->vis = $m->vis;
+    $c->enforce_memory_safety = $m->enforce_memory_safety;
+    $c->cls = $dst;
+    $c->owner_cls = $dst;
+    return $c;
+}
+
+fn sema_class_has_own_field(AstClass $c, string $name): bool {
+    $nf = count($c->fields);
+    for ($i = 0; $i < $nf; $i++) {
+        $f: AstField = $c->fields[$i];
+        if ($f != null && $f->name === $name) { return true; }
+    }
+    return false;
+}
+
+fn sema_class_has_own_method(AstClass $c, string $name): bool {
+    $nm = count($c->methods);
+    for ($i = 0; $i < $nm; $i++) {
+        $m: AstFn = $c->methods[$i];
+        if ($m != null && $m->name === $name) { return true; }
+    }
+    return false;
+}
+
+fn sema_expand_traits(SemaCtx $ctx): void {
+    global $g_sema_cls_list;
+    $nc = count($g_sema_cls_list);
+    for ($i = 0; $i < $nc; $i++) {
+        $c: AstClass = $g_sema_cls_list[$i];
+        $nt = count($c->traits);
+        if ($nt == 0) { continue; }
+        for ($j = 0; $j < $nt; $j++) {
+            $tname = strval($c->traits[$j]);
+            $tr = sema_find_class($ctx, $tname);
+            if ($tr == null || !$tr->is_trait) {
+                sema_error($ctx, $c->name_tok, "unknown trait '" . $tname . "'");
+                continue;
+            }
+            $nf = count($tr->fields);
+            for ($k = 0; $k < $nf; $k++) {
+                $f: AstField = $tr->fields[$k];
+                if ($f != null && !sema_class_has_own_field($c, $f->name)) {
+                    array_push($c->fields, $f);
+                }
+            }
+            $nm = count($tr->methods);
+            for ($k = 0; $k < $nm; $k++) {
+                $m: AstFn = $tr->methods[$k];
+                if ($m != null && !sema_class_has_own_method($c, $m->name)) {
+                    array_push($c->methods, sema_clone_trait_fn($m, $c));
+                }
+            }
+        }
+    }
 }
 
 // =====================================================================
@@ -3249,7 +3337,14 @@ fn sema_check_bin(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
         if (($lt != null && $lt->kind == TY_I128()) || ($rt != null && $rt->kind == TY_I128())) {
             sema_error($ctx, $e->tok, "i128 cannot flow through ??; convert with (int) or strval() first");
         }
-        $e->type = $lt;
+        if ($lt != null && $lt->kind == TY_NULL()) {
+            $e->type = $rt;
+        } elseif ($lt != null && $lt->kind == TY_NULLABLE() && $lt->elem != null &&
+                  $rt != null && $rt->kind != TY_NULL() && $rt->kind != TY_NULLABLE()) {
+            $e->type = $lt->elem;
+        } else {
+            $e->type = $lt;
+        }
         return $e->type;
     }
     if ($op == TOK_DOT()) {
