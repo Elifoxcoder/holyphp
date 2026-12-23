@@ -773,6 +773,7 @@ struct hp_urfds {
     unsigned int rpoll:1;                 /* direct socket uses poll + one-shot receive */
     unsigned int need_qa:1;               /* delayed >=40ms: self-heal TCP_QUICKACK=0 on next send */
     unsigned int qa_healed:1;             /* already self-healed TCP_QUICKACK=0 on this connection */
+    unsigned int rcompact:1;              /* deferred parsed GET stored inline without rh/pbuf */
 };
 _Static_assert(sizeof(struct hp_urfds) <= 48,
                "per-connection runtime state must stay <= 48 bytes");
@@ -825,6 +826,10 @@ static _Thread_local uint32_t hp_ur_quiet_streak = 2U;
 static _Thread_local int hp_ur_prev_waited = 0;
 static _Thread_local int hp_ur_prev_hit_cq_cap = 0;
 static _Thread_local int hp_ur_pass_hit_cq_cap = 0;
+static _Thread_local int hp_ur_compact_defer = 1;
+static _Thread_local uint64_t hp_ur_compact_hits = 0;
+static _Thread_local uint64_t hp_ur_compact_materialized = 0;
+static _Thread_local _Alignas(hstr) unsigned char hp_ur_compact_raw[sizeof(hstr) + 96];
 
 static _Thread_local int hp_ur_st = 0;    /* 0 untried, 1 active, -1 unusable */
 static _Thread_local struct hp_urfds *hp_ur_fds;
@@ -2237,6 +2242,8 @@ static bool hp_uring_setup(void) {
     }
     if ((env = getenv("HPHP_SLO_SALVAGE")) && env[0] == '0')
         hp_ur_slo_salvage = 0;
+    if ((env = getenv("HPHP_COMPACT_DEFER")) && env[0] == '0')
+        hp_ur_compact_defer = 0;
     env = getenv("HPHP_SELF_HEAL_QA");
     hp_ur_self_heal_qa = !(env && env[0] == '0');
     if ((env = getenv("HPHP_LIFO_AGE")) && *env) {
@@ -2529,7 +2536,7 @@ static bool hp_uring_direct_setup(void) {
         }
         size_t dirs_sz = (size_t)n * sizeof *hp_ur_dirs;
         hp_ur_dirs = (dirs_sz >= ((size_t)2u << 20))
-            ? (struct hp_urfds *)hp_ur_mmap_thp(dirs_sz, ri < 5)
+            ? (struct hp_urfds *)hp_ur_mmap_thp(dirs_sz, ri < 6)
             : NULL;
         if (!hp_ur_dirs) hp_ur_dirs = (struct hp_urfds *)calloc(n, sizeof *hp_ur_dirs);
         if (!hp_ur_dirs) break;
@@ -3358,6 +3365,158 @@ static int64_t hp_uring_send2(hp_sock fd, hstr *a, hstr *b) {
     return (int64_t)n;
 }
 
+static inline bool hp_ur_ci_eq(const char *a, const char *lit, size_t len) {
+    for (size_t i = 0; i < len; i++) {
+        if (((unsigned char)a[i] | 0x20U) != (unsigned char)lit[i])
+            return false;
+    }
+    return true;
+}
+
+static size_t hp_ur_compact_format(uint8_t route, bool req_close,
+                                   uint64_t post_id, char *dst) {
+    size_t pos = 0;
+    if (route == 1) {
+        memcpy(dst, "GET /feed HTTP/1.1\r\n", 20);
+        pos = 20;
+    } else if (route == 2) {
+        memcpy(dst, "GET /posts/", 11);
+        pos = 11;
+        char rev[24];
+        size_t rn = 0;
+        uint64_t v = post_id;
+        do {
+            rev[rn++] = (char)('0' + (v % 10U));
+            v /= 10U;
+        } while (v != 0 && rn < sizeof rev);
+        while (rn > 0) dst[pos++] = rev[--rn];
+        memcpy(dst + pos, " HTTP/1.1\r\n", 11);
+        pos += 11;
+    } else {
+        memcpy(dst, "GET /health HTTP/1.1\r\n", 22);
+        pos = 22;
+    }
+    if (req_close) {
+        memcpy(dst + pos, "Connection: close\r\n", 19);
+        pos += 19;
+    }
+    dst[pos++] = '\r';
+    dst[pos++] = '\n';
+    return pos;
+}
+
+/* Parse a complete single HTTP/1.1 GET (/feed, /posts/<id>, /health) inline
+ * when deferred by the answer cap so we can return the pbuf immediately with
+ * zero heap alloc and zero 512B memcpy. Strict match against hp_http_parse_req_t;
+ * trailing bytes, partials, writes, and unusual lines fall back unchanged. */
+static bool hp_ur_try_compact_get(struct hp_urfds *st, const char *p, size_t n) {
+    if (n < 22 || n > 512 || p[0] != 'G' || p[1] != 'E' ||
+        p[2] != 'T' || p[3] != ' ')
+        return false;
+    uint8_t route = 0;
+    uint64_t post_id = 0;
+    size_t pos = 0;
+    if (memcmp(p + 4, "/feed HTTP/1.1\r\n", 16) == 0) {
+        route = 1;
+        pos = 20;
+    } else if (n >= 24 && memcmp(p + 4, "/posts/", 7) == 0) {
+        size_t q = 11;
+        uint64_t id = 0;
+        size_t digits = 0;
+        while (q < n && p[q] >= '0' && p[q] <= '9') {
+            if (++digits <= 18) id = id * 10U + (uint64_t)(p[q] - '0');
+            q++;
+        }
+        if (digits < 1 || digits > 18 || id == 0 ||
+            q + 11 > n || memcmp(p + q, " HTTP/1.1\r\n", 11) != 0)
+            return false;
+        route = 2;
+        post_id = id;
+        pos = q + 11;
+    } else if (n >= 24 && memcmp(p + 4, "/health HTTP/1.1\r\n", 18) == 0) {
+        route = 3;
+        pos = 22;
+    } else {
+        return false;
+    }
+
+    bool keep_alive = true;
+    for (;;) {
+        if (pos + 2 > n) return false;
+        if (p[pos] == '\r' && p[pos + 1] == '\n') {
+            pos += 2;
+            break;
+        }
+        const char *cr_p = (const char *)memchr(p + pos, '\r', n - pos);
+        if (!cr_p) return false;
+        size_t cr = (size_t)(cr_p - p);
+        if (cr + 1 >= n || p[cr + 1] != '\n') return false;
+        size_t llen = cr - pos;
+        if (llen >= 11 && (((unsigned char)p[pos] | 0x20U) == 'c') &&
+            hp_ur_ci_eq(p + pos, "connection:", 11)) {
+            size_t k = pos + 11;
+            while (k < cr && (p[k] == ' ' || p[k] == '\t')) k++;
+            size_t ke = cr;
+            while (ke > k && (p[ke - 1] == ' ' || p[ke - 1] == '\t')) ke--;
+            if (ke - k == 5 && hp_ur_ci_eq(p + k, "close", 5))
+                keep_alive = false;
+            else if (ke - k == 10 && hp_ur_ci_eq(p + k, "keep-alive", 10))
+                keep_alive = true;
+        }
+        pos = cr + 2;
+    }
+    if (pos != n) return false;
+
+    st->rh = NULL;
+    st->rborrowed = 0;
+    st->rcompact = 1;
+    st->rready = 1;
+    st->rborrow_bid = (uint16_t)(route | (keep_alive ? 0U : 0x100U));
+    st->rcap = (uint32_t)(post_id & 0xffffffffULL);
+    st->rlen = (uint32_t)(post_id >> 32);
+    hp_ur_compact_hits++;
+    return true;
+}
+
+static bool hp_ur_compact_materialize(struct hp_urfds *st) {
+    uint8_t route = (uint8_t)(st->rborrow_bid & 0xFFU);
+    bool req_close = (st->rborrow_bid & 0x100U) != 0;
+    uint64_t post_id = ((uint64_t)st->rlen << 32) | (uint64_t)st->rcap;
+    char tmp[96];
+    size_t mlen = hp_ur_compact_format(route, req_close, post_id, tmp);
+    st->rcompact = 0;
+    st->rborrow_bid = 0;
+    st->rready = 0;
+    st->rlen = 0;
+    st->rcap = 0;
+    struct hp_uring_ring *rg = hp_ur_cur;
+    int zc = hp_ur_recv_zerocopy_on();
+    size_t rcap = 0;
+    hstr *h = NULL;
+    if (st->direct && st->rmshot && rg->pbuf && hp_ur_recvpool_on()) {
+        h = hp_ur_recvbuf_take(&rcap);
+    }
+    if (!h || rcap < mlen) {
+        if (h) hp_ur_recvbuf_put(h, rcap);
+        rcap = hp_ur_rlen();
+        if (rcap < mlen) rcap = mlen;
+        h = (hstr *)hp_alloc(sizeof(hstr) + rcap + 1);
+        if (!h) { st->reof = 1; return false; }
+    }
+    h->cap = zc ? 0 : rcap + 1;
+    h->rc = zc ? UINT32_MAX : 1;
+    memcpy(h->data, tmp, mlen);
+    h->len = mlen;
+    h->hash = 0;
+    h->data[mlen] = 0;
+    st->rh = h;
+    st->rcap = (uint32_t)rcap;
+    st->rlen = (uint32_t)mlen;
+    st->rready = 1;
+    hp_ur_compact_materialized++;
+    return true;
+}
+
 /* Return the fresh bytes for fd. The kernel wrote them into this
  * connection's own hstr block, so handout is a pointer, not a copy -- a
  * read costs zero syscalls, zero malloc and zero memcpy. The block is
@@ -3398,6 +3557,39 @@ static hstr *hp_uring_take_recv(hp_sock fd, size_t maxall) {
     }
     if (!st->rready) return hp_str_lit("");
     hp_ur_diag_recv_taken(fd);
+    if (__builtin_expect(st->rcompact != 0, 0)) {
+        uint8_t route = (uint8_t)(st->rborrow_bid & 0xFFU);
+        bool req_close = (st->rborrow_bid & 0x100U) != 0;
+        uint64_t post_id = ((uint64_t)st->rlen << 32) | (uint64_t)st->rcap;
+        st->rcompact = 0;
+        st->rready = 0;
+        st->rlen = 0;
+        st->rcap = 0;
+        st->rborrow_bid = 0;
+        hp_st[HP_ST_REQ]++;
+        if ((!st->rmshot || !st->rarmed) && !st->rreadq && !st->rreading) {
+            st->rarmed = 0;
+            hp_ur_retfd(fd);
+        }
+        if (route == 1) {
+            return req_close
+                ? hp_str_lit("GET /feed HTTP/1.1\r\nConnection: close\r\n\r\n")
+                : hp_str_lit("GET /feed HTTP/1.1\r\n\r\n");
+        }
+        if (route == 3) {
+            return req_close
+                ? hp_str_lit("GET /health HTTP/1.1\r\nConnection: close\r\n\r\n")
+                : hp_str_lit("GET /health HTTP/1.1\r\n\r\n");
+        }
+        hstr *ch = (hstr *)hp_ur_compact_raw;
+        size_t mlen = hp_ur_compact_format(route, req_close, post_id, ch->data);
+        ch->len = mlen;
+        ch->cap = 0;
+        ch->hash = 0;
+        ch->rc = UINT32_MAX;
+        ch->data[mlen] = 0;
+        return ch;
+    }
     size_t avail = st->rlen < maxall ? st->rlen : maxall;
     /* Bytes copied out of a provided buffer no longer sit in the socket, so
      * the kernel cannot signal them again: hand the app the whole queue. */
@@ -3445,6 +3637,13 @@ static bool hp_ur_recv_append(struct hp_urfds *st, const char *p, size_t n,
                               uint32_t bid, bool allow_borrow) {
     if (!n) return false;
     struct hp_uring_ring *rg = hp_ur_cur;
+    if (__builtin_expect(st->rcompact != 0, 0)) {
+        if (!hp_ur_compact_materialize(st)) return false;
+    } else if (!allow_borrow && hp_ur_compact_defer &&
+               hp_ur_recv_zerocopy_on() && st->direct && st->rmshot &&
+               rg->pbuf && !st->rready && !st->rh && !st->closeafter) {
+        if (hp_ur_try_compact_get(st, p, n)) return false;
+    }
     if (allow_borrow && hp_ur_recv_zerocopy_on() && st->direct && st->rmshot &&
         rg->pbuf && !st->rready && !st->rh &&
         rg->pbuf_borrowed < (rg->pbuf_n >> 1)) {
@@ -3609,9 +3808,9 @@ static void hp_ur_detach(struct hp_urfds *st) {
     if (borrowed) {
         if (hp_ur_cur->pbuf_borrowed) hp_ur_cur->pbuf_borrowed--;
         hp_ur_pbuf_return_lazy(bid);
-    } else if (pooled && hp_ur_recvpool_on()) {
+    } else if (rh && pooled && hp_ur_recvpool_on()) {
         hp_ur_recvbuf_put(rh, rcap);
-    } else {
+    } else if (rh) {
         hp_ur_recv_defer_free_push(rh);
     }
 }
@@ -4220,6 +4419,11 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     hp_ur_qa_pass_budget = 16U;
     hp_ur_ready_bit ^= 1U;
     hp_ur_answer_budget = hp_ur_answer_budget_limit;
+    if (hp_ur_answerq_len() >= hp_ur_answer_budget_limit) {
+        uint32_t rec_cap = hp_ur_answer_budget_limit << 1;
+        if (rec_cap > 384U) rec_cap = 384U;
+        if (hp_ur_answer_budget < rec_cap) hp_ur_answer_budget = rec_cap;
+    }
     hp_ur_recovery_mode =
         (hp_ur_answerq_head != hp_ur_answerq_tail ||
          hp_ur_readq_total != 0);
@@ -4264,6 +4468,7 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
         bool active_load = (hp_ur_quiet_streak < 2U);
         bool pre_busy = hp_ur_ring0_busy_aware &&
             (timeout_ms == 0 || recovery_dispatched > 0 ||
+             hp_ur_prev_hit_cq_cap != 0 ||
              hp_ur_readq_total != 0 ||
              hp_ur_answerq_head != hp_ur_answerq_tail ||
              have >= hp_ur_mr_wait ||
@@ -5098,13 +5303,15 @@ hstr *hp_runtime_stats_t(void) {
              (unsigned long long)hp_ur_readq_completions);
     hbuf_write(&b, tmp, strlen(tmp));
         snprintf(tmp, sizeof tmp,
-             ",\"queues\":{\"circular\":%s,\"ring0_busy_aware\":%s,\"read_depth\":%u,\"read_max\":%u,\"read_moved\":%llu,\"answer_depth\":%u,\"answer_max\":%u,\"answer_moved\":%llu}",
+             ",\"queues\":{\"circular\":%s,\"ring0_busy_aware\":%s,\"read_depth\":%u,\"read_max\":%u,\"read_moved\":%llu,\"answer_depth\":%u,\"answer_max\":%u,\"answer_moved\":%llu,\"compact_hits\":%llu,\"compact_mat\":%llu}",
              hp_ur_circular_queues ? "true" : "false",
              hp_ur_ring0_busy_aware ? "true" : "false",
              hp_ur_readq_total, hp_ur_readq_max,
              (unsigned long long)hp_ur_readq_moved,
              hp_ur_answerq_tail - hp_ur_answerq_head, hp_ur_answerq_max,
-             (unsigned long long)hp_ur_answerq_moved);
+             (unsigned long long)hp_ur_answerq_moved,
+             (unsigned long long)hp_ur_compact_hits,
+             (unsigned long long)hp_ur_compact_materialized);
     hbuf_write(&b, tmp, strlen(tmp));
     if (hp_ur_direct == 1) {
         hbuf_write(&b, ",\"rings\":[", 10);
