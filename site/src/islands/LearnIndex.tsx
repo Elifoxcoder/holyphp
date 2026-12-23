@@ -38,7 +38,7 @@ export default function LearnIndex({ units }: { units: UnitGroup[] }) {
           <img
             src="/images/hphp-mascot.png"
             alt="HolyPHP Elephpant"
-            className="hidden sm:block w-24 h-auto object-contain shrink-0"
+            className="hphp-mark hidden sm:block w-24 h-auto object-contain shrink-0"
           />
         </div>
 

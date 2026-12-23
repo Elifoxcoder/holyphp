@@ -100,7 +100,7 @@ export default function AccountDashboard({ units }: { units: UnitSummary[] }) {
           <img
             src="/images/hphp-mascot.png"
             alt="HolyPHP Elephpant"
-            className="w-28 h-auto mx-auto mb-5 object-contain"
+            className="hphp-mark w-28 h-auto mx-auto mb-5 object-contain"
           />
           <h1 className="text-2xl font-bold tracking-tight m-0">Your HolyPHP Account</h1>
           <p className="text-sm mt-2 mb-6 leading-relaxed" style={{ color: 'var(--secondary)' }}>
@@ -368,7 +368,7 @@ export default function AccountDashboard({ units }: { units: UnitSummary[] }) {
           <img
             src="/images/hphp-mascot.png"
             alt="HolyPHP Elephpant"
-            className="hidden md:block w-20 h-auto object-contain"
+            className="hphp-mark hidden md:block w-20 h-auto object-contain"
           />
           <div className="flex flex-wrap gap-2">
             <a
@@ -483,7 +483,7 @@ export default function AccountDashboard({ units }: { units: UnitSummary[] }) {
               <p className="text-xs m-0" style={{ color: 'var(--muted)' }}>Loading projects…</p>
             ) : projects.length === 0 ? (
               <div className="rounded-[var(--radius-md)] border p-6 text-center" style={{ background: 'var(--bg)', borderColor: 'var(--border)' }}>
-                <img src="/images/hphp-mascot.png" alt="HolyPHP Elephpant" className="w-20 h-auto mx-auto mb-3 object-contain opacity-90" />
+                <img src="/images/hphp-mascot.png" alt="HolyPHP Elephpant" className="hphp-mark w-20 h-auto mx-auto mb-3 object-contain opacity-90" />
                 <div className="text-sm font-medium mb-1">No saved projects yet</div>
                 <p className="text-xs m-0 mb-4" style={{ color: 'var(--muted)' }}>
                   Save multi-file scripts in the Playground to keep them synced here.
