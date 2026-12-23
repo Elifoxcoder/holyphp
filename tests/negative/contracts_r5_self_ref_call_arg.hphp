@@ -1,0 +1,16 @@
+<?hphp
+// Self-referencing arg expression ($a = inc($a + 0)) must not assert $a > $a + 0
+//@ out $return > $x
+function inc(int $x): int {
+    return $x + 1;
+}
+//@ in $z < 0
+function impossible(int $z): int {
+    return $z;
+}
+function test_self_ref(): int {
+    let mut $a = 1;
+    $a = inc($a + 0);
+    return impossible($a);
+}
+echo test_self_ref() . "\n";

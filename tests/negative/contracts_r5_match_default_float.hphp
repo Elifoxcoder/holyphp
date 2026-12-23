@@ -1,0 +1,10 @@
+<?hphp
+// Match default float arm must join float bounds soundly
+//@ out $return >= 1.0
+function bad_match_float(int $k): float {
+    return match ($k) {
+        1 => 1.5,
+        default => -99.0,
+    };
+}
+echo bad_match_float(2) . "\n";

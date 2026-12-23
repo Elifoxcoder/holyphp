@@ -1,0 +1,12 @@
+<?hphp
+// Mutation inside short-circuit && RHS must invalidate prior facts
+//@ in $x > 0
+function need_pos(int $x): int {
+    return $x;
+}
+function test_sc(int $y): int {
+    let mut $x = 5;
+    $ok = ($y > 0) && (($x = -1) < 0);
+    return need_pos($x);
+}
+echo test_sc(1) . "\n";

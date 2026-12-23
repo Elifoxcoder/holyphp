@@ -1,0 +1,12 @@
+<?hphp
+// array_pop inside if branch must invalidate count($a) > 0 after join
+//@ in count($a) > 0
+function need_nonempty(array $a): int { return count($a); }
+function test_pop(bool $flag): int {
+    let mut $a = [1];
+    if ($flag) {
+        array_pop($a);
+    }
+    return need_nonempty($a);
+}
+echo test_pop(true) . "\n";

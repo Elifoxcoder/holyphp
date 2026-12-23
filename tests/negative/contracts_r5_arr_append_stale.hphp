@@ -1,0 +1,10 @@
+<?hphp
+// Array append $a[] = 1 must invalidate stale count($a) == 0
+//@ in count($a) == 0
+function need_empty(array $a): int { return count($a); }
+function test_append(): int {
+    let mut $a = [];
+    $a[] = 1;
+    return need_empty($a);
+}
+echo test_append() . "\n";

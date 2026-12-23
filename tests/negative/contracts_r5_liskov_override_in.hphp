@@ -1,0 +1,18 @@
+<?hphp
+// Liskov violation: subclass strengthens precondition //@ in $x >= 0 -> $x > 100
+class Base {
+    //@ in $x >= 0
+    //@ out $return >= 0
+    public function foo(int $x): int {
+        return $x;
+    }
+}
+class Sub extends Base {
+    //@ in $x > 100
+    //@ out $return >= 0
+    public function foo(int $x): int {
+        return $x;
+    }
+}
+$b: Base = new Sub();
+echo $b->foo(5) . "\n";
