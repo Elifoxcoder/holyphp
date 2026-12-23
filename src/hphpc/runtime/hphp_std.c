@@ -88,6 +88,9 @@ typedef SOCKET hp_sock;
 #if defined(__linux__)
 #include <sys/mman.h>
 #endif
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 typedef int hp_sock;
 #define HP_SOCK_BAD (-1)
 #define hp_sock_close(s) close(s)
@@ -8594,6 +8597,9 @@ static int64_t hp_mlock_present_range(int pm_fd, uint64_t addr_lo, size_t sz, si
 
 __attribute__((section(".text.unlikely"), noinline))
 int64_t hp_mlock_hot_text(void) {
+#if defined(__GLIBC__)
+    (void)mallopt(M_ARENA_MAX, 1);
+#endif
     hp_resp_arena_prewarm(2);
 #if defined(__linux__)
     int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
@@ -8610,19 +8616,30 @@ int64_t hp_mlock_hot_text(void) {
     close(fd);
 
     /* Breakthrough #3: Prefer remapping 2 MiB-aligned .text.hot onto an anonymous
-     * 2 MiB THP (1 iTLB entry, 0 bytes RLIMIT_MEMLOCK, 0 major faults). Fall
-     * back cleanly to best-effort mlock() if hot.lds symbols are absent or remap
-     * fails. */
+     * 2 MiB THP (1 iTLB entry, 0 bytes RLIMIT_MEMLOCK, 0 major faults), then
+     * re-read /proc/self/maps and fall through to mlock() the remaining cold
+     * file-backed exe/.rodata, libsqlite3, and PTE-present libc.so.6 pages. */
     int64_t thp_mapped = hp_remap_hot_text_thp(buf, total);
     if (thp_mapped > 0) {
-        free(buf);
-        return thp_mapped;
+        int fd2 = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+        if (fd2 < 0) {
+            free(buf);
+            return thp_mapped;
+        }
+        total = 0;
+        while (total < 65535) {
+            ssize_t n = read(fd2, buf + total, 65535 - total);
+            if (n <= 0) break;
+            total += (size_t)n;
+        }
+        buf[total] = 0;
+        close(fd2);
     }
 
     size_t budget = 7u * 1024u * 1024u + 512u * 1024u; /* 7.5 MiB default cap */
     struct rlimit rl;
     if (getrlimit(RLIMIT_MEMLOCK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) {
-        if (rl.rlim_cur <= 256u * 1024u) { free(buf); return 0; }
+        if (rl.rlim_cur <= 256u * 1024u) { free(buf); return thp_mapped; }
         size_t lim = (size_t)rl.rlim_cur - 256u * 1024u;
         if (lim < budget) budget = lim;
     }
@@ -8675,7 +8692,7 @@ int64_t hp_mlock_hot_text(void) {
     }
     if (pm_fd >= 0) close(pm_fd);
     free(buf);
-    return locked;
+    return thp_mapped + locked;
 #else
     return 0;
 #endif

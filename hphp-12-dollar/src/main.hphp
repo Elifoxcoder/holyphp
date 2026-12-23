@@ -694,7 +694,7 @@ class Server {
             }
 
             /* Micro-Phase 1A: Execute all queued GET /feed requests back-to-back
-             * (readyIds is deduplicated per pass and single-req enqueue never closes fd) */
+             * (guard against closed fds since HPHP_READY_DEDUPE defaults to 0) */
             $fn = $this->qFeedN;
             if ($fn > 0) {
                 $this->qFeedN = 0;
@@ -703,7 +703,10 @@ class Server {
                 if ($ffPtr != 0 && $fcPtr != 0) {
                     $i = 0;
                     while ($i < $fn) {
-                        $this->on_feed(i64_at($ffPtr, $i), i64_at($fcPtr, $i) != 0);
+                        $fd = i64_at($ffPtr, $i);
+                        if (i64_at($sPtr, $fd) != 0) {
+                            $this->on_feed($fd, i64_at($fcPtr, $i) != 0);
+                        }
                         $i = $i + 1;
                     }
                 }
@@ -722,7 +725,10 @@ class Server {
                     }
                     $i = 0;
                     while ($i < $pn) {
-                        $this->on_post_id_sorted(i64_at($pfPtr, $i), i64_at($piPtr, $i), i64_at($pcPtr, $i) != 0);
+                        $fd = i64_at($pfPtr, $i);
+                        if (i64_at($sPtr, $fd) != 0) {
+                            $this->on_post_id_sorted($fd, i64_at($piPtr, $i), i64_at($pcPtr, $i) != 0);
+                        }
                         $i = $i + 1;
                     }
                 }
@@ -1384,7 +1390,7 @@ class Server {
                 sb_kv_json_int($sb, '","author":', $a, $al, ',"like_count":', $n);
             } else {
                 sb_kv_json($sb, ',"created_at":', $p + $co, $cl);
-                sb_kv_json_int($sb, '","author":', $a, $al, ',"like_count":', $n);
+                sb_kv_json_int($sb, ',"author":', $a, $al, ',"like_count":', $n);
             }
             sb_put($sb, '}}');
             $this->send_sb_status($fd, $sb, 200, $reqClose);

@@ -1965,7 +1965,7 @@ static long hp_ur_flush_taskrun(struct hp_uring_ring *rg) {
                          rg->enter_flags | HP_UR_ENTER_GET, 0L, 0L);
         }
         fl = __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE);
-        if (!(fl & HP_UR_SQ_CQ_OVERFLOW)) break;
+        if (!(fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW))) break;
     }
     return rc;
 }
@@ -3203,7 +3203,7 @@ static inline bool hp_ur_arm_send_head_st(struct hp_uring_ring *rg,
     }
     s->addr = (uint64_t)(uintptr_t)buf;
     s->len = (uint32_t)rem;
-    s->rw_flags = MSG_NOSIGNAL;
+    s->rw_flags = MSG_NOSIGNAL | MSG_WAITALL;
     s->user_data = hp_ur_ud(st, fd, HP_UR_KIND_SEND);
     hp_ur_sq_commit(rg, idx);
     rg->sync_sub++;
@@ -3284,7 +3284,11 @@ static inline struct hp_urfds *hp_ur_lookup_ring_st(hp_sock fd,
 static int64_t hp_uring_send_owned(hp_sock fd, char *buf, size_t off, size_t len, size_t cap) {
     struct hp_uring_ring *rg;
     struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
-    if (__builtin_expect(!st || st->reof, 0)) { hp_ur_release_chunk_buf(buf, cap); return -2; }
+    if (__builtin_expect(!st || st->reof ||
+                         (hp_ur_direct == 1 && fd >= (hp_sock)HP_UR_HANDLE_BASE && !st->direct), 0)) {
+        hp_ur_release_chunk_buf(buf, cap);
+        return -2;
+    }
     if (__builtin_expect(st->squeued >= 64, 0)) {   /* a stalled peer */
         st->reof = 1;
         hp_ur_release_chunk_buf(buf, cap);
@@ -3328,7 +3332,9 @@ static int64_t hp_uring_send_owned(hp_sock fd, char *buf, size_t off, size_t len
 static int64_t hp_uring_send2(hp_sock fd, hstr *a, hstr *b) {
     struct hp_uring_ring *rg;
     struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
-    if (__builtin_expect(!st || st->reof, 0)) return -2;
+    if (__builtin_expect(!st || st->reof ||
+                         (hp_ur_direct == 1 && fd >= (hp_sock)HP_UR_HANDLE_BASE && !st->direct), 0))
+        return -2;
     if (__builtin_expect(st->squeued >= 64, 0)) {   /* a stalled peer */
         st->reof = 1;
         return -2;
