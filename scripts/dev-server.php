@@ -7,6 +7,28 @@ declare(strict_types=1);
  * NOT deployed to production.
  */
 
+$envLocal = __DIR__ . '/../.env.local';
+if (is_file($envLocal)) {
+    foreach (file($envLocal, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [] as $line) {
+        $line = trim($line);
+        if ($line === '' || str_starts_with($line, '#') || !str_contains($line, '=')) {
+            continue;
+        }
+        [$k, $v] = explode('=', $line, 2);
+        $k = trim($k);
+        $v = trim($v);
+        if ($k === '') {
+            continue;
+        }
+        if (strlen($v) >= 2 && (($v[0] === '"' && $v[strlen($v) - 1] === '"') || ($v[0] === "'" && $v[strlen($v) - 1] === "'"))) {
+            $v = substr($v, 1, -1);
+        }
+        if (getenv($k) === false) {
+            putenv($k . '=' . $v);
+        }
+    }
+}
+
 $uri = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?? '/';
 if (str_starts_with($uri, '/api/')) {
     if (str_starts_with($uri, '/api/live/')) {
