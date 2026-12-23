@@ -1882,7 +1882,7 @@ static void hp_ck_clear_slices(HpCkFile *f) {
     for (int i = 0; i < 3; i++) { f->s_lo[i] = 0; f->s_hi[i] = 0; f->s_cnt[i] = 0; }
 }
 
-static void hp_ck_evict_range(int64_t lo, int64_t hi) {
+static void hp_ck_evict_range(int64_t lo, int64_t hi, int64_t written_bytes) {
     int fd = hp_sqlite_ckpt.db_ro_fd;
     if (fd < 0 || hi <= lo) return;
     int64_t p_lo = lo & ~(int64_t)4095;
@@ -1890,14 +1890,16 @@ static void hp_ck_evict_range(int64_t lo, int64_t hi) {
     int64_t span = p_hi - p_lo;
     if (span <= 0) return;
     (void)sync_file_range(fd, (off_t)p_lo, (off_t)span, SYNC_FILE_RANGE_WAIT_BEFORE);
-    (void)posix_fadvise(fd, (off_t)p_lo, (off_t)span, POSIX_FADV_DONTNEED);
-    hp_sqlite_ckpt.ckpt_slices_evicted++;
+    if (written_bytes > 0 && span <= 2 * written_bytes) {
+        (void)posix_fadvise(fd, (off_t)p_lo, (off_t)span, POSIX_FADV_DONTNEED);
+        hp_sqlite_ckpt.ckpt_slices_evicted++;
+    }
 }
 
 static void hp_ck_roll_slice(HpCkFile *f) {
     if (f->s_cnt[0] <= 0) return;
     if (f->s_cnt[2] > 0) {
-        hp_ck_evict_range(f->s_lo[2], f->s_hi[2]);
+        hp_ck_evict_range(f->s_lo[2], f->s_hi[2], f->s_cnt[2]);
     }
     int fd = hp_sqlite_ckpt.db_ro_fd;
     if (fd >= 0 && f->s_hi[0] > f->s_lo[0]) {
@@ -2032,9 +2034,9 @@ static int hp_ck_control(sqlite3_file *file, int op, void *arg) {
                     (void)sync_file_range(fd, (off_t)p_lo, (off_t)(p_hi - p_lo), SYNC_FILE_RANGE_WRITE);
                 }
             }
-            if (f->s_cnt[2] > 0) hp_ck_evict_range(f->s_lo[2], f->s_hi[2]);
-            if (f->s_cnt[1] > 0) hp_ck_evict_range(f->s_lo[1], f->s_hi[1]);
-            if (f->s_cnt[0] > 0) hp_ck_evict_range(f->s_lo[0], f->s_hi[0]);
+            if (f->s_cnt[2] > 0) hp_ck_evict_range(f->s_lo[2], f->s_hi[2], f->s_cnt[2]);
+            if (f->s_cnt[1] > 0) hp_ck_evict_range(f->s_lo[1], f->s_hi[1], f->s_cnt[1]);
+            if (f->s_cnt[0] > 0) hp_ck_evict_range(f->s_lo[0], f->s_hi[0], f->s_cnt[0]);
             hp_ck_clear_slices(f);
             if (hp_sqlite_ckpt.walkick_bytes > 0) {
                 hp_ckpt_worker_walkick(&hp_sqlite_ckpt, hp_sqlite_ckpt.walkick_bytes);
@@ -2192,8 +2194,10 @@ static void *hp_sqlite_ckpt_main(void *arg) {
      * zero event-loop p99 preemption spikes on 1 vCPU!). Adaptive boost to
      * boost_nice (default 10) engages ONLY if uncopied WAL >= boost_frames. */
     id_t tid = (id_t)syscall(SYS_gettid);
-    int cur_nice = w->base_nice;
-    (void)setpriority(PRIO_PROCESS, tid, cur_nice);
+    errno = 0;
+    int init_nice = getpriority(PRIO_PROCESS, tid);
+    int cur_nice = (errno == 0) ? init_nice : 0;
+    if (setpriority(PRIO_PROCESS, tid, w->base_nice) == 0) cur_nice = w->base_nice;
     for (;;) {
         int mode, nlog = -1, ndone = -1;
         uint64_t generation;
@@ -2210,8 +2214,7 @@ static void *hp_sqlite_ckpt_main(void *arg) {
             w->state = 10;
             pthread_mutex_unlock(&w->mu);
             if (cur_nice != w->base_nice) {
-                cur_nice = w->base_nice;
-                (void)setpriority(PRIO_PROCESS, tid, cur_nice);
+                if (setpriority(PRIO_PROCESS, tid, w->base_nice) == 0) cur_nice = w->base_nice;
             }
             hp_ckpt_worker_walkick(w, 262144);
             if (w->worker_copied > 0) hp_ckpt_drop_copied_wal(w, w->worker_copied);
@@ -2253,8 +2256,7 @@ static void *hp_sqlite_ckpt_main(void *arg) {
                 want_nice = w->boost_nice;
             }
             if (want_nice != cur_nice) {
-                cur_nice = want_nice;
-                (void)setpriority(PRIO_PROCESS, tid, cur_nice);
+                if (setpriority(PRIO_PROCESS, tid, want_nice) == 0) cur_nice = want_nice;
             }
         }
 
@@ -2270,8 +2272,7 @@ static void *hp_sqlite_ckpt_main(void *arg) {
             hp_ckpt_maybe_drop_db_cache(w, false);
         }
         if (cur_nice != w->base_nice) {
-            cur_nice = w->base_nice;
-            (void)setpriority(PRIO_PROCESS, tid, cur_nice);
+            if (setpriority(PRIO_PROCESS, tid, w->base_nice) == 0) cur_nice = w->base_nice;
         }
         if (w->stats_enabled)
             fprintf(stderr, "[sqlite-ckpt] mode=%s rc=%d log=%d done=%d restarts=%llu slices=%llu wal_evict=%lluMB db_drops=%llu\n",

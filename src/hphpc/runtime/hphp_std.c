@@ -88,9 +88,6 @@ typedef SOCKET hp_sock;
 #if defined(__linux__)
 #include <sys/mman.h>
 #endif
-#if defined(__GLIBC__)
-#include <malloc.h>
-#endif
 typedef int hp_sock;
 #define HP_SOCK_BAD (-1)
 #define hp_sock_close(s) close(s)
@@ -8597,10 +8594,7 @@ static int64_t hp_mlock_present_range(int pm_fd, uint64_t addr_lo, size_t sz, si
 
 __attribute__((section(".text.unlikely"), noinline))
 int64_t hp_mlock_hot_text(void) {
-#if defined(__GLIBC__)
-    (void)mallopt(M_ARENA_MAX, 1);
-#endif
-    hp_resp_arena_prewarm(2);
+    hp_resp_arena_prewarm(4);
 #if defined(__linux__)
     int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return 0;

@@ -823,6 +823,8 @@ static _Thread_local uint32_t hp_ur_lifo_failsafe_ms = 24000U;
 static _Thread_local uint32_t hp_ur_pass_ms = 0;
 static _Thread_local uint32_t hp_ur_quiet_streak = 2U;
 static _Thread_local int hp_ur_prev_waited = 0;
+static _Thread_local int hp_ur_prev_hit_cq_cap = 0;
+static _Thread_local int hp_ur_pass_hit_cq_cap = 0;
 
 static _Thread_local int hp_ur_st = 0;    /* 0 untried, 1 active, -1 unusable */
 static _Thread_local struct hp_urfds *hp_ur_fds;
@@ -1411,7 +1413,8 @@ static void hp_ur_answerq_skip_dead_head(void) {
         struct hp_ur_answer_ent *e =
             &hp_ur_answerq[hp_ur_answerq_head & (hp_ur_answerq_cap - 1)];
         struct hp_urfds *st = hp_ur_st_of((hp_sock)e->fd);
-        if (st && st->epoch == e->epoch && st->ranswerq && st->rready && !st->closeafter)
+        if (st && st->epoch == e->epoch && st->ranswerq &&
+            (st->rready || st->reof) && !st->closeafter)
             return;
         if (st && st->epoch == e->epoch) st->ranswerq = 0;
         hp_ur_answerq_head++;
@@ -1480,7 +1483,7 @@ static bool hp_ur_dispatch_one_answer(HpFdList *in, struct hp_ur_answer_ent ent)
             }
         }
     }
-    if (!st->rready || st->closeafter) return false;
+    if ((!st->rready && !st->reof) || st->closeafter) return false;
     /* Self-heal TCP_QUICKACK=0 at most once per connection for isolated
      * delayed-ACK stalls (40..199ms while not in sustained overload). */
     if (__builtin_expect(hp_ur_self_heal_qa > 0, 0)) {
@@ -1677,6 +1680,31 @@ static int hp_ur_close_poll_slot(hp_sock fd, struct hp_urfds *st) {
     return 1;
 }
 
+/* A multishot recv keeps a fixed-file reference until woken/closed. Hard-link
+ * SHUTDOWN(SHUT_RDWR) -> CLOSE so closing a direct socket sends FIN and tears
+ * down the in-flight multishot recv cleanly without leaking the kernel sock. */
+static int hp_ur_close_mshot_slot(hp_sock fd, struct hp_urfds *st) {
+    if (!st || !st->direct || !st->rmshot) return -2;
+    if (!hp_ur_sq_reserve(2)) return -1;
+    struct hp_uring_sqe s;
+    memset(&s, 0, sizeof s);
+    s.opcode = HP_UR_OP_SHUTDOWN;
+    s.fd = st->diridx;
+    s.len = SHUT_RDWR;
+    s.flags = HP_UR_IOSQE_FIXED_FILE | HP_UR_IOSQE_IO_HARDLINK |
+              HP_UR_IOSQE_CQE_SKIP_SUCCESS;
+    s.user_data = hp_ur_ud(st, fd, HP_UR_KIND_CANCEL);
+    if (!hp_ur_sq_push(&s)) return -1;
+    memset(&s, 0, sizeof s);
+    s.opcode = HP_UR_OP_CLOSE;
+    s.fd = 0;
+    s.file_index = (uint32_t)st->diridx + 1;
+    s.user_data = hp_ur_ud(st, fd, HP_UR_KIND_CLOSE);
+    if (!hp_ur_sq_push(&s)) return -1;
+    hp_ur_cur->sync_sub++;
+    return 1;
+}
+
 /* The app asked to close an fd while a SEND is still queued in the ring.
  * The bytes have not reached the kernel yet, so closing now would cancel the
  * response (exactly what the shed path does: write_response closes the fd
@@ -1694,10 +1722,9 @@ static void hp_ur_finish_close(hp_sock fd) {
     if (st->direct) {
         if (!st->listener) {
             int cr = hp_ur_close_poll_slot(fd, st);
-            if (cr == -2)
-                cr = hp_ur_close_slot((uint32_t)st->diridx,
-                                      hp_ur_ud(st, fd, HP_UR_KIND_CLOSE));
-            else if (cr < 0)
+            if (cr == -2 && st->rmshot)
+                cr = hp_ur_close_mshot_slot(fd, st);
+            if (cr == -2 || cr < 0)
                 cr = hp_ur_close_slot((uint32_t)st->diridx,
                                       hp_ur_ud(st, fd, HP_UR_KIND_CLOSE));
             if (cr == 0) hp_ur_slot_freed(fd);
@@ -2292,7 +2319,7 @@ static inline void hp_ur_buf_add_lazy(void *addr, uint32_t len, uint16_t bid) {
     b->addr = (uint64_t)(uintptr_t)addr;
     b->len = len;
     b->bid = bid;
-    b->resv = 0;
+    /* Do NOT write b->resv: slot 0's resv aliases pbuf->tail in Linux uapi! */
     hp_ur_pbuf_tail++;
     hp_ur_cur->pbuf_pending++;
 }
@@ -3159,7 +3186,7 @@ static inline bool hp_ur_arm_send_head_st(struct hp_uring_ring *rg,
     }
     s->addr = (uint64_t)(uintptr_t)(c->data + c->off);
     s->len = (uint32_t)(c->len - c->off);
-    s->rw_flags = MSG_NOSIGNAL | MSG_WAITALL;
+    s->rw_flags = MSG_NOSIGNAL;
     s->user_data = hp_ur_ud(st, fd, HP_UR_KIND_SEND);
     hp_ur_sq_commit(rg, idx);
     rg->sync_sub++;
@@ -3633,13 +3660,19 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
     uint32_t self_dircap = self->dircap;
     struct hp_urfds *self_dirs = self->dirs;
     for (;;) {
-        if (__builtin_expect(hp_ur_cq_budget && head - start_head >= hp_ur_cq_budget, 0)) break;
+        if (__builtin_expect(hp_ur_cq_budget && head - start_head >= hp_ur_cq_budget, 0)) {
+            hp_ur_pass_hit_cq_cap = 1;
+            break;
+        }
         if (head == tail) {
             tail = __atomic_load_n(self->cq_tail, __ATOMIC_ACQUIRE);
             if (head == tail) break;
         }
         hp_ur_cur = self;
         struct hp_uring_cqe *c = self->cqes + (head & self->cqmask);
+        uint64_t ud = c->user_data;
+        int32_t cres = c->res;
+        uint32_t cflags = c->flags;
         head++;
         since_pub++;
         drained = 1;
@@ -3649,7 +3682,6 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             hp_ur_pbuf_publish(self);
             since_pub = 0;
         }
-        uint64_t ud = c->user_data;
         int kind = (int)(ud & HP_UR_KIND);
         /* Fast path for 99.9% of CQEs: direct-descriptor RECV and SEND! */
         if (__builtin_expect(kind == HP_UR_KIND_RECV || kind == HP_UR_KIND_SEND, 1)) {
@@ -3663,8 +3695,8 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                 st = hp_ur_st_of(fd);
             }
             if (__builtin_expect(!st || st->epoch != epoch, 0)) {
-                if (kind == HP_UR_KIND_RECV && (c->flags & HP_UR_CQE_F_BUFFER))
-                    hp_ur_pbuf_return_lazy(c->flags >> HP_UR_CQE_BUFFER_SHIFT);
+                if (kind == HP_UR_KIND_RECV && (cflags & HP_UR_CQE_F_BUFFER))
+                    hp_ur_pbuf_return_lazy(cflags >> HP_UR_CQE_BUFFER_SHIFT);
                 continue;
             }
             if (kind == HP_UR_KIND_SEND) {
@@ -3673,8 +3705,8 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                 st->sarmed = 0;
                 struct hp_urchunk *c2 = st->shead;
                 if (__builtin_expect(c2 != NULL, 1)) {
-                    if (__builtin_expect(c->res >= 0, 1)) {
-                        c2->off += (size_t)c->res;
+                    if (__builtin_expect(cres >= 0, 1)) {
+                        c2->off += (size_t)cres;
                         if (__builtin_expect(c2->off >= c2->len, 1)) {
                             if (__builtin_expect(diag, 0)) {
                                 uint64_t *queued_ns = hp_ur_chunk_diag_ns(c2);
@@ -3692,8 +3724,8 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                             st->squeued--;
                             hp_ur_chunk_release(c2);
                         }
-                    } else if (c->res != -ECANCELED && c->res != -EBADF &&
-                               c->res != -EAGAIN && c->res != -EINTR) {
+                    } else if (cres != -ECANCELED && cres != -EBADF &&
+                               cres != -EAGAIN && cres != -EINTR) {
                         st->reof = 1;
                         hp_fdlist_push(in, fd);
                         hp_ur_drop_send_chain(st);
@@ -3714,49 +3746,49 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             /* HP_UR_KIND_RECV hot path */
             if (__builtin_expect(diag, 0)) self->diag_recv_cqes++;
             hp_st[HP_ST_CQE_RECV]++;
-            int more = (c->flags & HP_UR_CQE_F_MORE) ? 1 : 0;
+            int more = (cflags & HP_UR_CQE_F_MORE) ? 1 : 0;
             if (__builtin_expect(!st->direct || !more, 0)) st->rarmed = 0;
             if (__builtin_expect(hp_ur_dbg != 0, 0))
-                fprintf(stderr, "[ur] recv-cqe fd=%d res=%d\n", (int)fd, c->res);
-            if (__builtin_expect(st->direct && (c->flags & HP_UR_CQE_F_BUFFER), 1)) {
-                uint32_t bid = c->flags >> HP_UR_CQE_BUFFER_SHIFT;
+                fprintf(stderr, "[ur] recv-cqe fd=%d res=%d\n", (int)fd, cres);
+            if (__builtin_expect(st->direct && (cflags & HP_UR_CQE_F_BUFFER), 1)) {
+                uint32_t bid = cflags >> HP_UR_CQE_BUFFER_SHIFT;
                 if (__builtin_expect(bid < self->pbuf_n, 1)) {
                     bool borrowed = false;
-                    if (__builtin_expect(c->res > 0, 1))
+                    if (__builtin_expect(cres > 0, 1))
                         borrowed = hp_ur_recv_append(st,
-                            hp_ur_pbuf_data(bid), (size_t)c->res, bid,
+                            hp_ur_pbuf_data(bid), (size_t)cres, bid,
                             hp_ur_answer_budget > 0 && !st->closeafter);
                     if (!borrowed) hp_ur_pbuf_return_lazy(bid);
-                } else if (c->res > 0) {
+                } else if (cres > 0) {
                     st->reof = 1;
                 }
             }
             if (__builtin_expect(st->closeafter != 0, 0)) continue;
             if (__builtin_expect(st->direct && st->rmshot && !more, 0))
                 hp_ur_recovery_mode = 1;
-            if (__builtin_expect(c->res > 0, 1)) {
+            if (__builtin_expect(cres > 0, 1)) {
                 if (__builtin_expect(diag, 0)) hp_ur_diag_recv_ready(fd);
                 if (__builtin_expect(!st->direct || !st->rmshot, 0)) {
-                    st->rlen = (size_t)c->res;
+                    st->rlen = (size_t)cres;
                     st->rready = 1;
                     if (st->rh) {
-                        st->rh->len = (size_t)c->res;
+                        st->rh->len = (size_t)cres;
                         st->rh->hash = 0;
-                        st->rh->data[c->res] = 0;
+                        st->rh->data[cres] = 0;
                     }
                 }
                 hp_ur_recovery_ready(fd, st, in);
                 if (__builtin_expect(st->direct && st->rmshot && !more, 0)) {
                     if (!hp_ur_readq_push(fd, st, 3)) hp_ur_retfd(fd);
                 }
-            } else if (c->res == -ENOBUFS) {
+            } else if (cres == -ENOBUFS) {
                 if (!more) st->rarmed = 0;
                 if (!more && st->direct && st->rmshot && hp_ur_pbuf) {
                     if (!hp_ur_readq_push(fd, st, 4)) hp_ur_retfd(fd);
                 } else if (!more) {
                     hp_ur_retfd(fd);
                 }
-            } else if (c->res == -EAGAIN || c->res == -EINTR) {
+            } else if (cres == -EAGAIN || cres == -EINTR) {
                 hp_uring_arm_recv(fd, hp_ur_rlen());
             } else {
                 st->reof = 1;
@@ -3771,7 +3803,7 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             continue;
         }
         if (kind == HP_UR_KIND_CMD) {
-            if (c->res == -EOPNOTSUPP || c->res == -EINVAL || c->res == -ENOSYS)
+            if (cres == -EOPNOTSUPP || cres == -EINVAL || cres == -ENOSYS)
                 hp_ur_uring_cmd_ok = 0;
             continue;
         }
@@ -3779,7 +3811,7 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             uint32_t ri = (uint32_t)((ud >> 8) & 0xffU);
             if (ri > 0 && ri < (uint32_t)hp_ur_nrings) {
                 hp_ur_rings[ri].wake_ready = 1;
-                if (!(c->flags & HP_UR_CQE_F_MORE)) {
+                if (!(cflags & HP_UR_CQE_F_MORE)) {
                     struct hp_uring_sqe s;
                     memset(&s, 0, sizeof s);
                     s.opcode = HP_UR_OP_POLL_ADD;
@@ -3798,11 +3830,11 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             kind != HP_UR_KIND_CLOSE) continue;
         hp_sock fd = hp_ur_ud_handle(ud);
         if (kind == HP_UR_KIND_CLOSE) {
-            if (c->res == 0 || c->res == -EBADF)
+            if (cres == 0 || cres == -EBADF)
                 hp_ur_slot_close_done(fd);
             else if (hp_ur_dbg)
                 fprintf(stderr, "[ur] direct close CQE failed fd=%d res=%d\n",
-                        (int)fd, c->res);
+                        (int)fd, cres);
             continue;
         }
         uint32_t epoch = (uint32_t)(ud >> 40);
@@ -3811,25 +3843,25 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
         if (kind == HP_UR_KIND_READ) hp_ur_readq_completions++;
         if (hp_ur_dbg)
             fprintf(stderr, "[ur] cqe kind=%d fd=%d ep=%u res=%d\n",
-                    kind, (int)fd, epoch, c->res);
+                    kind, (int)fd, epoch, cres);
         struct hp_urfds *st = hp_ur_st_of(fd);
         if (!st || st->epoch != epoch) {
             /* A recv that was in flight when the connection closed still owns
              * a provided buffer; return it or the ring drains permanently. */
             if ((kind == HP_UR_KIND_RECV || kind == HP_UR_KIND_READ) &&
-                (c->flags & HP_UR_CQE_F_BUFFER))
-                hp_ur_pbuf_return_lazy(c->flags >> HP_UR_CQE_BUFFER_SHIFT);
+                (cflags & HP_UR_CQE_F_BUFFER))
+                hp_ur_pbuf_return_lazy(cflags >> HP_UR_CQE_BUFFER_SHIFT);
             /* An accept that completed after the listener was paused still
              * installed a file; close that slot instead of leaking it. */
-            if (kind == HP_UR_KIND_ACCEPT && c->res >= 0)
-                hp_ur_close_slot((uint32_t)c->res, 0);
+            if (kind == HP_UR_KIND_ACCEPT && cres >= 0)
+                hp_ur_close_slot((uint32_t)cres, 0);
             continue;   /* closed + reused fd */
         }
         if (kind == HP_UR_KIND_ACCEPT) {
             if (diag) self->diag_accept_cqes++;
             if (!st->listener) {
                 /* a reused real fd with a stale accept completion */
-                if (c->res >= 0) hp_ur_close_slot((uint32_t)c->res, 0);
+                if (cres >= 0) hp_ur_close_slot((uint32_t)cres, 0);
                 continue;
             }
             int rr = (int)(hp_ur_cur - hp_ur_rings);
@@ -3841,13 +3873,13 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                     hp_ur_rings[rr].accepts_by_listener[li]--;
             } else {
                 hp_ur_rings[rr].accept_armed =
-                    (c->flags & HP_UR_CQE_F_MORE) ? 1 : 0;
+                    (cflags & HP_UR_CQE_F_MORE) ? 1 : 0;
                 if (li >= 0)
                     hp_ur_rings[rr].accepts_by_listener[li] =
-                        (c->flags & HP_UR_CQE_F_MORE) ? 1 : 0;
+                        (cflags & HP_UR_CQE_F_MORE) ? 1 : 0;
             }
-            if (c->res >= 0) {
-                uint32_t idx = (uint32_t)c->res;
+            if (cres >= 0) {
+                uint32_t idx = (uint32_t)cres;
                 hp_sock nh = hp_ur_accept_one((uint32_t)rr, idx);
                 if (nh == HP_SOCK_BAD || !hp_ur_acceptq_push(nh)) {
                     /* no queue room: release the fresh slot right away */
@@ -3880,18 +3912,18 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             } else {
                 if (hp_ur_accept_diag)
                     fprintf(stderr, "[ur] accept-error ring=%d res=%d live=%u armed=%u full=%d\n",
-                            rr, c->res, hp_ur_rings[rr].live,
+                            rr, cres, hp_ur_rings[rr].live,
                             hp_ur_rings[rr].accept_armed,
                             hp_ur_rings[rr].accept_full);
                 /* -EAGAIN is normal churn. A full direct table belongs to
                  * ONE ring: disable just that ring instead of pausing the
                  * listener, so the other rings keep accepting. */
-                if (c->res == -ECANCELED || c->res == -EBADF ||
-                    c->res == -EAGAIN || c->res == -EINTR) {
+                if (cres == -ECANCELED || cres == -EBADF ||
+                    cres == -EAGAIN || cres == -EINTR) {
                     g_accept_errno = 0;
                 } else if (hp_ur_direct == 1 &&
-                           (c->res == -ENFILE || c->res == -EMFILE ||
-                            c->res == -ENOMEM)) {
+                           (cres == -ENFILE || cres == -EMFILE ||
+                            cres == -ENOMEM)) {
                     hp_ur_rings[rr].accept_full = 1;
                     hp_ur_rings[rr].accepting = 0;
                     if (!hp_ur_accept_depth) {
@@ -3901,7 +3933,7 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                     }
                     g_accept_errno = 0;
                 } else {
-                    g_accept_errno = (int)(-c->res);
+                    g_accept_errno = (int)(-cres);
                     if (in && !accept_woken) {
                         hp_fdlist_push(in, fd);
                         accept_woken = 1;
@@ -3914,7 +3946,7 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
              * while its queue has connections, and the ring then sleeps on the
              * other listeners. */
             if (st->listener && hp_ur_direct == 1 &&
-                (c->res >= 0 || c->res == -EAGAIN || c->res == -EINTR) &&
+                (cres >= 0 || cres == -EAGAIN || cres == -EINTR) &&
                 (!hp_ur_accept_depth ||
                  hp_ur_rings[rr].accept_armed < hp_ur_accept_depth))
                 hp_uring_arm_accept(fd, rr);
@@ -3925,27 +3957,27 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             hp_st[HP_ST_CQE_RECV]++;
             hp_ur_recovery_mode = 1;
             st->rreading = 0;
-            uint32_t bid = c->flags >> HP_UR_CQE_BUFFER_SHIFT;
-            int have_buf = (c->flags & HP_UR_CQE_F_BUFFER) &&
+            uint32_t bid = cflags >> HP_UR_CQE_BUFFER_SHIFT;
+            int have_buf = (cflags & HP_UR_CQE_F_BUFFER) &&
                            bid < hp_ur_pbuf_n;
-            if (have_buf && c->res > 0)
+            if (have_buf && cres > 0)
                 hp_ur_recv_append(st,
                     hp_ur_pbuf_data(bid),
-                    (size_t)c->res, bid, false);
+                    (size_t)cres, bid, false);
             if (have_buf) hp_ur_pbuf_return_lazy(bid);
             if (st->closeafter) continue;
-            if (c->res > 0 && have_buf) {
+            if (cres > 0 && have_buf) {
                 hp_ur_diag_recv_ready(fd);
                 hp_ur_recovery_ready(fd, st, in);
-                if ((uint32_t)c->res == hp_ur_pbuf_blen) {
+                if ((uint32_t)cres == hp_ur_pbuf_blen) {
                     if (!hp_ur_readq_push(fd, st, 1)) hp_ur_retfd(fd);
                 } else if (!(st->rpoll && st->rarmed) &&
                            !hp_uring_arm_recv(fd, hp_ur_rlen())) {
                     hp_ur_retfd(fd);
                 }
-            } else if (c->res == -ENOBUFS) {
+            } else if (cres == -ENOBUFS) {
                 if (!hp_ur_readq_push(fd, st, 2)) hp_ur_retfd(fd);
-            } else if (c->res == -EAGAIN || c->res == -EINTR) {
+            } else if (cres == -EAGAIN || cres == -EINTR) {
                 if (!(st->rpoll && st->rarmed) &&
                     !hp_uring_arm_recv(fd, hp_ur_rlen())) hp_ur_retfd(fd);
             } else {
@@ -3959,36 +3991,36 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
         if (kind == HP_UR_KIND_RECV) {
             if (diag) self->diag_recv_cqes++;
             hp_st[HP_ST_CQE_RECV]++;
-            int more = (c->flags & HP_UR_CQE_F_MORE) ? 1 : 0;
+            int more = (cflags & HP_UR_CQE_F_MORE) ? 1 : 0;
             if (!st->direct || !more) st->rarmed = 0;
             if (hp_ur_dbg)
-                fprintf(stderr, "[ur] recv-cqe fd=%d res=%d\n", (int)fd, c->res);
-            if (st->direct && (c->flags & HP_UR_CQE_F_BUFFER)) {
-                uint32_t bid = c->flags >> HP_UR_CQE_BUFFER_SHIFT;
+                fprintf(stderr, "[ur] recv-cqe fd=%d res=%d\n", (int)fd, cres);
+            if (st->direct && (cflags & HP_UR_CQE_F_BUFFER)) {
+                uint32_t bid = cflags >> HP_UR_CQE_BUFFER_SHIFT;
                 if (bid < hp_ur_pbuf_n) {
                     bool borrowed = false;
-                    if (c->res > 0)
+                    if (cres > 0)
                         borrowed = hp_ur_recv_append(st,
-                            hp_ur_pbuf_data(bid), (size_t)c->res, bid,
+                            hp_ur_pbuf_data(bid), (size_t)cres, bid,
                             hp_ur_answer_budget > 0 && !st->closeafter);
                     if (!borrowed) hp_ur_pbuf_return_lazy(bid);
-                } else if (c->res > 0) {
+                } else if (cres > 0) {
                     st->reof = 1;      /* kernel/our ring disagree: drop */
                 }
             }
             if (st->closeafter) continue;   /* app already closed: ignore */
             if (st->direct && st->rmshot && !more)
                 hp_ur_recovery_mode = 1;
-            if (c->res > 0) {
+            if (cres > 0) {
                 hp_ur_diag_recv_ready(fd);
                 if (!st->direct || !st->rmshot) {
                     /* one-shot recv wrote straight into rh */
-                    st->rlen = (size_t)c->res;
+                    st->rlen = (size_t)cres;
                     st->rready = 1;
                     if (st->rh) {
-                        st->rh->len = (size_t)c->res;
+                        st->rh->len = (size_t)cres;
                         st->rh->hash = 0;
-                        st->rh->data[c->res] = 0;
+                        st->rh->data[cres] = 0;
                     }
                 }
                 hp_ur_recovery_ready(fd, st, in);
@@ -3997,7 +4029,7 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                  * with bounded reads before re-arming it. */
                 if (st->direct && st->rmshot && !more &&
                     !hp_ur_readq_push(fd, st, 3)) hp_ur_retfd(fd);
-            } else if (c->res == -ENOBUFS) {
+            } else if (cres == -ENOBUFS) {
                 /* Don't re-arm a whole burst of stopped multishots together. */
                 if (!more) st->rarmed = 0;
                 if (!more && st->direct && st->rmshot && hp_ur_pbuf) {
@@ -4005,7 +4037,7 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                 } else if (!more) {
                     hp_ur_retfd(fd);
                 }
-            } else if (c->res == -EAGAIN || c->res == -EINTR) {
+            } else if (cres == -EAGAIN || cres == -EINTR) {
                 hp_uring_arm_recv(fd, hp_ur_rlen());
             } else {
                 /* 0 = orderly close, negative = hard error. Mirror it into
@@ -4021,19 +4053,19 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             if (diag) self->diag_poll_cqes++;
             hp_st[HP_ST_CQE_POLL]++;
             if (st->rpoll) {
-                int more = (c->flags & HP_UR_CQE_F_MORE) ? 1 : 0;
+                int more = (cflags & HP_UR_CQE_F_MORE) ? 1 : 0;
                 if (!more) st->rarmed = 0;
                 if (st->closeafter) continue;
-                if (c->res > 0 && (c->res & POLLIN)) {
+                if (cres > 0 && (cres & POLLIN)) {
                     if (!st->rready && !st->rreadq && !st->rreading &&
                         !hp_uring_arm_read(fd)) hp_ur_retfd(fd);
-                } else if (c->res > 0 &&
-                           (c->res & (HP_UR_POLLRDHUP | POLLHUP | POLLERR))) {
+                } else if (cres > 0 &&
+                           (cres & (HP_UR_POLLRDHUP | POLLHUP | POLLERR))) {
                     st->reof = 1;
                     hp_sockrec *sr = sockrec((intptr_t)fd, false);
                     if (sr) sr->eof = true;
                     hp_fdlist_push(in, fd);
-                } else if (c->res < 0 && c->res != -ECANCELED && c->res != -EBADF) {
+                } else if (cres < 0 && cres != -ECANCELED && cres != -EBADF) {
                     if (!more && !st->rreading && !st->rready && !st->rreadq &&
                         !hp_uring_arm_recv(fd, hp_ur_rlen())) hp_ur_retfd(fd);
                 }
@@ -4041,14 +4073,14 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             }
             st->pollarmed = 0;
             if (st->closeafter) continue;   /* app already closed: ignore */
-            if (c->res < 0 && (c->res == -ECANCELED || c->res == -EBADF))
+            if (cres < 0 && (cres == -ECANCELED || cres == -EBADF))
                 continue;
             /* the completion res is the event mask (positive) only when the
              * poll succeeded; a negative res must not arm-ready the fd */
-            if (c->res > 0 && (c->res & POLLIN)) {
+            if (cres > 0 && (cres & POLLIN)) {
                 hp_fdlist_push(in, fd);
                 hp_uring_arm_poll(fd);             /* keep watching */
-            } else if (c->res <= 0) {
+            } else if (cres <= 0) {
                 /* the poll died: surface the fd so the owner closes it */
                 st->reof = 1;
                 hp_fdlist_push(in, fd);
@@ -4059,8 +4091,8 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
             st->sarmed = 0;
             struct hp_urchunk *c2 = st->shead;
             if (c2) {
-                if (c->res >= 0) {
-                    c2->off += (size_t)c->res;
+                if (cres >= 0) {
+                    c2->off += (size_t)cres;
                     if (c2->off >= c2->len) {
                         uint64_t *queued_ns = hp_ur_chunk_diag_ns(c2);
                         if (diag && queued_ns && *queued_ns) {
@@ -4077,8 +4109,8 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
                         st->squeued--;
                         hp_ur_chunk_release(c2);
                     }
-                } else if (c->res != -ECANCELED && c->res != -EBADF &&
-                           c->res != -EAGAIN && c->res != -EINTR) {
+                } else if (cres != -ECANCELED && cres != -EBADF &&
+                           cres != -EAGAIN && cres != -EINTR) {
                     /* EPIPE / ECONNRESET: the peer died mid-response */
                     st->reof = 1;
                     hp_fdlist_push(in, fd);
@@ -4307,6 +4339,7 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
             uint32_t pending_real = other_real_cq + r0_cq_now;
             bool cq_wake = (!active_load && (pending_real > 0 || other_taskrun)) ||
                            pending_real >= hp_ur_mr_wait ||
+                           (other_taskrun && hp_ur_prev_hit_cq_cap) ||
                            (r0->live == 0 && (pending_real > 0 || other_taskrun));
             bool more_work = hp_ur_ring0_busy_aware && cq_wake;
             if (more_work) {
@@ -4454,6 +4487,7 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
                        tot_cq_rdy > hp_ur_answer_budget);
     uint32_t rem_cq_rings = active_cq_rings;
     uint32_t total_answer_rem = hp_ur_answer_budget;
+    hp_ur_pass_hit_cq_cap = 0;
 
     for (unsigned int i = 0; i < nrings; i++) {
         int r = (int)((drain_start + i) % nrings);
@@ -4545,6 +4579,7 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     }
     int read_drained = hp_ur_run_readq(in, &tot_cqes);
     hp_ur_busy |= read_drained;
+    hp_ur_prev_hit_cq_cap = hp_ur_pass_hit_cq_cap;
     /* Post-reap adaptive FIFO->LIFO SLO salvage on remaining answer budget. */
     if (hp_ur_answer_budget && hp_ur_answerq_head != hp_ur_answerq_tail)
         hp_ur_dispatch_answerq(in, true, head_salvaged);
