@@ -1,0 +1,81 @@
+<?hphp
+// Mini-App 4: Auth Session Lookup & Rate Limiter
+
+class User {
+    public string $name;
+    public int $role;
+
+    //@ in strlen($name) > 0
+    public function __construct(string $name, int $role) {
+        $this->name = $name;
+        $this->role = $role;
+    }
+}
+
+class RateLimiter {
+    public int $limit;
+    public int $window;
+
+    //@ in $limit > 0 && $window > 0
+    //@ out $this->limit > 0
+    public function __construct(int $limit, int $window) {
+        $this->limit = $limit;
+        $this->window = $window;
+    }
+
+    //@ in $limit > 0 && $window > 0
+    //@ out $return->limit > 0
+    public static function create(int $limit, int $window = 60): RateLimiter {
+        return new RateLimiter($limit, $window);
+    }
+
+    //@ in $used >= 0 && $this->limit > 0
+    public function remaining(int $used): int {
+        if ($used >= $this->limit) {
+            return 0;
+        }
+        return $this->limit - $used;
+    }
+}
+
+//@ in $u != null
+function describe_user(User $u): string {
+    return $u->name;
+}
+
+//@ in strlen($token) >= 16
+//@ out $return >= 16
+function verify_token_len(string $token): int {
+    return strlen($token);
+}
+
+//@ in $used >= 0 && $limit > 0
+function check_quota(int $used, int $limit): bool {
+    return $used < $limit;
+}
+
+function find_user(string $name): User {
+    if (strlen($name) == 0) {
+        return null;
+    }
+    return new User($name, 1);
+}
+
+$u = find_user("eli");
+if ($u != null) {
+    echo "user=" . describe_user($u) . "\n";
+}
+
+$fresh = new User("guest", 0);
+echo "fresh=" . describe_user($fresh) . "\n";
+
+$tok = "0123456789abcdef";
+$tl = verify_token_len($tok);
+$rl = RateLimiter::create(100);
+$rem = $rl->remaining(25);
+
+$used = 5;
+$ok = ($used >= 0 && check_quota($used, 100));
+$label = ($used >= 0) ? $rl->remaining($used) : 0;
+
+echo "tok=" . $tl . " rem=" . $rem . " ok=" . ($ok ? "1" : "0") . " label=" . $label . "\n";

@@ -5927,6 +5927,10 @@ fn sema_check_block(SemaCtx $ctx, SemaScope $sc, array $stmts): void {
 // Function & Class Body Checking
 // =====================================================================
 
+fn sema_contract_type_ok(AstType $t): bool {
+    return $t == null || $t->kind == TY_BOOL() || $t->kind == TY_MIXED();
+}
+
 fn sema_contract_uses_var(AstExpr $e, string $name): bool {
     if ($e == null) {
         return false;
@@ -6014,9 +6018,15 @@ fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_
                 if (sema_contract_uses_var($ct->expr, "return")) {
                     sema_error($ctx, $ct->tok, "\$return is only valid in //@ out contracts");
                 }
-                sema_check_expr($ctx, $sc, $ct->expr);
+                $ct_ty = sema_check_expr($ctx, $sc, $ct->expr);
+                if (!sema_contract_type_ok($ct_ty)) {
+                    sema_error($ctx, $ct->tok, "contract expression must be bool, got " . sema_type_str($ct_ty));
+                }
             } else {
-                sema_check_expr($ctx, $out_sc, $ct->expr);
+                $ct_ty = sema_check_expr($ctx, $out_sc, $ct->expr);
+                if (!sema_contract_type_ok($ct_ty)) {
+                    sema_error($ctx, $ct->tok, "contract expression must be bool, got " . sema_type_str($ct_ty));
+                }
             }
         }
     }

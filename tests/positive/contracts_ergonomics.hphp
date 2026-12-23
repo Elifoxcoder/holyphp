@@ -1,0 +1,164 @@
+<?hphp
+class Box {
+    public int $val;
+
+    //@ in $val >= 0
+    //@ out $this->val >= 0
+    public function __construct(int $val) {
+        $this->val = $val;
+    }
+
+    //@ in $this->val >= $amount && $amount > 0
+    //@ out $return >= 0
+    public function take(int $amount): int {
+        return $this->val - $amount;
+    }
+}
+
+//@ out $return > 0
+function make_id(): int {
+    return 42;
+}
+
+//@ out $return > 0
+function wrap_id(): int {
+    return make_id();
+}
+
+//@ in $id > 0
+function need_id(int $id): int {
+    return $id * 10;
+}
+
+//@ in $amount > 0 && $balance >= $amount
+//@ out $return >= 0
+function sub_compound(int $balance, int $amount): int {
+    let mut $b = $balance;
+    $b -= $amount;
+    return $b;
+}
+
+//@ in $n >= 0
+//@ out $return >= 1
+function inc_both(int $n): int {
+    let mut $x = $n;
+    $x += 1;
+    $x++;
+    return $x;
+}
+
+//@ in $p > 0 && $q > 0
+//@ out $return > 0
+function mul_pos(int $p, int $q): int {
+    return $p * $q;
+}
+
+//@ in $a >= 0 && $b >= 1
+//@ out $return >= 0
+function safe_intdiv(int $a, int $b): int {
+    return intdiv($a, $b);
+}
+
+//@ in $rate > 0.0 && $rate <= 1.0
+function scale_rate(float $rate): float {
+    return $rate * 100.0;
+}
+
+//@ in $limit > 0
+function fetch_limit(int $limit = 10): int {
+    return $limit;
+}
+
+//@ in $v != null
+function not_null_ok(mixed $v): int {
+    return 1;
+}
+
+//@ in strlen($s) >= 3
+function check_len(string $s): int {
+    return strlen($s);
+}
+
+//@ in count($arr) > 0
+function check_nonempty(array $arr): int {
+    return count($arr);
+}
+
+//@ in $i >= 0 && $i < $n
+function safe_idx(int $i, int $n): int {
+    return $i;
+}
+
+function test_flow(bool $vip, int $x, int $i, int $n, array $arr): int {
+    let mut $fee = 0;
+    if ($vip) {
+        $fee = 5;
+    } else {
+        $fee = 10;
+    }
+    $s = need_id($fee);
+    if ($x > 0 && need_id($x) > 0) {
+        $s = $s + 1;
+    }
+    $t = ($x > 0) ? need_id($x) : 0;
+    if ($x < 0) {
+        return 0;
+    } elseif ($x == 0) {
+        return 0;
+    }
+    $s = $s + need_id($x) + $t;
+    if (count($arr) == 0) {
+        return $s;
+    }
+    $s = $s + check_nonempty($arr);
+    if ($i >= 0 && $i + 1 < $n) {
+        $s = $s + safe_idx($i, $n);
+    }
+    return $s;
+}
+
+// Direct return call + nested call out->in
+$w = wrap_id();
+$n1 = need_id(make_id());
+
+// Method $this contract
+$box = new Box(100);
+$taken = ($box->val >= 25) ? $box->take(25) : 0;
+
+// Compound assignments
+$sc = sub_compound(10, 4);
+$ib = inc_both(0);
+
+// Mul, intdiv, float, default param
+$mp = mul_pos(3, 4);
+$idv = safe_intdiv(10, 3);
+$sr = scale_rate(0.25);
+$fl = fetch_limit();
+
+// Non-null literals & new
+$nn = not_null_ok("hi") + not_null_ok([1]) + not_null_ok(new Box(1));
+
+// Assigned literal lengths
+$sku = "ABC";
+$cl = check_len($sku);
+$items = [1, 2];
+$cn = check_nonempty($items);
+
+// Flow helpers
+$tf = test_flow(true, 3, 2, 10, $items);
+
+// assert() runtime fallback
+assert(true);
+$caught = 0;
+try {
+    assert(false, "boom");
+} catch ($e) {
+    $caught = 1;
+}
+
+if ($w != 42 || $n1 != 420 || $taken != 75 || $sc != 6 || $ib != 2 ||
+    $mp != 12 || $idv != 3 || $sr != 25.0 || $fl != 10 || $nn != 3 ||
+    $cl != 3 || $cn != 2 || $tf != 115 || $caught != 1) {
+    exit(1);
+}
+echo "OK\n";

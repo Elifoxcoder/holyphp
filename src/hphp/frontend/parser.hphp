@@ -182,6 +182,12 @@ fn parse_contracts(Parser $p): array {
             $p->skip_nl();
             continue;
         }
+        if ($p->check(TOK_NEWLINE()) || $p->check(TOK_SEMI()) || $p->check(TOK_EOF())) {
+            $kw = $kind == CONTRACT_IN() ? "in" : "out";
+            $p->error_at($ctok, "expected boolean expression after '//@ " . $kw . "'");
+            $p->skip_nl();
+            continue;
+        }
         $expr = parse_expr($p);
         $p->expect_nl_or_semi();
         $p->skip_nl();
@@ -1060,6 +1066,13 @@ fn parse_stmt_inner(Parser $p): AstStmt {
             }
             $p->expect_nl_or_semi();
             return $s;
+        case 123: // TOK_CONTRACT
+            $p->error_at($t0, "//@ in / //@ out contracts are only allowed directly before a function or method declaration");
+            while (!$p->check(TOK_NEWLINE()) && !$p->check(TOK_SEMI()) && !$p->check(TOK_EOF())) {
+                $p->adv();
+            }
+            $p->skip_nl();
+            return ast_stmt_new(ST_BLOCK(), $t0);
         default:
             $e = parse_expr($p);
             $s = ast_stmt_new(ST_EXPR(), $e->tok);

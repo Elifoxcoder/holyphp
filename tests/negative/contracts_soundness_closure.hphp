@@ -1,0 +1,9 @@
+<?hphp
+//@ in $amount > 0 && $balance >= $amount
+function withdraw(int $balance, int $amount): int {
+    return $balance - $amount;
+}
+$fn = function(): int {
+    return withdraw(100, -5);
+};
+echo $fn() . "\n";

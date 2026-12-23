@@ -1,0 +1,73 @@
+<?hphp
+// Mini-App 3: Fixed-Capacity Ring Buffer & Safe Indexing
+
+//@ in $cap > 0 && $idx >= 0 && $idx < $cap
+//@ out $return >= 0 && $return < $cap
+function next_index(int $idx, int $cap): int {
+    $next = $idx + 1;
+    if ($next >= $cap) {
+        return 0;
+    }
+    return $next;
+}
+
+//@ in $total >= 0 && $chunk_size > 0
+//@ out $return >= 0
+function chunk_count(int $total, int $chunk_size): int {
+    if ($total == 0) {
+        return 0;
+    }
+    return intdiv($total + $chunk_size - 1, $chunk_size);
+}
+
+//@ in $min <= $max
+//@ out $return >= $min && $return <= $max
+function clamp_range(int $val, int $min, int $max): int {
+    if ($val < $min) {
+        return $min;
+    } elseif ($val > $max) {
+        return $max;
+    } else {
+        return $val;
+    }
+}
+
+//@ in count($buf) > 0
+//@ out $return > 0
+function buffer_len(array $buf): int {
+    return count($buf);
+}
+
+//@ in count($buf) > 0
+//@ out $return > 0
+function buffer_len_wrap(array $buf): int {
+    return buffer_len($buf);
+}
+
+//@ in $cap > 0
+function simulate_ring(int $cap, int $steps): int {
+    $head = 0;
+    $size = 0;
+    $i = 0;
+    while ($i < $steps) {
+        if ($head >= 0 && $head < $cap) {
+            $head = next_index($head, $cap);
+        }
+        $size += 1;
+        if ($size > $cap) {
+            $size = $cap;
+        }
+        $i++;
+    }
+    return $size;
+}
+
+$buf = [10, 20, 30, 40];
+if (count($buf) == 0) {
+    exit(1);
+}
+$bl = buffer_len_wrap($buf);
+$chunks = chunk_count(10, 3);
+$cl = clamp_range(50, 0, 10);
+$sz = simulate_ring(4, 7);
+echo "ring len=" . $bl . " chunks=" . $chunks . " clamp=" . $cl . " size=" . $sz . "\n";

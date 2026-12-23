@@ -1,0 +1,14 @@
+<?hphp
+//@ in $amount > 0 && $balance >= $amount
+function withdraw(int $balance, int $amount): int {
+    return $balance - $amount;
+}
+function f(): int {
+    let mut $i = 0;
+    do {
+        withdraw(100, -5);
+        $i = $i + 1;
+    } while ($i < 1);
+    return $i;
+}
+echo f() . "\n";

@@ -1,0 +1,15 @@
+<?hphp
+//@ in $amount > 0 && $balance >= $amount
+function withdraw(int $balance, int $amount): int {
+    return $balance - $amount;
+}
+//@ out $return >= 0
+function test_try(): int {
+    try {
+        withdraw(100, -5);
+        return 1;
+    } catch ($e) {
+        return -1;
+    }
+}
+echo test_try() . "\n";
