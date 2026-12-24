@@ -397,8 +397,13 @@ fn pkg_home(): string {
     $base = "";
     if (strlen($xdg) > 0) {
         $base = $xdg;
+    } elseif (util_is_windows() && strlen(getenv("LOCALAPPDATA")) > 0) {
+        $base = getenv("LOCALAPPDATA");
     } else {
         $h = getenv("HOME");
+        if (strlen($h) == 0) {
+            $h = getenv("USERPROFILE");
+        }
         $base = strlen($h) > 0 ? util_path_join($h, ".local/share") : ".local/share";
     }
     $home = util_path_join($base, "hphp");

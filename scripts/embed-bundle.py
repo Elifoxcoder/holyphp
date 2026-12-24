@@ -397,8 +397,8 @@ def main() -> int:
         return 1
 
     raw = src.read_bytes()
-    if len(raw) < 64 or raw[:4] != b"\x7fELF":
-        print(f"embed-bundle: not an ELF binary: {src}", file=sys.stderr)
+    if len(raw) < 64 or (raw[:4] != b"\x7fELF" and raw[:2] != b"MZ"):
+        print(f"embed-bundle: not an ELF or PE executable: {src}", file=sys.stderr)
         return 1
 
     if args.check:

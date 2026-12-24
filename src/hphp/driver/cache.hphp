@@ -42,6 +42,12 @@ fn cache_dir(): string {
         cache_mkdir_p($d);
         return $d;
     }
+    $uprof = getenv("USERPROFILE");
+    if (strlen($uprof) > 0) {
+        $d = util_path_join($uprof, ".hphp/cache");
+        cache_mkdir_p($d);
+        return $d;
+    }
     $fallback = ".hphp/cache";
     cache_mkdir_p($fallback);
     return $fallback;
@@ -92,6 +98,9 @@ fn cache_file_is_exe(string $path): bool {
 }
 
 fn cache_chmod_exec(string $path): void {
+    if (util_is_windows()) {
+        return;
+    }
     $q = util_shell_quote($path);
     $bin = "/bin/chmod";
     if (!file_exists($bin)) {
@@ -156,7 +165,7 @@ fn cache_key(array $files, string $mode): string {
 }
 
 fn cache_exe_path(string $key): string {
-    return util_path_join(cache_dir(), $key . "_bin");
+    return util_path_join(cache_dir(), $key . (x86_target_is_win64() ? "_bin.exe" : "_bin"));
 }
 
 // Return path to cached ELF executable if present and valid, else "".
@@ -181,7 +190,7 @@ fn cache_put_exe(string $key, string $exe_path): void {
     }
     $dir = cache_dir();
     cache_mkdir_p($dir);
-    $dst = util_path_join($dir, $key . "_bin");
+    $dst = cache_exe_path($key);
     $tmp = util_path_join($dir, $key . "_tmp_" . time() . "_" . rand(1000, 999999));
     if (strlen(getenv("HPHP_VERBOSE")) > 0) {
         util_eprintln("[cache] put exe " . $exe_path . " -> " . $dst);
@@ -281,6 +290,18 @@ fn cache_bundle_base_dir(): string {
     $home = getenv("HOME");
     if (strlen($home) > 0) {
         $d = util_path_join($home, ".hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $uprof = getenv("USERPROFILE");
+    if (strlen($uprof) > 0) {
+        $d = util_path_join($uprof, ".hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $local = getenv("LOCALAPPDATA");
+    if (strlen($local) > 0) {
+        $d = util_path_join($local, ".hphp");
         cache_mkdir_p($d);
         return $d;
     }

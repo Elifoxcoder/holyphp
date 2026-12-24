@@ -15,6 +15,12 @@ fn backend_find_rt_dir(string $argv0): string {
         if (strlen($wenv) > 0 && file_exists(util_path_join($wenv, "libhphp_std.a"))) {
             return $wenv;
         }
+        if (util_is_windows()) {
+            $renv = getenv("HPHP_RT_DIR");
+            if (strlen($renv) > 0 && file_exists(util_path_join($renv, "libhphp_std.a"))) {
+                return $renv;
+            }
+        }
         $wexe = util_path_dirname($argv0);
         $wcands = [
             util_path_join($wexe, "runtime-lib-win64"),
@@ -23,6 +29,12 @@ fn backend_find_rt_dir(string $argv0): string {
             util_path_join(util_path_dirname($wexe), "build/runtime-lib-win64"),
             "build/runtime-lib-win64",
         ];
+        if (util_is_windows()) {
+            array_push($wcands, util_path_join($wexe, "runtime-lib"));
+            array_push($wcands, util_path_join($wexe, "build/runtime-lib"));
+            array_push($wcands, util_path_join(util_path_dirname($wexe), "runtime-lib"));
+            array_push($wcands, util_path_join(util_path_dirname($wexe), "build/runtime-lib"));
+        }
         $wn = count($wcands);
         $wi = 0;
         while ($wi < $wn) {
@@ -31,6 +43,19 @@ fn backend_find_rt_dir(string $argv0): string {
                 return $wd;
             }
             $wi = $wi + 1;
+        }
+        $wbdir = cache_ensure_bundle_dir();
+        if (strlen($wbdir) > 0) {
+            if (util_is_windows()) {
+                $wbrt = util_path_join($wbdir, "runtime-lib");
+                if (file_exists(util_path_join($wbrt, "libhphp_std.a"))) {
+                    return $wbrt;
+                }
+            }
+            $wbrt2 = util_path_join($wbdir, "runtime-lib-win64");
+            if (file_exists(util_path_join($wbrt2, "libhphp_std.a"))) {
+                return $wbrt2;
+            }
         }
         return "build/runtime-lib-win64";
     }
@@ -96,18 +121,166 @@ fn backend_find_ld(): string {
     return "ld";
 }
 
+fn backend_win_ld_arg_path(string $p, bool $ld_is_unix): string {
+    if (!util_is_windows() || !$ld_is_unix) {
+        return $p;
+    }
+    $out = str_contains($p, "\\") ? str_replace("\\", "/", $p) : $p;
+    if (strlen($out) >= 3 && str_u8_at($out, 1) == 58 && str_u8_at($out, 2) == 47) {
+        $c0 = str_u8_at($out, 0);
+        if ($c0 == 90 || $c0 == 122) { // Z:/ or z:/ (Wine host root)
+            return substr($out, 2, strlen($out) - 2);
+        }
+        if ($c0 == 67 || $c0 == 99) { // C:/ or c:/ (Wine drive_c)
+            $wp = getenv("WINEPREFIX");
+            if (strlen($wp) == 0) {
+                $h = getenv("HOME");
+                if (strlen($h) > 0) {
+                    $wp = util_path_join($h, ".wine");
+                }
+            }
+            if (strlen($wp) > 0) {
+                $wp_u = str_contains($wp, "\\") ? str_replace("\\", "/", $wp) : $wp;
+                if (strlen($wp_u) >= 3 && str_u8_at($wp_u, 1) == 58 && str_u8_at($wp_u, 2) == 47) {
+                    $wc = str_u8_at($wp_u, 0);
+                    if ($wc == 90 || $wc == 122) {
+                        $wp_u = substr($wp_u, 2, strlen($wp_u) - 2);
+                    }
+                }
+                return util_path_join(util_path_join($wp_u, "drive_c"), substr($out, 3, strlen($out) - 3));
+            }
+        }
+    }
+    return $out;
+}
+
+fn backend_exec_win_ld(string $cmd, bool $ld_is_unix): Map<string, mixed> {
+    if (!util_is_windows() || !$ld_is_unix) {
+        return util_exec_capture($cmd, ".");
+    }
+    $tag = dechex(time() & 0xFFFFF) . "_" . dechex((hrtime(true) ^ rand(100000, 999999)) & 0xFFFFFF);
+    $u_sh = "/tmp/hphp_wld_" . $tag . ".sh";
+    $u_out = "/tmp/hphp_wld_" . $tag . ".out";
+    $u_err = "/tmp/hphp_wld_" . $tag . ".err";
+    $u_rc_tmp = "/tmp/hphp_wld_" . $tag . ".rc.tmp";
+    $u_rc = "/tmp/hphp_wld_" . $tag . ".rc";
+    $w_sh = "Z:" . $u_sh;
+    $w_out = "Z:" . $u_out;
+    $w_err = "Z:" . $u_err;
+    $w_rc = "Z:" . $u_rc;
+
+    $sb = sb_new();
+    sb_put($sb, "#!/bin/sh\n");
+    sb_put($sb, $cmd . " > " . "'" . $u_out . "' 2> '" . $u_err . "'\n");
+    sb_put($sb, "printf '%d' \$? > '" . $u_rc_tmp . "' && mv '" . $u_rc_tmp . "' '" . $u_rc . "'\n");
+    if (file_put_contents($w_sh, sb_take_safe($sb)) === false) {
+        return ["code" => 127, "stdout" => "", "stderr" => "failed to write wine linker wrapper script\n"];
+    }
+    $p = proc_start("/bin/sh " . $u_sh, ".");
+    if ($p != 0) {
+        proc_close($p);
+    }
+    $done = false;
+    for ($i = 0; $i < 24000; $i++) {
+        if (file_exists($w_rc)) {
+            $done = true;
+            break;
+        }
+        usleep(5000);
+    }
+    $out = "";
+    $err = "";
+    $code = 127;
+    if ($done) {
+        $oraw = util_read_file_soft($w_out);
+        if ($oraw !== null) { $out = strval($oraw); }
+        $eraw = util_read_file_soft($w_err);
+        if ($eraw !== null) { $err = strval($eraw); }
+        $rraw = util_read_file_soft($w_rc);
+        if ($rraw !== null) {
+            $rs = trim(strval($rraw));
+            if (strlen($rs) > 0) { $code = intval($rs); }
+        }
+    } else {
+        $err = "wine linker wrapper timed out\n";
+    }
+    if (file_exists($w_sh)) { unlink($w_sh); }
+    if (file_exists($w_out)) { unlink($w_out); }
+    if (file_exists($w_err)) { unlink($w_err); }
+    if (file_exists($w_rc)) { unlink($w_rc); }
+    return ["code" => $code, "stdout" => $out, "stderr" => $err];
+}
+
 fn backend_find_win_ld(): string {
     $env_ld = getenv("HPHP_WIN_LD");
     if (strlen($env_ld) > 0) { return $env_ld; }
+    if (util_is_windows()) {
+        $env_ld2 = getenv("HPHP_LD");
+        if (strlen($env_ld2) > 0) { return $env_ld2; }
+        $cdir = pkg_compiler_dir();
+        $cands = [
+            util_path_join($cdir, "ld.exe"),
+            util_path_join($cdir, "toolchain/bin/ld.exe"),
+            util_path_join($cdir, "mingw64/bin/ld.exe"),
+            util_path_join($cdir, "x86_64-w64-mingw32-ld.exe"),
+        ];
+        $nc = count($cands);
+        $i = 0;
+        while ($i < $nc) {
+            $cand = strval($cands[$i]);
+            if (file_exists($cand)) { return $cand; }
+            $i = $i + 1;
+        }
+        if (file_exists("/usr/bin/x86_64-w64-mingw32-ld")) {
+            return "/usr/bin/x86_64-w64-mingw32-ld";
+        }
+        return "ld.exe";
+    }
     if (file_exists("/usr/bin/x86_64-w64-mingw32-ld")) {
         return "/usr/bin/x86_64-w64-mingw32-ld";
     }
     return "x86_64-w64-mingw32-ld";
 }
 
-fn backend_find_win_crt_dirs(): [string] {
+fn backend_find_win_crt_dirs(string $ld): [string] {
     $gccdir = "/usr/lib/gcc/x86_64-w64-mingw32/13-win32";
     $crtdir = "/usr/x86_64-w64-mingw32/lib";
+    if (util_is_windows()) {
+        $ld_dir = util_path_dirname($ld);
+        $ld_root = util_path_dirname($ld_dir);
+        $cdir = pkg_compiler_dir();
+        if (!file_exists(util_path_join($crtdir, "crt2.o"))) {
+            $crt_cands = [
+                util_path_join($ld_root, "x86_64-w64-mingw32/lib"),
+                util_path_join($ld_root, "lib"),
+                util_path_join($cdir, "toolchain/x86_64-w64-mingw32/lib"),
+                util_path_join($cdir, "mingw64/x86_64-w64-mingw32/lib"),
+            ];
+            for ($i = 0; $i < count($crt_cands); $i++) {
+                $d = strval($crt_cands[$i]);
+                if (file_exists(util_path_join($d, "crt2.o"))) {
+                    $crtdir = $d;
+                    break;
+                }
+            }
+        }
+        if (!file_exists(util_path_join($gccdir, "crtbegin.o"))) {
+            $gcc_cands = [
+                util_path_join($ld_root, "lib/gcc/x86_64-w64-mingw32/13-win32"),
+                util_path_join($ld_root, "lib"),
+                util_path_join($cdir, "toolchain/lib/gcc/x86_64-w64-mingw32/13-win32"),
+                util_path_join($cdir, "mingw64/lib/gcc/x86_64-w64-mingw32/13-win32"),
+                $crtdir,
+            ];
+            for ($i = 0; $i < count($gcc_cands); $i++) {
+                $d = strval($gcc_cands[$i]);
+                if (file_exists(util_path_join($d, "crtbegin.o"))) {
+                    $gccdir = $d;
+                    break;
+                }
+            }
+        }
+    }
     $e1 = getenv("HPHP_MINGW_GCC_DIR");
     if (strlen($e1) > 0) { $gccdir = $e1; }
     $e2 = getenv("HPHP_MINGW_CRT_DIR");
@@ -117,38 +290,45 @@ fn backend_find_win_crt_dirs(): [string] {
 
 fn backend_link_win64_exe(IrModule $mod, string $obj_path, string $exe_path, string $rt_dir): bool {
     $ld = backend_find_win_ld();
-    $dirs = backend_find_win_crt_dirs();
-    $gccdir = $dirs[0];
-    $crtdir = $dirs[1];
-    $rt_core = $mod->needs_threads
+    $ld_is_unix = strlen($ld) > 0 && str_u8_at($ld, 0) == 47;
+    $dirs = backend_find_win_crt_dirs($ld);
+    $gccdir = backend_win_ld_arg_path($dirs[0], $ld_is_unix);
+    $crtdir = backend_win_ld_arg_path($dirs[1], $ld_is_unix);
+    $obj_arg = backend_win_ld_arg_path($obj_path, $ld_is_unix);
+    $exe_arg = backend_win_ld_arg_path($exe_path, $ld_is_unix);
+    $rt_core_raw = $mod->needs_threads
         ? util_path_join($rt_dir, "libhphp_rt_mt.a")
         : util_path_join($rt_dir, "libhphp_rt_st.a");
-    $rt_std = util_path_join($rt_dir, "libhphp_std.a");
-    $rt_sqlite = util_path_join($rt_dir, "libhphp_sqlite.a");
-    $rt_uring = util_path_join($rt_dir, "libhphp_uring.a");
+    $rt_std_raw = util_path_join($rt_dir, "libhphp_std.a");
+    $rt_sqlite_raw = util_path_join($rt_dir, "libhphp_sqlite.a");
+    $rt_uring_raw = util_path_join($rt_dir, "libhphp_uring.a");
+    $rt_core = backend_win_ld_arg_path($rt_core_raw, $ld_is_unix);
+    $rt_std = backend_win_ld_arg_path($rt_std_raw, $ld_is_unix);
+    $rt_sqlite = backend_win_ld_arg_path($rt_sqlite_raw, $ld_is_unix);
+    $rt_uring = backend_win_ld_arg_path($rt_uring_raw, $ld_is_unix);
 
     $sb = sb_new();
     sb_put($sb, util_shell_quote($ld));
-    sb_put($sb, " -m i386pep -Bdynamic --gc-sections");
-    sb_put($sb, " -o " . util_shell_quote($exe_path));
+    sb_put($sb, " -m i386pep -Bdynamic --gc-sections --no-insert-timestamp");
+    sb_put($sb, " -o " . util_shell_quote($exe_arg));
     sb_put($sb, " " . util_shell_quote(util_path_join($crtdir, "crt2.o")));
     sb_put($sb, " " . util_shell_quote(util_path_join($gccdir, "crtbegin.o")));
     sb_put($sb, " -L" . util_shell_quote($gccdir) . " -L" . util_shell_quote($crtdir));
-    sb_put($sb, " " . util_shell_quote($obj_path));
+    sb_put($sb, " " . util_shell_quote($obj_arg));
     sb_put($sb, " --start-group ");
     sb_put($sb, util_shell_quote($rt_std) . " " . util_shell_quote($rt_core));
-    if ($mod->needs_uring && file_exists($rt_uring)) {
+    if ($mod->needs_uring && file_exists($rt_uring_raw)) {
         sb_put($sb, " " . util_shell_quote($rt_uring));
     }
-    if ($mod->needs_sqlite && file_exists($rt_sqlite)) {
+    if ($mod->needs_sqlite && file_exists($rt_sqlite_raw)) {
         sb_put($sb, " " . util_shell_quote($rt_sqlite));
     }
     sb_put($sb, " -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt -lkernel32 -lpthread -ladvapi32 -lshell32 -luser32 -lws2_32 -lwinhttp");
     sb_put($sb, " -lgdi32 -lgdiplus -lcomctl32 -lcomdlg32 -lole32 -loleaut32 -luuid -lversion -lshlwapi -lwinmm");
     sb_put($sb, " --end-group");
-    $man = util_path_join($crtdir, "default-manifest.o");
-    if (file_exists($man)) {
-        sb_put($sb, " " . util_shell_quote($man));
+    $man_raw = util_path_join($dirs[1], "default-manifest.o");
+    if (file_exists($man_raw)) {
+        sb_put($sb, " " . util_shell_quote(backend_win_ld_arg_path($man_raw, $ld_is_unix)));
     }
     sb_put($sb, " " . util_shell_quote(util_path_join($gccdir, "crtend.o")));
 
@@ -156,7 +336,7 @@ fn backend_link_win64_exe(IrModule $mod, string $obj_path, string $exe_path, str
     if (strlen(getenv("HPHP_VERBOSE")) > 0) {
         util_eprintln("[hphp win-ld] " . $cmd);
     }
-    $res = util_exec_capture($cmd, ".");
+    $res = backend_exec_win_ld($cmd, $ld_is_unix);
     if (intval($res["code"]) != 0) {
         $err = strval($res["stderr"]);
         if (strlen($err) > 0) { util_eprint($err); }

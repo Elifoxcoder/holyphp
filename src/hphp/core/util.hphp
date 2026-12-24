@@ -498,8 +498,35 @@ fn util_eprintln(string $s): void {
 // Path & filesystem helpers
 // =====================================================================
 
+fn util_is_windows(): bool {
+    global $g_util_is_win;
+    if ($g_util_is_win !== null) {
+        return intval($g_util_is_win) != 0;
+    }
+    $rp = realpath("/proc/self/exe");
+    $is_w = false;
+    if ($rp !== false) {
+        $s = strval($rp);
+        $is_w = strlen($s) >= 2 && str_u8_at($s, 1) == 58; // Drive prefix "C:\..." / "Z:\..."
+    }
+    $g_util_is_win = $is_w ? 1 : 0;
+    return $is_w;
+}
+
+fn util_is_path_sep(int $c): bool {
+    return $c == 47 || $c == 92;
+}
+
 fn util_path_is_abs(string $p): bool {
-    return strlen($p) > 0 && str_u8_at($p, 0) == 47;
+    $n = strlen($p);
+    if ($n == 0) {
+        return false;
+    }
+    $c0 = str_u8_at($p, 0);
+    if ($c0 == 47 || $c0 == 92) {
+        return true;
+    }
+    return $n >= 2 && str_u8_at($p, 1) == 58 && util_is_alpha($c0);
 }
 
 fn util_path_join(string $a, string $b): string {
@@ -513,7 +540,7 @@ fn util_path_join(string $a, string $b): string {
         return $b;
     }
     $last = str_u8_at($a, strlen($a) - 1);
-    if ($last == 47) {
+    if ($last == 47 || $last == 92) {
         return $a . $b;
     }
     return $a . "/" . $b;
@@ -521,33 +548,42 @@ fn util_path_join(string $a, string $b): string {
 
 fn util_path_dirname(string $p): string {
     $n = strlen($p);
-    while ($n > 1 && str_u8_at($p, $n - 1) == 47) {
+    while ($n > 1 && util_is_path_sep(str_u8_at($p, $n - 1))) {
+        if ($n == 3 && str_u8_at($p, 1) == 58 && util_is_alpha(str_u8_at($p, 0))) {
+            break;
+        }
         $n = $n - 1;
     }
     $cut = -1;
     for ($i = $n - 1; $i >= 0; $i--) {
-        if (str_u8_at($p, $i) == 47) {
+        if (util_is_path_sep(str_u8_at($p, $i))) {
             $cut = $i;
             break;
         }
     }
     if ($cut < 0) {
+        if ($n >= 2 && str_u8_at($p, 1) == 58 && util_is_alpha(str_u8_at($p, 0))) {
+            return substr($p, 0, 2);
+        }
         return ".";
     }
     if ($cut == 0) {
         return "/";
+    }
+    if ($cut == 2 && str_u8_at($p, 1) == 58 && util_is_alpha(str_u8_at($p, 0))) {
+        return substr($p, 0, 3);
     }
     return substr($p, 0, $cut);
 }
 
 fn util_path_basename(string $p): string {
     $n = strlen($p);
-    while ($n > 1 && str_u8_at($p, $n - 1) == 47) {
+    while ($n > 1 && util_is_path_sep(str_u8_at($p, $n - 1))) {
         $n = $n - 1;
     }
     $cut = -1;
     for ($i = $n - 1; $i >= 0; $i--) {
-        if (str_u8_at($p, $i) == 47) {
+        if (util_is_path_sep(str_u8_at($p, $i))) {
             $cut = $i;
             break;
         }
@@ -573,8 +609,15 @@ fn util_path_normalize(string $p): string {
     if (strlen($p) == 0) {
         return ".";
     }
-    $abs = util_path_is_abs($p);
-    $parts = explode("/", $p);
+    $drive = "";
+    $rest = $p;
+    if (strlen($p) >= 2 && str_u8_at($p, 1) == 58 && util_is_alpha(str_u8_at($p, 0))) {
+        $drive = substr($p, 0, 2);
+        $rest = substr($p, 2, strlen($p) - 2);
+    }
+    $norm = str_contains($rest, "\\") ? str_replace("\\", "/", $rest) : $rest;
+    $abs = strlen($norm) > 0 && str_u8_at($norm, 0) == 47;
+    $parts = explode("/", $norm);
     $stack = [];
     $np = count($parts);
     for ($i = 0; $i < $np; $i++) {
@@ -595,12 +638,12 @@ fn util_path_normalize(string $p): string {
     }
     $joined = implode("/", $stack);
     if ($abs) {
-        return "/" . $joined;
+        return $drive . "/" . $joined;
     }
     if (strlen($joined) == 0) {
-        return ".";
+        return strlen($drive) > 0 ? $drive : ".";
     }
-    return $joined;
+    return $drive . $joined;
 }
 
 fn util_read_file_soft(string $path): ?string {
@@ -630,6 +673,35 @@ fn util_mkdir_p(string $dir): bool {
 // =====================================================================
 
 fn util_shell_quote(string $s): string {
+    if (util_is_windows()) {
+        $sb = sb_new();
+        sb_put($sb, "\"");
+        $n = strlen($s);
+        $bs = 0;
+        for ($i = 0; $i < $n; $i++) {
+            $c = str_u8_at($s, $i);
+            if ($c == 92) {
+                $bs = $bs + 1;
+            } elseif ($c == 34) {
+                for ($j = 0; $j < $bs * 2 + 1; $j++) {
+                    sb_put($sb, "\\");
+                }
+                sb_put($sb, "\"");
+                $bs = 0;
+            } else {
+                for ($j = 0; $j < $bs; $j++) {
+                    sb_put($sb, "\\");
+                }
+                $bs = 0;
+                sb_put($sb, substr($s, $i, 1));
+            }
+        }
+        for ($j = 0; $j < $bs * 2; $j++) {
+            sb_put($sb, "\\");
+        }
+        sb_put($sb, "\"");
+        return sb_take_safe($sb);
+    }
     $sb = sb_new();
     sb_put($sb, "'");
     $n = strlen($s);
@@ -692,6 +764,31 @@ fn util_exec_capture(string $cmd, string $cwd = "."): Map<string, mixed> {
 
 // Execute a shell command with direct inherited stdin/stdout/stderr and exact exit code.
 fn util_exec_inherit(string $cmd, string $cwd = "."): int {
+    if (util_is_windows()) {
+        $tmp = sys_get_temp_dir();
+        if (strlen($tmp) == 0) { $tmp = getenv("TEMP"); }
+        if (strlen($tmp) == 0) { $tmp = getenv("TMP"); }
+        if (strlen($tmp) == 0) { $tmp = "."; }
+        $tag = dechex(time() & 0xFFFFF) . "_" . dechex((hrtime(true) ^ rand(100000, 999999)) & 0xFFFFFF);
+        $batfile = util_path_join($tmp, "hphp_cmd_" . $tag . ".cmd");
+        $rcfile = util_path_join($tmp, "hphp_rc_" . $tag . ".txt");
+        $sb = sb_new();
+        sb_put($sb, "@echo off\r\n");
+        if (strlen($cwd) > 0 && $cwd !== ".") {
+            sb_put($sb, "cd /d " . util_shell_quote($cwd) . "\r\n");
+        }
+        sb_put($sb, $cmd . "\r\n");
+        sb_put($sb, "echo %ERRORLEVEL% > " . util_shell_quote($rcfile) . "\r\n");
+        file_put_contents($batfile, sb_take_safe($sb));
+        passthru("cmd.exe /d /c " . util_shell_quote($batfile));
+        $raw = util_read_file_soft($rcfile);
+        if (file_exists($batfile)) { unlink($batfile); }
+        if (file_exists($rcfile)) { unlink($rcfile); }
+        if ($raw === null) { return 127; }
+        $s = trim(strval($raw));
+        if (strlen($s) == 0) { return 127; }
+        return intval($s);
+    }
     $run_cmd = $cmd;
     if (strlen($cwd) > 0 && $cwd !== ".") {
         $run_cmd = "cd " . util_shell_quote($cwd) . " && ( " . $cmd . " )";
