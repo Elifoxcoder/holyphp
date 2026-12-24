@@ -907,7 +907,7 @@ fn lower_expr_is_borrowed_heap(AstExpr $e): bool {
 }
 
 fn lower_retain_owned_arm(LowerCtx $c, LowerVal $v, AstExpr $arm, AstType $target_ty): void {
-    if ($arm == null) { return; }
+    if ($arm == null || $c->bare) { return; }
     if (!lower_type_can_own_heap($target_ty)) { return; }
     if (!lower_type_can_own_heap($arm->type)) { return; }
     if (!lower_expr_is_borrowed_heap($arm)) { return; }
@@ -986,6 +986,9 @@ fn lower_zero_init_val(LowerCtx $c, AstType $t, bool $fresh_arr): LowerVal {
         return lower_val(lower_emit_const_bool($c, false), ir_ty_bool());
     }
     if ($k == TY_STRING()) {
+        if ($c->bare) {
+            return lower_val(lower_emit_const_null($c, ir_ty_ptr()), ir_ty_ptr());
+        }
         $v = lower_emit_call($c, ir_ty_ptr(), "hp_null_str", [], []);
         return lower_val($v, ir_ty_ptr());
     }
@@ -1357,7 +1360,7 @@ fn lower_managed_store(LowerCtx $c, int $slot_ptr, AstType $tt, AstExpr $value, 
     }
     $rhs = lower_emit_to_type($c, $value, $tt);
     $tag = lower_managed_hv_tag($tt);
-    if ($tag != 0) {
+    if ($tag != 0 && !$c->bare) {
         $tv = lower_emit_const_i64($c, $tag);
         $kv = lower_emit_const_bool($c, $keep);
         $r = lower_emit_call($c, ir_ty_ptr(), "hp_assign_ptr", [$slot_ptr, $rhs->vreg, $tv, $kv], [ir_ty_ptr(), ir_ty_ptr(), ir_ty_i64(), ir_ty_bool()]);
@@ -2261,7 +2264,7 @@ fn lower_emit_all_classes(LowerCtx $c): void {
         for ($j = 0; $j < $nm; $j++) {
             $m: AstFn = $cls->methods[$j];
             if ($cls->is_interface) {
-                if (!$m->is_static) {
+                if (!$m->is_static && !$c->bare) {
                     lower_emit_virt_shim($c, $cls, $m, true);
                 }
                 continue;
@@ -3382,10 +3385,36 @@ fn lower_builtin_special_fast(LowerCtx $c, string $name, array $args, AstType $r
     }
     if ($name === "strlen" && $na == 1) {
         $a0: AstExpr = $args[0];
-        if ($a0->type != null && $a0->type->kind == TY_STRING() && !lower_expr_is_fresh_owned($a0)) {
+        if ($a0->type != null && $a0->type->kind == TY_STRING() && ($c->bare || !lower_expr_is_fresh_owned($a0))) {
             $sv = lower_expr($c, $a0);
             $ln = lower_emit_un($c, ir_op_str_len(), ir_ty_i64(), $sv->vreg);
             return lower_coerce_val($c, lower_val($ln, ir_ty_i64()), ast_ty_int(), $ret);
+        }
+    }
+    if ($c->bare && $name === "ord" && $na == 1) {
+        $oa: AstExpr = $args[0];
+        $o_str: AstExpr = null;
+        $o_idx: AstExpr = null;
+        if ($oa->kind == EX_INDEX() && $oa->obj != null && $oa->obj->type != null &&
+            $oa->obj->type->kind == TY_STRING() && $oa->idx != null &&
+            $oa->idx->type != null && lower_type_is_int_kind($oa->idx->type->kind)) {
+            $o_str = $oa->obj;
+            $o_idx = $oa->idx;
+        } else if ($oa->type != null && $oa->type->kind == TY_STRING()) {
+            $o_str = $oa;
+        }
+        if ($o_str != null) {
+            $osv = lower_expr($c, $o_str);
+            $oiv = ($o_idx != null) ? lower_expr($c, $o_idx)->vreg : lower_emit_const_i64($c, 0);
+            /* hstr layout: +0 len, +8 cap, +16 hash, +20 rc, +24 bytes */
+            $odata = lower_emit_gep($c, $osv->vreg, lower_emit_const_i64($c, 0), 1, 24);
+            $odst = ir_func_new_vreg(lower_cur_fn(), ir_ty_i64());
+            $oins = ir_inst_new(ir_op_load_u8(), ir_ty_i64(), $odst);
+            $oins->a = $odata;
+            $oins->b = $oiv;
+            $oins->flags = ir_flag_unchecked();
+            lower_emit($c, $oins);
+            return lower_coerce_val($c, lower_val($odst, ir_ty_i64()), ast_ty_int(), $ret);
         }
     }
     if (($name === "count" || $name === "sizeof") && $na == 1) {
@@ -4268,7 +4297,7 @@ fn lower_binop_num(LowerCtx $c, int $op, LowerVal $l, LowerVal $r, AstExpr $re, 
             $ins = ir_inst_new(ir_op_div_f(), ir_ty_f64(), $dst);
             $ins->a = $lf;
             $ins->b = $rf;
-            if (($re->kind == EX_INT() && $re->ival != 0) || ($re->kind == EX_FLOAT() && $re->fval != 0.0)) {
+            if ($c->bare || ($re->kind == EX_INT() && $re->ival != 0) || ($re->kind == EX_FLOAT() && $re->fval != 0.0)) {
                 $ins->flags = ir_flag_nonzero_div();
             }
             lower_emit($c, $ins);
@@ -4294,7 +4323,16 @@ fn lower_binop_num(LowerCtx $c, int $op, LowerVal $l, LowerVal $r, AstExpr $re, 
         $ins = ir_inst_new(ir_op_mod_i(), ir_ty_i64(), $dst);
         $ins->a = $li;
         $ins->b = $ri;
-        if ($re->kind == EX_INT() && $re->ival != 0) { $ins->flags = ir_flag_nonzero_div(); }
+        if ($c->bare || ($re->kind == EX_INT() && $re->ival != 0)) { $ins->flags = ir_flag_nonzero_div(); }
+        lower_emit($c, $ins);
+        return lower_val($dst, ir_ty_i64());
+    }
+    if ($op == TOK_SLASH() && $c->bare) {
+        $dst = ir_func_new_vreg(lower_cur_fn(), ir_ty_i64());
+        $ins = ir_inst_new(ir_op_div_i(), ir_ty_i64(), $dst);
+        $ins->a = $li;
+        $ins->b = $ri;
+        $ins->flags = ir_flag_nonzero_div();
         lower_emit($c, $ins);
         return lower_val($dst, ir_ty_i64());
     }
@@ -4305,7 +4343,7 @@ fn lower_binop_num(LowerCtx $c, int $op, LowerVal $l, LowerVal $r, AstExpr $re, 
         $ins = ir_inst_new(ir_op_div_f(), ir_ty_f64(), $dst);
         $ins->a = $lf2;
         $ins->b = $rf2;
-        if ($re->kind == EX_INT() && $re->ival != 0) { $ins->flags = ir_flag_nonzero_div(); }
+        if ($c->bare || ($re->kind == EX_INT() && $re->ival != 0)) { $ins->flags = ir_flag_nonzero_div(); }
         lower_emit($c, $ins);
         return lower_val($dst, ir_ty_f64());
     }
@@ -4545,6 +4583,10 @@ fn lower_expr_cast(LowerCtx $c, AstExpr $e): LowerVal {
         return lower_val(lower_emit_call($c, ir_ty_i128(), "hp_str_to_i128", [$ov->vreg], [ir_ty_ptr()]), ir_ty_i128());
     }
     if (lower_type_is_int_kind($tk) && $from != null && $from->kind == TY_STRING()) {
+        if ($c->bare) {
+            /* freestanding: (u64)$str is the raw string object address */
+            return lower_val($ov->vreg, ir_ty_i64());
+        }
         return lower_val(lower_emit_call($c, ir_ty_i64(), "hp_str_to_int", [$ov->vreg], [ir_ty_ptr()]), ir_ty_i64());
     }
     if (lower_type_is_float_kind($tk) && $from != null && $from->kind == TY_STRING()) {
@@ -5522,7 +5564,7 @@ fn lower_stmt_return(LowerCtx $c, AstStmt $s): void {
             ? lower_val(lower_to_hval_expr($c, $s->expr), ir_ty_hval())
             : lower_emit_to_type($c, $s->expr, $rt);
         $ret_ast_ty = (!$c->in_closure && $rt != null && !lower_type_is_hval_slot($rt)) ? $rt : $s->expr->type;
-        if (lower_type_can_own_heap($s->expr->type) && lower_type_can_own_heap($ret_ast_ty) && lower_expr_is_borrowed_heap($s->expr)) {
+        if (!$c->bare && lower_type_can_own_heap($s->expr->type) && lower_type_can_own_heap($ret_ast_ty) && lower_expr_is_borrowed_heap($s->expr)) {
             $hv = lower_box_val($c, $rv, $ret_ast_ty);
             lower_emit_call($c, ir_ty_void(), "hp_val_rc_inc", [$hv], [ir_ty_hval()]);
         }
@@ -6113,7 +6155,7 @@ fn lower_stmt(LowerCtx $c, AstStmt $s): void {
                 return;
             }
             $v = lower_expr($c, $e);
-            if (!lower_expr_returns_void($e) && $e->type != null &&
+            if (!$c->bare && !lower_expr_returns_void($e) && $e->type != null &&
                 lower_type_can_own_heap($e->type) && !lower_expr_is_borrowed_heap($e)) {
                 $hv = lower_box_val($c, $v, $e->type);
                 lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$hv], [ir_ty_hval()]);

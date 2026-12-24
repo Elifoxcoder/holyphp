@@ -7,6 +7,11 @@
 // Context & Symbol / Scope / Refinement Structures
 // =====================================================================
 
+fn sema_set_freestanding(bool $v): void {
+    global $g_sema_freestanding;
+    $g_sema_freestanding = $v;
+}
+
 class SemaScope {
     public int $id;
     public int $up_id;
@@ -3400,7 +3405,10 @@ fn sema_check_bin(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             $wide_div = $op == TOK_SLASH() &&
                         ast_type_is_integral($lt->kind) && ast_type_is_integral($rt->kind) &&
                         ($lt->kind == TY_I128() || $rt->kind == TY_I128());
-            if ($op == TOK_SLASH() && !$wide_div) {
+            global $g_sema_freestanding;
+            $fs_int_div = $g_sema_freestanding && $op == TOK_SLASH() &&
+                          ast_type_is_integral($lt->kind) && ast_type_is_integral($rt->kind);
+            if ($op == TOK_SLASH() && !$wide_div && !$fs_int_div) {
                 $e->type = ast_ty_float();
             } else {
                 $e->type = sema_unify_numeric($lt, $rt);
@@ -6172,6 +6180,10 @@ fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_
         if ($v != null) {
             $v->is_param = true;
             $v->owner_fn = $fn;
+            global $g_sema_freestanding;
+            if ($g_sema_freestanding && !$pm->by_ref) {
+                $v->is_mut = true;
+            }
             if ($pm->by_ref) {
                 $v->is_param_ref = true;
                 $v->is_mut = true;

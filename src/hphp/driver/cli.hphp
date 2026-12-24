@@ -1239,6 +1239,7 @@ fn cli_do_check_file(string $path): int {
     diag_reset();
     $prog = load_program($path);
     bi_init();
+    sema_set_freestanding(false);
     if (!sema_check($prog)) {
         diag_summary($path);
         return 1;
@@ -1567,6 +1568,7 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     }
 
     bi_init();
+    sema_set_freestanding($ca->freestanding);
     $sema_ok = sema_check($prog);
     $t2 = hrtime(true);
     $tm->sema_ns = $t2 - $t1;
@@ -1710,7 +1712,7 @@ fn cli_validate_freestanding_decls(AstProgram $prog, bool $require_entry): bool 
     $found = !$require_entry;
     for ($i = 0; $i < count($prog->decls); $i++) {
         $d: AstDecl = $prog->decls[$i];
-        if ($d->kind == DK_ENUM()) {
+        if ($d->kind == DK_ENUM() || $d->kind == DK_INTERFACE()) {
             continue;
         }
         if (($d->kind == DK_CLASS() || $d->kind == DK_STRUCT()) && $d->cls_decl != null) {

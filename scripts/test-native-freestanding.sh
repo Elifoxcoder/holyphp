@@ -488,6 +488,80 @@ rc_p4=$?
 set -e
 test "$rc_p4" -eq 42
 
+# Phase 5: zero-libc strlen / ord / int division / mutable value params.
+cat > "$tmp/p5_test.hphp" <<'PHP'
+fn bump(int $n): int {
+    $n = $n + 5;
+    $n += 1;
+    return $n;
+}
+
+fn sum_bytes(string $s): int {
+    $t = 0;
+    $i = 0;
+    $n = strlen($s);
+    while ($i < $n) {
+        $t = $t + ord($s[$i]);
+        $i = $i + 1;
+    }
+    return $t;
+}
+
+fn check_str(string $s): int {
+    if (strlen($s) != 2) { return 1; }
+    if (ord($s[0]) != 65) { return 2; }
+    if (ord($s[1]) != 66) { return 3; }
+    return 0;
+}
+
+fn kernel_main(): int {
+    $sr = check_str("AB");
+    if ($sr != 0) { return $sr; }
+    if (sum_bytes("abc") != 294) { return 4; }
+    if (ord("Z") != 90) { return 5; }
+    $a = 84;
+    $b = 2;
+    $q = $a / $b;
+    $r = $a % 5;
+    if ($q != 42) { return 6; }
+    if ($r != 4) { return 7; }
+    if (bump(10) != 16) { return 8; }
+    return $q;
+}
+PHP
+"$compiler" build "$tmp/p5_test.hphp" --freestanding -o "$tmp/p5_test"
+if readelf -lW "$tmp/p5_test" | grep -Eq 'INTERP|DYNAMIC'; then
+    echo "unexpected dynamic runtime in p5_test" >&2
+    exit 1
+fi
+test -z "$(nm -u "$tmp/p5_test")"
+set +e
+"$tmp/p5_test"
+rc_p5=$?
+set -e
+test "$rc_p5" -eq 42
+"$compiler" emit --freestanding --emit=obj "$tmp/p5_test.hphp" -o "$tmp/p5_test.o"
+if nm "$tmp/p5_test.o" | grep -Eq ' hp_| hpbi_| hpcls_'; then
+    echo "unexpected runtime symbol in p5_test.o" >&2
+    exit 1
+fi
+
+# Phase 5: real ElifoxOS modules must compile to zero-libc objects.
+if [ -d "$root/../ElifoxOS" ]; then
+    for m in api/boot_info api/v1/syscalls api/v1/hal_iface hal/mmio kernel/klog \
+             kernel/mm/pmm kernel/mm/vmm kernel/mm/heap kernel/arch/x86_64/cpu \
+             kernel/arch/x86_64/fb_console kernel/main; do
+        src="$root/../ElifoxOS/$m.hphp"
+        [ -f "$src" ] || continue
+        obj="$tmp/eliosmod_$(echo "$m" | tr / _).o"
+        "$compiler" emit --freestanding --emit=obj "$src" -o "$obj"
+        if nm "$obj" | grep -Eq ' hp_| hpbi_| hpcls_'; then
+            echo "unexpected runtime symbol in ElifoxOS module $m" >&2
+            exit 1
+        fi
+    done
+fi
+
 if [ -f "$root/../ElifoxOS/api/v1/syscalls.hphp" ]; then
     "$compiler" emit --freestanding --emit=obj "$root/../ElifoxOS/api/v1/syscalls.hphp" -o "$tmp/syscalls.o"
     test -z "$(nm -u "$tmp/syscalls.o")"
