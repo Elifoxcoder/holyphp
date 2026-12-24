@@ -1,0 +1,98 @@
+<?php
+// Test iconv (10/10), mbstring remaining (35/35 -> 65/65), and pcre callbacks (2/2 -> 11/11)
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. iconv (10/10)
+$latin = iconv("UTF-8", "ISO-8859-1", "café");
+check(strlen($latin) === 4, "iconv UTF-8 -> ISO-8859-1");
+check(iconv("ISO-8859-1", "UTF-8", $latin) === "café", "iconv ISO-8859-1 -> UTF-8");
+$u16 = iconv("UTF-8", "UTF-16LE", "Hi");
+check(strlen($u16) === 4 && iconv("UTF-16LE", "UTF-8", $u16) === "Hi", "iconv UTF-16LE roundtrip");
+$u32 = iconv("UTF-8", "UTF-32BE", "A");
+check(strlen($u32) === 4 && iconv("UTF-32BE", "UTF-8", $u32) === "A", "iconv UTF-32BE roundtrip");
+check(iconv("UTF-8", "ASCII//IGNORE", "café!") === "caf!", "iconv //IGNORE");
+check(iconv_strlen("café") === 4, "iconv_strlen");
+check(iconv_substr("héllo", 1, 2) === "él", "iconv_substr");
+check(iconv_strpos("café latte", "é") === 3, "iconv_strpos");
+check(iconv_strrpos("abéabé", "é") === 5, "iconv_strrpos");
+$me = iconv_mime_encode("Subject", "café test");
+check(str_contains($me, "=?UTF-8?B?"), "iconv_mime_encode");
+check(iconv_mime_decode(substr($me, 9)) === "café test", "iconv_mime_decode");
+$hdrs = iconv_mime_decode_headers($me . "\r\nFrom: ada@example.com");
+check($hdrs["Subject"] === "café test" && $hdrs["From"] === "ada@example.com", "iconv_mime_decode_headers");
+check(iconv_set_encoding("internal_encoding", "UTF-8") === true, "iconv_set_encoding");
+check(iconv_get_encoding("internal_encoding") === "UTF-8", "iconv_get_encoding");
+
+// 2. mbstring settings & encoding helpers
+check(mb_language("uni") === true && mb_language() === "uni", "mb_language");
+check(strlen(mb_http_input()) > 0, "mb_http_input");
+check(mb_http_output("UTF-8") === true && mb_http_output() === "UTF-8", "mb_http_output");
+check(is_array(mb_detect_order()), "mb_detect_order");
+check(mb_substitute_character(63) === true && mb_substitute_character() === 63, "mb_substitute_character");
+check(mb_preferred_mime_name("ASCII") === "US-ASCII", "mb_preferred_mime_name");
+check(in_array("utf8", mb_encoding_aliases("UTF-8")), "mb_encoding_aliases");
+check(is_array(mb_get_info()), "mb_get_info");
+check(mb_output_handler("ok", 0) === "ok", "mb_output_handler");
+check(mb_regex_encoding("UTF-8") === true && mb_regex_encoding() === "UTF-8", "mb_regex_encoding");
+check(is_string(mb_regex_set_options("pr")), "mb_regex_set_options");
+
+check(mb_convert_encoding("café", "ISO-8859-1", "UTF-8") === $latin, "mb_convert_encoding");
+check(mb_convert_variables("UTF-8", "ISO-8859-1", $latin) === "ISO-8859-1", "mb_convert_variables");
+$mm = mb_encode_mimeheader("héllo");
+check(mb_decode_mimeheader($mm) === "héllo", "mb_encode/decode_mimeheader");
+$ne = mb_encode_numericentity("café", [128, 255, 0, 255]);
+check($ne === "caf&#233;", "mb_encode_numericentity");
+check(mb_decode_numericentity($ne, [128, 255, 0, 255]) === "café", "mb_decode_numericentity");
+check(mb_convert_kana("ＡＢＣ　１", "as") === "ABC 1", "mb_convert_kana");
+$ps = mb_parse_str("a=1&b=hello+world");
+check($ps["a"] === "1" && $ps["b"] === "hello world", "mb_parse_str");
+check(mb_strrichr("abÉcdÉf", "é") === "Éf", "mb_strrichr");
+
+$mlog = "/tmp/hphp_m2_mbmail.log";
+putenv("HPHP_MAIL_DRIVER=log");
+putenv("HPHP_MAIL_LOG_PATH=" . $mlog);
+check(mb_send_mail("mb@example.com", "MB Test", "Hi") === true && file_exists($mlog), "mb_send_mail");
+unlink($mlog);
+
+// 3. mb_ereg* regex
+check(mb_ereg("[0-9]+", "abc123def") === 3, "mb_ereg");
+check(mb_eregi("holy", "HOLYPHP") === 4, "mb_eregi");
+check(mb_ereg_replace("[0-9]+", "#", "a12b3") === "a#b#", "mb_ereg_replace");
+check(mb_eregi_replace("foo", "bar", "FOO baz foo") === "bar baz bar", "mb_eregi_replace");
+$mbcb = mb_ereg_replace_callback("([0-9]+)", fn($m) => "[" . $m[1] . "]", "x=10 y=20");
+check($mbcb === "x=[10] y=[20]", "mb_ereg_replace_callback");
+$sp = mb_split(",", "a,b,c");
+check(count($sp) === 3 && $sp[1] === "b", "mb_split");
+check(mb_ereg_match("^hello", "hello world") === true, "mb_ereg_match");
+check(mb_ereg_search_init("one 11 two 22", "[0-9]+") === true, "mb_ereg_search_init");
+check(mb_ereg_search() === true, "mb_ereg_search 1");
+$regs = mb_ereg_search_getregs();
+check($regs[0] === "11", "mb_ereg_search_getregs");
+$pos = mb_ereg_search_pos();
+check($pos[0] === 11 && $pos[1] === 2, "mb_ereg_search_pos");
+check(mb_ereg_search_getpos() === 13, "mb_ereg_search_getpos");
+check(mb_ereg_search_setpos(0) === true, "mb_ereg_search_setpos");
+$regs2 = mb_ereg_search_regs();
+check($regs2[0] === "11", "mb_ereg_search_regs");
+
+// 4. pcre callbacks (2/2 -> 11/11)
+$pr = preg_replace_callback("/([a-z]+)=([0-9]+)/", fn($m) => $m[1] . ":" . strval(intval($m[2]) * 2), "a=5 b=12");
+check($pr === "a:10 b:24", "preg_replace_callback");
+$prLim = preg_replace_callback("/[0-9]+/", fn($m) => "X", "1 2 3", 2);
+check($prLim === "X X 3", "preg_replace_callback limit");
+$prArr = preg_replace_callback("/[0-9]+/", fn($m) => "#" . $m[0], ["v1", "v2"]);
+check($prArr[0] === "v#1" && $prArr[1] === "v#2", "preg_replace_callback array");
+
+$pra = preg_replace_callback_array([
+    "/[a-z]+/" => fn($m) => strtoupper($m[0]),
+    "/[0-9]+/" => fn($m) => "[" . $m[0] . "]",
+], "abc 123");
+check($pra === "ABC [123]", "preg_replace_callback_array");
+
+echo "OK m2_iconv_mbstring_pcre";

@@ -6299,8 +6299,15 @@ static void cg_visit_expr(PtrVec *out, Expr *e) {
         if (e->u.matchexpr.dflt) cg_visit_expr(out, e->u.matchexpr.dflt);
         break;
     case EX_ARRAY_LIT:
-        for (size_t i = 0; i < e->u.arr.elems.len; i++)
-            cg_visit_expr(out, e->u.arr.elems.items[i]);
+        if (e->u.map.vals.len) {
+            for (size_t i = 0; i < e->u.map.keys.len; i++) {
+                cg_visit_expr(out, e->u.map.keys.items[i]);
+                cg_visit_expr(out, e->u.map.vals.items[i]);
+            }
+        } else {
+            for (size_t i = 0; i < e->u.arr.elems.len; i++)
+                cg_visit_expr(out, e->u.arr.elems.items[i]);
+        }
         break;
     case EX_MAP_LIT:
         for (size_t i = 0; i < e->u.map.keys.len; i++) {

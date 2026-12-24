@@ -1,0 +1,91 @@
+<?php
+// Test zlib (30/30): raw deflate, zlib, gzip, real PHP dynamic-Huffman interop, gz* file I/O, streaming
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+$sample = "";
+for ($i = 0; $i < 25; $i++) {
+    $sample = $sample . "Line " . strval($i) . ": The quick brown fox jumps over the lazy dog! HolyPHP RFC1951 dynamic Huffman test #" . strval($i) . ".\n";
+}
+
+// 1. Real external PHP-generated dynamic-Huffman gzip & zlib streams!
+$extGz = base64_decode("H4sIAAAAAAACA7XVwQ7BUBSE4b2nOGIv5mhRW4l0YSHiBYqW0vZSLerpkdzjDWY9yb/7Mqu8SmU0l+0plVub7y+yq92zksy95NyW17u4R1pL852L5N3JwR37EruiW8dr2SwXiELIoauSMt9L3GZZmVTSpPdGBqNhb/Wrg1KHryulrr4+ptTHvh5Q6oGvh5R66OsTSn3i61NKferrM0p95usRpR6ZJg5W/LWSuJpXcMDCxIJDFmYWHLQwteCwhbkFBy5MLjh0YXbBwQvTCw5fmF/l+FXzqxy/+v9b0uGaX+X4VfOrHL/69fsBV60/hUwJAAA=");
+$extZl = base64_decode("eNq11cEOwVAUhOG9pzhiL+ZoUVuJdGEh4gWKltL2Ui3q6ZHc4w1mPcm/+zKrvEplNJftKZVbm+8vsqvds5LMveTclte7uEdaS/Odi+TdycEd+xK7olvHa9ksF4hCyKGrkjLfS9xmWZlU0qT3RgajYW/1q4NSh68rpa6+PqbUx74eUOqBr4eUeujrE0p94utTSn3q6zNKfebrEaUemSYOVvy1kriaV3DAwsSCQxZmFhy0MLXgsIW5BQcuTC44dGF2wcEL0wsOX5hf5fhV86scv/r/W9Lhml/l+FXzqxy/+vX7AQRSD04=");
+check(gzdecode($extGz) === $sample, "gzdecode real PHP dynamic-Huffman stream");
+check(gzuncompress($extZl) === $sample, "gzuncompress real PHP dynamic-Huffman stream");
+check(zlib_decode($extGz) === $sample, "zlib_decode auto-detects gzip");
+check(zlib_decode($extZl) === $sample, "zlib_decode auto-detects zlib");
+
+// 2. One-shot compress/decompress + real compression ratio check
+$def0 = gzdeflate($sample, 0);
+$def6 = gzdeflate($sample, 6);
+check(gzinflate($def0) === $sample, "gzdeflate/gzinflate level 0 stored");
+check(gzinflate($def6) === $sample, "gzdeflate/gzinflate level 6 LZ77");
+check(strlen($def6) < strlen($sample) / 4, "gzdeflate achieves real compression ratio");
+
+$cmp = gzcompress($sample, 6);
+check(gzuncompress($cmp) === $sample, "gzcompress/gzuncompress");
+
+$gz = gzencode($sample, 6);
+check(gzdecode($gz) === $sample, "gzencode/gzdecode");
+
+$ze = zlib_encode($sample, 31, 6);
+check(zlib_decode($ze) === $sample, "zlib_encode/decode gzip");
+$zr = zlib_encode($sample, -15, 6);
+check(gzinflate($zr) === $sample, "zlib_encode raw deflate");
+
+// 3. Gzip file I/O (14)
+$gzPath = "/tmp/hphp_m2_test.gz";
+$fh = gzopen($gzPath, "wb");
+check($fh !== false, "gzopen write");
+check(gzwrite($fh, "alpha\n") === 6, "gzwrite");
+check(gzputs($fh, "beta\ngamma\n") === 11, "gzputs");
+check(gzclose($fh) === true, "gzclose write");
+
+$rf = gzopen($gzPath, "rb");
+check($rf !== false, "gzopen read");
+check(gzgets($rf) === "alpha\n", "gzgets line 1");
+check(gztell($rf) === 6, "gztell");
+check(gzgetc($rf) === "b", "gzgetc");
+check(gzrewind($rf) === true, "gzrewind");
+check(gzread($rf, 5) === "alpha", "gzread");
+check(gzseek($rf, 0, 0) === 0, "gzseek");
+check(gzeof($rf) === false, "gzeof false");
+$all = gzread($rf, 100);
+check($all === "alpha\nbeta\ngamma\n", "gzread all");
+check(gzeof($rf) === true, "gzeof true");
+gzrewind($rf);
+ob_start();
+$pt = gzpassthru($rf);
+$ptOut = ob_get_clean();
+check($pt === 17 && $ptOut === "alpha\nbeta\ngamma\n", "gzpassthru");
+gzclose($rf);
+
+$lines = gzfile($gzPath);
+check(count($lines) === 3 && $lines[1] === "beta\n", "gzfile");
+ob_start();
+$rgz = readgzfile($gzPath);
+$rgzOut = ob_get_clean();
+check($rgz === 17 && $rgzOut === "alpha\nbeta\ngamma\n", "readgzfile");
+unlink($gzPath);
+
+// 4. Streaming contexts (6)
+$dc = deflate_init(31);
+deflate_add($dc, "hello ", 0);
+$streamGz = deflate_add($dc, "world!", 4);
+$ic = inflate_init(31);
+$out = inflate_add($ic, $streamGz, 4);
+check($out === "hello world!", "streaming deflate/inflate");
+check(inflate_get_status($ic) === 1, "inflate_get_status");
+check(inflate_get_read_len($ic) === strlen($streamGz), "inflate_get_read_len");
+
+// 5. Output helpers (2)
+check(gzdecode(ob_gzhandler("hello gzip", 0)) === "hello gzip", "ob_gzhandler");
+check(zlib_get_coding_type() === false, "zlib_get_coding_type");
+
+echo "OK m2_zlib";

@@ -9,8 +9,8 @@ on the local PHP binary via `get_loaded_extensions()` / `get_extension_funcs()`)
 | Milestone | Scope | Target Functions | Status |
 |---|---|---:|---|
 | Baseline | Already in HolyPHP 2.4.0 | 269 stock PHP matches (+ HolyPHP-native builtins) | Done |
-| **M1** | Core zero-dependency stdlib (`ctype`, `json`, `random`, `filter`, `hash`, `standard` core, `mbstring` UTF-8 core, `date` core, `posix` core, `Core`/`SPL`/`pcre` core, `mail()`, layered YAML package config) | ~230+ builtins + bundled `mail` library | **In this branch (`feat/php-stdlib`)** |
-| **M2** | `zlib` (30), `DateTime` OOP + remaining `date` (31), `iconv` (10), remaining `mbstring` (35), `preg_replace_callback*` | ~110 | Planned |
+| **M1** | Core zero-dependency stdlib (`ctype`, `json`, `random`, `filter`, `hash`, `standard` core, `mbstring` UTF-8 core, `date` core, `posix` core, `Core`/`SPL`/`pcre` core, `mail()`, layered YAML package config) | 245 builtins + bundled `mail` library | **Done (`feat/php-stdlib`)** |
+| **M2** | `zlib` (30), `DateTime` OOP + remaining `date` (31), `iconv` (10), remaining `mbstring` (35), `preg_replace_callback*` (2) — brings 10 stock PHP extensions to 100% (211/211) | 108 builtins (zero external libs) | **Done (`feat/php-stdlib`)** |
 | **M3** | `xml` (22), `xmlwriter` (42), `SimpleXML` (3), `libxml` (8), `dom` (2), `fileinfo` (6), `tokenizer` (2), `session` (23), remaining `standard` streams/HTTP | ~180+ | Planned |
 | **M4** | `curl` (35), `openssl` (64), `mysqli` (106), `PDO` (1), remaining `Core` reflection/introspection | ~200+ | Planned |
 
@@ -31,6 +31,15 @@ on the local PHP binary via `get_loaded_extensions()` / `get_extension_funcs()`)
 - **`date` core (12)**: `gmdate`, `gmmktime`, `idate`, `getdate`, `localtime`, `strftime`, `gmstrftime`, `date_default_timezone_set`, `date_default_timezone_get`, `date_parse`, `timezone_identifiers_list`, `timezone_offset_get`.
 - **`posix` core (20)**: `posix_getpid`, `posix_getppid`, `posix_getuid`, `posix_geteuid`, `posix_getgid`, `posix_getegid`, `posix_kill`, `posix_isatty`, `posix_getcwd`, `posix_uname`, `posix_access`, `posix_strerror`, `posix_errno`, `posix_get_last_error`, `posix_getpgrp`, `posix_getsid`, `posix_getlogin`, `posix_mkfifo`, `posix_getrlimit`, `posix_times`.
 - **`Core`, `SPL`, `pcre` core (15)**: `preg_last_error`, `preg_last_error_msg`, `preg_filter`, `extension_loaded`, `get_loaded_extensions`, `function_exists`, `spl_object_id`, `spl_object_hash`, `iterator_to_array`, `iterator_count`, `gc_enabled`, `gc_enable`, `gc_disable`, `gc_status`, `zend_version`.
+
+### Milestone 2 Breakdown (108 builtins — zero external libraries)
+- **`zlib` (30/30)**: pure C11 RFC 1950/1951/1952 DEFLATE inflate (stored + fixed + dynamic Huffman) and LZ77 fixed-Huffman deflate, Adler-32, CRC-32, `gz*` file I/O, streaming `deflate_*`/`inflate_*`, `ob_gzhandler`, `zlib_get_coding_type`.
+- **`date` (48/48, +31)**: `DateTime` / `DateTimeImmutable` / `DateInterval` / `DateTimeZone` handle APIs plus NOAA solar sunrise/sunset/sun_info functions.
+- **`iconv` (10/10)**: pure C11 `UTF-8`/`ASCII`/`ISO-8859-1`/`Windows-1252`/`UTF-16LE/BE`/`UTF-32LE/BE` transcoding (`//IGNORE`/`//TRANSLIT`) and RFC 2047 MIME header encode/decode.
+- **`mbstring` (65/65, +35)**: remaining settings/info, `mb_convert_encoding`/`mb_convert_variables`, MIME header encode/decode, numeric entities, kana conversion, `mb_parse_str`, `mb_strrichr`, `mb_send_mail`, and `mb_ereg*`/`mb_split` (14).
+- **`pcre` (11/11, +2)**: `preg_replace_callback`, `preg_replace_callback_array`.
+
+Completed extensions at 100% parity (10/10, 211/211 functions): `ctype` (11/11), `json` (5/5), `random` (9/9), `filter` (7/7), `hash` (15/15), `zlib` (30/30), `date` (48/48), `iconv` (10/10), `mbstring` (65/65), `pcre` (11/11).
 
 ---
 
