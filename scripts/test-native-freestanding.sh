@@ -93,13 +93,14 @@ test -s "$tmp/mod.s"
 "$compiler" emit --freestanding --emit=ir "$tmp/mod.hphp" -o "$tmp/mod.ir"
 grep -q 'fn export @fs_rw_byte' "$tmp/mod.ir"
 
-# Check mode rejects top-level statements and accepts freestanding functions.
+# Check mode rejects non-constant top-level statements and accepts freestanding functions.
 "$compiler" check --freestanding "$tmp/mod.hphp" > "$tmp/log" 2>&1
 cat > "$tmp/script_stmt.hphp" <<'PHP'
-$x = 1;
+fn helper(): int { return 1; }
+$x = helper();
 PHP
 if "$compiler" check --freestanding "$tmp/script_stmt.hphp" > "$tmp/log" 2>&1; then
-    echo "freestanding check unexpectedly accepted top-level statement" >&2
+    echo "freestanding check unexpectedly accepted non-constant top-level statement" >&2
     exit 1
 fi
 
@@ -305,5 +306,123 @@ set +e
 rc_mem=$?
 set -e
 test "$rc_mem" -eq 42
+
+# Phase 3: #[packed] struct exact byte layout, enum backing values, public const,
+# and (*Type)$addr pointer field read/write with zero padding & zero heap header.
+cat > "$tmp/packed_test.hphp" <<'PHP'
+extern fn get_pbuf(): u64;
+
+enum BootMemType: u32 {
+    Usable = 1,
+    Reserved = 2,
+    Framebuffer = 8
+}
+
+class BootConstants {
+    public const u64 MAGIC = 0x42554646594F5331;
+}
+
+#[packed]
+class PackedHdr {
+    public u8  $a;
+    public u16 $b;
+    public u32 $c;
+    public u64 $d;
+}
+
+export fn kernel_main(): int {
+    unsafe {
+        if (BootMemType::Usable != 1) { return 1; }
+        if (BootMemType::Framebuffer != 8) { return 2; }
+        if (BootConstants::MAGIC != 0x42554646594F5331) { return 3; }
+        $raw = get_pbuf();
+        $h = (*PackedHdr)$raw;
+        $h->a = 0x5A;
+        $h->b = 0x1234;
+        $h->c = 0x89ABCDEF;
+        $h->d = 0x0102030405060708;
+        // Re-verify exact packed offsets (a@0, b@1, c@3, d@7 — 15 bytes total).
+        if (u8_at($raw, 0) != 0x5A) { return 4; }
+        if (u8_at($raw, 1) != 0x34 || u8_at($raw, 2) != 0x12) { return 5; }
+        if (u8_at($raw, 3) != 0xEF || u8_at($raw, 6) != 0x89) { return 6; }
+        if (u8_at($raw, 7) != 0x08 || u8_at($raw, 14) != 0x01) { return 7; }
+        // Compound narrow update must not clobber adjacent packed fields.
+        $h->a += 1;
+        $h->b += 2;
+        if ($h->a != 0x5B || $h->b != 0x1236) { return 8; }
+        if ($h->c != 0x89ABCDEF || $h->d != 0x0102030405060708) { return 9; }
+        return 42;
+    }
+}
+PHP
+"$compiler" emit --freestanding --emit=obj "$tmp/packed_test.hphp" -o "$tmp/packed_test.o"
+if nm "$tmp/packed_test.o" | grep -Eq ' hp_| hpbi_| hpcls_'; then
+    echo "unexpected runtime symbol in packed_test.o" >&2
+    exit 1
+fi
+cat > "$tmp/packed_entry.s" <<'ASM'
+.global _start
+.global get_pbuf
+.extern kernel_main
+.bss
+.align 16
+pbuf:
+    .skip 64
+.text
+get_pbuf:
+    lea pbuf(%rip), %rax
+    ret
+_start:
+    call kernel_main
+    mov %rax, %rdi
+    mov $60, %eax
+    syscall
+    ud2
+ASM
+as -o "$tmp/packed_entry.o" "$tmp/packed_entry.s"
+ld -m elf_x86_64 -static --no-undefined -e _start -o "$tmp/packed_test" "$tmp/packed_entry.o" "$tmp/packed_test.o"
+set +e
+"$tmp/packed_test"
+rc_pack=$?
+set -e
+test "$rc_pack" -eq 42
+
+# Phase 3: Freestanding .data / .bss constant-initialized globals.
+cat > "$tmp/globals_test.hphp" <<'PHP'
+$g_base: u64 = 40;
+$g_acc: u64 = 0;
+
+fn add_to_acc(u64 $n): void {
+    global $g_acc;
+    $g_acc = $g_acc + $n;
+}
+
+fn kernel_main(): int {
+    global $g_base, $g_acc;
+    add_to_acc(2);
+    return $g_base + $g_acc;
+}
+PHP
+"$compiler" build "$tmp/globals_test.hphp" --freestanding -o "$tmp/globals_test"
+if readelf -lW "$tmp/globals_test" | grep -Eq 'INTERP|DYNAMIC'; then
+    echo "unexpected dynamic runtime in globals_test" >&2
+    exit 1
+fi
+test -z "$(nm -u "$tmp/globals_test")"
+set +e
+"$tmp/globals_test"
+rc_glob=$?
+set -e
+test "$rc_glob" -eq 42
+
+# Phase 3: Real ElifoxOS api/boot_info.hphp compiles natively with zero runtime symbols.
+if [ -f "$root/../ElifoxOS/api/boot_info.hphp" ]; then
+    "$compiler" emit --freestanding --emit=obj "$root/../ElifoxOS/api/boot_info.hphp" -o "$tmp/boot_info.o"
+    test -z "$(nm -u "$tmp/boot_info.o")"
+    if nm "$tmp/boot_info.o" | grep -Eq ' hp_| hpbi_| hpcls_'; then
+        echo "unexpected runtime symbol in boot_info.o" >&2
+        exit 1
+    fi
+fi
 
 echo "native freestanding tests passed"

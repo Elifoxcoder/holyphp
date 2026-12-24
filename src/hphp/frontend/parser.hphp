@@ -54,6 +54,15 @@ class Parser {
         return $g_parse_toks[$this->ntoks - 1];
     }
 
+    public function peek4(): Token {
+        global $g_parse_toks;
+        $i = $this->idx + 3;
+        if ($i < $this->ntoks) {
+            return $g_parse_toks[$i];
+        }
+        return $g_parse_toks[$this->ntoks - 1];
+    }
+
     public function adv(): Token {
         global $g_parse_toks;
         $t = $this->cur_tok;
@@ -148,6 +157,11 @@ class Parser {
 }
 
 fn parse_skip_attr(Parser $p): void {
+    parse_attrs_has_packed($p);
+}
+
+fn parse_attrs_has_packed(Parser $p): bool {
+    $packed = false;
     while ($p->match_tok(TOK_ANNOTATION())) {
         $depth = 1;
         while (!$p->had_error && $depth > 0 && !$p->check(TOK_EOF())) {
@@ -155,11 +169,14 @@ fn parse_skip_attr(Parser $p): void {
                 $depth = $depth + 1;
             } elseif ($p->check(TOK_RBRACKET())) {
                 $depth = $depth - 1;
+            } elseif ($p->check(TOK_IDENT()) && $p->peek()->text === "packed") {
+                $packed = true;
             }
             $p->adv();
         }
         $p->skip_nl();
     }
+    return $packed;
 }
 
 fn parse_contracts(Parser $p): array {
@@ -569,9 +586,11 @@ fn parse_class_body(Parser $p, AstClass $c): void {
             $p->adv();
             continue;
         }
-        parse_skip_attr($p);
+        $decl_packed = parse_attrs_has_packed($p);
         $cts = parse_contracts($p);
-        parse_skip_attr($p);
+        if (parse_attrs_has_packed($p)) {
+            $decl_packed = true;
+        }
         if ($p->check(TOK_RBRACE()) || $p->check(TOK_EOF())) {
             if (count($cts) > 0) {
                 $c0: AstContract = $cts[0];
@@ -624,6 +643,7 @@ fn parse_class_body(Parser $p, AstClass $c): void {
                 $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
             }
             $f = parse_field($p, $vis, $is_const || $lead_static);
+            if ($is_const) { $f->is_const = true; }
             array_push($c->fields, $f);
         } else {
             $t = $p->peek();
@@ -656,6 +676,13 @@ fn parse_enum_decl(Parser $p, Token $start): AstDecl {
         if ($p->match_tok(TOK_ASSIGN())) {
             $ec->value = parse_expr($p);
             $ec->has_value = true;
+            if ($ec->value != null && $ec->value->kind == EX_INT()) {
+                $ec->ival = $ec->value->ival;
+            } elseif ($ec->value != null && $ec->value->kind == EX_UN() &&
+                      $ec->value->op != null && $ec->value->op->kind == TOK_MINUS() &&
+                      $ec->value->operand != null && $ec->value->operand->kind == EX_INT()) {
+                $ec->ival = 0 - $ec->value->operand->ival;
+            }
         }
         array_push($e->cases, $ec);
         $p->skip_nl();
@@ -1299,6 +1326,17 @@ fn parse_unary_inner(Parser $p): AstExpr {
             $e->ty_tok = $n1;
             return $e;
         }
+        if ($n1->kind == TOK_STAR() && $n2->kind == TOK_IDENT() && $p->peek4()->kind == TOK_RPAREN()) {
+            $lp = $p->adv();
+            $to = parse_type($p);
+            $p->expect(TOK_RPAREN(), "')' after cast type");
+            $opnd = parse_unary($p);
+            $e = ast_expr_new(EX_CAST(), $lp);
+            $e->target_type = $to;
+            $e->operand = $opnd;
+            $e->ty_tok = $n2;
+            return $e;
+        }
     }
     if ($t->kind == TOK_NOT() || $t->kind == TOK_MINUS() || $t->kind == TOK_PLUS() || $t->kind == TOK_TILDE()) {
         $op = $p->adv();
@@ -1754,9 +1792,11 @@ fn parse_tokens([Token] $toks, string $file): AstProgram {
             $p->adv();
             continue;
         }
-        parse_skip_attr($p);
+        $decl_packed = parse_attrs_has_packed($p);
         $cts = parse_contracts($p);
-        parse_skip_attr($p);
+        if (parse_attrs_has_packed($p)) {
+            $decl_packed = true;
+        }
         if ($p->cur_kind == 0) {
             if (count($cts) > 0) {
                 $c0: AstContract = $cts[0];
@@ -1823,6 +1863,9 @@ fn parse_tokens([Token] $toks, string $file): AstProgram {
                             $d->fn_decl->is_abstract = false;
                         }
                     }
+                }
+                if ($decl_packed && ($d->kind == DK_CLASS() || $d->kind == DK_STRUCT()) && $d->cls_decl != null) {
+                    $d->cls_decl->is_packed = true;
                 }
                 if (count($cts) > 0) {
                     if ($d->kind == DK_FN() && $d->fn_decl != null) {

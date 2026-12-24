@@ -1679,16 +1679,61 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     return cli_finish(cli_run_build_or_exec($ca, $prog, $compiler_exe, $tm));
 }
 
-fn cli_validate_freestanding_decls(AstProgram $prog, bool $require_entry): bool {
-    if (count($prog->stmts) != 0) {
-        util_eprintln("hphp: freestanding mode requires function declarations only");
+fn cli_is_const_global_stmt(AstStmt $st): bool {
+    if ($st == null) { return false; }
+    $rhs: AstExpr = null;
+    if ($st->kind == ST_EXPR() && $st->expr != null && $st->expr->kind == EX_ASSIGN() &&
+        $st->expr->op != null && $st->expr->op->kind == TOK_ASSIGN() &&
+        $st->expr->left != null && $st->expr->left->kind == EX_VAR()) {
+        $rhs = $st->expr->right;
+    } elseif ($st->kind == ST_LET()) {
+        $rhs = $st->expr;
+    } else {
         return false;
+    }
+    if ($rhs == null) { return false; }
+    if ($rhs->kind == EX_INT() || $rhs->kind == EX_BOOL()) { return true; }
+    if ($rhs->kind == EX_UN() && $rhs->op != null && $rhs->op->kind == TOK_MINUS() &&
+        $rhs->operand != null && $rhs->operand->kind == EX_INT()) {
+        return true;
+    }
+    return false;
+}
+
+fn cli_validate_freestanding_decls(AstProgram $prog, bool $require_entry): bool {
+    for ($si = 0; $si < count($prog->stmts); $si++) {
+        if (!cli_is_const_global_stmt($prog->stmts[$si])) {
+            util_eprintln("hphp: freestanding mode requires function declarations or constant globals only");
+            return false;
+        }
     }
     $found = !$require_entry;
     for ($i = 0; $i < count($prog->decls); $i++) {
         $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_ENUM()) {
+            continue;
+        }
+        if (($d->kind == DK_CLASS() || $d->kind == DK_STRUCT()) && $d->cls_decl != null) {
+            $cls = $d->cls_decl;
+            if ($cls->is_packed) {
+                continue;
+            }
+            $ok_cls = true;
+            for ($fi = 0; $fi < count($cls->fields); $fi++) {
+                $fl: AstField = $cls->fields[$fi];
+                if (!$fl->is_const && !$fl->is_static) {
+                    $ok_cls = false;
+                    break;
+                }
+            }
+            if ($ok_cls) {
+                continue;
+            }
+            util_eprintln("hphp: freestanding mode requires #[packed] on classes with instance fields");
+            return false;
+        }
         if ($d->kind != DK_FN() || $d->fn_decl == null) {
-            util_eprintln("hphp: freestanding mode supports free functions only");
+            util_eprintln("hphp: freestanding mode supports free functions, enums, and #[packed]/const classes only");
             return false;
         }
         $fn: AstFn = $d->fn_decl;

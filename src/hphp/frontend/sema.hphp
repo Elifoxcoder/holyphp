@@ -2629,13 +2629,23 @@ fn sema_align_up(int $off, int $align): int {
     return $off + ($align - $rem);
 }
 
+fn sema_packed_field_size(AstType $t): int {
+    if ($t == null) { return 8; }
+    $k = $t->kind;
+    if ($k == TY_I8() || $k == TY_BOOL()) { return 1; }
+    if ($k == TY_I16()) { return 2; }
+    if ($k == TY_I32() || $k == TY_F32()) { return 4; }
+    if ($k == TY_I128() || $k == TY_RESULT()) { return 16; }
+    return 8;
+}
+
 fn sema_compute_class_layout_rec(AstClass $c, int $depth): void {
     if ($c == null || $c->instance_size > 0 || $depth > 64) {
         return;
     }
     $all = [];
-    $off = 48; // hobj (40B) + int32_t __cls (4B) + 4B pad (matching ABI.md & ir.hphp:485)
-    if ($c->base != null && $c->base !== $c) {
+    $off = $c->is_packed ? 0 : 48; // packed: offset 0, no hobj header
+    if (!$c->is_packed && $c->base != null && $c->base !== $c) {
         sema_compute_class_layout_rec($c->base, $depth + 1);
         $nb = count($c->base->all_fields);
         for ($i = 0; $i < $nb; $i++) {
@@ -2652,8 +2662,8 @@ fn sema_compute_class_layout_rec(AstClass $c, int $depth): void {
         if ($f->is_static) {
             continue;
         }
-        $al = sema_field_align($f);
-        $sz = sema_field_size($f);
+        $al = $c->is_packed ? 1 : sema_field_align($f);
+        $sz = $c->is_packed ? sema_packed_field_size($f->type) : sema_field_size($f);
         $off = sema_align_up($off, $al);
         $f->byte_offset = $off;
         $f->index = count($all);
@@ -2661,7 +2671,7 @@ fn sema_compute_class_layout_rec(AstClass $c, int $depth): void {
         $off = $off + $sz;
     }
     $c->all_fields = $all;
-    $c->instance_size = sema_align_up($off, 8);
+    $c->instance_size = $c->is_packed ? $off : sema_align_up($off, 8);
 }
 
 fn sema_compute_class_layout(AstClass $c): void {
@@ -3625,6 +3635,8 @@ fn sema_check_static_field(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             if ($ec->name === $e->name) {
                 $e->type = sema_sym_type_of_enum($ctx, $en);
                 $e->case_index = $ec->index;
+                $e->case_ival = $ec->ival;
+                $e->has_case_ival = $ec->has_value;
                 return $e->type;
             }
         }
@@ -3664,7 +3676,7 @@ fn sema_check_field(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
         return sema_check_static_field($ctx, $sc, $e);
     }
     $ot = sema_check_expr($ctx, $sc, $e->obj);
-    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF()) {
+    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF() || $ot->kind == TY_PTR()) {
         if ($ot->elem != null) {
             $ot = $ot->elem;
         }
@@ -4346,7 +4358,7 @@ fn sema_check_method_call(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             return $ct;
         }
     }
-    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF()) {
+    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF() || $ot->kind == TY_PTR()) {
         $inner = $ot->elem;
         if ($inner != null && ($inner->kind == TY_CLASS() || $inner->kind == TY_STRUCT() || $inner->kind == TY_INTERFACE())) {
             $c = $inner->decl;
@@ -5243,7 +5255,8 @@ fn sema_check_cast(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
     if ($to != null && $to->kind == TY_PTR() && !$sc->in_unsafe) {
         sema_error($ctx, $e->tok, "cast to raw pointer '" . sema_type_str($to) . "' requires an unsafe block");
     }
-    if ($to != null && $to->kind == TY_PTR() && !ast_type_is_pointerish($from->kind) && $from->kind != TY_INT()) {
+    if ($to != null && $to->kind == TY_PTR() && !ast_type_is_pointerish($from->kind) &&
+        !($from->kind >= TY_INT() && $from->kind <= TY_I64())) {
         sema_error($ctx, $e->tok, "cannot cast " . sema_type_str($from) . " to raw pointer");
     }
     if ($from != null && $from->kind == TY_I128() && $to != null) {
@@ -7414,6 +7427,44 @@ fn sema_check(AstProgram $prog): bool {
     for ($i = 0; $i < $nc; $i++) {
         $c: AstClass = $g_sema_cls_list[$i];
         sema_compute_class_layout($c);
+    }
+
+    // 2.5 Pre-register typed constant-initialized top-level globals so functions
+    //     referencing them via `global $g;` get exact scalar types (e.g. u64).
+    $pre_sc = sema_scope_new($ctx, null);
+    $ns = count($prog->stmts);
+    for ($i = 0; $i < $ns; $i++) {
+        $st: AstStmt = $prog->stmts[$i];
+        if ($st == null) { continue; }
+        $gname = "";
+        $gann: AstType = null;
+        $grhs: AstExpr = null;
+        $gtok = $st->tok;
+        if ($st->kind == ST_EXPR() && $st->expr != null && $st->expr->kind == EX_ASSIGN() &&
+            $st->expr->op != null && $st->expr->op->kind == TOK_ASSIGN() &&
+            $st->expr->left != null && $st->expr->left->kind == EX_VAR() &&
+            $st->expr->ann != null) {
+            $gname = $st->expr->left->name;
+            $gann = $st->expr->ann;
+            $grhs = $st->expr->right;
+            $gtok = $st->expr->left->tok;
+        } elseif ($st->kind == ST_LET() && $st->ann != null) {
+            $gname = $st->name;
+            $gann = $st->ann;
+            $grhs = $st->expr;
+            $gtok = $st->name_tok != null ? $st->name_tok : $st->tok;
+        }
+        if (strlen($gname) == 0 || $grhs == null) { continue; }
+        $is_const_rhs = ($grhs->kind == EX_INT() || $grhs->kind == EX_BOOL() ||
+                         ($grhs->kind == EX_UN() && $grhs->op != null && $grhs->op->kind == TOK_MINUS() &&
+                          $grhs->operand != null && $grhs->operand->kind == EX_INT()));
+        if (!$is_const_rhs) { continue; }
+        if (sema_program_global_find($ctx, $gname) != null) { continue; }
+        $gty = sema_resolve_type($ctx, $pre_sc, $gann, $gtok);
+        $gv = sema_program_global_get($ctx, $gname, $gtok);
+        $gv->type = $gty;
+        $gv->is_mut = true;
+        $gv->is_program_global = true;
     }
 
     // 3. Check class method bodies

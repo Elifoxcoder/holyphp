@@ -569,6 +569,21 @@ fn ir_class_add_field(IrClassMeta $c, string $name, int $ty, bool $is_weak, bool
     return $f;
 }
 
+fn ir_class_add_packed_field(IrClassMeta $c, string $name, int $ty, int $byte_size): IrFieldMeta {
+    $off = $c->size;
+    $f = new IrFieldMeta();
+    $f->name = $name;
+    $f->ty = $ty;
+    $f->offset = $off;
+    $f->size = $byte_size;
+    $f->is_weak = false;
+    $f->is_managed = false;
+    $f->hv_tag = 0;
+    array_push($c->fields, $f);
+    $c->size = $off + $byte_size;
+    return $f;
+}
+
 fn ir_class_finish_layout(IrClassMeta $c): void {
     $rem = $c->size % 8;
     if ($rem != 0) {
