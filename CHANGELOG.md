@@ -9,6 +9,12 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- **Stock PHP Standard Library — Milestone 3 (241 new built-ins, zero external libraries):**
+  - Brings 7 more stock PHP extensions to 100% parity (**17/17 extensions, 317/317 functions** total) plus `dom_import_simplexml` and 134 `standard` functions (**500/545, 91.7%**).
+  - Added full **`xml` (22/22)** (pure C11 streaming XML 1.0 parser, namespaces, `xml_parse_into_struct`, error reporting), **`xmlwriter` (42/42)** (memory + URI output, indentation, namespaces, CDATA, PI, comments, DTD), **`SimpleXML` (3/3)** + **`dom_import_simplexml` (1)** (recursive-descent tree builder with DOM round-trip), and **`libxml` (8/8)** (internal error buffer & entity loader state).
+  - Added full **`fileinfo` (6/6)** (pure C11 magic-byte MIME detector), **`tokenizer` (2/2)** (pure C11 PHP/HolyPHP lexer + `token_name`), and **`session` (23/23)** (file-backed session lifecycle with `serialize`/`unserialize`, cookie params, regeneration, GC, and custom handler hooks).
+  - Added **134 `standard` functions** across HTTP headers/cookies/OB status, streams & sockets (`stream_context_*`, `stream_wrapper_*`, `stream_filter_*`, `stream_copy_to_stream`, `stream_get_contents`/`line`/`meta_data`, `stream_socket_pair`/`select`/`shutdown`/`recvfrom`/`sendto`, `fsockopen`/`pfsockopen`, `get_headers`), image parsers (`getimagesize*`, `image_type_to_*`), HTML/code helpers (`get_html_translation_table`, `get_meta_tags`, `php_strip_whitespace`, `highlight_*`, `show_source`), pipes/sync/password/format (`popen`/`pclose`, `system`, `fsync`/`fdatasync`, `password_get_info`/`needs_rehash`/`algos`, `sscanf`/`fscanf`, `fprintf`/`vfprintf`, `call_user_func_array`), and INI/net/syslog/locale/runtime utilities.
+  - Saved CLI `argv` in `hp_saved_argv` inside `src/hphpc/runtime/hphp_rt.c` so `getopt()` works identically in Stage-0 and standalone native builds.
 - **Stock PHP Standard Library — Milestone 2 (108 new built-ins, zero external libraries):**
   - Brings 5 more stock PHP extensions to 100% parity (10/10 extensions, 211/211 functions total alongside `ctype`, `json`, `random`, `filter`, and `hash`).
   - Added full **`zlib` (30/30)** with pure C11 RFC 1950/1951/1952 DEFLATE inflate (stored + fixed + dynamic Huffman) and LZ77 fixed-Huffman deflate, Adler-32, CRC-32, `gz*` file I/O, streaming `deflate_*`/`inflate_*`, `ob_gzhandler`, and `zlib_get_coding_type` (zero `-lz` dependency).

@@ -1221,6 +1221,7 @@ uint32_t hp_str_hash(hstr *s) {
 }
 
 int hp_argc_global = 0;
+harr *hp_saved_argv = NULL;
 
 harr *hp_argv_from_c(int argc, char **argv) {
     harr *out = hp_arr_new();
@@ -1228,6 +1229,7 @@ harr *hp_argv_from_c(int argc, char **argv) {
         hp_arr_push(out, hp_of_str(hp_str_new(argv[i] ? argv[i] : "",
                                               strlen(argv[i] ? argv[i] : ""))));
     hp_argc_global = argc;
+    hp_saved_argv = out;
     return out;
 }
 

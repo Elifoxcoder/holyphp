@@ -2897,7 +2897,9 @@ hval hpbi_preg_filter(hval pat, hval rep, hval subj) {
 
 static const char *const HP_LOADED_EXTS[] = {
     "Core", "standard", "ctype", "json", "random", "filter", "hash",
-    "pcre", "date", "mbstring", "posix", "SPL", "sqlite3", "mail", "zlib", "iconv", NULL
+    "pcre", "date", "mbstring", "posix", "SPL", "sqlite3", "mail", "zlib", "iconv",
+    "xml", "xmlwriter", "SimpleXML", "libxml", "dom", "fileinfo", "tokenizer", "session",
+    NULL
 };
 
 hval hpbi_get_loaded_extensions(void) {

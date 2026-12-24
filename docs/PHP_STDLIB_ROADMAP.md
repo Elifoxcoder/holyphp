@@ -11,7 +11,7 @@ on the local PHP binary via `get_loaded_extensions()` / `get_extension_funcs()`)
 | Baseline | Already in HolyPHP 2.4.0 | 269 stock PHP matches (+ HolyPHP-native builtins) | Done |
 | **M1** | Core zero-dependency stdlib (`ctype`, `json`, `random`, `filter`, `hash`, `standard` core, `mbstring` UTF-8 core, `date` core, `posix` core, `Core`/`SPL`/`pcre` core, `mail()`, layered YAML package config) | 245 builtins + bundled `mail` library | **Done (`feat/php-stdlib`)** |
 | **M2** | `zlib` (30), `DateTime` OOP + remaining `date` (31), `iconv` (10), remaining `mbstring` (35), `preg_replace_callback*` (2) — brings 10 stock PHP extensions to 100% (211/211) | 108 builtins (zero external libs) | **Done (`feat/php-stdlib`)** |
-| **M3** | `xml` (22), `xmlwriter` (42), `SimpleXML` (3), `libxml` (8), `dom` (2), `fileinfo` (6), `tokenizer` (2), `session` (23), remaining `standard` streams/HTTP | ~180+ | Planned |
+| **M3** | `xml` (22), `xmlwriter` (42), `SimpleXML` (3), `libxml` (8), `dom_import_simplexml` (1), `fileinfo` (6), `tokenizer` (2), `session` (23), `standard` HTTP/headers/cookies/OB, streams/sockets, images/HTML/pipes/password/sscanf/fprintf/INI/net/syslog/locale/runtime (134) — brings 17 stock PHP extensions to 100% (317/317) + `standard` 500/545 | 241 builtins (zero external libs) | **Done (`feat/php-stdlib`)** |
 | **M4** | `curl` (35), `openssl` (64), `mysqli` (106), `PDO` (1), remaining `Core` reflection/introspection | ~200+ | Planned |
 
 ### Milestone 1 Breakdown
@@ -40,6 +40,18 @@ on the local PHP binary via `get_loaded_extensions()` / `get_extension_funcs()`)
 - **`pcre` (11/11, +2)**: `preg_replace_callback`, `preg_replace_callback_array`.
 
 Completed extensions at 100% parity (10/10, 211/211 functions): `ctype` (11/11), `json` (5/5), `random` (9/9), `filter` (7/7), `hash` (15/15), `zlib` (30/30), `date` (48/48), `iconv` (10/10), `mbstring` (65/65), `pcre` (11/11).
+
+### Milestone 3 Breakdown (241 builtins — zero external libraries)
+- **`xml` (22/22)**: pure C11 streaming XML 1.0 parser with element/cdata/PI/default/namespace handlers, `xml_parse_into_struct`, line/column/byte tracking, and Expat-compatible error codes integrated with `libxml`.
+- **`xmlwriter` (42/42)**: pure C11 streaming XML writer supporting memory and file URI output, indentation, namespaces, attributes, comments, CDATA, PIs, and DTD declarations.
+- **`SimpleXML` (3/3) + `dom_import_simplexml` (1)**: recursive-descent XML tree builder (`simplexml_load_string`, `simplexml_load_file`) with lossless round-trip conversion to/from DOM maps (`dom_import_simplexml`, `simplexml_import_dom`).
+- **`libxml` (8/8)**: internal error capture buffer, entity loader toggle/callback state, and streams context handle.
+- **`fileinfo` (6/6)**: pure C11 magic-byte MIME detector covering images, PDF, archives, ELF/PE/Mach-O/WASM, SQLite3, audio/video, JSON, XML, HTML, PHP/HolyPHP, shell scripts, and plain text.
+- **`tokenizer` (2/2)**: pure C11 PHP/HolyPHP lexer (`token_get_all`, `token_name`).
+- **`session` (23/23)**: file-backed session lifecycle using `serialize`/`unserialize`, cookie params, cache limiter/expire, ID regeneration, GC, and custom save handler hooks.
+- **`standard` (134 new → 500/545, 91.7%)**: HTTP headers/cookies/OB status (`header*`, `http_response_code`, `setcookie`, `setrawcookie`, `ob_get_status`, `output_*rewrite_var*`, `flush`), streams & sockets (`stream_context_*`, `stream_wrapper_*`, `stream_filter_*`, `stream_bucket_*`, `stream_copy_to_stream`, `stream_get_contents`/`line`/`meta_data`, `stream_socket_pair`/`get_name`/`shutdown`/`recvfrom`/`sendto`, `stream_select`, `fsockopen`/`pfsockopen`, `get_headers`), image dimension parsers (`getimagesize*`, `image_type_to_*`), HTML/code helpers (`get_html_translation_table`, `get_meta_tags`, `php_strip_whitespace`, `highlight_*`, `show_source`), pipes/sync/password/format (`popen`/`pclose`, `system`, `fsync`/`fdatasync`, `password_get_info`/`needs_rehash`/`algos`, `sscanf`/`fscanf`, `fprintf`/`vfprintf`, `call_user_func_array`), and INI/net/syslog/locale/runtime utilities.
+
+Completed extensions at 100% parity (17/17, 317/317 functions): `ctype` (11/11), `json` (5/5), `random` (9/9), `filter` (7/7), `hash` (15/15), `zlib` (30/30), `date` (48/48), `iconv` (10/10), `mbstring` (65/65), `pcre` (11/11), `xml` (22/22), `xmlwriter` (42/42), `SimpleXML` (3/3), `libxml` (8/8), `fileinfo` (6/6), `tokenizer` (2/2), `session` (23/23); plus `dom` 1/2 (procedural) and `standard` 500/545.
 
 ---
 

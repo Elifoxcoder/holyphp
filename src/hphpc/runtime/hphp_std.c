@@ -8119,3 +8119,4 @@ hval hpbi_is_scalar(hval v) {
 
 #include "hphp_php_core.c"
 #include "hphp_php_m2.c"
+#include "hphp_php_m3.c"

@@ -1,0 +1,100 @@
+<?php
+// Test M3: HTTP / headers / cookies / OB status + streams / sockets
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. HTTP headers, status code, cookies
+check(http_response_code() === 200, "http_response_code default 200");
+check(http_response_code(201) === 200, "http_response_code set returns prev");
+check(http_response_code() === 201, "http_response_code now 201");
+header("X-App: HolyPHP");
+header("Content-Type: text/plain");
+header("Content-Type: application/json", true);
+$hl = headers_list();
+check(count($hl) === 2, "headers_list replaced duplicate");
+check(in_array("Content-Type: application/json", $hl), "headers_list updated value");
+header_remove("X-App");
+check(count(headers_list()) === 1, "header_remove");
+check(headers_sent() === false, "headers_sent false");
+check(setcookie("tok", "a b", 0, "/", "", false, true) === true, "setcookie");
+$hl2 = headers_list();
+$found_ck = false;
+foreach ($hl2 as $h) {
+    if (str_contains($h, "Set-Cookie: tok=a%20b") && str_contains($h, "HttpOnly")) { $found_ck = true; }
+}
+check($found_ck, "setcookie encoded + HttpOnly");
+check(setrawcookie("raw", "a+b", 0, "/") === true, "setrawcookie");
+header_remove();
+check(count(headers_list()) === 0, "header_remove all");
+
+// OB status & rewrite vars
+ob_start();
+echo "abc";
+$st = ob_get_status();
+$stf = ob_get_status(true);
+ob_end_clean();
+check(is_array($st) && $st["buffer_used"] >= 3, "ob_get_status");
+check(is_array($stf) && count($stf) === 1, "ob_get_status full");
+check(output_add_rewrite_var("k", "v") === true, "output_add_rewrite_var");
+check(output_reset_rewrite_vars() === true, "output_reset_rewrite_vars");
+flush();
+
+// 2. Stream contexts, wrappers, transports, filters
+$ctx = stream_context_create(["http" => ["method" => "GET"]], ["notification" => "none"]);
+check($ctx > 0, "stream_context_create");
+$opts = stream_context_get_options($ctx);
+check($opts["http"]["method"] === "GET", "stream_context_get_options");
+check(stream_context_set_option($ctx, "http", "timeout", 5) === true, "stream_context_set_option");
+$opts2 = stream_context_get_options($ctx);
+check($opts2["http"]["timeout"] === 5, "stream_context_get_options updated");
+check(stream_context_set_params($ctx, ["tag" => "ok"]) === true, "stream_context_set_params");
+check(stream_context_get_params($ctx)["tag"] === "ok", "stream_context_get_params");
+check(stream_context_get_default() > 0, "stream_context_get_default");
+
+check(in_array("file", stream_get_wrappers()), "stream_get_wrappers");
+check(stream_wrapper_register("holy", "HolyStream") === true, "stream_wrapper_register");
+check(in_array("holy", stream_get_wrappers()), "custom wrapper listed");
+check(stream_wrapper_unregister("holy") === true, "stream_wrapper_unregister");
+check(in_array("tcp", stream_get_transports()), "stream_get_transports");
+check(count(stream_get_filters()) > 0, "stream_get_filters");
+
+// 3. File stream helpers
+$f1 = tmpfile();
+$f2 = tmpfile();
+fwrite($f1, "line1|line2|tail");
+rewind($f1);
+check(stream_get_line($f1, 100, "|") === "line1", "stream_get_line");
+check(stream_get_contents($f1) === "line2|tail", "stream_get_contents");
+rewind($f1);
+check(stream_copy_to_stream($f1, $f2) === 16, "stream_copy_to_stream");
+rewind($f2);
+check(stream_get_contents($f2) === "line1|line2|tail", "stream_copy_to_stream data");
+$meta = stream_get_meta_data($f1);
+check(is_array($meta) && $meta["seekable"] === true, "stream_get_meta_data");
+check(stream_supports_lock($f1) === true, "stream_supports_lock");
+check(stream_is_local($f1) === true, "stream_is_local");
+check(stream_set_write_buffer($f1, 0) === 0, "stream_set_write_buffer");
+fclose($f1);
+fclose($f2);
+
+// 4. stream_socket_pair + stream_select + shutdown
+$pair = stream_socket_pair(0, 0, 0);
+check(is_array($pair) && count($pair) === 2, "stream_socket_pair");
+fwrite($pair[0], "ping");
+$r = [$pair[1]];
+$w = [];
+$e = [];
+check(stream_select($r, $w, $e, 1, 0) === 1, "stream_select ready");
+check(fread($pair[1], 4) === "ping", "stream_socket_pair read");
+check(stream_socket_sendto($pair[1], "pong") === 4, "stream_socket_sendto");
+check(stream_socket_recvfrom($pair[0], 4) === "pong", "stream_socket_recvfrom");
+check(stream_socket_shutdown($pair[0], 2) === true, "stream_socket_shutdown");
+fclose($pair[0]);
+fclose($pair[1]);
+
+echo "OK m3_http_streams";
