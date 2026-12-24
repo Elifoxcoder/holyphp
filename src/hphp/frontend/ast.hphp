@@ -573,6 +573,8 @@ class AstFn {
     public bool $is_static;
     public bool $is_abstract;
     public bool $is_pub;
+    public bool $is_export;
+    public bool $is_extern;
     public bool $has_body;
     public bool $is_closure;
     public bool $is_unsafe;
@@ -610,6 +612,8 @@ class AstFn {
         $this->is_static = false;
         $this->is_abstract = false;
         $this->is_pub = false;
+        $this->is_export = false;
+        $this->is_extern = false;
         $this->has_body = false;
         $this->is_closure = false;
         $this->is_unsafe = false;

@@ -6125,6 +6125,9 @@ fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_
             }
         }
     }
+    if ($fn->is_extern) {
+        return;
+    }
     $rmark = sema_refine_mark($ctx);
     $nb = count($fn->body);
     for ($i = 0; $i < $nb; $i++) {

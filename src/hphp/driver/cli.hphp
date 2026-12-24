@@ -33,6 +33,7 @@ class CliArgs {
     public bool $freestanding;
     public bool $gui;
     public bool $emit_asm;
+    public bool $emit_obj;
     public int $opt_override;    // -1 = unset, 0..3 = explicit
     public bool $no_cache;
     public bool $verbose;
@@ -50,6 +51,7 @@ class CliArgs {
         $this->freestanding = false;
         $this->gui = false;
         $this->emit_asm = false;
+        $this->emit_obj = false;
         $this->opt_override = -1;
         $this->no_cache = false;
         $this->verbose = false;
@@ -167,10 +169,13 @@ fn cli_help_compile_cmds(string $topic): string {
             . "  --watch                             Re-check automatically on save\n";
     }
     if ($topic === "emit") {
-        return "hphp emit — print HolyPHP SSA IR or generated x86-64 assembly to stdout\n\n"
+        return "hphp emit — print HolyPHP SSA IR, x86-64 assembly, or ELF64 object\n\n"
             . "USAGE:\n  hphp emit [flags] [file.hphp]\n\n"
             . "FLAGS:\n  --emit=ir                           Emit middle-end SSA/TAC IR (default)\n"
             . "  --emit=asm, --asm                   Emit x86-64 GAS assembly\n"
+            . "  --emit=obj, --obj                   Emit native ELF64 object file\n"
+            . "  --freestanding                      Emit libc-free freestanding output (free functions only)\n"
+            . "  -o <path>                           Write emitted output to file\n"
             . "  -O0, -O1, -O2, --release, --debug   Optimization level before emission\n"
             . "  --time                              Print per-phase timings to stderr\n";
     }
@@ -226,7 +231,7 @@ fn cli_help_topics(string $topic): string {
             . "  -O1                                 Basic IR optimizations\n"
             . "  -O2, --release                      Full optimizations (default)\n"
             . "  -o <path>                           Output executable path\n"
-            . "  --freestanding                      Build a Linux x86-64 executable without libc (build)\n"
+            . "  --freestanding                      Enable libc-free freestanding mode (build/emit/check)\n"
             . "  --no-cache                          Bypass content-hash build cache\n"
             . "  --verbose                           Print cache hits/misses and linker command\n"
             . "  --time                              Print per-phase compilation timings to stderr\n"
@@ -235,7 +240,7 @@ fn cli_help_topics(string $topic): string {
             . "  --diag=quiet                        Suppress diagnostic output\n"
             . "  --diag=json                         Machine-readable JSON array of diagnostics\n"
             . "  --strict                            Enforce memory safety & warnings as errors\n"
-            . "  --emit=ir|asm                       Select IR or x86-64 assembly output (emit)\n"
+            . "  --emit=ir|asm|obj                   Select IR, x86-64 assembly, or ELF64 object output (emit)\n"
             . "  --watch                             Poll source files and re-run on save\n";
     }
     if ($topic === "env") {
@@ -1148,7 +1153,7 @@ fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string]
         $ca->outname = $arg_list[$idx + 1];
         return 2;
     }
-    if ($a === "--freestanding" && $ca->cmd === "build") { $ca->freestanding = true; return 1; }
+    if ($a === "--freestanding" && ($ca->cmd === "build" || $ca->cmd === "emit" || $ca->cmd === "check")) { $ca->freestanding = true; return 1; }
     if ($a === "--gui") { $ca->gui = true; return 1; }
     if ($a === "-O0" || $a === "--debug") { $ca->opt_override = 0; return 1; }
     if ($a === "-O1") { $ca->opt_override = 1; return 1; }
@@ -1159,12 +1164,14 @@ fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string]
     if ($a === "--time") { $ca->show_time = true; return 1; }
     if ($a === "--strict") { $ca->strict = true; return 1; }
     if ($a === "--watch") { $ca->watch = true; return 1; }
-    if ($a === "--asm" && $ca->cmd === "emit") { $ca->emit_asm = true; return 1; }
+    if ($a === "--asm" && $ca->cmd === "emit") { $ca->emit_asm = true; $ca->emit_obj = false; return 1; }
+    if ($a === "--obj" && $ca->cmd === "emit") { $ca->emit_obj = true; $ca->emit_asm = false; return 1; }
     if (str_starts_with($a, "--emit=")) {
         $val = substr($a, 7, strlen($a) - 7);
-        if ($val === "asm") { $ca->emit_asm = true; }
-        elseif ($val === "ir") { $ca->emit_asm = false; }
-        else { $ca->parse_err = "unknown --emit value '" . $val . "' (expected ir or asm)"; }
+        if ($val === "asm") { $ca->emit_asm = true; $ca->emit_obj = false; }
+        elseif ($val === "obj") { $ca->emit_obj = true; $ca->emit_asm = false; }
+        elseif ($val === "ir") { $ca->emit_asm = false; $ca->emit_obj = false; }
+        else { $ca->parse_err = "unknown --emit value '" . $val . "' (expected ir, asm, or obj)"; }
         return 1;
     }
     if (str_starts_with($a, "--diag=")) {
@@ -1587,6 +1594,9 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     }
 
     if ($ca->cmd === "check") {
+        if ($ca->freestanding && !cli_validate_freestanding_decls($prog, false)) {
+            return cli_finish(1);
+        }
         if ($ca->show_time) {
             cli_print_timings($tm, $ca->cmd);
         }
@@ -1595,8 +1605,15 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     }
 
     if ($ca->cmd === "emit") {
+        $extern_syms = [];
+        if ($ca->freestanding) {
+            if (!cli_validate_freestanding_decls($prog, false)) {
+                return cli_finish(1);
+            }
+            $extern_syms = cli_collect_extern_syms($prog);
+        }
         $tl0 = hrtime(true);
-        $mod = lower_program($prog);
+        $mod = lower_program_mode($prog, $ca->freestanding);
         $tl1 = hrtime(true);
         $tm->lower_ns = $tl1 - $tl0;
 
@@ -1605,20 +1622,56 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
         $tl2 = hrtime(true);
         $tm->opt_ns = $tl2 - $tl1;
 
-        if ($ca->emit_asm) {
-            $asm = backend_emit_asm($mod, $opt_level);
+        if ($ca->emit_obj) {
+            $obj_path = strlen($ca->outname) > 0 ? $ca->outname : (cli_resolve_exepath($ca->file, "") . ".o");
+            $ok = $ca->freestanding
+                ? backend_compile_freestanding_obj($mod, $extern_syms, $obj_path, $opt_level)
+                : backend_compile_to_obj($mod, $obj_path, $opt_level);
             $tm->backend_ns = hrtime(true) - $tl2;
             if ($ca->show_time) {
                 cli_print_timings($tm, $ca->cmd);
             }
-            echo $asm;
+            if (!$ok) {
+                util_eprintln("hphp: emit failed");
+                return cli_finish(1);
+            }
+            util_eprintln("hphp: emitted " . $obj_path);
+            return cli_finish(0);
+        }
+        if ($ca->emit_asm) {
+            $asm = $ca->freestanding
+                ? backend_emit_freestanding_asm($mod, $extern_syms, $opt_level)
+                : backend_emit_asm($mod, $opt_level);
+            $tm->backend_ns = hrtime(true) - $tl2;
+            if ($ca->show_time) {
+                cli_print_timings($tm, $ca->cmd);
+            }
+            if ($ca->freestanding && strlen($asm) == 0) {
+                util_eprintln("hphp: freestanding emit failed");
+                return cli_finish(1);
+            }
+            if (strlen($ca->outname) > 0) {
+                if (file_put_contents($ca->outname, $asm) === false) {
+                    util_eprintln("hphp: cannot write '" . $ca->outname . "'");
+                    return cli_finish(1);
+                }
+            } else {
+                echo $asm;
+            }
         } else {
             $ir = ir_dump_module($mod);
             $tm->backend_ns = hrtime(true) - $tl2;
             if ($ca->show_time) {
                 cli_print_timings($tm, $ca->cmd);
             }
-            echo $ir;
+            if (strlen($ca->outname) > 0) {
+                if (file_put_contents($ca->outname, $ir) === false) {
+                    util_eprintln("hphp: cannot write '" . $ca->outname . "'");
+                    return cli_finish(1);
+                }
+            } else {
+                echo $ir;
+            }
         }
         return cli_finish(0);
     }
@@ -1626,31 +1679,65 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     return cli_finish(cli_run_build_or_exec($ca, $prog, $compiler_exe, $tm));
 }
 
-fn cli_build_freestanding(CliArgs $ca, AstProgram $prog): int {
-    if ($ca->gui || count($prog->stmts) != 0) {
-        util_eprintln("hphp: freestanding build requires function declarations only");
-        return 1;
+fn cli_validate_freestanding_decls(AstProgram $prog, bool $require_entry): bool {
+    if (count($prog->stmts) != 0) {
+        util_eprintln("hphp: freestanding mode requires function declarations only");
+        return false;
     }
-    $found = false;
+    $found = !$require_entry;
     for ($i = 0; $i < count($prog->decls); $i++) {
         $d: AstDecl = $prog->decls[$i];
         if ($d->kind != DK_FN() || $d->fn_decl == null) {
-            util_eprintln("hphp: freestanding build supports free functions only");
-            return 1;
+            util_eprintln("hphp: freestanding mode supports free functions only");
+            return false;
         }
         $fn: AstFn = $d->fn_decl;
-        if ($fn->name === "kernel_main") {
+        if ($require_entry && $fn->name === "kernel_main") {
             $found = true;
-            if (count($fn->params) != 0 || $fn->ret == null || $fn->ret->kind != TY_INT()) {
+            if (count($fn->params) != 0 || $fn->ret == null || !lower_type_is_int_kind($fn->ret->kind)) {
                 util_eprintln("hphp: kernel_main must have signature fn kernel_main(): int");
-                return 1;
+                return false;
             }
         }
     }
     if (!$found) {
         util_eprintln("hphp: freestanding build requires fn kernel_main(): int");
+        return false;
+    }
+    return true;
+}
+
+fn cli_collect_extern_syms(AstProgram $prog): array {
+    $out = [];
+    for ($i = 0; $i < count($prog->decls); $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_FN() && $d->fn_decl != null && $d->fn_decl->is_extern) {
+            array_push($out, $d->fn_decl->name);
+        }
+    }
+    return $out;
+}
+
+fn cli_freestanding_entry_sym(AstProgram $prog): string {
+    for ($i = 0; $i < count($prog->decls); $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind == DK_FN() && $d->fn_decl != null && $d->fn_decl->name === "kernel_main") {
+            return lower_ast_fn_sym($d->fn_decl);
+        }
+    }
+    return "hpu_kernel_main";
+}
+
+fn cli_build_freestanding(CliArgs $ca, AstProgram $prog): int {
+    if ($ca->gui) {
+        util_eprintln("hphp: freestanding build does not support --gui");
         return 1;
     }
+    if (!cli_validate_freestanding_decls($prog, true)) {
+        return 1;
+    }
+    $extern_syms = cli_collect_extern_syms($prog);
+    $entry_sym = cli_freestanding_entry_sym($prog);
     $mod = lower_program_mode($prog, true);
     $opt_level = cli_opt_level(false, $ca->opt_override);
     opt_module($mod, $opt_level);
@@ -1662,7 +1749,7 @@ fn cli_build_freestanding(CliArgs $ca, AstProgram $prog): int {
     }
     $obj = util_path_join($dir, "prog.o");
     $tmp = util_path_join($dir, "prog.out");
-    $ok = backend_compile_linux_bare($mod, $obj, $opt_level);
+    $ok = backend_compile_linux_bare_ex($mod, $extern_syms, $entry_sym, $obj, $opt_level);
     if ($ok) { $ok = backend_link_linux_bare($obj, $tmp); }
     if ($ok) { $ok = cache_move_exe($tmp, $exepath); }
     if (file_exists($obj)) { unlink($obj); }

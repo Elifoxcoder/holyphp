@@ -1799,11 +1799,31 @@ fn parse_tokens([Token] $toks, string $file): AstProgram {
                 $p->adv();
             }
         }
+        $decl_export = false;
+        $decl_extern = false;
+        if ($p->cur_kind == 46 && ($p->peek2()->kind == 8 || $p->peek2()->kind == 48)) { // TOK_KW_EXPORT fn
+            $p->adv();
+            $decl_export = true;
+        } elseif ($p->at_ident("extern") && ($p->peek2()->kind == 8 || $p->peek2()->kind == 48)) {
+            $p->adv();
+            $decl_extern = true;
+        }
         if ($p->cur_kind == 8 || $p->cur_kind == 48 ||
             $p->cur_kind == 28 || $p->cur_kind == 31 ||
             $p->cur_kind == 32 || $p->cur_kind == 44) {
             $d = parse_decl($p);
             if ($d != null) {
+                if ($d->kind == DK_FN() && $d->fn_decl != null) {
+                    if ($decl_export) {
+                        $d->fn_decl->is_export = true;
+                    }
+                    if ($decl_extern) {
+                        $d->fn_decl->is_extern = true;
+                        if (!$d->fn_decl->has_body) {
+                            $d->fn_decl->is_abstract = false;
+                        }
+                    }
+                }
                 if (count($cts) > 0) {
                     if ($d->kind == DK_FN() && $d->fn_decl != null) {
                         $d->fn_decl->contracts = $cts;
