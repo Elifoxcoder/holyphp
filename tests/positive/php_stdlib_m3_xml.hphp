@@ -1,0 +1,132 @@
+<?php
+// Test M3: libxml (8/8), xml (22/22), xmlwriter (42/42), SimpleXML (3/3), dom_import_simplexml (1)
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. libxml
+check(libxml_use_internal_errors(true) === false, "libxml_use_internal_errors enable");
+libxml_clear_errors();
+check(libxml_get_last_error() === false, "libxml_get_last_error empty");
+check(libxml_disable_entity_loader(true) === true, "libxml_disable_entity_loader");
+check(count(libxml_get_errors()) === 0, "libxml_get_errors empty");
+
+// 2. xml streaming parser + handlers
+$events = [];
+$p = xml_parser_create("UTF-8");
+check($p > 0, "xml_parser_create");
+check(xml_parser_set_option($p, 1, 0) === true, "xml_parser_set_option case fold off");
+check(xml_parser_get_option($p, 1) === 0, "xml_parser_get_option");
+check(xml_parser_set_option($p, 4, 1) === true, "xml_parser_set_option skip white");
+
+xml_set_element_handler(
+    $p,
+    function($parser, $name, $attrs) use (&$events) {
+        $events[] = "S:" . $name;
+    },
+    function($parser, $name) use (&$events) {
+        $events[] = "E:" . $name;
+    }
+);
+xml_set_character_data_handler($p, function($parser, $data) use (&$events) {
+    $events[] = "T:" . $data;
+});
+xml_set_processing_instruction_handler($p, function($parser, $target, $data) use (&$events) {
+    $events[] = "PI:" . $target;
+});
+
+$xml = "<?xml version=\"1.0\"?><?pi test?><root id=\"1\"><item>Hi &amp; Bye</item><empty/></root>";
+check(xml_parse($p, $xml, true) === 1, "xml_parse ok");
+check(xml_get_error_code($p) === 0, "xml_get_error_code 0");
+check(xml_get_current_byte_index($p) === strlen($xml), "xml_get_current_byte_index");
+check(xml_get_current_line_number($p) === 1, "xml_get_current_line_number");
+check(in_array("S:root", $events), "xml start root");
+check(in_array("T:Hi & Bye", $events), "xml decoded entity");
+check(in_array("E:empty", $events), "xml self-closing end");
+check(in_array("PI:pi", $events), "xml pi handler");
+check(xml_parser_free($p) === true, "xml_parser_free");
+
+// xml_parse_into_struct (2-arg map return)
+$p2 = xml_parser_create();
+$st = xml_parse_into_struct($p2, "<book><title>HolyPHP</title></book>");
+check(is_array($st["values"]) && count($st["values"]) >= 3, "xml_parse_into_struct values");
+check(is_array($st["index"]) && isset($st["index"]["TITLE"]), "xml_parse_into_struct index");
+xml_parser_free($p2);
+
+// xml namespace parser
+$pns = xml_parser_create_ns("UTF-8", "|");
+$ns_tags = [];
+xml_set_element_handler(
+    $pns,
+    function($parser, $name, $attrs) use (&$ns_tags) { $ns_tags[] = $name; },
+    function($parser, $name) {}
+);
+check(xml_parse($pns, "<h:p xmlns:h=\"http://ex.com\">ok</h:p>", true) === 1, "xml_parse ns");
+check(in_array("http://ex.com|P", $ns_tags), "xml ns expanded tag");
+xml_parser_free($pns);
+
+// xml malformed error reporting + libxml integration
+$pbad = xml_parser_create();
+check(xml_parse($pbad, "<a><b></a>", true) === 0, "xml_parse detects mismatch");
+$ec = xml_get_error_code($pbad);
+check($ec > 0 && strlen(xml_error_string($ec)) > 0, "xml_error_string");
+$le = libxml_get_last_error();
+check(is_array($le) && $le["code"] === $ec, "libxml captured xml error");
+libxml_clear_errors();
+xml_parser_free($pbad);
+
+// 3. xmlwriter (memory + URI)
+$w = xmlwriter_open_memory();
+check($w > 0, "xmlwriter_open_memory");
+check(xmlwriter_set_indent($w, true) === true, "xmlwriter_set_indent");
+check(xmlwriter_set_indent_string($w, "  ") === true, "xmlwriter_set_indent_string");
+check(xmlwriter_start_document($w, "1.0", "UTF-8") === true, "xmlwriter_start_document");
+xmlwriter_write_comment($w, "generated");
+xmlwriter_start_element($w, "catalog");
+xmlwriter_write_attribute($w, "ver", "1");
+xmlwriter_write_element($w, "name", "A & B <C>");
+xmlwriter_start_element($w, "raw");
+xmlwriter_write_cdata($w, "<not-a-tag>");
+xmlwriter_end_element($w);
+xmlwriter_write_pi($w, "target", "val");
+xmlwriter_end_document($w);
+$out = xmlwriter_output_memory($w, true);
+check(str_contains($out, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"), "xmlwriter doc decl");
+check(str_contains($out, "<!--generated-->"), "xmlwriter comment");
+check(str_contains($out, "<name>A &amp; B &lt;C&gt;</name>"), "xmlwriter escaped text");
+check(str_contains($out, "<![CDATA[<not-a-tag>]]>"), "xmlwriter cdata");
+check(str_contains($out, "<?target val?>"), "xmlwriter pi");
+check(xmlwriter_output_memory($w, false) === "", "xmlwriter flush cleared buffer");
+
+$wfile = "/tmp/hphp_m3_xw.xml";
+$wf = xmlwriter_open_uri($wfile);
+xmlwriter_write_element($wf, "ok", "yes");
+check(xmlwriter_flush($wf, true) > 0, "xmlwriter_flush uri");
+check(str_contains(file_get_contents($wfile), "<ok>yes</ok>"), "xmlwriter uri content");
+unlink($wfile);
+
+// 4. SimpleXML & DOM round-trip
+$sx = simplexml_load_string("<note id=\"7\"><to>Alice</to><body lang=\"en\">Hello</body></note>");
+check(is_array($sx) && $sx["@tag"] === "note", "simplexml tag");
+check($sx["@attributes"]["id"] === "7", "simplexml attr");
+check($sx["to"]["@text"] === "Alice", "simplexml child text");
+check($sx["body"]["@attributes"]["lang"] === "en", "simplexml child attr");
+
+$dom = dom_import_simplexml($sx);
+check(is_array($dom) && $dom["nodeName"] === "note", "dom_import_simplexml");
+$sx2 = simplexml_import_dom($dom);
+check(is_array($sx2) && $sx2["@tag"] === "note" && $sx2["to"]["@text"] === "Alice", "simplexml_import_dom");
+
+$sxfile = "/tmp/hphp_m3_sx.xml";
+file_put_contents($sxfile, "<cfg><port>8080</port></cfg>");
+$sxf = simplexml_load_file($sxfile);
+check(is_array($sxf) && $sxf["port"]["@text"] === "8080", "simplexml_load_file");
+unlink($sxfile);
+
+check(simplexml_load_string("<broken>") === false, "simplexml malformed returns false");
+
+echo "OK m3_xml";

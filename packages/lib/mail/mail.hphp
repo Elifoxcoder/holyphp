@@ -1,0 +1,292 @@
+/* mail.hphp — email delivery for HolyPHP using layered YAML package config.
+ *
+ *   import "mail";
+ *
+ *   $msg = (new MailMessage())
+ *       ->to("user@example.com")
+ *       ->from("noreply@example.com", "My App")
+ *       ->subject("Welcome")
+ *       ->text("Hello from HolyPHP!");
+ *
+ *   $mailer = Mailer::fromConfig();
+ *   $ok = $mailer->send($msg);
+ *
+ * Configure with:
+ *   hphp config init mail           # project: config/mail.yaml
+ *   hphp config init mail --global  # user:    ~/.config/hphp/packages/mail.yaml
+ * Or via environment variables: HPHP_MAIL_DRIVER, HPHP_MAIL_HOST, HPHP_MAIL_PORT, ...
+ *
+ * Drivers:
+ *   log / file  append RFC 5322 messages to log_path (zero setup default)
+ *   sendmail    pipe RFC 5322 messages to sendmail_path
+ *   smtp        direct TCP SMTP delivery (EHLO, optional AUTH PLAIN, MAIL/RCPT/DATA)
+ */
+
+class MailMessage {
+    pub string $to = "";
+    pub string $from = "";
+    pub string $fromName = "";
+    pub string $replyTo = "";
+    pub string $subject = "";
+    pub string $textBody = "";
+    pub string $htmlBody = "";
+    pub array $cc = [];
+    pub array $bcc = [];
+    pub array $headers = [];
+
+    pub function to(string $addr): MailMessage {
+        $this->to = $addr;
+        return $this;
+    }
+
+    pub function from(string $addr, string $name = ""): MailMessage {
+        $this->from = $addr;
+        $this->fromName = $name;
+        return $this;
+    }
+
+    pub function replyTo(string $addr): MailMessage {
+        $this->replyTo = $addr;
+        return $this;
+    }
+
+    pub function cc(string $addr): MailMessage {
+        $this->cc[] = $addr;
+        return $this;
+    }
+
+    pub function bcc(string $addr): MailMessage {
+        $this->bcc[] = $addr;
+        return $this;
+    }
+
+    pub function subject(string $subject): MailMessage {
+        $this->subject = $subject;
+        return $this;
+    }
+
+    pub function text(string $body): MailMessage {
+        $this->textBody = $body;
+        return $this;
+    }
+
+    pub function html(string $body): MailMessage {
+        $this->htmlBody = $body;
+        return $this;
+    }
+
+    pub function header(string $name, string $value): MailMessage {
+        $this->headers[$name] = $value;
+        return $this;
+    }
+
+    pub function toRfc5322(): string {
+        $lines = [];
+        if ($this->from !== "") {
+            if ($this->fromName !== "") {
+                $lines[] = "From: " . $this->fromName . " <" . $this->from . ">";
+            } else {
+                $lines[] = "From: " . $this->from;
+            }
+        }
+        $lines[] = "To: " . $this->to;
+        if (count($this->cc) > 0) {
+            $lines[] = "Cc: " . implode(", ", $this->cc);
+        }
+        if ($this->replyTo !== "") {
+            $lines[] = "Reply-To: " . $this->replyTo;
+        }
+        $lines[] = "Subject: " . $this->subject;
+        $lines[] = "MIME-Version: 1.0";
+        foreach ($this->headers as $k => $v) {
+            $lines[] = $k . ": " . $v;
+        }
+        if ($this->htmlBody !== "" && $this->textBody === "") {
+            $lines[] = "Content-Type: text/html; charset=UTF-8";
+            return implode("\r\n", $lines) . "\r\n\r\n" . $this->htmlBody;
+        }
+        if ($this->htmlBody !== "" && $this->textBody !== "") {
+            $boundary = "hphp-" . md5($this->subject . $this->to . strval(time()));
+            $lines[] = "Content-Type: multipart/alternative; boundary=\"" . $boundary . "\"";
+            $body = "--" . $boundary . "\r\n"
+                . "Content-Type: text/plain; charset=UTF-8\r\n\r\n"
+                . $this->textBody . "\r\n"
+                . "--" . $boundary . "\r\n"
+                . "Content-Type: text/html; charset=UTF-8\r\n\r\n"
+                . $this->htmlBody . "\r\n"
+                . "--" . $boundary . "--\r\n";
+            return implode("\r\n", $lines) . "\r\n\r\n" . $body;
+        }
+        $lines[] = "Content-Type: text/plain; charset=UTF-8";
+        return implode("\r\n", $lines) . "\r\n\r\n" . $this->textBody;
+    }
+}
+
+class Mailer {
+    pub string $driver = "log";
+    pub string $host = "127.0.0.1";
+    pub int $port = 587;
+    pub string $username = "";
+    pub string $password = "";
+    pub string $fromAddress = "noreply@localhost";
+    pub string $fromName = "HolyPHP";
+    pub string $sendmailPath = "/usr/sbin/sendmail -t -i";
+    pub string $logPath = "mail.log";
+    pub string $err = "";
+
+    pub static function fromConfig(): Mailer {
+        $m = new Mailer();
+        $m->driver = strval(pkg_config_get("mail", "driver", "log"));
+        $m->host = strval(pkg_config_get("mail", "host", "127.0.0.1"));
+        $m->port = intval(pkg_config_get("mail", "port", 587));
+        $m->username = strval(pkg_config_get("mail", "username", ""));
+        $m->password = strval(pkg_config_get("mail", "password", ""));
+        $m->fromAddress = strval(pkg_config_get("mail", "from_address", "noreply@localhost"));
+        $m->fromName = strval(pkg_config_get("mail", "from_name", "HolyPHP"));
+        $m->sendmailPath = strval(pkg_config_get("mail", "sendmail_path", "/usr/sbin/sendmail -t -i"));
+        $m->logPath = strval(pkg_config_get("mail", "log_path", "mail.log"));
+        return $m;
+    }
+
+    pub function lastError(): string {
+        return $this->err;
+    }
+
+    pub function send(MailMessage $msg): bool {
+        $this->err = "";
+        if ($msg->to === "") {
+            $this->err = "mail: recipient address is empty";
+            return false;
+        }
+        if ($msg->from === "") {
+            $msg->from = $this->fromAddress;
+            if ($msg->fromName === "") {
+                $msg->fromName = $this->fromName;
+            }
+        }
+        $raw = $msg->toRfc5322();
+        $drv = strtolower(trim($this->driver));
+
+        if ($drv === "" || $drv === "log" || $drv === "file") {
+            return $this->sendLog($raw);
+        }
+        if ($drv === "sendmail") {
+            return $this->sendSendmail($raw);
+        }
+        if ($drv === "smtp") {
+            return $this->sendSmtp($msg, $raw);
+        }
+        $this->err = "mail: unknown driver '" . $this->driver . "' (expected log, file, sendmail, or smtp)";
+        return false;
+    }
+
+    pub function sendLog(string $raw): bool {
+        $entry = "--- HolyPHP Mail " . date("Y-m-d H:i:s") . " ---\n" . $raw . "\n\n";
+        $existing = "";
+        if (file_exists($this->logPath)) {
+            $prev = file_get_contents($this->logPath);
+            if ($prev !== false) {
+                $existing = strval($prev);
+            }
+        }
+        $ok = file_put_contents($this->logPath, $existing . $entry);
+        if ($ok === false) {
+            $this->err = "mail: failed to write log file " . $this->logPath;
+            return false;
+        }
+        return true;
+    }
+
+    pub function sendSendmail(string $raw): bool {
+        $p = proc_open($this->sendmailPath, []);
+        if (!$p) {
+            $this->err = "mail: failed to start sendmail: " . $this->sendmailPath;
+            return false;
+        }
+        proc_write($p, $raw . "\n");
+        $rc = proc_close($p);
+        if ($rc !== 0) {
+            $this->err = "mail: sendmail exited with status " . strval($rc);
+            return false;
+        }
+        return true;
+    }
+
+    pub function smtpReadCode($sock): int {
+        $resp = stream_recv($sock, 4096);
+        if ($resp === false || strlen($resp) < 3) {
+            return 0;
+        }
+        return intval(substr($resp, 0, 3));
+    }
+
+    pub function sendSmtp(MailMessage $msg, string $raw): bool {
+        $addr = "tcp://" . $this->host . ":" . strval($this->port);
+        $sock = stream_socket_client($addr);
+        if (!$sock) {
+            $this->err = "mail: SMTP connection failed to " . $addr;
+            return false;
+        }
+        $code = $this->smtpReadCode($sock);
+        if ($code < 200 || $code >= 300) {
+            stream_close($sock);
+            $this->err = "mail: unexpected SMTP greeting code " . strval($code);
+            return false;
+        }
+        stream_send($sock, "EHLO localhost\r\n");
+        $this->smtpReadCode($sock);
+
+        if ($this->username !== "") {
+            $tok = base64_encode("\0" . $this->username . "\0" . $this->password);
+            stream_send($sock, "AUTH PLAIN " . $tok . "\r\n");
+            $ac = $this->smtpReadCode($sock);
+            if ($ac !== 235) {
+                stream_close($sock);
+                $this->err = "mail: SMTP AUTH PLAIN failed with code " . strval($ac);
+                return false;
+            }
+        }
+
+        stream_send($sock, "MAIL FROM:<" . $msg->from . ">\r\n");
+        if ($this->smtpReadCode($sock) >= 400) {
+            stream_close($sock);
+            $this->err = "mail: SMTP MAIL FROM rejected";
+            return false;
+        }
+
+        stream_send($sock, "RCPT TO:<" . $msg->to . ">\r\n");
+        if ($this->smtpReadCode($sock) >= 400) {
+            stream_close($sock);
+            $this->err = "mail: SMTP RCPT TO rejected";
+            return false;
+        }
+
+        stream_send($sock, "DATA\r\n");
+        if ($this->smtpReadCode($sock) !== 354) {
+            stream_close($sock);
+            $this->err = "mail: SMTP DATA rejected";
+            return false;
+        }
+
+        $safeBody = str_replace("\r\n.", "\r\n..", $raw);
+        stream_send($sock, $safeBody . "\r\n.\r\n");
+        $dc = $this->smtpReadCode($sock);
+        stream_send($sock, "QUIT\r\n");
+        stream_close($sock);
+
+        if ($dc < 200 || $dc >= 300) {
+            $this->err = "mail: SMTP message rejected with code " . strval($dc);
+            return false;
+        }
+        return true;
+    }
+}
+
+function mail_send(string $to, string $subject, string $body, array $headers = []): bool {
+    $msg = (new MailMessage())->to($to)->subject($subject)->text($body);
+    foreach ($headers as $k => $v) {
+        $msg->header(strval($k), strval($v));
+    }
+    $mailer = Mailer::fromConfig();
+    return $mailer->send($msg);
+}

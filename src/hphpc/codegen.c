@@ -606,7 +606,7 @@ static int builtin_min_args(const char *name) {
     if (strcmp(name, "print") == 0) return 1;
     if (strcmp(name, "println") == 0) return 1;
     if (strcmp(name, "input") == 0) return 1;
-    return 0; /* 0 = no optional-arg protocol known */
+    return builtin_php_min_args(name); /* 0 = no optional-arg protocol known */
 }/* the C arity of a builtin implementation (max args it accepts) */
 static int builtin_max_args(const char *name) {
     if (strcmp(name, "substr") == 0) return 3;
@@ -660,7 +660,7 @@ static int builtin_max_args(const char *name) {
     if (strcmp(name, "print") == 0) return 2;
     if (strcmp(name, "println") == 0) return 2;
     if (strcmp(name, "input") == 0) return 2;
-    return -1;
+    return builtin_php_max_args(name);
 }
 
 /* color-aware io builtins are emitted under their underscore-prefixed C
@@ -6299,8 +6299,15 @@ static void cg_visit_expr(PtrVec *out, Expr *e) {
         if (e->u.matchexpr.dflt) cg_visit_expr(out, e->u.matchexpr.dflt);
         break;
     case EX_ARRAY_LIT:
-        for (size_t i = 0; i < e->u.arr.elems.len; i++)
-            cg_visit_expr(out, e->u.arr.elems.items[i]);
+        if (e->u.map.vals.len) {
+            for (size_t i = 0; i < e->u.map.keys.len; i++) {
+                cg_visit_expr(out, e->u.map.keys.items[i]);
+                cg_visit_expr(out, e->u.map.vals.items[i]);
+            }
+        } else {
+            for (size_t i = 0; i < e->u.arr.elems.len; i++)
+                cg_visit_expr(out, e->u.arr.elems.items[i]);
+        }
         break;
     case EX_MAP_LIT:
         for (size_t i = 0; i < e->u.map.keys.len; i++) {

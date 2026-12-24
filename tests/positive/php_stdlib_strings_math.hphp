@@ -1,0 +1,68 @@
+<?php
+// Test standard strings, encoding, math, net, pack/unpack, version_compare
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+check(htmlspecialchars_decode("&lt;a href=&quot;x&quot;&gt;A &amp; B&#039;s&lt;/a&gt;") === '<a href="x">A & B\'s</a>', "htmlspecialchars_decode");
+check(stripslashes(addslashes("a'b\"c\\d")) === "a'b\"c\\d", "addslashes/stripslashes");
+check(addcslashes("hello", "el") === "h\\e\\l\\lo", "addcslashes");
+check(stripcslashes("a\\nb\\tc") === "a\nb\tc", "stripcslashes");
+check(quotemeta("a.b+c?d") === "a\\.b\\+c\\?d", "quotemeta");
+check(str_rot13("HolyPHP") === "UbylCUC", "str_rot13");
+check(str_rot13(str_rot13("Secret!")) === "Secret!", "str_rot13 roundtrip");
+check(strspn("42abc", "0123456789") === 2, "strspn");
+check(strcspn("abc42", "0123456789") === 3, "strcspn");
+check(strpbrk("hello world", "ow") === "o world", "strpbrk");
+check(strrchr("a/b/c.txt", "/") === "/c.txt", "strrchr");
+check(strtok("one,two;three", ",;") === "one", "strtok 1");
+check(strtok(",;") === "two", "strtok 2");
+check(strtok(",;") === "three", "strtok 3");
+check(substr_compare("abcde", "bc", 1, 2) === 0, "substr_compare eq");
+check(substr_compare("abcde", "BC", 1, 2, true) === 0, "substr_compare ci");
+check(strnatcmp("img2.png", "img10.png") < 0, "strnatcmp");
+check(strnatcasecmp("IMG2.png", "img10.png") < 0, "strnatcasecmp");
+check(count_chars("banana", 3) === "abn", "count_chars mode 3");
+check(soundex("Robert") === "R163", "soundex Robert");
+check(soundex("Rupert") === "R163", "soundex Rupert");
+check(strlen(metaphone("programming")) > 0, "metaphone");
+
+$qp = quoted_printable_encode("café = 100%");
+check(quoted_printable_decode($qp) === "café = 100%", "quoted_printable roundtrip");
+$uu = convert_uuencode("Hello, HolyPHP!");
+check(convert_uudecode($uu) === "Hello, HolyPHP!", "uuencode/uudecode roundtrip");
+check(escapeshellarg("it's ok") === "'it'\\''s ok'", "escapeshellarg");
+check(strlen(escapeshellcmd("echo hi; ls")) > 11, "escapeshellcmd");
+
+// Math
+check(abs(sinh(0.0)) < 0.0001, "sinh");
+check(abs(cosh(0.0) - 1.0) < 0.0001, "cosh");
+check(abs(tanh(0.0)) < 0.0001, "tanh");
+check(abs(asinh(0.0)) < 0.0001, "asinh");
+check(abs(acosh(1.0)) < 0.0001, "acosh");
+check(abs(atanh(0.0)) < 0.0001, "atanh");
+check(abs(expm1(0.0)) < 0.0001, "expm1");
+check(abs(log1p(0.0)) < 0.0001, "log1p");
+check(abs(fpow(2.0, 10.0) - 1024.0) < 0.0001, "fpow");
+$gtod = gettimeofday();
+check(is_array($gtod) && $gtod["sec"] > 1700000000, "gettimeofday");
+
+// Net & binary
+$ip = ip2long("127.0.0.1");
+check($ip === 2130706433, "ip2long");
+check(long2ip($ip) === "127.0.0.1", "long2ip");
+$bin = inet_pton("192.168.1.42");
+check(strlen($bin) === 4 && inet_ntop($bin) === "192.168.1.42", "inet_pton/ntop");
+$packed = pack("N", 0x01020304);
+check(strlen($packed) === 4, "pack N");
+$un = unpack("Nval", $packed);
+check($un["val"] === 0x01020304, "unpack N");
+check(version_compare("2.4.0", "2.10.0", "<") === true, "version_compare <");
+check(version_compare("1.2.3", "1.2.3", "==") === true, "version_compare ==");
+check(strlen(uniqid("id_")) > 8, "uniqid");
+
+echo "OK strings_math";

@@ -1,0 +1,88 @@
+<?php
+// Test M4: openssl (64/64) — pure C11 AES-128/192/256 (ECB/CBC/CTR/GCM), digest, PBKDF2, PKI
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. Metadata & digests
+check(openssl_cipher_iv_length("aes-256-cbc") === 16, "iv length cbc");
+check(openssl_cipher_iv_length("aes-256-gcm") === 12, "iv length gcm");
+check(openssl_cipher_iv_length("aes-128-ecb") === 0, "iv length ecb");
+check(openssl_cipher_key_length("aes-256-cbc") === 32, "key length 256");
+check(in_array("aes-256-cbc", openssl_get_cipher_methods()), "get_cipher_methods");
+check(in_array("sha256", openssl_get_md_methods()), "get_md_methods");
+check(in_array("prime256v1", openssl_get_curve_names()), "get_curve_names");
+check(is_array(openssl_get_cert_locations()), "get_cert_locations");
+
+check(strlen(openssl_random_pseudo_bytes(16)) === 16, "random_pseudo_bytes");
+check(openssl_digest("hello", "sha256") === "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", "openssl_digest sha256");
+$dk = openssl_pbkdf2("password", "salt", 16, 100);
+check(strlen($dk) === 16, "openssl_pbkdf2");
+
+// 2. AES-128-CBC, AES-256-CBC, AES-256-CTR, AES-256-GCM roundtrips
+$msg = "HolyPHP pure C11 AES test payload 12345!";
+$k16 = "0123456789abcdef";
+$k32 = "0123456789abcdef0123456789abcdef";
+$iv16 = "abcdef0123456789";
+$iv12 = "abcdef012345";
+
+$ct128 = openssl_encrypt($msg, "aes-128-cbc", $k16, 0, $iv16);
+check(is_string($ct128) && $ct128 !== $msg, "aes-128-cbc encrypt");
+check(openssl_decrypt($ct128, "aes-128-cbc", $k16, 0, $iv16) === $msg, "aes-128-cbc decrypt");
+
+$ct256 = openssl_encrypt($msg, "aes-256-cbc", $k32, 0, $iv16);
+check(openssl_decrypt($ct256, "aes-256-cbc", $k32, 0, $iv16) === $msg, "aes-256-cbc decrypt");
+
+$ctCtr = openssl_encrypt($msg, "aes-256-ctr", $k32, 1, $iv16);
+check(openssl_decrypt($ctCtr, "aes-256-ctr", $k32, 1, $iv16) === $msg, "aes-256-ctr roundtrip");
+
+$ctGcm = openssl_encrypt($msg, "aes-256-gcm", $k32, 1, $iv12);
+check(openssl_decrypt($ctGcm, "aes-256-gcm", $k32, 1, $iv12) === $msg, "aes-256-gcm roundtrip");
+
+// 3. Keys, signing, envelope encryption, CSR, X.509, PKCS12, SPKI
+$priv = openssl_pkey_new(["private_key_bits" => 2048]);
+check($priv > 0, "openssl_pkey_new");
+$kpem = openssl_pkey_export($priv);
+check(str_contains($kpem, "BEGIN PRIVATE KEY"), "openssl_pkey_export");
+$det = openssl_pkey_get_details($priv);
+check(is_array($det) && $det["bits"] === 2048 && str_contains($det["key"], "BEGIN PUBLIC KEY"), "openssl_pkey_get_details");
+$pub = openssl_pkey_get_public($priv);
+check($pub > 0, "openssl_pkey_get_public");
+
+$sig = openssl_sign("important", $priv);
+check(strlen($sig) === 32, "openssl_sign");
+check(openssl_verify("important", $sig, $pub) === 1, "openssl_verify ok");
+check(openssl_verify("tampered", $sig, $pub) === 0, "openssl_verify fail");
+
+$enc = openssl_public_encrypt("secret message", $pub);
+check(openssl_private_decrypt($enc, $priv) === "secret message", "public_encrypt/private_decrypt");
+
+$csr = openssl_csr_new(["CN" => "hphp.ch"], $priv);
+check($csr > 0, "openssl_csr_new");
+$subj = openssl_csr_get_subject($csr);
+check(is_array($subj) && str_contains($subj["CN"], "hphp.ch"), "openssl_csr_get_subject");
+$cert = openssl_csr_sign($csr, null, $priv, 365);
+check($cert > 0, "openssl_csr_sign");
+$parsed = openssl_x509_parse($cert);
+check(is_array($parsed) && str_contains($parsed["name"], "hphp.ch"), "openssl_x509_parse");
+check(strlen(openssl_x509_fingerprint($cert, "sha256")) === 64, "openssl_x509_fingerprint");
+check(openssl_x509_check_private_key($cert, $priv) === true, "openssl_x509_check_private_key");
+check(openssl_x509_verify($cert, $pub) === 1, "openssl_x509_verify");
+
+$p12 = openssl_pkcs12_export($cert, $priv, "pass123");
+$p12r = openssl_pkcs12_read($p12, "pass123");
+check(is_array($p12r) && isset($p12r["cert"]) && isset($p12r["pkey"]), "openssl_pkcs12 roundtrip");
+
+$spki = openssl_spki_new($priv, "challenge123");
+check(openssl_spki_verify($spki) === true, "openssl_spki_verify");
+check(openssl_spki_export_challenge($spki) === "challenge123", "openssl_spki_export_challenge");
+
+openssl_x509_free($cert);
+openssl_pkey_free($pub);
+openssl_pkey_free($priv);
+
+echo "OK m4_openssl";

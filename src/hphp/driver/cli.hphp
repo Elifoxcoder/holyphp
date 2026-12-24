@@ -266,6 +266,80 @@ fn cli_help_topics(string $topic): string {
     return "";
 }
 
+fn cli_cmd_config([string] $args): int {
+    $n = count($args);
+    if ($n < 2) {
+        util_eprintln("usage:");
+        util_eprintln("  hphp config init <package> [--global] [--force]");
+        util_eprintln("  hphp config path <package> [--global]");
+        return 1;
+    }
+    $sub = $args[0];
+    $pkg = $args[1];
+    $is_global = false;
+    $force = false;
+    for ($i = 2; $i < $n; $i++) {
+        $a = $args[$i];
+        if ($a === "--global" || $a === "-g") { $is_global = true; }
+        elseif ($a === "--force" || $a === "-f") { $force = true; }
+    }
+    if ($sub !== "init" && $sub !== "path") {
+        util_eprintln("hphp config: unknown subcommand '" . $sub . "' (expected init or path)");
+        return 1;
+    }
+    $root = proj_find_root(".");
+    $proj_path = (strlen($root) > 0) ? ($root . "/config/" . $pkg . ".yaml") : ("config/" . $pkg . ".yaml");
+    $local_path = (strlen($root) > 0) ? ($root . "/config/" . $pkg . ".local.yaml") : ("config/" . $pkg . ".local.yaml");
+    $xdg = strval(getenv("XDG_CONFIG_HOME"));
+    $home = strval(getenv("HOME"));
+    $global_path = (strlen($xdg) > 0)
+        ? ($xdg . "/hphp/packages/" . $pkg . ".yaml")
+        : ((strlen($home) > 0) ? ($home . "/.config/hphp/packages/" . $pkg . ".yaml") : (".config/hphp/packages/" . $pkg . ".yaml"));
+
+    if ($sub === "path") {
+        if ($is_global) {
+            echo $global_path . " [" . (file_exists($global_path) ? "exists" : "missing") . "]";
+        } else {
+            echo "project: " . $proj_path . " [" . (file_exists($proj_path) ? "exists" : "missing") . "]";
+            echo "local:   " . $local_path . " [" . (file_exists($local_path) ? "exists" : "missing") . "]";
+            echo "global:  " . $global_path . " [" . (file_exists($global_path) ? "exists" : "missing") . "]";
+        }
+        return 0;
+    }
+
+    $dest = $is_global ? $global_path : $proj_path;
+    if (file_exists($dest) && !$force) {
+        util_eprintln("hphp config init: " . $dest . " already exists (pass --force to overwrite)");
+        return 1;
+    }
+    $dir = dirname($dest);
+    if (strlen($dir) > 0 && !is_dir($dir)) {
+        mkdir($dir, 493, true);
+    }
+    $tmpl = "";
+    $c1 = (strlen($root) > 0) ? ($root . "/.hphp/packages/" . $pkg . "/config.default.yaml") : "";
+    $c2 = (strlen($root) > 0) ? ($root . "/packages/lib/" . $pkg . "/config.default.yaml") : "";
+    $c3 = "packages/lib/" . $pkg . "/config.default.yaml";
+    if (strlen($c1) > 0 && file_exists($c1)) { $tmpl = strval(file_get_contents($c1)); }
+    elseif (strlen($c2) > 0 && file_exists($c2)) { $tmpl = strval(file_get_contents($c2)); }
+    elseif (file_exists($c3)) { $tmpl = strval(file_get_contents($c3)); }
+    elseif ($pkg === "mail") {
+        $tmpl = "# HolyPHP mail package configuration\ndriver: log\nhost: 127.0.0.1\nport: 587\nencryption: none\nusername: \"\"\npassword: \"\"\nfrom_address: noreply@localhost\nfrom_name: HolyPHP\ntimeout: 15\nsendmail_path: /usr/sbin/sendmail -t -i\nlog_path: mail.log\n";
+    } else {
+        $tmpl = "# HolyPHP " . $pkg . " package configuration\n# Override locally in config/" . $pkg . ".local.yaml or via HPHP_" . strtoupper($pkg) . "_<KEY> env vars.\n";
+    }
+    file_put_contents($dest, $tmpl);
+    if (!$is_global) {
+        $gi = (strlen($root) > 0) ? ($root . "/.gitignore") : ".gitignore";
+        $cur = file_exists($gi) ? strval(file_get_contents($gi)) : "";
+        if (!str_contains($cur, "config/*.local.yaml")) {
+            file_put_contents($gi, $cur . "\nconfig/*.local.yaml\n");
+        }
+    }
+    echo "created " . $dest;
+    return 0;
+}
+
 fn cli_cmd_help([string] $rest): int {
     if (count($rest) == 0) {
         cli_print_usage();
@@ -1502,6 +1576,9 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     }
     if ($cmd === "pkg" || $cmd === "package") {
         return pkg_command($rest);
+    }
+    if ($cmd === "config") {
+        return cli_cmd_config($rest);
     }
     if ($cmd === "create" || $cmd === "new") {
         return proj_cmd_create($rest);

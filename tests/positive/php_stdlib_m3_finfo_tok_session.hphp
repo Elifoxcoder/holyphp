@@ -1,0 +1,87 @@
+<?php
+// Test M3: fileinfo (6/6), tokenizer (2/2), session (23/23)
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. fileinfo
+$fi = finfo_open(16); // FILEINFO_MIME_TYPE
+check($fi > 0, "finfo_open");
+check(finfo_buffer($fi, base64_decode("iVBORw0KGgoAAAANSUhEUg==")) === "image/png", "finfo png");
+check(finfo_buffer($fi, base64_decode("R0lGODlhAQABAA==")) === "image/gif", "finfo gif");
+check(finfo_buffer($fi, "%PDF-1.7\n") === "application/pdf", "finfo pdf");
+check(finfo_buffer($fi, base64_decode("H4sIAA==")) === "application/gzip", "finfo gzip");
+check(finfo_buffer($fi, base64_decode("U1FMaXRlIGZvcm1hdCAzAGV4dHJh")) === "application/x-sqlite3", "finfo sqlite3");
+check(finfo_buffer($fi, "{\"hello\":1}") === "application/json", "finfo json");
+check(finfo_buffer($fi, "<?xml version=\"1.0\"?><a/>") === "text/xml", "finfo xml");
+check(finfo_buffer($fi, "<?php echo 1;") === "text/x-php", "finfo php");
+check(finfo_buffer($fi, "hello plain world") === "text/plain", "finfo plain text");
+
+check(finfo_set_flags($fi, 1040) === true, "finfo_set_flags MIME");
+check(str_contains(finfo_buffer($fi, "hello"), "text/plain; charset=us-ascii"), "finfo mime+charset");
+
+$tmpf = "/tmp/hphp_m3_fi.png";
+file_put_contents($tmpf, base64_decode("iVBORw0KGgoAAAANSUhEUg=="));
+check(mime_content_type($tmpf) === "image/png", "mime_content_type");
+check(finfo_file($fi, $tmpf, 16) === "image/png", "finfo_file");
+unlink($tmpf);
+check(finfo_close($fi) === true, "finfo_close");
+
+// 2. tokenizer
+$code = "<?php\nfunction add(\$a, \$b) { return \$a + \$b; }\n";
+$toks = token_get_all($code);
+check(is_array($toks) && count($toks) > 10, "token_get_all count");
+$names = [];
+foreach ($toks as $t) {
+    if (is_array($t)) { $names[] = token_name($t[0]); }
+}
+check(in_array("T_OPEN_TAG", $names), "T_OPEN_TAG");
+check(in_array("T_FUNCTION", $names), "T_FUNCTION");
+check(in_array("T_VARIABLE", $names), "T_VARIABLE");
+check(in_array("T_RETURN", $names), "T_RETURN");
+check(token_name(353) === "T_FUNCTION", "token_name");
+check(token_name(9999) === "UNKNOWN", "token_name unknown");
+
+// 3. session lifecycle
+$sdir = "/tmp/hphp_m3_sess";
+if (!is_dir($sdir)) { mkdir($sdir); }
+check(session_status() === 1, "session_status NONE");
+check(session_save_path($sdir) === "/tmp", "session_save_path set");
+check(session_save_path() === $sdir, "session_save_path get");
+check(session_name("HOLYSESS") === "PHPSESSID", "session_name set");
+check(session_name() === "HOLYSESS", "session_name get");
+check(session_cache_limiter("private") === "nocache", "session_cache_limiter");
+check(session_cache_expire(60) === 180, "session_cache_expire");
+check(session_set_cookie_params(3600, "/app", "example.com", true, true) === true, "session_set_cookie_params");
+$cp = session_get_cookie_params();
+check($cp["lifetime"] === 3600 && $cp["path"] === "/app" && $cp["httponly"] === true, "session_get_cookie_params");
+
+$sid = session_create_id("hp_");
+check(str_starts_with($sid, "hp_") && strlen($sid) > 20, "session_create_id");
+session_id($sid);
+check(session_start() === true, "session_start");
+check(session_status() === 2, "session_status ACTIVE");
+
+$payload = serialize(["user" => "ada", "score" => 42]);
+check(session_decode($payload) === true, "session_decode");
+$enc = session_encode();
+check(is_string($enc) && str_contains($enc, "ada"), "session_encode");
+check(session_write_close() === true, "session_write_close");
+check(session_status() === 1, "session_status after close");
+check(file_exists($sdir . "/sess_" . $sid), "session file persisted");
+
+check(session_start() === true, "session_start reopen");
+check(str_contains(session_encode(), "ada"), "session persisted data");
+check(session_regenerate_id(true) === true, "session_regenerate_id");
+$sid2 = session_id();
+check($sid2 !== $sid && !file_exists($sdir . "/sess_" . $sid), "old session file deleted");
+check(session_gc() >= 0, "session_gc");
+check(session_destroy() === true, "session_destroy");
+check(session_status() === 1, "session_status after destroy");
+rmdir($sdir);
+
+echo "OK m3_finfo_tok_session";

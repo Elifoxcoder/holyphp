@@ -1,0 +1,101 @@
+<?php
+// Test layered YAML package config + ${ENV_VAR} expansion + global mail() + bundled `mail` library
+import "mail";
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+$tmpDir = "/tmp/hphp_cfg_test_" . strval(posix_getpid());
+$cfgDir = $tmpDir . "/config";
+$xdgDir = $tmpDir . "/xdg";
+$globalPkgDir = $xdgDir . "/hphp/packages";
+mkdir($cfgDir, 493, true);
+mkdir($globalPkgDir, 493, true);
+$origCwd = posix_getcwd();
+chdir($tmpDir);
+putenv("XDG_CONFIG_HOME=" . $xdgDir);
+putenv("HPHP_TEST_SECRET=s3cr3t-token");
+
+// Layer 4: global ~/.config/hphp/packages/mail.yaml
+file_put_contents($globalPkgDir . "/mail.yaml",
+    "host: global.example.com\n" .
+    "port: 2525\n" .
+    "from_address: global@example.com\n" .
+    "password: \"\${HPHP_TEST_SECRET}\"\n"
+);
+
+// Layer 3: project hphp.yaml + config/mail.yaml overrides global
+file_put_contents($tmpDir . "/hphp.yaml", "name: cfgtest\nversion: 1.0.0\n");
+file_put_contents($cfgDir . "/mail.yaml",
+    "host: project.example.com\n" .
+    "port: 587\n"
+);
+
+// Layer 2: project config/mail.local.yaml overrides project
+file_put_contents($cfgDir . "/mail.local.yaml",
+    "host: local.example.com\n"
+);
+
+// Layer 1: HPHP_MAIL_* env overrides everything
+$logPath = $tmpDir . "/mail.log";
+putenv("HPHP_MAIL_DRIVER=log");
+putenv("HPHP_MAIL_LOG_PATH=" . $logPath);
+putenv("HPHP_MAIL_FROM_NAME=EnvOverride");
+
+// Verify exact precedence across all layers + ${ENV_VAR} expansion
+check(strval(pkg_config_get("mail", "host", "")) === "local.example.com", "local overrides project & global");
+check(strval(pkg_config_get("mail", "port", "")) === "587", "project overrides global");
+check(strval(pkg_config_get("mail", "from_address", "")) === "global@example.com", "global fallback works");
+check(strval(pkg_config_get("mail", "password", "")) === "s3cr3t-token", "YAML ${ENV_VAR} expansion works");
+check(strval(pkg_config_get("mail", "from_name", "")) === "EnvOverride", "env overrides YAML");
+check(strval(pkg_config_get("mail", "driver", "")) === "log", "env driver override");
+check(str_contains(pkg_config_path("mail"), "config/mail.yaml"), "pkg_config_path project");
+check(str_contains(pkg_config_path("mail", true), "hphp/packages/mail.yaml"), "pkg_config_path global");
+
+$all = pkg_config_all("mail");
+check(is_array($all) && strval($all["host"]) === "local.example.com", "pkg_config_all merged");
+
+// Global PHP mail()
+$ok1 = mail("ada@example.com", "Hello from mail()", "Body text here");
+check($ok1 === true, "global mail() returns true");
+check(file_exists($logPath) === true, "mail() created log file");
+$content = strval(file_get_contents($logPath));
+check(str_contains($content, "ada@example.com"), "mail() wrote To header");
+check(str_contains($content, "Hello from mail()"), "mail() wrote Subject");
+
+// Bundled `mail` library (MailMessage + Mailer::fromConfig)
+$msg = (new MailMessage())
+    ->to("grace@example.com")
+    ->from("bot@hphp.ch", "HolyPHP Bot")
+    ->subject("Welcome aboard")
+    ->text("Plain version")
+    ->html("<p>HTML version</p>");
+
+$mailer = Mailer::fromConfig();
+check($mailer->host === "local.example.com", "Mailer->host from layered YAML");
+$ok2 = $mailer->send($msg);
+check($ok2 === true, "Mailer->send() returns true");
+
+$content2 = strval(file_get_contents($logPath));
+check(str_contains($content2, "grace@example.com"), "Mailer wrote To header");
+check(str_contains($content2, "Welcome aboard"), "Mailer wrote Subject");
+check(str_contains($content2, "multipart/alternative"), "Mailer built multipart message");
+
+// Cleanup temp directory
+chdir($origCwd);
+unlink($logPath);
+unlink($cfgDir . "/mail.local.yaml");
+unlink($cfgDir . "/mail.yaml");
+unlink($tmpDir . "/hphp.yaml");
+unlink($globalPkgDir . "/mail.yaml");
+rmdir($cfgDir);
+rmdir($globalPkgDir);
+rmdir($xdgDir . "/hphp");
+rmdir($xdgDir);
+rmdir($tmpDir);
+
+echo "OK config_mail";

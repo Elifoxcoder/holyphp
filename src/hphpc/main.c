@@ -595,6 +595,11 @@ static char *embed_read(const char *self, const char *file) {
     if (p) return read_file_or_die(p);
     if (strcmp(file, "hphp_rt.c") == 0) return xstrdup(hp_embed_rt_c);
     if (strcmp(file, "hphp_std.c") == 0) return xstrdup(hp_embed_std_c);
+    if (strcmp(file, "hphp_php_core.c") == 0) return xstrdup(hp_embed_php_core_c);
+    if (strcmp(file, "hphp_php_m2.c") == 0) return xstrdup(hp_embed_php_m2_c);
+    if (strcmp(file, "hphp_php_m3.c") == 0) return xstrdup(hp_embed_php_m3_c);
+    if (strcmp(file, "hphp_php_m4_net.c") == 0) return xstrdup(hp_embed_php_m4_net_c);
+    if (strcmp(file, "hphp_php_m4_core.c") == 0) return xstrdup(hp_embed_php_m4_core_c);
     if (strcmp(file, "hphp_thr.c") == 0) return xstrdup(hp_embed_thr_c);
     if (strcmp(file, "hphp_ui.c") == 0) return xstrdup(hp_embed_ui_c);
     if (strcmp(file, "hphp_wv2.c") == 0) return xstrdup(hp_embed_wv2_c);
@@ -620,7 +625,7 @@ static void mkdir_p(const char *dir) {
 /* Write the runtime files into <wd>/rt. Overwrite unconditionally so
  * the runtime always matches the compiler version. */
 static void extract_runtime(const char *wd, const char *self) {
-    static const char *files[] = {"hphp_rt.c", "hphp_std.c", "hphp_thr.c", "hphp_ui.c",
+    static const char *files[] = {"hphp_rt.c", "hphp_std.c", "hphp_php_core.c", "hphp_php_m2.c", "hphp_php_m3.c", "hphp_php_m4_net.c", "hphp_php_m4_core.c", "hphp_thr.c", "hphp_ui.c",
                                   "hphp_wv2.c", "hphp_uring.c", "hphp_sqlite.c",
                                   "hphp_rt.h", "hphp_modules.h", "hphp_ext.h",
                                   "hphp_sort.h", "sqlite3.h"};
@@ -1946,6 +1951,137 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "pkg") == 0 || strcmp(cmd, "package") == 0) {
         return pkg_command(argc - 2, argv + 2);   /* consumes argv[2..] */
     }
+    if (strcmp(cmd, "config") == 0) {
+        const char *sub = argc > 2 ? argv[2] : "";
+        const char *pkg = argc > 3 ? argv[3] : "";
+        bool is_global = false, force = false;
+        for (int i = 4; i < argc; i++) {
+            if (!strcmp(argv[i], "--global") || !strcmp(argv[i], "-g")) is_global = true;
+            else if (!strcmp(argv[i], "--force") || !strcmp(argv[i], "-f")) force = true;
+        }
+        if (!*sub || !*pkg || (strcmp(sub, "init") != 0 && strcmp(sub, "path") != 0)) {
+            fprintf(stderr, "usage:\n  hphp config init <package> [--global] [--force]\n  hphp config path <package> [--global]\n");
+            return 1;
+        }
+        char *root = project_find_root(".");
+        char global_path[1024];
+        const char *xdg = getenv("XDG_CONFIG_HOME");
+        const char *home = getenv("HOME");
+#ifdef _WIN32
+        const char *ad = getenv("APPDATA");
+        if (ad && *ad) snprintf(global_path, sizeof global_path, "%s\\hphp\\packages\\%s.yaml", ad, pkg);
+        else snprintf(global_path, sizeof global_path, "hphp\\packages\\%s.yaml", pkg);
+#else
+        if (xdg && *xdg) snprintf(global_path, sizeof global_path, "%s/hphp/packages/%s.yaml", xdg, pkg);
+        else if (home && *home) snprintf(global_path, sizeof global_path, "%s/.config/hphp/packages/%s.yaml", home, pkg);
+        else snprintf(global_path, sizeof global_path, ".config/hphp/packages/%s.yaml", pkg);
+#endif
+        char proj_path[1024], local_path[1024];
+        if (root) {
+            snprintf(proj_path, sizeof proj_path, "%s/config/%s.yaml", root, pkg);
+            snprintf(local_path, sizeof local_path, "%s/config/%s.local.yaml", root, pkg);
+        } else {
+            snprintf(proj_path, sizeof proj_path, "config/%s.yaml", pkg);
+            snprintf(local_path, sizeof local_path, "config/%s.local.yaml", pkg);
+        }
+        if (strcmp(sub, "path") == 0) {
+            FILE *tp;
+            if (is_global) {
+                tp = fopen(global_path, "rb"); if (tp) fclose(tp);
+                printf("%s [%s]\n", global_path, tp ? "exists" : "missing");
+            } else {
+                tp = fopen(proj_path, "rb"); if (tp) fclose(tp);
+                printf("project: %s [%s]\n", proj_path, tp ? "exists" : "missing");
+                tp = fopen(local_path, "rb"); if (tp) fclose(tp);
+                printf("local:   %s [%s]\n", local_path, tp ? "exists" : "missing");
+                tp = fopen(global_path, "rb"); if (tp) fclose(tp);
+                printf("global:  %s [%s]\n", global_path, tp ? "exists" : "missing");
+            }
+            return 0;
+        }
+        const char *dest = is_global ? global_path : proj_path;
+        FILE *exists = fopen(dest, "rb");
+        if (exists) {
+            fclose(exists);
+            if (!force) {
+                fprintf(stderr, "hphp config init: %s already exists (pass --force to overwrite)\n", dest);
+                return 1;
+            }
+        }
+        char dir[1024];
+        snprintf(dir, sizeof dir, "%s", dest);
+        char *sl = strrchr(dir, '/');
+#ifdef _WIN32
+        char *bs = strrchr(dir, '\\');
+        if (bs && (!sl || bs > sl)) sl = bs;
+#endif
+        if (sl) { *sl = 0; mkdir_p(dir); }
+        char tmpl_path[1024];
+        char *tmpl = NULL;
+        const char *cands[3] = {NULL, NULL, NULL};
+        char c0[1024] = "", c1[1024] = "", c2[1024] = "";
+        if (root) {
+            snprintf(c0, sizeof c0, "%s/.hphp/packages/%s/config.default.yaml", root, pkg);
+            snprintf(c1, sizeof c1, "%s/packages/lib/%s/config.default.yaml", root, pkg);
+            cands[0] = c0; cands[1] = c1;
+        }
+        snprintf(c2, sizeof c2, "packages/lib/%s/config.default.yaml", pkg);
+        cands[2] = c2;
+        for (int i = 0; i < 3; i++) {
+            if (!cands[i]) continue;
+            FILE *tf = fopen(cands[i], "rb");
+            if (tf) {
+                fclose(tf);
+                tmpl = read_file_or_die(cands[i]);
+                snprintf(tmpl_path, sizeof tmpl_path, "%s", cands[i]);
+                break;
+            }
+        }
+        if (!tmpl) {
+            if (strcmp(pkg, "mail") == 0) {
+                tmpl = xstrdup(
+                    "# HolyPHP mail package configuration\n"
+                    "driver: log\n"
+                    "host: 127.0.0.1\n"
+                    "port: 587\n"
+                    "encryption: none\n"
+                    "username: \"\"\n"
+                    "password: \"\"\n"
+                    "from_address: noreply@localhost\n"
+                    "from_name: HolyPHP\n"
+                    "timeout: 15\n"
+                    "sendmail_path: /usr/sbin/sendmail -t -i\n"
+                    "log_path: mail.log\n");
+            } else {
+                tmpl = fmt("# HolyPHP %s package configuration\n# Override locally in config/%s.local.yaml or via HPHP_%s_<KEY> env vars.\n", pkg, pkg, pkg);
+            }
+        }
+        FILE *outf = fopen(dest, "wb");
+        if (!outf) { free(tmpl); fprintf(stderr, "hphp config init: cannot write %s\n", dest); return 1; }
+        fwrite(tmpl, 1, strlen(tmpl), outf);
+        fclose(outf);
+        free(tmpl);
+        if (!is_global) {
+            char gi_path[1024];
+            if (root) snprintf(gi_path, sizeof gi_path, "%s/.gitignore", root);
+            else snprintf(gi_path, sizeof gi_path, ".gitignore");
+            FILE *gf = fopen(gi_path, "rb");
+            bool has_local = false;
+            if (gf) {
+                char gl[256];
+                while (fgets(gl, sizeof gl, gf)) {
+                    if (strstr(gl, "config/*.local.yaml")) { has_local = true; break; }
+                }
+                fclose(gf);
+            }
+            if (!has_local) {
+                FILE *ga = fopen(gi_path, "ab");
+                if (ga) { fprintf(ga, "\nconfig/*.local.yaml\n"); fclose(ga); }
+            }
+        }
+        printf("created %s\n", dest);
+        return 0;
+    }
     if (strcmp(cmd, "create") == 0 || strcmp(cmd, "new") == 0) {
         return project_cmd_create(argc - 2, argv + 2);
     }
@@ -2058,7 +2194,7 @@ int main(int argc, char **argv) {
      * the cache just did not know the tools had changed. */
     PtrVec tool_files = {0};
     ptrvec_push(&tool_files, (void *)self);
-    static const char *rt_names[] = {"hphp_rt.c", "hphp_std.c", "hphp_thr.c",
+    static const char *rt_names[] = {"hphp_rt.c", "hphp_std.c", "hphp_php_core.c", "hphp_php_m2.c", "hphp_php_m3.c", "hphp_php_m4_net.c", "hphp_php_m4_core.c", "hphp_thr.c",
                                      "hphp_ui.c", "hphp_wv2.c", "hphp_rt.h"};
     for (size_t i = 0; i < sizeof rt_names / sizeof rt_names[0]; i++) {
         char *p = path_join(rt, rt_names[i]);

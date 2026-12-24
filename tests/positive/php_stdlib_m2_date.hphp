@@ -1,0 +1,74 @@
+<?php
+// Test date (31/31 remaining -> 48/48 = 100%): DateTime, Immutable, Interval, TimeZone, sunrise/sunset
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+$tzUtc = timezone_open("UTC");
+$tzZh = timezone_open("Europe/Zurich");
+check(timezone_name_get($tzUtc) === "UTC", "timezone_name_get UTC");
+check(timezone_name_get($tzZh) === "Europe/Zurich", "timezone_name_get Zurich");
+check(timezone_name_from_abbr("CET") === "Europe/Zurich", "timezone_name_from_abbr");
+check(count(timezone_transitions_get($tzZh)) >= 1, "timezone_transitions_get");
+check(is_array(timezone_location_get($tzZh)), "timezone_location_get");
+check(is_array(timezone_abbreviations_list()), "timezone_abbreviations_list");
+check(strlen(timezone_version_get()) > 0, "timezone_version_get");
+
+// Mutable DateTime
+$dt = date_create("2026-06-15 10:30:00", $tzUtc);
+check($dt !== false, "date_create");
+check(date_format($dt, "Y-m-d H:i:s") === "2026-06-15 10:30:00", "date_format");
+check(date_offset_get($dt) === 0, "date_offset_get UTC");
+date_modify($dt, "+1 day");
+check(date_format($dt, "Y-m-d H:i:s") === "2026-06-16 10:30:00", "date_modify +1 day");
+
+$iv = date_interval_create_from_date_string("2 hours");
+check(date_interval_format($iv, "%h hours") === "2 hours", "date_interval_format");
+date_add($dt, $iv);
+check(date_format($dt, "H:i") === "12:30", "date_add");
+date_sub($dt, $iv);
+check(date_format($dt, "H:i") === "10:30", "date_sub");
+
+date_date_set($dt, 2025, 1, 1);
+date_time_set($dt, 8, 15, 30);
+check(date_format($dt, "Y-m-d H:i:s") === "2025-01-01 08:15:30", "date_date_set/time_set");
+date_isodate_set($dt, 2026, 1, 1);
+check(date_format($dt, "Y") === "2025" || date_format($dt, "Y") === "2026", "date_isodate_set");
+date_timestamp_set($dt, 0);
+check(date_timestamp_get($dt) === 0, "date_timestamp_set/get");
+date_timezone_set($dt, $tzZh);
+check(timezone_name_get(date_timezone_get($dt)) === "Europe/Zurich", "date_timezone_set/get");
+check(date_offset_get($dt) === 3600, "date_offset_get Zurich");
+
+// Immutable DateTime
+$im1 = date_create_immutable("2026-01-01 00:00:00", $tzUtc);
+$im2 = date_modify($im1, "+5 days");
+check(date_format($im1, "Y-m-d") === "2026-01-01", "immutable original unchanged");
+check(date_format($im2, "Y-m-d") === "2026-01-06", "immutable returned new copy");
+
+// date_diff
+$diff = date_diff($im1, $im2);
+check(date_interval_format($diff, "%a days") === "5 days", "date_diff");
+
+// From format & parse
+$ff = date_create_from_format("Y/m/d H:i", "2026/12/24 14:45", $tzUtc);
+check(date_format($ff, "Y-m-d H:i") === "2026-12-24 14:45", "date_create_from_format");
+$fi = date_create_immutable_from_format("Y-m-d", "2026-03-10", $tzUtc);
+check(date_format($fi, "Y-m-d") === "2026-03-10", "date_create_immutable_from_format");
+$pf = date_parse_from_format("Y-m-d", "2026-07-04");
+check($pf["year"] === 2026 && $pf["month"] === 7 && $pf["day"] === 4, "date_parse_from_format");
+check(date_create("not-a-valid-date-xyz") === false, "date_create invalid");
+$errs = date_get_last_errors();
+check(is_array($errs) && $errs["error_count"] >= 1, "date_get_last_errors");
+
+// NOAA sunrise / sunset / sun_info
+$sol = date_sun_info(gmmktime(12, 0, 0, 6, 21, 2026), 47.3769, 8.5417);
+check(is_array($sol) && $sol["sunrise"] > 0 && $sol["sunset"] > $sol["sunrise"], "date_sun_info");
+check(strlen(date_sunrise(gmmktime(12, 0, 0, 6, 21, 2026), 1, 47.3769, 8.5417)) === 5, "date_sunrise");
+check(strlen(date_sunset(gmmktime(12, 0, 0, 6, 21, 2026), 1, 47.3769, 8.5417)) === 5, "date_sunset");
+
+echo "OK m2_date";

@@ -988,6 +988,9 @@ void hp_rc_dec(void *p) {
 static char *hp_int_digits(int64_t v, char *end);
 static const char *hp_val_bytes(hval v, char *tmp, size_t *len);
 
+/* Optional output-buffering hook installed by ob_start() (hphp_php_core.c). */
+bool (*hp_ob_hook)(const char *data, size_t len) = NULL;
+
 /* last byte the current echo statement wrote (0 = nothing yet) */
 static _Thread_local int hp_echo_last = 0;
 
@@ -995,6 +998,10 @@ void hp_echo(hval v) {
     char tmp[HP_VAL_TMP];
     size_t n;
     const char *p = hp_val_bytes(v, tmp, &n);
+    if (__builtin_expect(hp_ob_hook != NULL, 0) && hp_ob_hook(p, n)) {
+        if (n) hp_echo_last = (unsigned char)p[n - 1];
+        return;
+    }
     fwrite(p, 1, n, stdout);
     if (n) hp_echo_last = (unsigned char)p[n - 1];
 }
@@ -1003,7 +1010,13 @@ void hp_echo(hval v) {
  * with "\n" (PHP-style `echo "done\n";`), so ported code prints one line,
  * not two. `echo "";` still prints an empty line. */
 void hp_echo_newline(void) {
-    if (hp_echo_last != '\n') fputc('\n', stdout);
+    if (hp_echo_last != '\n') {
+        if (__builtin_expect(hp_ob_hook != NULL, 0) && hp_ob_hook("\n", 1)) {
+            hp_echo_last = 0;
+            return;
+        }
+        fputc('\n', stdout);
+    }
     hp_echo_last = 0;
 }
 
@@ -1208,6 +1221,7 @@ uint32_t hp_str_hash(hstr *s) {
 }
 
 int hp_argc_global = 0;
+harr *hp_saved_argv = NULL;
 
 harr *hp_argv_from_c(int argc, char **argv) {
     harr *out = hp_arr_new();
@@ -1215,6 +1229,7 @@ harr *hp_argv_from_c(int argc, char **argv) {
         hp_arr_push(out, hp_of_str(hp_str_new(argv[i] ? argv[i] : "",
                                               strlen(argv[i] ? argv[i] : ""))));
     hp_argc_global = argc;
+    hp_saved_argv = out;
     return out;
 }
 
@@ -1630,7 +1645,8 @@ hval hp_i128_var_dump(hp_i128 v) {
 
 hstr *hp_i128_print_r(hp_i128 v) {
     hstr *s = hp_i128_to_str(v);
-    fwrite(s->data, 1, s->len, stdout);
+    if (!(__builtin_expect(hp_ob_hook != NULL, 0) && hp_ob_hook(s->data, s->len)))
+        fwrite(s->data, 1, s->len, stdout);
     return s;
 }
 

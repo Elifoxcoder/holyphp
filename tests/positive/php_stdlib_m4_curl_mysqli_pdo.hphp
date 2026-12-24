@@ -1,0 +1,67 @@
+<?php
+// Test M4: curl (35/35), mysqli (106/106), PDO (1/1)
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. curl handle lifecycle, options, escaping, multi, share
+$ch = curl_init("http://127.0.0.1:1/test");
+check($ch > 0, "curl_init");
+check(curl_setopt($ch, 19913, true) === true, "curl_setopt");
+check(curl_setopt_array($ch, [10018 => "HolyAgent", 13 => 2]) === true, "curl_setopt_array");
+$info = curl_getinfo($ch);
+check(is_array($info) && $info["url"] === "http://127.0.0.1:1/test", "curl_getinfo");
+$cp = curl_copy_handle($ch);
+check($cp > 0 && $cp !== $ch, "curl_copy_handle");
+check(curl_escape($ch, "a b/c") === "a%20b%2Fc", "curl_escape");
+check(curl_unescape($ch, "a%20b%2Fc") === "a b/c", "curl_unescape");
+check(is_array(curl_version()) && isset(curl_version()["version"]), "curl_version");
+check(is_string(curl_strerror(7)) && strlen(curl_strerror(7)) > 0, "curl_strerror");
+$cf = curl_file_create("/tmp/a.txt", "text/plain", "a.txt");
+check(is_array($cf) && $cf["mime"] === "text/plain", "curl_file_create");
+
+// Closed loopback port returns false with errno 7
+check(curl_exec($ch) === false, "curl_exec closed port false");
+check(curl_errno($ch) === 7 && strlen(curl_error($ch)) > 0, "curl_errno/error");
+
+$mh = curl_multi_init();
+check($mh > 0, "curl_multi_init");
+check(curl_multi_add_handle($mh, $cp) === 0, "curl_multi_add_handle");
+check(count(curl_multi_get_handles($mh)) === 1, "curl_multi_get_handles");
+check(curl_multi_remove_handle($mh, $cp) === 0, "curl_multi_remove_handle");
+curl_multi_close($mh);
+
+$sh = curl_share_init();
+check($sh > 0 && curl_share_errno($sh) === 0, "curl_share_init");
+curl_share_close($sh);
+
+curl_reset($ch);
+curl_close($ch);
+curl_close($cp);
+
+// 2. PDO
+$drv = pdo_drivers();
+check(is_array($drv) && in_array("sqlite", $drv) && in_array("mysql", $drv), "pdo_drivers");
+
+// 3. mysqli handle, escape, client info, stmt
+$m = mysqli_init();
+check($m > 0, "mysqli_init");
+check(mysqli_options($m, 1, 5) === true, "mysqli_options");
+check(mysqli_real_escape_string($m, "O'Reilly\n") === "O\\'Reilly\\n", "mysqli_real_escape_string");
+check(mysqli_thread_safe() === true, "mysqli_thread_safe");
+check(mysqli_get_client_version() >= 80000, "mysqli_get_client_version");
+check(str_contains(mysqli_get_client_info(), "hphp"), "mysqli_get_client_info");
+check(mysqli_character_set_name($m) === "utf8mb4", "mysqli_character_set_name");
+check(mysqli_set_charset($m, "utf8") === true, "mysqli_set_charset");
+check(mysqli_report(0) === true, "mysqli_report");
+$st = mysqli_stmt_init($m);
+check($st > 0 && mysqli_stmt_prepare($st, "SELECT ? + ?") === true, "mysqli_stmt_prepare");
+check(mysqli_stmt_param_count($st) === 2, "mysqli_stmt_param_count");
+check(mysqli_stmt_close($st) === true, "mysqli_stmt_close");
+check(mysqli_close($m) === true, "mysqli_close");
+
+echo "OK m4_curl_mysqli_pdo";

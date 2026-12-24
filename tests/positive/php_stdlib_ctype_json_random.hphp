@@ -1,0 +1,44 @@
+<?php
+// Test ctype (11/11), json (3/3), and random (2/2)
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// ctype
+check(ctype_alnum("abc123") === true, "ctype_alnum true");
+check(ctype_alnum("abc!") === false, "ctype_alnum false");
+check(ctype_alnum("") === false, "ctype_alnum empty");
+check(ctype_alpha("HolyPHP") === true, "ctype_alpha true");
+check(ctype_alpha("Holy1") === false, "ctype_alpha false");
+check(ctype_cntrl("\n\t") === true, "ctype_cntrl true");
+check(ctype_digit("12345") === true, "ctype_digit true");
+check(ctype_digit("12a") === false, "ctype_digit false");
+check(ctype_digit(48) === true, "ctype_digit int '0'");
+check(ctype_graph("abc!") === true, "ctype_graph true");
+check(ctype_graph("a b") === false, "ctype_graph false");
+check(ctype_lower("holyphp") === true, "ctype_lower true");
+check(ctype_lower("Holy") === false, "ctype_lower false");
+check(ctype_print("a b!") === true, "ctype_print true");
+check(ctype_punct(".,!?;:") === true, "ctype_punct true");
+check(ctype_space(" \t\r\n") === true, "ctype_space true");
+check(ctype_upper("HPHP") === true, "ctype_upper true");
+check(ctype_xdigit("0123456789abcdefABCDEF") === true, "ctype_xdigit true");
+check(ctype_xdigit("xyz") === false, "ctype_xdigit false");
+
+// json
+check(json_validate('{"a":[1,2,true,null,"hi"]}') === true, "json_validate valid");
+check(json_last_error() === 0, "json_last_error ok");
+check(json_last_error_msg() === "No error", "json_last_error_msg ok");
+check(json_validate('{"a":}') === false, "json_validate invalid");
+check(json_last_error() === 4, "json_last_error syntax");
+check(json_validate('[[[]]]', 2) === false, "json_validate max depth");
+
+// random
+check(mt_getrandmax() > 0, "mt_getrandmax");
+check(getrandmax() > 0, "getrandmax");
+
+echo "OK ctype_json_random";

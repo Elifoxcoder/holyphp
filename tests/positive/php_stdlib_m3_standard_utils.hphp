@@ -1,0 +1,104 @@
+<?php
+// Test M3: standard utilities (images, HTML, pipes, password, sscanf, fprintf, INI, net, locale, runtime)
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. Images (use base64_decode so embedded NUL bytes are exact)
+$png = base64_decode("iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAIAAAD4YuoO");
+$gi = getimagesizefromstring($png);
+check(is_array($gi) && $gi[0] === 32 && $gi[1] === 16 && $gi[2] === 3, "getimagesizefromstring png");
+check($gi["mime"] === "image/png", "getimagesize mime");
+check(image_type_to_mime_type(3) === "image/png", "image_type_to_mime_type");
+check(image_type_to_extension(3) === ".png", "image_type_to_extension");
+check(image_type_to_extension(3, false) === "png", "image_type_to_extension no dot");
+
+$gif = base64_decode("R0lGODlhCgAFAAAA");
+$gfpath = "/tmp/hphp_m3_img.gif";
+file_put_contents($gfpath, $gif);
+$gg = getimagesize($gfpath);
+check(is_array($gg) && $gg[0] === 10 && $gg[1] === 5 && $gg[2] === 1, "getimagesize gif");
+unlink($gfpath);
+
+// 2. HTML & code helpers
+$ht = get_html_translation_table(0);
+check($ht["<"] === "&lt;" && $ht["&"] === "&amp;", "get_html_translation_table");
+
+$hpath = "/tmp/hphp_m3_meta.html";
+file_put_contents($hpath, "<html><head><meta name=\"Author\" content=\"Ada\"></head></html>");
+$mt = get_meta_tags($hpath);
+check($mt["author"] === "Ada", "get_meta_tags");
+unlink($hpath);
+
+$ppath = "/tmp/hphp_m3_strip.php";
+file_put_contents($ppath, "<?php\n// comment\n\$x = 1;\n");
+$stripped = php_strip_whitespace($ppath);
+check(!str_contains($stripped, "comment") && str_contains($stripped, "\$x"), "php_strip_whitespace");
+unlink($ppath);
+
+$hl = highlight_string("<?php return 1;", true);
+check(str_contains($hl, "<pre><code") && str_contains($hl, "return"), "highlight_string");
+
+// 3. Pipes & FS sync
+$pp = popen("echo hello_pipe", "r");
+check($pp > 0, "popen");
+$line = trim(fgets($pp));
+check($line === "hello_pipe", "popen read");
+check(pclose($pp) === 0, "pclose exit 0");
+
+$ft = tmpfile();
+check(fprintf($ft, "%s=%d", "n", 7) === 3, "fprintf");
+check(vfprintf($ft, ":%s", ["ok"]) === 3, "vfprintf");
+check(fsync($ft) === true, "fsync");
+check(fdatasync($ft) === true, "fdatasync");
+rewind($ft);
+$sc = fscanf($ft, "%[^=]");
+fclose($ft);
+
+// sscanf
+$sv = sscanf("item 42 3.5", "%s %d %f");
+check(count($sv) === 3 && $sv[0] === "item" && $sv[1] === 42 && $sv[2] === 3.5, "sscanf");
+
+// call_user_func_array
+$mul = fn($a, $b) => $a * $b;
+check(call_user_func_array($mul, [6, 7]) === 42, "call_user_func_array");
+
+// 4. Password helpers
+$algos = password_algos();
+check(is_array($algos) && in_array("hphp", $algos), "password_algos");
+$pw = password_hash("secret");
+$pi = password_get_info($pw);
+check(is_array($pi) && $pi["algo"] === "hphp" && $pi["options"]["rounds"] === 4096, "password_get_info");
+check(password_needs_rehash($pw, "hphp") === false, "password_needs_rehash false");
+check(password_needs_rehash($pw, "argon2id") === true, "password_needs_rehash true");
+
+// 5. INI, net, locale, runtime
+ini_alter("holy_test", "abc");
+$all_ini = ini_get_all();
+check(is_array($all_ini) && $all_ini["holy_test"]["local_value"] === "abc", "ini_get_all");
+set_include_path("/tmp");
+check(get_include_path() === "/tmp", "include_path");
+
+check(gethostbyname("127.0.0.1") === "127.0.0.1", "gethostbyname");
+check(getservbyname("http", "tcp") === 80, "getservbyname");
+check(getprotobyname("tcp") === 6, "getprotobyname");
+
+$lc = localeconv();
+check(is_array($lc) && isset($lc["decimal_point"]), "localeconv");
+$ru = getrusage();
+check(is_array($ru) && isset($ru["ru_maxrss"]), "getrusage");
+check(ftok("/tmp", "a") !== -1, "ftok");
+check(is_string(get_current_user()) && strlen(get_current_user()) > 0, "get_current_user");
+check(time_nanosleep(0, 1000) === true, "time_nanosleep");
+check(cli_set_process_title("hphp-test") === true && cli_get_process_title() === "hphp-test", "cli_process_title");
+$d = dir("/tmp");
+check(is_array($d) && $d["path"] === "/tmp" && $d["handle"] > 0, "dir");
+closedir($d["handle"]);
+$opts = getopt("ab:");
+check(is_array($opts), "getopt");
+
+echo "OK m3_standard_utils";
