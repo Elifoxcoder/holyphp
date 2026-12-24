@@ -1,0 +1,13 @@
+<?php
+declare(enforce_memory_safety=1);
+
+let $a = explode('x', '60x40');
+let $b = explode("x", "60x40");
+let $c = explode(',', 'a,b,c');
+let $d = explode('60x40', 'x');
+
+if (count($a) != 2 || $a[0] != "60" || $a[1] != "40") { exit(1); }
+if (count($b) != 2 || $b[0] != "60" || $b[1] != "40") { exit(2); }
+if (count($c) != 3 || $c[0] != "a" || $c[2] != "c") { exit(3); }
+if (count($d) != 1 || $d[0] != "x") { exit(4); }
+println("explode_multi_let ok");

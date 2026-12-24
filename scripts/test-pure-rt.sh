@@ -217,5 +217,35 @@ if ($s === "abcdef" && $s !== "xyz") {
 }
 PHP
 check_match "pure_smoke" "$tmp/pure_smoke.hphp"
+check_match "explode_multi_let" "$root/tests/positive/explode_multi_let.hphp"
+
+# Pure-rt Milestone 5: iarr, str_repeat, ltrim/rtrim, substr_count, basename/dirname/is_dir, isset/unset, abs/min/max.
+cat > "$tmp/pure_m5.hphp" <<'PHP'
+<?php
+$ia = iarr_new(4);
+iarr_set($ia, 0, 10);
+iarr_set($ia, 1, 20);
+iarr_set($ia, 2, 30);
+println(iarr_get($ia, 0) + iarr_get($ia, 1) + iarr_get($ia, 2));
+unsafe { iarr_release($ia); }
+
+println(str_repeat("ab", 3));
+println("[" . ltrim("  hi  ") . "]");
+println("[" . rtrim("  hi  ") . "]");
+println(substr_count("abababa", "aba"));
+println(dirname("/a/b/c.txt"));
+println(basename("/a/b/c.txt", ".txt"));
+println(is_dir("/tmp") ? "dir" : "nodir");
+println(is_dir("/no_such_dir_xyz") ? "dir" : "nodir");
+
+$m = ["a" => 1, "b" => 2];
+println(isset($m["a"]) ? "yes" : "no");
+unset($m["a"]);
+println(isset($m["a"]) ? "yes" : "no");
+println(count($m));
+
+println(abs(-7) . "," . min(3, 9) . "," . max(3, 9));
+PHP
+check_match "pure_m5" "$tmp/pure_m5.hphp"
 
 echo "pure-rt tests passed"

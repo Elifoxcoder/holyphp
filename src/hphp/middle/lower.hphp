@@ -993,8 +993,10 @@ fn lower_zero_init_val(LowerCtx $c, AstType $t, bool $fresh_arr): LowerVal {
         return lower_val($v, ir_ty_ptr());
     }
     if (lower_type_is_arr_kind($k)) {
-        $sym = $fresh_arr ? "hp_arr_new" : "hp_null_arr";
-        $v = lower_emit_call($c, ir_ty_ptr(), $sym, [], []);
+        if (!$fresh_arr) {
+            return lower_val(lower_emit_const_null($c, ir_ty_ptr()), ir_ty_ptr());
+        }
+        $v = lower_emit_call($c, ir_ty_ptr(), "hp_arr_new", [], []);
         return lower_val($v, ir_ty_ptr());
     }
     if (lower_type_is_hval_slot($t)) {
