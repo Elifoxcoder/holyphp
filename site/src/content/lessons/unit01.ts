@@ -1,354 +1,477 @@
 import type { Lesson } from './types';
 
 const UNIT_SUMMARY =
-  'Write, check, and run native HolyPHP programs from scratch — variables, string interpolation, expressions, and the CLI workflow.';
+  'Start from absolute zero: learn what a program is, store information in memory, do math with readable code, and build your first mini-app.';
 
 export const unit01: Lesson[] = [
   {
     unitSlug: '01-fundamentals',
     unitNum: 1,
-    unitTitle: 'Language Fundamentals',
+    unitTitle: 'How Programs Work',
     unitSummary: UNIT_SUMMARY,
     slug: '01-hello-native',
     lessonNum: 1,
-    title: 'Hello, Native',
+    title: 'Your First Program',
     summary:
-      'Run your first HolyPHP file and see how source code compiles straight to a native binary.',
-    duration: '4 min',
-    visualizer: 'compilation-pipeline',
-    explanation: [
-      {
-        heading: 'PHP syntax, native execution',
-        paragraphs: [
-          'HolyPHP files use the `.hphp` extension and start with `<?php`. There is no bytecode interpreter or virtual machine sitting between your code and the CPU: `hphp` parses, type-checks, compiles to native machine code, and links an executable.',
-          'Because type errors are caught before the binary ever runs, you get fast feedback while keeping familiar `$variable` syntax and curly-brace blocks.',
-        ],
-        bullets: [
-          '`.hphp` files begin with `<?php` just like PHP scripts.',
-          'No closing `?>` tag is needed in standalone files.',
-          'Top-level statements run directly from top to bottom without requiring a `main()` function.',
-        ],
-      },
-      {
-        heading: 'Three commands to remember',
-        paragraphs: [
-          'Most day-to-day work uses three subcommands on the `hphp` CLI:',
-        ],
-        bullets: [
-          '`hphp check file.hphp` — parses and type-checks without running code or writing a binary.',
-          '`hphp run file.hphp` — compiles to a native executable and runs it right away.',
-          '`hphp build file.hphp` — writes a standalone native binary you can execute directly.',
-        ],
-      },
-      {
-        heading: 'Writing to stdout with println and echo',
-        paragraphs: [
-          '`println()` writes a value followed by a newline, which makes it the cleanest default for terminal output. `echo` writes raw output with no trailing newline, so you add `"\\n"` yourself when you want one.',
-        ],
-        codeNote: 'println("Ready");  // adds newline automatically\necho "Ready\\n";    // explicit newline',
-      },
-    ],
-    comparisons: {
-      holyphp: `<?php
-println("Hello, HolyPHP!");
-echo "No trailing newline here";`,
-      python: `print("Hello, Python!")
-print("No trailing newline here", end="")`,
-      php: `<?php
-echo "Hello, PHP!\\n";
-echo "No trailing newline here";`,
-      note: 'HolyPHP borrows PHP\'s `<?php` opener and `echo`, adds `println()` for line-oriented output, and compiles ahead of time instead of interpreting.',
-    },
-    exercise: {
-      id: 'u01-l01',
-      filename: 'hello.hphp',
-      goal: 'Change the greeting to `Hello, HolyPHP!` and add a second `println` line that outputs `Compiled to native code.`',
-      starterCode: `<?php
-println("Hello, world!");`,
-      solutionCode: `<?php
-println("Hello, HolyPHP!");
-println("Compiled to native code.");`,
-      expectedOutput: 'Hello, HolyPHP!\nCompiled to native code.',
-      sampleOutput: 'Hello, world!',
-      hint: 'Use two `println("...");` calls, matching the capitalization and punctuation exactly.',
-    },
-    quiz: {
-      id: 'u01-q1',
-      question: 'What happens when you run `hphp run app.hphp`?',
-      options: [
-        'It compiles `app.hphp` to native code and executes the resulting binary.',
-        'It starts a long-running PHP interpreter daemon in the background.',
-        'It transpiles `app.hphp` to JavaScript and invokes Node.',
-      ],
-      answer: 0,
-      explanation:
-        'HolyPHP is an ahead-of-time native compiler: `hphp run` compiles, links, and executes your program directly.',
-    },
-  },
-  {
-    unitSlug: '01-fundamentals',
-    unitNum: 1,
-    unitTitle: 'Language Fundamentals',
-    unitSummary: UNIT_SUMMARY,
-    slug: '02-variables-and-interpolation',
-    lessonNum: 2,
-    title: 'Variables & Interpolation',
-    summary:
-      'Store values in variables, understand how inference locks their type, and build readable strings with interpolation.',
+      'Give the computer simple, exact instructions and watch it print your very first message on screen.',
+    whyItMatters:
+      'Computers cannot guess what you mean — they only follow written instructions in order, one line at a time. Writing even a two-line program teaches you the exact contract between a human and a computer.',
     duration: '5 min',
     explanation: [
       {
-        heading: 'Variables keep a consistent type',
+        heading: 'What is a program?',
         paragraphs: [
-          'Assign a value to a `$name` variable to declare it. You do not have to write a type on every line — HolyPHP infers the type from the first assignment and rejects incompatible reassignments at compile time.',
-          'When you want a shared named constant, declare it inside a class with `public const` and read it with `Config::NAME`.',
+          'Think of a program like a cooking recipe written for a very fast, very literal helper. If you skip a step or write something ambiguous, the helper gets confused. When you write each step clearly, the computer follows it perfectly thousands of times without getting tired.',
+          'Every HolyPHP program starts with `<?php` on the very first line. That opening marker tells the computer: "The instructions begin right here."',
         ],
-        bullets: [
-          'Variable names start with `$` and are case-sensitive (`$user` and `$User` are distinct).',
-          'Reassigning a value of the same type (`$count = 1; $count = 2;`) works as expected.',
-          'Reassigning a different type (`$count = "two";`) is a compile-time error.',
-        ],
+        codeExample: {
+          caption: 'The smallest complete HolyPHP program',
+          code: `<?php
+
+echo "Hello World";`,
+          output: 'Hello World',
+        },
       },
       {
-        heading: 'Double quotes vs single quotes',
+        heading: 'How echo works (line by line)',
         paragraphs: [
-          'Double-quoted strings interpolate variables directly: `"Hi, $name"` embeds the value of `$name`. Wrap the variable in braces (`"{$name}"`) whenever text touches it with no space.',
-          'Single-quoted strings are literal. Use them when you want characters like `$price` printed verbatim without substitution.',
+          'The word `echo` tells the computer: "Show this text on the screen." Anything you place inside double quotes `"..."` is printed exactly as you wrote it.',
+          'Every instruction ends with a semicolon `;`. Just like a period ends a sentence in English, a semicolon tells the computer where one instruction finishes and the next begins.',
+          'In HolyPHP, each `echo` automatically starts a new line after printing, so two `echo` lines appear neatly one under the other.',
         ],
-        bullets: [
-          '`"Runtime: $lang $version"` interpolates both variables.',
-          '`\'Literal: $lang\'` outputs the characters `$lang` unchanged.',
-          'The dot operator (`.`) joins two strings explicitly: `"a" . "b"`.',
-        ],
-        codeNote: '$name = "Ada";\nprintln("Hello, {$name}!"); // Hello, Ada!\nprintln(\'Hello, $name!\');   // Hello, $name!',
+        codeExample: {
+          caption: 'Two instructions run from top to bottom',
+          code: `<?php
+
+echo "Step 1: Open the oven.";
+echo "Step 2: Bake for 12 minutes.";`,
+          output: 'Step 1: Open the oven.\nStep 2: Bake for 12 minutes.',
+        },
+        callout: {
+          kind: 'why',
+          title: 'Why do quotes matter?',
+          body: 'Without quotes, the computer would think the words `Hello` and `World` are commands it needs to understand. Quotes wrap characters together so the computer treats them as plain text to display.',
+        },
       },
       {
-        heading: 'Watch how booleans print',
+        heading: 'Leave notes for humans with comments',
         paragraphs: [
-          'Just like PHP, interpolating a `bool` inside double quotes turns `true` into `"1"` and `false` into an empty string. When you want the words `"true"` or `"false"`, cast explicitly with `(string)$flag`.',
+          'Any line that starts with `//` is called a comment. The computer completely ignores comments when running your program — they exist purely to help you (or someone reading your code later) remember *why* a line is there.',
         ],
+        codeExample: {
+          caption: 'Comments explain intent without changing output',
+          code: `<?php
+
+// Greet the reader when the program starts.
+echo "Hello World";
+
+// Blank lines make programs easier to read.
+echo "Nice to meet you!";`,
+          output: 'Hello World\nNice to meet you!',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-$lang = "HolyPHP";
-$version = "2.4.0";
-println("Runtime: $lang $version");
-println('Raw: $lang');`,
-      python: `lang = "Python"
-version = "3.13"
-print(f"Runtime: {lang} {version}")
-print("Raw: {lang}")`,
-      php: `<?php
-$lang = "PHP";
-$version = "8.4";
-echo "Runtime: $lang $version\\n";
-echo 'Raw: $lang' . "\\n";`,
-      note: 'Double-quoted interpolation matches PHP verbatim, while single quotes keep `$` literal. Unlike Python, no `f` prefix is needed.',
-    },
     exercise: {
-      id: 'u01-l02',
-      filename: 'profile.hphp',
-      goal: 'Update `$lang` to `"HolyPHP"`, `$version` to `"2.4.0"`, and switch `println` to double quotes so it outputs `Runtime: HolyPHP 2.4.0`.',
+      id: 'u01-l01',
+      filename: 'hello.hphp',
+      goal: 'Print `Hello World` on the first line, then add a second `echo` line that prints `I am learning HolyPHP.`',
       starterCode: `<?php
-$lang = "PHP";
-$version = "1.0";
-println('Runtime: $lang $version');`,
+
+echo "Hello World";`,
       solutionCode: `<?php
-$lang = "HolyPHP";
-$version = "2.4.0";
-println("Runtime: $lang $version");`,
-      expectedOutput: 'Runtime: HolyPHP 2.4.0',
-      sampleOutput: 'Runtime: $lang $version',
-      hint: 'Single quotes prevent interpolation. Change the quotes around `"Runtime: $lang $version"` to double quotes.',
+
+// My very first HolyPHP program.
+echo "Hello World";
+echo "I am learning HolyPHP.";`,
+      expectedOutput: 'Hello World\nI am learning HolyPHP.',
+      sampleOutput: 'Hello World',
+      hint: 'Add a second line below the first: `echo "I am learning HolyPHP.";` — remember the quotes and semicolon!',
     },
+    solutionWalkthrough: [
+      'Line 1 (`<?php`) tells HolyPHP where your program begins.',
+      'Lines starting with `//` are ignored by the computer — they are notes for humans.',
+      'The first `echo` prints `Hello World` and moves to a new line automatically.',
+      'The second `echo` prints `I am learning HolyPHP.` right underneath.',
+    ],
     quiz: {
-      id: 'u01-q2',
-      question: 'Given `$name = "Ada";`, what does `println(\'Hi, $name\');` output?',
-      options: ['Hi, Ada', 'Hi, $name', 'A compile-time error'],
-      answer: 1,
+      id: 'u01-q1',
+      question: 'Why does a line like `echo "Hello World";` end with a semicolon `;`?',
+      options: [
+        'It marks the end of one instruction, like a period ends a sentence.',
+        'It tells the computer to print a semicolon on the screen.',
+        'It makes the program run faster on the internet.',
+      ],
+      answer: 0,
       explanation:
-        'Single-quoted strings do not interpolate variables in HolyPHP, so `$name` is printed literally.',
+        'A semicolon marks where one instruction stops so the computer knows where the next instruction begins.',
     },
   },
   {
     unitSlug: '01-fundamentals',
     unitNum: 1,
-    unitTitle: 'Language Fundamentals',
+    unitTitle: 'How Programs Work',
+    unitSummary: UNIT_SUMMARY,
+    slug: '02-variables-and-interpolation',
+    lessonNum: 2,
+    title: 'Storing Data in Memory (Variables)',
+    summary:
+      'Give names to pieces of information so your program can remember, reuse, and update them.',
+    whyItMatters:
+      'A program that only prints fixed text is like a printed flyer — it never changes. Variables let your program remember a user\'s name, a score, or a price in the computer\'s memory (RAM) and update it as things happen.',
+    duration: '6 min',
+    explanation: [
+      {
+        heading: 'Think of memory as labeled boxes',
+        paragraphs: [
+          'Inside every computer is temporary working memory called RAM. Imagine a row of cardboard boxes. A **variable** is simply one of those boxes with a clear label stuck on the front so you can find what is inside later.',
+          'In HolyPHP, every variable name starts with a dollar sign `$`. The `=` sign does NOT mean "is equal to" like in math class — it means **"store the value on the right inside the box on the left."**',
+        ],
+        codeExample: {
+          caption: 'Creating labeled boxes in memory',
+          code: `<?php
+
+$playerName = "Maya";
+$score = 10;
+
+echo $playerName;
+echo $score;`,
+          output: 'Maya\n10',
+        },
+        callout: {
+          kind: 'tip',
+          title: 'Choose clear, full names',
+          body: 'Prefer `$playerName` over `$p` or `$pn`. Computers do not care how long a name is, but *you* will immediately understand `$playerName` two weeks from now.',
+        },
+      },
+      {
+        heading: 'Updating what is inside a box',
+        paragraphs: [
+          'The word "variable" means "able to vary" (change). If you assign a new value to an existing variable, the old value is replaced inside that box.',
+          'Just keep the same kind of value in the box: a box that starts with a whole number keeps whole numbers, and a box that starts with text keeps text. We will explore *why* in Unit 02.',
+        ],
+        codeExample: {
+          caption: 'Replacing the value inside $score',
+          code: `<?php
+
+$score = 10;
+echo $score;
+
+$score = 25;
+echo $score;`,
+          output: '10\n25',
+        },
+      },
+      {
+        heading: 'Placing variables inside text',
+        paragraphs: [
+          'When you use double quotes `"..."`, you can drop a variable right inside the sentence and HolyPHP automatically swaps in its value. Programmers call this *interpolation*, which simply means "filling in a placeholder."',
+          'If text touches the variable name with no space (for example `"s"` after `$item`), wrap the variable in curly braces like `{$item}` so HolyPHP knows where the name ends.',
+        ],
+        codeExample: {
+          caption: 'Friendly sentences with double quotes vs literal single quotes',
+          code: `<?php
+
+$userName = "Maya";
+$item = "book";
+
+echo "Welcome back, $userName!";
+echo "You borrowed 3 {$item}s.";
+echo 'Single quotes keep $userName literally.';`,
+          output: 'Welcome back, Maya!\nYou borrowed 3 books.\nSingle quotes keep $userName literally.',
+        },
+        callout: {
+          kind: 'watch-out',
+          title: 'Double quotes vs single quotes',
+          body: 'Use double quotes `"..."` whenever you want `$name` replaced by its value. Use single quotes `\'...\'` when you want the exact characters `$name` shown as-is.',
+        },
+      },
+    ],
+    exercise: {
+      id: 'u01-l02',
+      filename: 'greeting.hphp',
+      goal: 'Create a `$city` variable set to `"Zurich"`, update `$temperature` from `14` to `19`, and print `In Zurich it is now 19 degrees.`',
+      starterCode: `<?php
+
+$city = "London";
+$temperature = 14;
+
+echo "In $city it is now $temperature degrees.";`,
+      solutionCode: `<?php
+
+$city = "Zurich";
+$temperature = 14;
+
+// Later in the afternoon, the weather warms up.
+$temperature = 19;
+
+echo "In $city it is now $temperature degrees.";`,
+      expectedOutput: 'In Zurich it is now 19 degrees.',
+      sampleOutput: 'In London it is now 14 degrees.',
+      hint: 'Change `$city` to `"Zurich"`, add a line `$temperature = 19;` before `echo`, and keep the `echo` sentence.',
+    },
+    solutionWalkthrough: [
+      '`$city = "Zurich";` creates a box labeled `$city` storing the text `"Zurich"`.',
+      '`$temperature = 14;` creates a box holding `14`.',
+      '`$temperature = 19;` replaces the value inside `$temperature` with `19` before we print it.',
+      'Inside double quotes, HolyPHP fills in `$city` and `$temperature` to produce the final sentence.',
+    ],
+    quiz: {
+      id: 'u01-q2',
+      question: 'What does `echo \'Hi, $name\';` print if `$name` is `"Lukas"`?',
+      options: [
+        'Hi, $name',
+        'Hi, Lukas',
+        'An error message',
+      ],
+      answer: 0,
+      explanation:
+        'Single quotes tell HolyPHP to print every character literally without swapping in variables.',
+    },
+  },
+  {
+    unitSlug: '01-fundamentals',
+    unitNum: 1,
+    unitTitle: 'How Programs Work',
     unitSummary: UNIT_SUMMARY,
     slug: '03-expressions-and-output',
     lessonNum: 3,
-    title: 'Expressions & Output',
+    title: 'Doing Math & Joining Text',
     summary:
-      'Compute numbers reliably, avoid float exponentiation surprises with `pow()`, and format lines with `printf` and `sprintf`.',
+      'Let the computer calculate answers for you and combine separate pieces of text cleanly.',
+    whyItMatters:
+      'A computer can do millions of calculations per second without making a single arithmetic mistake. Learning how to write clean calculations and glue text together lets you turn raw numbers into clear answers.',
     duration: '6 min',
     explanation: [
       {
-        heading: 'Arithmetic and division',
+        heading: 'How the computer calculates math',
         paragraphs: [
-          'HolyPHP supports `+`, `-`, `*`, `/`, `%`, compound assignments (`+=`, `-=`, `*=`), and increment/decrement (`++`, `--`). Use parentheses whenever combining operations so precedence is unmistakable.',
-          'Regular division (`/`) returns a floating-point result even on integers (`7 / 4` produces `1.75`). When you want whole-number quotient division, call `intdiv(7, 4)`, which returns `1`.',
+          'Symbols like `+` (add), `-` (subtract), `*` (multiply), and `/` (divide) are called **operators** — they simply tell the computer which action to perform on two values.',
+          'Whenever you write `$total = $price + $shipping;`, the computer always works out the **right side first**, finds the final answer, and only *then* stores that answer in the box on the left.',
         ],
-        bullets: [
-          '`7 / 4` evaluates to `1.75`.',
-          '`intdiv(7, 4)` evaluates to `1`.',
-          '`7 % 4` evaluates to `3` (remainder).',
-        ],
+        codeExample: {
+          caption: 'Simple, readable math with one step per line',
+          code: `<?php
+
+$ticketPrice = 12;
+$guestCount = 4;
+
+$totalCost = $ticketPrice * $guestCount;
+
+echo "Total cost: $totalCost";`,
+          output: 'Total cost: 48',
+        },
+        callout: {
+          kind: 'tip',
+          title: 'Use parentheses to make order crystal clear',
+          body: 'Just like in school math, multiplication happens before addition. Use parentheses like `($apples + $pears) * 2` so both you and the computer agree immediately on what happens first.',
+        },
       },
       {
-        heading: 'Prefer `pow()` for exponentiation',
+        heading: 'Joining pieces of text together',
         paragraphs: [
-          'Integer exponentiation works with `**` (for example, `2 ** 3` is `8`). In HolyPHP 2.4.0, always call `pow($base, $exp)` whenever the base or exponent is a `float` so the math stays accurate.',
+          'To glue two pieces of text together, HolyPHP uses a dot `.`. This is helpful when you want to attach the result of a calculation or combine a first and last name cleanly.',
         ],
-        codeNote: '$squares = 2 ** 3;       // 8 (int base and int exponent)\n$growth = pow(1.05, 2);  // 1.1025 (safe for floats)',
+        codeExample: {
+          caption: 'Gluing text and values with the dot operator',
+          code: `<?php
+
+$firstName = "Noah";
+$lastName = "Keller";
+
+$fullName = $firstName . " " . $lastName;
+
+echo "Full name: " . $fullName;`,
+          output: 'Full name: Noah Keller',
+        },
       },
       {
-        heading: 'Formatting strings with sprintf and printf',
+        heading: 'Why blank lines matter',
         paragraphs: [
-          '`printf()` formats placeholders and writes directly to stdout. `sprintf()` accepts the same placeholders and returns the formatted `string` so you can store or pass it along.',
+          'Putting every line tightly together makes even short programs hard to read. Group your code into small paragraphs separated by a blank line: **1. inputs**, **2. calculations**, and **3. output**.',
+          'The computer ignores blank lines completely — they are a free gift to your future self.',
         ],
-        bullets: [
-          '`%s` formats a string, `%d` an integer, and `%.2f` a float with two decimal places.',
-          'Write `%%` when you want a literal percent sign in the output.',
-          'Include `\\n` at the end of `printf()` format strings when you want a newline.',
-        ],
+        codeExample: {
+          caption: 'Inputs, calculation, and output separated by blank lines',
+          code: `<?php
+
+// 1. Gather the starting numbers.
+$hoursWorked = 6;
+$hourlyRate = 20;
+
+// 2. Work out the result.
+$paycheck = $hoursWorked * $hourlyRate;
+
+// 3. Show the answer clearly.
+echo "Hours worked: $hoursWorked";
+echo "Total earned: $paycheck";`,
+          output: 'Hours worked: 6\nTotal earned: 120',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-$subtotal = 50.0;
-$total = $subtotal * pow(1.08, 1);
-$line = sprintf("Total: $%.2f", $total);
-println($line);`,
-      python: `subtotal = 50.0
-total = subtotal * (1.08 ** 1)
-line = f"Total: \${total:.2f}"
-print(line)`,
-      php: `<?php
-$subtotal = 50.0;
-$total = $subtotal * pow(1.08, 1);
-$line = sprintf("Total: $%.2f", $total);
-echo $line . "\\n";`,
-      note: '`sprintf()` and `printf()` follow C/PHP format specifiers (`%s`, `%d`, `%.2f`). Use `pow()` for float powers in HolyPHP 2.4.0.',
-    },
     exercise: {
       id: 'u01-l03',
-      filename: 'receipt.hphp',
-      goal: 'Compute `$tax` (`$subtotal * $rate`), add it to `$subtotal` for `$total`, and compute `$points` using `pow(2.0, 3)` so it outputs `Total: $54.00` and `Points: 8`.',
+      filename: 'budget.hphp',
+      goal: 'Calculate `$remainingBudget` as `$startingBudget - ($rent + $groceries)` and print `Remaining: 350`.',
       starterCode: `<?php
-$subtotal = 50.0;
-$rate = 0.08;
-$tax = 0.0;
-$total = $subtotal + $tax;
-$points = 0;
-printf("Total: $%.2f\\n", $total);
-println("Points: $points");`,
+
+$startingBudget = 1200;
+$rent = 650;
+$groceries = 200;
+
+$remainingBudget = 0;
+
+echo "Remaining: " . $remainingBudget;`,
       solutionCode: `<?php
-$subtotal = 50.0;
-$rate = 0.08;
-$tax = $subtotal * $rate;
-$total = $subtotal + $tax;
-$points = pow(2.0, 3);
-printf("Total: $%.2f\\n", $total);
-println("Points: $points");`,
-      expectedOutput: 'Total: $54.00\nPoints: 8',
-      sampleOutput: 'Total: $50.00\nPoints: 0',
-      hint: 'Set `$tax = $subtotal * $rate;` and `$points = pow(2.0, 3);`.',
+
+// Starting amounts for the month.
+$startingBudget = 1200;
+$rent = 650;
+$groceries = 200;
+
+// Add the two expenses first, then subtract from the budget.
+$totalExpenses = $rent + $groceries;
+$remainingBudget = $startingBudget - $totalExpenses;
+
+echo "Remaining: " . $remainingBudget;`,
+      expectedOutput: 'Remaining: 350',
+      sampleOutput: 'Remaining: 0',
+      hint: 'Compute `$totalExpenses = $rent + $groceries;` and then `$remainingBudget = $startingBudget - $totalExpenses;`.',
     },
+    solutionWalkthrough: [
+      'The first paragraph stores the three starting numbers in clearly named variables.',
+      'Splitting `$totalExpenses = $rent + $groceries;` onto its own line keeps the math effortless to read.',
+      'Subtracting `$totalExpenses` from `$startingBudget` gives `350`.',
+      'The dot `.` glues `"Remaining: "` and `350` together before `echo` prints the line.',
+    ],
     quiz: {
       id: 'u01-q3',
-      question: 'Which function builds a formatted string and returns it without writing to stdout?',
-      options: ['printf()', 'sprintf()', 'println()'],
-      answer: 1,
+      question: 'In `$result = 4 + 2 * 3;`, what does the computer store inside `$result`?',
+      options: [
+        '10 — multiplication happens before addition.',
+        '18 — it always goes strictly left to right.',
+        '6 — it ignores the `4 +`.',
+      ],
+      answer: 0,
       explanation:
-        '`sprintf()` returns the formatted string; `printf()` writes directly to stdout and `println()` prints a value with a newline.',
+        'Just like standard math, `2 * 3` is computed first (`6`), then `4 + 6` gives `10`. Parentheses can override that order whenever you want.',
     },
   },
   {
     unitSlug: '01-fundamentals',
     unitNum: 1,
-    unitTitle: 'Language Fundamentals',
+    unitTitle: 'How Programs Work',
     unitSummary: UNIT_SUMMARY,
     slug: '04-unit-check-cli',
     lessonNum: 4,
-    title: 'Unit Check: CLI Banner',
+    title: 'Mini-App: Café Receipt Printer',
     summary:
-      'Put variables, interpolation, arithmetic, and `sprintf` together into a compact build-status report.',
-    duration: '6 min',
+      'Put everything from Unit 01 together to build a neat, readable receipt printer for a small coffee shop.',
+    whyItMatters:
+      'Reading rules only takes you halfway. Building a small, real-world program from scratch — even a simple receipt — shows you how inputs, clear step-by-step math, blank lines, and output fit together.',
+    duration: '8 min',
+    isMiniApp: true,
     explanation: [
       {
-        heading: 'Fast feedback before you build',
+        heading: 'Designing before typing',
         paragraphs: [
-          'Before running a script or compiling a release binary, `hphp check` validates syntax and types in milliseconds. Once it prints `no problems`, you can run with `hphp run` or produce a standalone executable with `hphp build`.',
+          'Good programmers think for 30 seconds before writing a single line of code. For our café receipt, we can break the problem into three clear chunks:',
         ],
         bullets: [
-          '`hphp check status.hphp` verifies types without producing an artifact.',
-          '`hphp run status.hphp` compiles and runs in one step.',
-          '`hphp build status.hphp` creates a reusable native binary.',
+          '**Inputs:** What did the customer order, how much is one cup, how many cups, and how much tip do they want to add?',
+          '**Calculations:** Work out the subtotal (price times quantity) and then the final total (subtotal plus tip).',
+          '**Output:** Print a tidy receipt with clear labels and divider lines.',
         ],
+        callout: {
+          kind: 'why',
+          title: 'Why not write everything in one giant line?',
+          body: 'Calculating `$subtotal` and `$finalTotal` in their own clearly named boxes makes bugs obvious. If a receipt ever looks wrong, you can print just `$subtotal` to see immediately where the mistake happened.',
+        },
       },
       {
-        heading: 'Keep small CLI scripts readable',
+        heading: 'Sample divider and clean formatting',
         paragraphs: [
-          'Even in a ten-line program, separating calculation from display makes bugs easy to spot: compute raw values first, format numbers into strings, then print each line in order.',
+          'Simple text lines like `"---"` or `"----------------"` make terminal output much easier for a human customer to scan.',
         ],
-        codeNote: '$passed = $total - $failed;\n$rate = ($passed / $total) * 100.0;\n$summary = sprintf("Passed: %d/%d (%.1f%%)", $passed, $total, $rate);',
+        codeExample: {
+          caption: 'A clean header for any receipt',
+          code: `<?php
+
+echo "=== Sunrise Cafe ===";
+echo "Item: Tea x 2";
+echo "--------------------";`,
+          output: '=== Sunrise Cafe ===\nItem: Tea x 2\n--------------------',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-$service = "api";
-$passed = 18;
-$total = 20;
-$pct = ($passed / $total) * 100.0;
-println("Service: $service");
-println(sprintf("Passed: %d/%d (%.1f%%)", $passed, $total, $pct));`,
-      python: `service = "api"
-passed = 18
-total = 20
-pct = (passed / total) * 100.0
-print(f"Service: {service}")
-print(f"Passed: {passed}/{total} ({pct:.1f}%)")`,
-      php: `<?php
-$service = "api";
-$passed = 18;
-$total = 20;
-$pct = ($passed / $total) * 100.0;
-echo "Service: $service\\n";
-echo sprintf("Passed: %d/%d (%.1f%%)\\n", $passed, $total, $pct);`,
-      note: 'All three scripts look nearly identical; the difference is that HolyPHP compiles the banner to a standalone binary with `hphp build`.',
-    },
+    miniAppSteps: [
+      'Keep the starting variables in the top section (`$drinkName`, `$pricePerCup`, `$cupCount`, `$tipAmount`).',
+      'Calculate `$subtotal` by multiplying `$pricePerCup` by `$cupCount`.',
+      'Calculate `$finalTotal` by adding `$tipAmount` to `$subtotal`.',
+      'Print the receipt header, the item line, the subtotal, the tip, and `Total: 15.5` (with decimals matching `4.5 * 3 + 2.0`).',
+    ],
     exercise: {
       id: 'u01-l04',
-      filename: 'status.hphp',
-      goal: 'Compute `$passed` as `$total - $failed` and `$pct` as `($passed / $total) * 100.0`, then print the banner ending with `Passed: 18/20 (90.0%)`.',
+      filename: 'cafe_receipt.hphp',
+      goal: 'Finish the calculations so the receipt prints the item line, `Subtotal: 13.5`, `Tip: 2`, and `Total: 15.5`.',
       starterCode: `<?php
-$service = "billing-api";
-$total = 20;
-$failed = 2;
-$passed = 0;
-$pct = 0.0;
-println("Service: $service");
-println(sprintf("Passed: %d/%d (%.1f%%)", $passed, $total, $pct));`,
+
+// 1. Order details.
+$drinkName = "Latte";
+$pricePerCup = 4.5;
+$cupCount = 3;
+$tipAmount = 2.0;
+
+// 2. Calculations (replace the 0s with real math).
+$subtotal = 0.0;
+$finalTotal = 0.0;
+
+// 3. Receipt output.
+echo "=== Sunrise Cafe ===";
+echo "Item: $drinkName x $cupCount";
+echo "--------------------";
+echo "Subtotal: $subtotal";
+echo "Tip: $tipAmount";
+echo "Total: $finalTotal";`,
       solutionCode: `<?php
-$service = "billing-api";
-$total = 20;
-$failed = 2;
-$passed = $total - $failed;
-$pct = ($passed / $total) * 100.0;
-println("Service: $service");
-println(sprintf("Passed: %d/%d (%.1f%%)", $passed, $total, $pct));`,
-      expectedOutput: 'Service: billing-api\nPassed: 18/20 (90.0%)',
-      sampleOutput: 'Service: billing-api\nPassed: 0/20 (0.0%)',
-      hint: 'Assign `$passed = $total - $failed;` and `$pct = ($passed / $total) * 100.0;`.',
+
+// 1. Order details.
+$drinkName = "Latte";
+$pricePerCup = 4.5;
+$cupCount = 3;
+$tipAmount = 2.0;
+
+// 2. Calculations.
+$subtotal = $pricePerCup * $cupCount;
+$finalTotal = $subtotal + $tipAmount;
+
+// 3. Receipt output.
+echo "=== Sunrise Cafe ===";
+echo "Item: $drinkName x $cupCount";
+echo "--------------------";
+echo "Subtotal: $subtotal";
+echo "Tip: $tipAmount";
+echo "Total: $finalTotal";`,
+      expectedOutput: 'Subtotal: 13.5\nTip: 2\nTotal: 15.5',
+      sampleOutput: '=== Sunrise Cafe ===\nItem: Latte x 3\n--------------------\nSubtotal: 0\nTip: 2\nTotal: 0',
+      hint: 'Set `$subtotal = $pricePerCup * $cupCount;` and `$finalTotal = $subtotal + $tipAmount;`.',
     },
+    solutionWalkthrough: [
+      'Grouping the program into three labeled sections (Order details, Calculations, Receipt output) makes it easy to scan at a glance.',
+      '`$pricePerCup * $cupCount` multiplies `4.5 * 3` to get `13.5` and saves it in `$subtotal`.',
+      '`$subtotal + $tipAmount` adds `13.5 + 2.0` to get `15.5` and saves it in `$finalTotal`.',
+      'Every `echo` line uses full, readable variable names inside double quotes so the final receipt reads like plain English.',
+    ],
     quiz: {
       id: 'u01-q4',
-      question: 'Which command checks types and syntax without running the program or emitting a binary?',
-      options: ['hphp run', 'hphp check', 'hphp build'],
-      answer: 1,
+      question: 'If a customer orders 5 lattes instead of 3, how many lines in our receipt program do you need to change?',
+      options: [
+        'Just 1 line (`$cupCount = 5;`) — the math updates automatically.',
+        'Every single `echo` line at the bottom.',
+        'You have to rewrite the whole file from scratch.',
+      ],
+      answer: 0,
       explanation:
-        '`hphp check` runs the front-end parser and type checker only, making it the fastest way to verify a file.',
+        'Because `$subtotal` and `$finalTotal` are calculated from `$cupCount`, changing that single input updates the whole receipt automatically.',
     },
   },
 ];

@@ -1,1 +1,0 @@
-import{r as e}from"./index.BSQ5xiZn.js";import{a as t}from"./appStore.D3j4FUVC.js";function s(){return e.useEffect(()=>{t.init()},[]),e.useSyncExternalStore(t.subscribe,t.getSnapshot,t.getSnapshot)}export{s as u};

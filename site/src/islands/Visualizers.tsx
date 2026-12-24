@@ -1,37 +1,43 @@
 import React, { useState } from 'react';
 import { ArrowRight, CheckCircle2, AlertTriangle, Plus, Minus } from 'lucide-react';
+import HphpCodeBlock from '@/editor/HphpCodeBlock';
 
 export function CompilationPipelineVisualizer() {
   const stages = [
     {
       name: 'Source',
       cmd: 'main.hphp',
-      desc: 'Plain UTF-8 source using familiar PHP syntax. Opening <?hphp tags are optional.',
+      desc: 'Plain UTF-8 HolyPHP source code that you write and read.',
       snippet: 'function add(int $a, int $b): int {\n    return $a + $b;\n}',
+      isCode: true,
     },
     {
       name: 'Lex & Parse',
       cmd: 'AST',
-      desc: 'Turns characters into tokens and a typed abstract syntax tree, catching syntax errors immediately.',
+      desc: 'Turns characters into tokens and a structured tree, catching typos and missing semicolons immediately.',
       snippet: 'FnDecl("add", params=[a:int, b:int], ret=int)\n  └─ Return(Binary(Add, Var("a"), Var("b")))',
+      isCode: false,
     },
     {
       name: 'Type & Borrow Check',
       cmd: 'hphp check',
-      desc: 'Verifies type compatibility, single ownership moves, and shared-XOR-mutable borrowing before codegen.',
+      desc: 'Verifies that every value has a matching type and that memory ownership rules have no conflicts.',
       snippet: 'OK: add(int, int): int\nOK: 0 borrow conflicts, 0 use-after-move errors',
+      isCode: false,
     },
     {
       name: 'Native Codegen',
       cmd: '--emit=ir / asm',
-      desc: 'Emits native x86-64 machine code directly to a standalone executable without GCC.',
+      desc: 'Translates your code straight into real CPU machine instructions without an interpreter or GCC.',
       snippet: 'add:\n    leaq (%rdi,%rsi), %rax\n    ret',
+      isCode: false,
     },
     {
       name: 'Binary',
       cmd: 'ld → ./app',
-      desc: 'Links your object file with the embedded static runtime into one standalone native executable.',
-      snippet: '$ ./app\n42   (no VM, no interpreter, ~14 ms build)',
+      desc: 'Bundles your machine code with the small static runtime into one fast standalone executable.',
+      snippet: '$ ./app\n42   (runs straight on your CPU)',
+      isCode: false,
     },
   ];
   const [idx, setIdx] = useState(0);
@@ -64,7 +70,11 @@ export function CompilationPipelineVisualizer() {
           <code className="text-[11px] px-2 py-0.5 rounded" style={{ background: 'var(--raised)', color: 'var(--cyan)' }}>{s.cmd}</code>
         </div>
         <p className="text-xs mb-3 m-0" style={{ color: 'var(--secondary)' }}>{s.desc}</p>
-        <pre className="m-0 mt-2 p-3 rounded text-xs font-code overflow-x-auto" style={{ background: 'var(--bg)', color: 'var(--text)' }}>{s.snippet}</pre>
+        {s.isCode ? (
+          <HphpCodeBlock code={s.snippet} showCopy={false} showLineNumbers={false} compact />
+        ) : (
+          <pre className="m-0 mt-2 p-3 rounded text-xs font-code overflow-x-auto" style={{ background: 'var(--bg)', color: 'var(--text)' }}>{s.snippet}</pre>
+        )}
       </div>
     </div>
   );
@@ -119,7 +129,7 @@ export function OwnershipMoveVisualizer() {
           <div className="text-xs font-semibold mt-1" style={{ color: s.bColor }}>{s.bState}</div>
         </div>
       </div>
-      <pre className="p-2.5 rounded text-xs font-code mb-2 m-0" style={{ background: 'var(--bg)', color: s.ok ? 'var(--text)' : 'var(--error)' }}>{s.code}</pre>
+      <HphpCodeBlock code={s.code} showCopy={false} showLineNumbers={false} compact />
       <p className="text-xs mb-3 mt-2" style={{ color: 'var(--secondary)' }}>{s.note}</p>
       <div className="flex items-center justify-between">
         <button

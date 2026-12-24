@@ -1,531 +1,480 @@
 import type { Lesson } from './types';
 
+const UNIT_SUMMARY =
+  'Turn your code into standalone native programs, organize multi-file projects, verify behavior with tests, share data using JSON, and build a Task Tracker.';
+
 export const unit06: Lesson[] = [
   {
     unitSlug: '06-packages-apps',
     unitNum: 6,
-    unitTitle: 'Packages & Applications',
-    unitSummary:
-      'Scaffold real projects with hphp.yaml, verify behavior with the bundled testing library, exchange JSON and CLI output, and assemble a complete task tracker.',
+    unitTitle: 'Real Programs & Data',
+    unitSummary: UNIT_SUMMARY,
     slug: '01-projects-and-imports',
     lessonNum: 1,
-    title: 'Projects and Imports',
+    title: 'From One File to a Real Program',
     summary:
-      'Create structured projects with hphp create, manage dependencies in hphp.yaml, and import bundled libraries with zero setup.',
-    duration: '8 min',
+      'Now that you know how to write HolyPHP, see how it compiles straight into a fast standalone app on your own computer.',
+    whyItMatters:
+      'So far you have run code right inside your browser. When you install HolyPHP on your computer, you can split large apps into multiple files and build a single fast executable you can double-click or share.',
+    duration: '6 min',
+    visualizer: 'compilation-pipeline',
     explanation: [
       {
-        heading: 'Project layout and hphp.yaml',
+        heading: 'How your code becomes a native program',
         paragraphs: [
-          'Single scripts run directly with `hphp run app.hphp`. Once a program grows past one file or needs dependencies, scaffold a project folder with `hphp create my-app` (templates: `console`, `web`, `lib`, `empty`).',
-          'A project folder is anchored by `hphp.yaml` (manifest of entry point, metadata, and dependency constraints) and `hphp.lock` (resolved versions). Inside that folder, `hphp run`, `hphp build`, `hphp check`, and `hphp test` automatically pick up the project entry and tests.'
+          'Computers cannot read English-like code directly — their processor (CPU) only understands simple binary instructions called *machine code*. HolyPHP translates your `.hphp` files straight into real machine code so your app starts instantly with no extra runtime needed.',
+          'Click through the stages in the diagram above to watch source code travel all the way to a finished executable.',
         ],
-        bullets: [
-          '`hphp create demo -t console --yes` creates a runnable CLI project non-interactively.',
-          '`hphp install <pkg>` adds a dependency to `hphp.yaml` and updates `hphp.lock` (`--dev` for dev dependencies).',
-          '`hphp deps`, `hphp update`, and `hphp remove <pkg>` manage installed packages.'
-        ]
       },
       {
-        heading: 'Bundled libraries vs registry packages',
+        heading: 'Three everyday commands on your computer',
         paragraphs: [
-          'Nine essential libraries are embedded directly in the `hphp` compiler binary: `http`, `async`, `testing`, `cli`, `thread`, `dotenv`, `websocket`, `html`, and `ide`. Any file can load them with `import "cli";` or `import "testing";` — even outside a project folder.',
-          'All other official or community libraries (such as `csv`, `yaml`, or `test`) live on the package registry and must be installed first with `hphp install <pkg>`.'
+          'Once you install the `hphp` command-line tool locally, three simple commands cover almost everything:',
         ],
         bullets: [
-          'Bundled imports (`import "cli";`, `import "testing";`) work offline with zero downloads.',
-          'Local source files import by path relative to the project.',
-          'Run `hphp pkg search <query>` to discover registry packages before installing.'
-        ]
-      }
-    ],
-    comparisons: {
-      holyphp: `// CLI workflow
-// hphp create tracker -t console --yes
-// hphp install csv
-// hphp run
-// hphp test
+          '`hphp run app.hphp` — compiles and runs your program right away.',
+          '`hphp build app.hphp -o app` — saves a standalone executable file you can run anytime.',
+          '`hphp check app.hphp` — quickly checks for typos, type errors, or ownership conflicts without running your code.',
+        ],
+      },
+      {
+        heading: 'Splitting code into separate files with import',
+        paragraphs: [
+          'When a program grows past a couple of hundred lines, putting related functions in their own file keeps everything calm and organized. Use `import "./helpers.hphp";` to pull another file\'s functions and classes into your main file.',
+          'A project folder also uses a small `hphp.yaml` file to remember the project name, entry file, and installed packages.',
+        ],
+        codeExample: {
+          caption: 'A tidy multi-file entry point',
+          code: `<?php
 
-<?php
-import "cli";
-$args = cli_parse(["build", "--out=dist", "-v"]);
-println($args->arg(0) . " -> " . $args->get("out", "build"));`,
-      python: `# CLI workflow
-# uv init tracker
-# uv add click
-# uv run python main.py
-# uv run pytest`,
-      php: `// CLI workflow
-// composer init
-// composer require symfony/console
-// php bin/app.php
-// ./vendor/bin/phpunit`,
-      note: 'HolyPHP replaces separate runtime, package manager, formatter, and test runner tools with a single `hphp` binary.'
-    },
+// On your computer, you can split helpers into another file:
+// import "./math_helpers.hphp";
+
+function formatVersion(string $appName, string $version): string {
+    return "$appName v$version";
+}
+
+echo formatVersion("My First App", "1.0");`,
+          output: 'My First App v1.0',
+        },
+      },
+    ],
     exercise: {
       id: 'u06-l01',
-      filename: 'cli_import.hphp',
-      goal: 'Import the bundled `cli` library, parse `["deploy", "--env=prod", "-v"]` with `cli_parse`, and print the command, environment, and verbose flag state.',
+      filename: 'project_info.hphp',
+      goal: 'Complete `buildBanner()` so it returns `Project: Notes (v2.0)` and print it.',
       starterCode: `<?php
-// TODO: import the bundled "cli" library
 
-// TODO: parse ["deploy", "--env=prod", "-v"] with cli_parse(...)
-$cmd = "";
-$env = "";
-$verbose = false;
+function buildBanner(string $name, string $version): string {
+    return "";
+}
 
-println("cmd={$cmd} env={$env} verbose=" . ($verbose ? "yes" : "no"));
-`,
+echo buildBanner("Notes", "2.0");`,
       solutionCode: `<?php
-import "cli";
 
-$args = cli_parse(["deploy", "--env=prod", "-v"]);
-$cmd = $args->arg(0, "help");
-$env = $args->get("env", "dev");
-$verbose = $args->has("v");
+function buildBanner(string $name, string $version): string {
+    return "Project: $name (v$version)";
+}
 
-println("cmd={$cmd} env={$env} verbose=" . ($verbose ? "yes" : "no"));
-`,
-      expectedOutput: 'cmd=deploy env=prod verbose=yes',
-      sampleOutput: 'cmd= env= verbose=no',
-      hint: 'Add `import "cli";`, call `$args = cli_parse(["deploy", "--env=prod", "-v"]);`, then read `$args->arg(0, "help")`, `$args->get("env", "dev")`, and `$args->has("v")`.'
+echo buildBanner("Notes", "2.0");`,
+      expectedOutput: 'Project: Notes (v2.0)',
+      sampleOutput: '',
+      hint: 'Return `"Project: $name (v$version)"` inside `buildBanner()`.',
     },
+    solutionWalkthrough: [
+      '`buildBanner()` combines the project name and version string into a single consistent label.',
+      'In a real project folder, helper functions like this live in their own file and get imported with `import`.',
+    ],
     quiz: {
       id: 'u06-q1',
-      question: 'Which library is bundled inside the `hphp` binary and works without running `hphp install`?',
+      question: 'Which command saves a standalone executable you can share or run later without compiling again?',
       options: [
-        '`testing` (`import "testing";`)',
-        '`test` (`import "test";` with `assert_eq`)',
-        'Every package on the community registry'
+        '`hphp build app.hphp -o app`',
+        '`hphp check app.hphp`',
+        '`echo "build";`',
       ],
       answer: 0,
-      explanation: 'Nine libraries — including `testing`, `cli`, `http`, and `async` — are embedded in the `hphp` binary. `test` is a separate registry package installed via `hphp install test`.'
-    }
+      explanation:
+        '`hphp build` writes a native executable file to disk so it can be run directly anytime.',
+    },
   },
   {
     unitSlug: '06-packages-apps',
     unitNum: 6,
-    unitTitle: 'Packages & Applications',
-    unitSummary:
-      'Scaffold real projects with hphp.yaml, verify behavior with the bundled testing library, exchange JSON and CLI output, and assemble a complete task tracker.',
+    unitTitle: 'Real Programs & Data',
+    unitSummary: UNIT_SUMMARY,
     slug: '02-testing-library',
     lessonNum: 2,
-    title: 'Testing Library',
+    title: 'Proving Your Code Works (Automated Tests)',
     summary:
-      'Write fast, readable unit tests using the bundled testing library and run them with hphp test.',
-    duration: '8 min',
+      'Write small self-checking tests so your program catches bugs for you automatically every time you edit it.',
+    whyItMatters:
+      'Changing one line of code can accidentally break something three features away. Automated tests re-check every promise in milliseconds so you can improve your code with confidence.',
+    duration: '6 min',
     explanation: [
       {
-        heading: 'Zero-install unit tests with import "testing"',
+        heading: 'What is a test?',
         paragraphs: [
-          'The bundled `testing` library gives you a `Test` runner class designed for `hphp test`. Instantiate `$t = new Test("suite name");`, record assertions, and finish with `$t->done();`.',
-          'Each assertion prints `ok` or `FAIL` with expected and actual values so `hphp test -v` points straight at regressions. When any check fails, `$t->done()` exits with status code `1` so CI and `hphp test` mark the file failed.'
+          'A **test** is just a tiny piece of code that runs your function with a known input and checks whether the output matches what you expect. If it matches, it prints `PASS`; if not, it prints `FAIL` loudly so you catch the mistake right away.',
         ],
-        bullets: [
-          '`$t->equal($actual, $expected, "label")` checks loose equality (`==`), including arrays.',
-          '`$t->same($actual, $expected, "label")` checks strict equality (`===`) including type.',
-          '`$t->isTrue`, `$t->isFalse`, `$t->contains`, `$t->near`, `$t->count`, `$t->throws`, and `$t->noThrow` cover common cases.'
-        ],
-        codeNote:
-          'Need standalone `assert_eq()` helpers instead of the `Test` class? Install the separate registry package with `hphp install test` and use `import "test";`.'
-      },
-      {
-        heading: 'Organizing tests under tests/*.hphp',
-        paragraphs: [
-          'In a project with `hphp.yaml`, `hphp test` discovers and runs every `tests/*.hphp` file. Pass a substring filter (`hphp test clamp`) to run one area, `--verbose` (`-v`) to stream every `ok`/`FAIL` line, or `--watch` to re-run automatically on file changes.',
-          'Keep assertions small and specific: group related checks with `$t->section("edge cases")` and write labels that explain the expected contract rather than repeating the code.'
-        ]
-      }
-    ],
-    comparisons: {
-      holyphp: `<?php
-import "testing";
+        codeExample: {
+          caption: 'A simple helper that checks your expectations',
+          code: `<?php
+
+function assertEqual(int $actual, int $expected, string $testName): void {
+    if ($actual == $expected) {
+        echo "PASS: $testName";
+    } else {
+        echo "FAIL: $testName (expected $expected, got $actual)";
+    }
+}
 
 function add(int $a, int $b): int {
     return $a + $b;
 }
 
-$t = new Test("math");
-$t->equal(add(2, 3), 5, "adds positive ints");
-$t->same(add(0, 0), 0, "keeps int type");
-$t->done();`,
-      python: `def add(a: int, b: int) -> int:
-    return a + b
-
-def test_math():
-    assert add(2, 3) == 5
-    assert isinstance(add(0, 0), int)`,
-      note: 'Because `testing` is bundled in the compiler, every HolyPHP project can run unit tests before installing a single external package.'
-    },
+assertEqual(add(2, 3), 5, "adds positive numbers");
+assertEqual(add(-1, 1), 0, "handles negative numbers");`,
+          output: 'PASS: adds positive numbers\nPASS: handles negative numbers',
+        },
+        callout: {
+          kind: 'tip',
+          title: 'Test edge cases too',
+          body: 'Do not only test the easy example like `2 + 3`. Always test tricky cases like `0`, negative numbers, or empty lists — that is where real bugs love to hide.',
+        },
+      },
+    ],
     exercise: {
       id: 'u06-l02',
-      filename: 'clamp_test.hphp',
-      goal: 'Implement `clamp(int $v, int $min, int $max): int` and add assertions with `new Test("clamp")` covering below-min, in-range, and above-max values.',
+      filename: 'test_percent.hphp',
+      goal: 'Fix `clampScore()` so scores below `0` become `0` and scores above `100` become `100`, making all three tests print `PASS`.',
       starterCode: `<?php
-import "testing";
 
-function clamp(int $v, int $min, int $max): int {
-    // TODO: clamp $v into [$min, $max]
-    return $v;
+function assertEqual(int $actual, int $expected, string $name): void {
+    if ($actual == $expected) {
+        echo "PASS: $name";
+    } else {
+        echo "FAIL: $name (got $actual)";
+    }
 }
 
-$t = new Test("clamp");
-$t->equal(clamp(5, 0, 10), 5, "keeps in-range value");
-// TODO: assert clamp(-3, 0, 10) == 0 and clamp(15, 0, 10) == 10
-$t->done();
-`,
+function clampScore(int $score): int {
+    return $score;
+}
+
+assertEqual(clampScore(75), 75, "keeps normal score");
+assertEqual(clampScore(-10), 0, "raises negative to 0");
+assertEqual(clampScore(130), 100, "caps above 100");`,
       solutionCode: `<?php
-import "testing";
 
-function clamp(int $v, int $min, int $max): int {
-    if ($v < $min) {
-        return $min;
+function assertEqual(int $actual, int $expected, string $name): void {
+    if ($actual == $expected) {
+        echo "PASS: $name";
+    } else {
+        echo "FAIL: $name (got $actual)";
     }
-    if ($v > $max) {
-        return $max;
-    }
-    return $v;
 }
 
-$t = new Test("clamp");
-$t->equal(clamp(5, 0, 10), 5, "keeps in-range value");
-$t->equal(clamp(-3, 0, 10), 0, "clamps below min");
-$t->equal(clamp(15, 0, 10), 10, "clamps above max");
-$t->done();
-`,
-      expectedOutput: 'clamp: 3 passed, 0 failed',
-      sampleOutput: 'ok   keeps in-range value\n\nclamp: 1 passed, 0 failed',
-      hint: 'Return `$min` when `$v < $min` and `$max` when `$v > $max`, then add two `$t->equal(...)` checks before `$t->done();`.'
+function clampScore(int $score): int {
+    if ($score < 0) {
+        return 0;
+    }
+
+    if ($score > 100) {
+        return 100;
+    }
+
+    return $score;
+}
+
+assertEqual(clampScore(75), 75, "keeps normal score");
+assertEqual(clampScore(-10), 0, "raises negative to 0");
+assertEqual(clampScore(130), 100, "caps above 100");`,
+      expectedOutput: 'PASS: keeps normal score\nPASS: raises negative to 0\nPASS: caps above 100',
+      sampleOutput: 'PASS: keeps normal score\nFAIL: raises negative to 0 (got -10)\nFAIL: caps above 100 (got 130)',
+      hint: 'Add `if ($score < 0) { return 0; }` and `if ($score > 100) { return 100; }` before `return $score;`.',
     },
+    solutionWalkthrough: [
+      'The three tests immediately prove both boundary rules (`< 0` and `> 100`) as well as the normal case (`75`).',
+      'Early returns keep `clampScore()` crystal clear and easy to audit at a glance.',
+      'In local projects, HolyPHP\'s built-in `testing` library and `hphp test` command run whole folders of tests like this.',
+    ],
     quiz: {
       id: 'u06-q2',
-      question: 'What does `$t->done()` do at the end of a `Test` file when one or more assertions failed?',
+      question: 'Why do developers test values like `-10` and `130` instead of only `75`?',
       options: [
-        'Silently ignores failures and returns `true`',
-        'Prints the summary and exits with code `1` so `hphp test` fails',
-        'Retries the failing assertions three times'
+        'Bugs most often happen at boundaries and unexpected inputs.',
+        'Because `75` cannot be tested in HolyPHP.',
+        'To make the program file larger.',
       ],
-      answer: 1,
-      explanation: '`done()` prints `name: X passed, Y failed` and calls `exit(1)` whenever `$this->failed > 0`, allowing `hphp test` and CI pipelines to detect failures.'
-    }
+      answer: 0,
+      explanation:
+        'Edge cases catch missing checks before real users ever encounter them.',
+    },
   },
   {
     unitSlug: '06-packages-apps',
     unitNum: 6,
-    unitTitle: 'Packages & Applications',
-    unitSummary:
-      'Scaffold real projects with hphp.yaml, verify behavior with the bundled testing library, exchange JSON and CLI output, and assemble a complete task tracker.',
+    unitTitle: 'Real Programs & Data',
+    unitSummary: UNIT_SUMMARY,
     slug: '03-json-and-io',
     lessonNum: 3,
-    title: 'JSON and Output',
+    title: 'Saving & Sharing Data (JSON)',
     summary:
-      'Decode and encode structured JSON payloads, format readable terminal output, and understand HolyPHP\'s I/O primitives.',
-    duration: '8 min',
+      'Turn maps and lists into a universal text format that websites, phones, and servers can all read.',
+    whyItMatters:
+      'Variables vanish when a program stops. To save data or send it over the internet to another app, you convert it into a neat text format called **JSON**.',
+    duration: '6 min',
     explanation: [
       {
-        heading: 'Round-tripping JSON with json_decode and json_encode',
+        heading: 'What JSON looks like',
         paragraphs: [
-          '`json_decode($raw)` parses JSON objects into associative maps, JSON arrays into lists, and scalars into matching HolyPHP values (returning `null` on invalid JSON). The optional second `$assoc` parameter from PHP is accepted and ignored — objects always decode as maps.',
-          '`json_encode($value, $flags)` serializes arrays, maps, and scalars back to JSON. Combine formatting flags with `|`: `JSON_PRETTY_PRINT`, `JSON_UNESCAPED_SLASHES`, `JSON_NUMERIC_CHECK`, and `JSON_FORCE_OBJECT`.'
+          'JSON looks almost identical to the maps and lists you already learned in Unit 04! Turning a map or list into JSON text is called `json_encode()`. Reading JSON text back into data is called `json_decode()`.',
         ],
-        bullets: [
-          'Guard decoded payloads before indexing deeply: check `$data !== null`.',
-          'Use `JSON_UNESCAPED_SLASHES` when printing URLs or file paths cleanly.',
-          'Combine `JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES` for human-readable CLI output.'
-        ]
-      },
-      {
-        heading: 'Terminal formatting and file I/O',
-        paragraphs: [
-          'For command-line tools, pair `println` and `sprintf` with bundled `cli` helpers like `cli_table($headers, $rows)` and `cli_progress($done, $total)`. Use `input()` for interactive stdin prompts when running directly in a terminal.',
-          'For local persistence, HolyPHP also ships `file_get_contents`, `file_put_contents`, and built-in SQLite helpers — ideal for small CLI utilities that store state on disk.'
-        ],
-        bullets: [
-          '`sprintf("%-8s %3d%%", $label, $pct)` aligns fixed-width columns.',
-          '`cli_table(["name", "status"], $rows)` renders clean ASCII tables with zero external packages.',
-          'Keep JSON serialization pure so business logic can be unit-tested without touching the filesystem.'
-        ]
-      }
-    ],
-    comparisons: {
-      holyphp: `<?php
-$raw = '{"app":"holyphp","port":8080,"tags":["cli","fast"]}';
-$cfg = json_decode($raw);
-if ($cfg !== null) {
-    $cfg["env"] = "prod";
-    println(json_encode($cfg, JSON_UNESCAPED_SLASHES));
-}`,
-      python: `import json
+        codeExample: {
+          caption: 'Converting a map to JSON text and back again',
+          code: `<?php
 
-raw = '{"app":"holyphp","port":8080,"tags":["cli","fast"]}'
-cfg = json.loads(raw)
-cfg["env"] = "prod"
-print(json.dumps(cfg, separators=(",", ":")))`,
-      php: `<?php
-$raw = '{"app":"holyphp","port":8080,"tags":["cli","fast"]}';
-$cfg = json_decode($raw, true);
-if ($cfg !== null) {
-    $cfg["env"] = "prod";
-    echo json_encode($cfg, JSON_UNESCAPED_SLASHES), "\\n";
-}`,
-      note: 'In HolyPHP, `json_decode` always returns maps for JSON objects, so you do not need PHP\'s second `true` flag.'
-    },
+$profile = [
+    "name" => "Mia",
+    "level" => 5,
+];
+
+$jsonText = json_encode($profile);
+echo "As JSON: $jsonText";
+
+$loaded = json_decode($jsonText, true);
+echo "Loaded name: " . $loaded["name"];`,
+          output: 'As JSON: {"name":"Mia","level":5}\nLoaded name: Mia',
+        },
+        callout: {
+          kind: 'why',
+          title: 'Why pass `true` to json_decode?',
+          body: 'Passing `true` as the second input tells HolyPHP to turn JSON objects back into regular key-value maps so you can read fields cleanly with `$loaded["name"]`.',
+        },
+      },
+    ],
     exercise: {
       id: 'u06-l03',
-      filename: 'config_json.hphp',
-      goal: 'Decode the JSON string, raise `retries` to `3`, add `"url" => "https://holyphp.org/docs"`, and print compact JSON with unescaped slashes.',
+      filename: 'json_roundtrip.hphp',
+      goal: 'Encode `$settings` into JSON with `json_encode()`, decode it back into `$parsed` with `json_decode(..., true)`, and print `Theme: dark`.',
       starterCode: `<?php
-$raw = '{"service":"sync","retries":1}';
 
-// TODO: decode $raw into $cfg
-$cfg = [];
+$settings = [
+    "theme" => "dark",
+    "notifications" => true,
+];
 
-// TODO: set retries to 3 and url to "https://holyphp.org/docs"
+$jsonText = json_encode($settings);
+echo "Saved: $jsonText";
 
-// TODO: encode with JSON_UNESCAPED_SLASHES
-println("");
-`,
+// Decode $jsonText back into a map and print the theme.
+echo "Theme: unknown";`,
       solutionCode: `<?php
-$raw = '{"service":"sync","retries":1}';
 
-$cfg = json_decode($raw);
-if ($cfg !== null) {
-    $cfg["retries"] = 3;
-    $cfg["url"] = "https://holyphp.org/docs";
-    println(json_encode($cfg, JSON_UNESCAPED_SLASHES));
-}
-`,
-      expectedOutput: '{"service":"sync","retries":3,"url":"https://holyphp.org/docs"}',
-      sampleOutput: '',
-      hint: 'Call `$cfg = json_decode($raw);`, update `$cfg["retries"]` and `$cfg["url"]`, and print `json_encode($cfg, JSON_UNESCAPED_SLASHES)`.'
+$settings = [
+    "theme" => "dark",
+    "notifications" => true,
+];
+
+$jsonText = json_encode($settings);
+echo "Saved: $jsonText";
+
+$parsed = json_decode($jsonText, true);
+echo "Theme: " . $parsed["theme"];`,
+      expectedOutput: 'Saved: {"theme":"dark","notifications":true}\nTheme: dark',
+      sampleOutput: 'Saved: {"theme":"dark","notifications":true}\nTheme: unknown',
+      hint: 'Write `$parsed = json_decode($jsonText, true);` and print `"Theme: " . $parsed["theme"];`.',
     },
+    solutionWalkthrough: [
+      '`json_encode($settings)` converts the map into a single universal text string.',
+      '`json_decode($jsonText, true)` reconstructs the map from that text string.',
+      'Reading `$parsed["theme"]` proves the data survived the round trip intact.',
+    ],
     quiz: {
       id: 'u06-q3',
-      question: 'Which flag keeps `https://example.com/a` from being escaped as `https:\\/\\/example.com\\/a` in `json_encode`?',
+      question: 'What is JSON mainly used for?',
       options: [
-        '`JSON_PRETTY_PRINT`',
-        '`JSON_UNESCAPED_SLASHES`',
-        '`JSON_FORCE_OBJECT`'
+        'Representing structured data as text so apps can save it or send it between computers.',
+        'Painting colors on a monitor.',
+        'Replacing the computer\'s CPU.',
       ],
-      answer: 1,
-      explanation: '`JSON_UNESCAPED_SLASHES` leaves forward slashes literal, which makes URLs and paths much easier to read in CLI output.'
-    }
+      answer: 0,
+      explanation:
+        'JSON is a lightweight, universal text format shared across almost every programming language and web API.',
+    },
   },
   {
     unitSlug: '06-packages-apps',
     unitNum: 6,
-    unitTitle: 'Packages & Applications',
-    unitSummary:
-      'Scaffold real projects with hphp.yaml, verify behavior with the bundled testing library, exchange JSON and CLI output, and assemble a complete task tracker.',
+    unitTitle: 'Real Programs & Data',
+    unitSummary: UNIT_SUMMARY,
     slug: '04-capstone-task-tracker',
     lessonNum: 4,
-    title: 'Capstone: Task Tracker',
+    title: 'Final Mini-App: Complete Task Tracker',
     summary:
-      'Combine enums, classes, match, array pipelines, JSON encoding, and bundled testing assertions into a working task tracker report.',
+      'Bring together everything you learned across all 6 units to build a clean, self-tested Task Tracker with JSON export.',
+    whyItMatters:
+      'You started this book learning how to print `Hello World`. Now you can model real tasks with classes, store them in a list, count progress with loops, export them as JSON, and verify your math with a test!',
     duration: '12 min',
+    isMiniApp: true,
     explanation: [
       {
-        heading: 'Designing a small, testable domain model',
+        heading: 'Blueprint of our Task Tracker',
         paragraphs: [
-          'Good CLI programs separate data modeling from output formatting. In this capstone, `enum TaskStatus` restricts each task to `Todo`, `Doing`, or `Done`, `class Task` holds the typed fields, and `status_label()` maps the enum with `match`.',
-          'Converting a `Task` into a plain map via `to_record()` keeps `json_encode` trivial and decoupled from class internals.'
+          'Every concept from the book plays a clear role in this mini-app:',
         ],
         bullets: [
-          'Use `enum TaskStatus` + `match` so invalid statuses cannot exist.',
-          'Expose `pub function is_done(): bool` so filtering reads like English.',
-          'Return a plain map from `to_record()` for clean JSON output.'
-        ]
+          '**Class (`Task`)** — stores a `$title` (`string`) and `$done` (`bool`) with a `markDone()` method.',
+          '**List (`$tasks`)** — holds all `Task` items in order.',
+          '**Function (`countCompleted`)** — loops through the list and counts how many tasks are done.',
+          '**JSON export (`json_encode`)** — saves a summary report ready to share or store.',
+          '**Self-test** — proves the completed count matches `2` automatically.',
+        ],
       },
-      {
-        heading: 'Aggregating stats and verifying invariants',
-        paragraphs: [
-          'Once tasks are modeled, summary functions become short pipelines: count completed items with `array_filter`, compute `completion_percent(int $done, int $total): int` guarding against division by zero, and encode the summary map with `json_encode`.',
-          'Finishing with a compact `new Test("tracker")` check verifies the empty-list edge case and exact report numbers right alongside the output.'
-        ],
-        bullets: [
-          'Guard `if ($total <= 0) { return 0; }` before dividing.',
-          'Use `intval(($done * 100) / $total)` for deterministic integer percentages.',
-          'Verify both the normal report and the `0/0` edge case with `$t->equal(...)`.'
-        ]
-      }
     ],
-    comparisons: {
-      holyphp: `<?php
-enum TaskStatus {
-    Todo;
-    Done;
-}
-
-class Task {
-    pub string $title = "";
-    pub TaskStatus $status = TaskStatus::Todo;
-
-    pub function __construct(string $title, TaskStatus $status) {
-        $this->title = $title;
-        $this->status = $status;
-    }
-
-    pub function is_done(): bool {
-        return $this->status == TaskStatus::Done;
-    }
-}`,
-      python: `from dataclasses import dataclass
-from enum import Enum
-
-class TaskStatus(Enum):
-    TODO = "todo"
-    DONE = "done"
-
-@dataclass
-class Task:
-    title: str
-    status: TaskStatus
-
-    def is_done(self) -> bool:
-        return self.status == TaskStatus.DONE`,
-      note: 'In HolyPHP, the same single-file model compiles to a fast native binary and runs self-checks through the bundled `testing` library.'
-    },
+    miniAppSteps: [
+      'Finish `Task::markDone(): void` by setting `$this->done = true;`.',
+      'Finish `countCompleted([Task] $tasks): int` by looping with `foreach` and counting tasks where `$task->done` is `true`.',
+      'Mark the first two tasks complete, print the full checklist (`[x]` / `[ ]`), print the summary JSON, and verify `PASS: completed count is 2`.',
+    ],
     exercise: {
       id: 'u06-l04',
       filename: 'task_tracker.hphp',
-      goal: 'Complete `status_label` and `completion_percent`, emit the JSON summary line for the 4 sample tasks, and pass all `Test` assertions.',
+      goal: 'Complete `markDone()` and `countCompleted()` so 2 of 3 tasks show `[x]`, JSON prints `"done":2`, and the self-test prints `PASS: completed count is 2`.',
       starterCode: `<?php
-import "testing";
-
-enum TaskStatus {
-    Todo;
-    Doing;
-    Done;
-}
 
 class Task {
-    pub string $title = "";
-    pub TaskStatus $status = TaskStatus::Todo;
+    public string $title;
+    public bool $done;
 
-    pub function __construct(string $title, TaskStatus $status) {
+    public function __construct(string $title) {
         $this->title = $title;
-        $this->status = $status;
+        $this->done = false;
     }
 
-    pub function is_done(): bool {
-        return $this->status == TaskStatus::Done;
+    public function markDone(): void {
+        // Mark this task as finished.
     }
 }
 
-function status_label(TaskStatus $s): string {
-    // TODO: return "todo", "doing", or "done" using match
-    return "todo";
+function countCompleted([Task] $tasks): int {
+    $completed = 0;
+
+    foreach ($tasks as $task) {
+        // Increase $completed when $task->done is true.
+    }
+
+    return $completed;
 }
 
-function completion_percent(int $done, int $total): int {
-    // TODO: return 0 when $total <= 0, else intval(($done * 100) / $total)
-    return 0;
+$first = new Task("Learn variables");
+$second = new Task("Write functions");
+$third = new Task("Build an app");
+
+$first->markDone();
+$second->markDone();
+
+$tasks = [$first, $second, $third];
+
+echo "=== Task Tracker ===";
+foreach ($tasks as $task) {
+    $box = $task->done ? "[x]" : "[ ]";
+    echo "$box " . $task->title;
 }
 
-$tasks = [
-    new Task("Design schema", TaskStatus::Done),
-    new Task("Write parser", TaskStatus::Done),
-    new Task("Add CLI flags", TaskStatus::Doing),
-    new Task("Publish release", TaskStatus::Todo),
-];
-
-$doneTasks = array_filter($tasks, fn(Task $task): bool => $task->is_done());
-$total = count($tasks);
-$done = count($doneTasks);
-$pct = completion_percent($done, $total);
+$doneCount = countCompleted($tasks);
+$totalCount = count($tasks);
 
 $report = [
-    "total" => $total,
-    "done" => $done,
-    "percent" => $pct,
-    "next" => status_label($tasks[2]->status),
+    "done" => $doneCount,
+    "total" => $totalCount,
 ];
-println(json_encode($report));
+echo "JSON: " . json_encode($report);
 
-$t = new Test("tracker");
-$t->equal($pct, 50, "half complete");
-$t->equal(completion_percent(0, 0), 0, "empty list is 0 percent");
-$t->equal(status_label(TaskStatus::Doing), "doing", "doing label");
-$t->done();
-`,
+if ($doneCount == 2) {
+    echo "PASS: completed count is 2";
+} else {
+    echo "FAIL: expected 2, got $doneCount";
+}`,
       solutionCode: `<?php
-import "testing";
-
-enum TaskStatus {
-    Todo;
-    Doing;
-    Done;
-}
 
 class Task {
-    pub string $title = "";
-    pub TaskStatus $status = TaskStatus::Todo;
+    public string $title;
+    public bool $done;
 
-    pub function __construct(string $title, TaskStatus $status) {
+    public function __construct(string $title) {
         $this->title = $title;
-        $this->status = $status;
+        $this->done = false;
     }
 
-    pub function is_done(): bool {
-        return $this->status == TaskStatus::Done;
+    public function markDone(): void {
+        $this->done = true;
     }
 }
 
-function status_label(TaskStatus $s): string {
-    return match ($s) {
-        TaskStatus::Todo => "todo",
-        TaskStatus::Doing => "doing",
-        TaskStatus::Done => "done",
-    };
-}
+function countCompleted([Task] $tasks): int {
+    $completed = 0;
 
-function completion_percent(int $done, int $total): int {
-    if ($total <= 0) {
-        return 0;
+    foreach ($tasks as $task) {
+        if ($task->done) {
+            $completed = $completed + 1;
+        }
     }
-    return intval(($done * 100) / $total);
+
+    return $completed;
 }
 
-$tasks = [
-    new Task("Design schema", TaskStatus::Done),
-    new Task("Write parser", TaskStatus::Done),
-    new Task("Add CLI flags", TaskStatus::Doing),
-    new Task("Publish release", TaskStatus::Todo),
-];
+$first = new Task("Learn variables");
+$second = new Task("Write functions");
+$third = new Task("Build an app");
 
-$doneTasks = array_filter($tasks, fn(Task $task): bool => $task->is_done());
-$total = count($tasks);
-$done = count($doneTasks);
-$pct = completion_percent($done, $total);
+$first->markDone();
+$second->markDone();
+
+$tasks = [$first, $second, $third];
+
+echo "=== Task Tracker ===";
+foreach ($tasks as $task) {
+    $box = $task->done ? "[x]" : "[ ]";
+    echo "$box " . $task->title;
+}
+
+$doneCount = countCompleted($tasks);
+$totalCount = count($tasks);
 
 $report = [
-    "total" => $total,
-    "done" => $done,
-    "percent" => $pct,
-    "next" => status_label($tasks[2]->status),
+    "done" => $doneCount,
+    "total" => $totalCount,
 ];
-println(json_encode($report));
+echo "JSON: " . json_encode($report);
 
-$t = new Test("tracker");
-$t->equal($pct, 50, "half complete");
-$t->equal(completion_percent(0, 0), 0, "empty list is 0 percent");
-$t->equal(status_label(TaskStatus::Doing), "doing", "doing label");
-$t->done();
-`,
-      expectedOutput: '{"total":4,"done":2,"percent":50,"next":"doing"}',
-      sampleOutput: '{"total":4,"done":2,"percent":0,"next":"todo"}\n  FAIL half complete\n       expected 50, got 0\n  ok   empty list is 0 percent\n  FAIL doing label\n       expected "doing", got "todo"\n\ntracker: 1 passed, 2 failed',
-      hint: 'Map all three `TaskStatus` cases in `status_label` with `match`, and return `0` when `$total <= 0` in `completion_percent` before computing `intval(($done * 100) / $total)`.'
+if ($doneCount == 2) {
+    echo "PASS: completed count is 2";
+} else {
+    echo "FAIL: expected 2, got $doneCount";
+}`,
+      expectedOutput: '[x] Learn variables\n[x] Write functions\n[ ] Build an app\nJSON: {"done":2,"total":3}\nPASS: completed count is 2',
+      sampleOutput: '=== Task Tracker ===\n[ ] Learn variables\n[ ] Write functions\n[ ] Build an app\nJSON: {"done":0,"total":3}\nFAIL: expected 2, got 0',
+      hint: 'Set `$this->done = true;` in `markDone()`, and add `if ($task->done) { $completed = $completed + 1; }` inside the `foreach` loop.',
     },
+    solutionWalkthrough: [
+      '`Task` bundles each task\'s title and completion switch (`bool`) together.',
+      '`markDone()` updates `$this->done` cleanly so callers do not have to manipulate fields directly.',
+      '`countCompleted()` loops through every task in `$tasks` and counts how many are finished.',
+      'Finally, `json_encode($report)` creates a shareable summary and the check at the bottom confirms our math equals `2`.',
+    ],
     quiz: {
       id: 'u06-q4',
-      question: 'Why does `completion_percent(int $done, int $total)` check `if ($total <= 0)` before dividing?',
+      question: 'If you add `$third->markDone();`, what will the JSON summary print?',
       options: [
-        'To avoid dividing by zero when a task list is empty',
-        'Because `intval()` rejects positive integers',
-        'Because `json_encode()` cannot serialize `100`'
+        '`{"done":3,"total":3}`',
+        '`{"done":2,"total":3}`',
+        '`{"done":0,"total":4}`',
       ],
       answer: 0,
-      explanation: 'Guarding `$total <= 0` returns `0` cleanly for empty task lists instead of crashing or producing an invalid value.'
-    }
-  }
+      explanation:
+        'All three tasks would have `$done = true`, so `countCompleted()` would return `3` out of `3`.',
+    },
+  },
 ];

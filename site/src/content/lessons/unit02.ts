@@ -1,471 +1,538 @@
 import type { Lesson } from './types';
 
 const UNIT_SUMMARY =
-  'Write predictable logic with static types, explicit casts, strict boolean conditions, match expressions, and loops.';
+  'Understand how computers tell numbers from text, make smart decisions with if/else and match, repeat tasks with loops, and build a Grade Analyzer.';
 
 export const unit02: Lesson[] = [
   {
     unitSlug: '02-types-control',
     unitNum: 2,
-    unitTitle: 'Types & Control Flow',
+    unitTitle: 'Types & Making Decisions',
     unitSummary: UNIT_SUMMARY,
     slug: '01-static-types',
     lessonNum: 1,
-    title: 'Static Types & Casting',
+    title: 'What Is a Type (and Why Computers Care)',
     summary:
-      'Annotate scalar values with colon types, rely on inference elsewhere, and convert between types explicitly.',
+      'Discover how computers store numbers, text, and yes/no answers — and how types protect you from silly mistakes.',
+    whyItMatters:
+      'Deep inside a computer, *everything* is just switches turned off (`0`) or on (`1`). A **type** is the label that tells the computer whether a group of 0s and 1s represents a number, a word, or a true/false answer.',
     duration: '6 min',
     explanation: [
       {
-        heading: 'Four core scalar types',
+        heading: 'The four everyday types',
         paragraphs: [
-          'HolyPHP tracks `int`, `float`, `string`, and `bool` statically. You can rely on inference (`$count = 3;`) or write an explicit annotation with a colon after the variable name (`$count: int = 3;`).',
-          'Explicit annotations shine when initializing an accumulator or documenting the exact contract a block expects.',
+          'Without types, a computer could not tell whether `01000001` means the number `65` or the capital letter `A`. Types solve that problem by giving every value a clear category.',
+          'You only need four basic types to build almost any beginner program:',
         ],
         bullets: [
-          '`$count: int = 3;` — whole numbers.',
-          '`$price: float = 9.5;` — floating-point numbers.',
-          '`$label: string = "item";` — text.',
-          '`$ready: bool = true;` — boolean flags.',
+          '`int` — a whole number with no decimal point, like `7`, `0`, or `-12` (short for *integer*).',
+          '`float` — a number with a decimal point, like `3.5` or `19.99`.',
+          '`string` — plain text wrapped in quotes, like `"hello"` or `"Maya"`.',
+          '`bool` — a simple yes/no switch: either `true` or `false` (named after mathematician George Boole).',
         ],
+        codeExample: {
+          caption: 'Four variables, four different types',
+          code: `<?php
+
+$age = 24;              // int (whole number)
+$heightMeters = 1.75;   // float (decimal number)
+$firstName = "Elena";   // string (text)
+$isMember = true;       // bool (yes or no)
+
+echo "$firstName is $age years old.";
+echo "Height: $heightMeters m";
+echo "Member: " . ($isMember ? "yes" : "no");`,
+          output: 'Elena is 24 years old.\nHeight: 1.75 m\nMember: yes',
+        },
       },
       {
-        heading: 'Type mismatches fail at compile time',
+        heading: 'Why HolyPHP checks types before running',
         paragraphs: [
-          'Once a variable is bound to `int`, assigning `"three"` to it does not silently coerce — the compiler rejects the file with `cannot assign string to int`.',
-          'That strictness prevents subtle bugs where text from a config value or user input accidentally enters arithmetic.',
+          'Imagine asking someone: "What is 5 plus banana?" That makes no sense. In programs, mixing incompatible values — like storing text inside a box meant for a price — is one of the most common sources of bugs.',
+          'HolyPHP remembers the type of every variable the moment you create it. If you accidentally try to put `"twenty"` into `$count` (which started as a whole number), HolyPHP stops and tells you right away before your program ever runs.',
         ],
-        codeNote: '$count: int = "three";\n// error: cannot initialize $count (type int) with string',
+        callout: {
+          kind: 'why',
+          title: 'Errors before running are a good thing',
+          body: 'It can feel annoying when the editor highlights a type mistake, but it is actually saving you time. Fixing a clear message in two seconds beats hunting down a broken bill or crashed app after users see it.',
+        },
       },
       {
-        heading: 'Explicit casts and quick inspection',
+        heading: 'Converting between types on purpose',
         paragraphs: [
-          'Convert between scalar types intentionally using `(int)`, `(float)`, `(string)`, and `(bool)`. When you want to inspect a value while experimenting, `gettype($v)` returns its type name and `var_dump($v)` prints both type and value.',
+          'Sometimes you genuinely *want* to switch a value from one type to another — for example turning a decimal like `9.8` into a whole number `9`. You do that explicitly by writing the target type in parentheses in front of the value.',
         ],
-        bullets: [
-          '`(int)"42"` parses the string into `42`.',
-          '`(int)3.75` truncates the decimal part to `3`.',
-          '`(string)true` returns `"true"` (unlike double-quote interpolation, which prints `"1"`).',
-        ],
+        codeExample: {
+          caption: 'Explicitly turning a decimal into a whole number',
+          code: `<?php
+
+$exactScore = 9.8;
+$wholeScore = (int) $exactScore;
+
+$itemCount = 3;
+$asDecimal = (float) $itemCount;
+
+echo "Whole score: $wholeScore";
+echo "As decimal: $asDecimal";`,
+          output: 'Whole score: 9\nAs decimal: 3',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-$raw: string = "42";
-$count: int = (int)$raw;
-$ratio: float = (float)$count / 8;
-println("count=$count ratio=$ratio");`,
-      python: `raw: str = "42"
-count: int = int(raw)
-ratio: float = float(count) / 8
-print(f"count={count} ratio={ratio}")`,
-      php: `<?php
-$raw = "42";
-$count = (int)$raw;
-$ratio = (float)$count / 8;
-echo "count=$count ratio=$ratio\\n";`,
-      note: 'HolyPHP puts variable annotations after a colon (`$raw: string`). Unlike Python hints or PHP dynamic variables, the compiler enforces them.',
-    },
     exercise: {
       id: 'u02-l01',
-      filename: 'convert.hphp',
-      goal: 'Fix the compile-time type error by casting `$raw` to `int` so the program prints `Pages: 3, Parsed: 42`.',
+      filename: 'types.hphp',
+      goal: 'Convert `$rawPrice` (`19.95`) to a whole-dollar `int` using `(int)`, keep `$productName` as a `string`, and print `Notebook costs about 19 dollars.`',
       starterCode: `<?php
-$raw: string = "42";
-$parsed: int = $raw;
-$items: int = 14;
-$perPage: int = 4;
-$pages: int = intdiv($items, $perPage);
-println("Pages: $pages, Parsed: $parsed");`,
+
+$productName = "Notebook";
+$rawPrice = 19.95;
+
+// Convert $rawPrice to a whole number.
+$wholeDollars = 0;
+
+echo "$productName costs about $wholeDollars dollars.";`,
       solutionCode: `<?php
-$raw: string = "42";
-$parsed: int = (int)$raw;
-$items: int = 14;
-$perPage: int = 4;
-$pages: int = intdiv($items, $perPage);
-println("Pages: $pages, Parsed: $parsed");`,
-      expectedOutput: 'Pages: 3, Parsed: 42',
-      sampleOutput: '',
-      hint: 'Wrap `$raw` in an explicit cast: `$parsed: int = (int)$raw;`.',
+
+$productName = "Notebook";
+$rawPrice = 19.95;
+
+// Explicit conversion drops the decimal part cleanly.
+$wholeDollars = (int) $rawPrice;
+
+echo "$productName costs about $wholeDollars dollars.";`,
+      expectedOutput: 'Notebook costs about 19 dollars.',
+      sampleOutput: 'Notebook costs about 0 dollars.',
+      hint: 'Write `$wholeDollars = (int) $rawPrice;` so HolyPHP knows you intend to drop `.95`.',
     },
+    solutionWalkthrough: [
+      '`$productName` holds text (`string`), and `$rawPrice` holds a decimal number (`float`).',
+      '`(int) $rawPrice` explicitly asks HolyPHP to convert `19.95` to the whole number `19` (note: it drops the decimal part rather than rounding).',
+      'Printing `$productName` and `$wholeDollars` produces the exact target sentence.',
+    ],
     quiz: {
       id: 'u02-q1',
-      question: 'What happens if you write `$count: int = 3; $count = "hello";` in HolyPHP?',
+      question: 'Which type is the best fit for storing whether a light switch is turned on or off?',
       options: [
-        'It compiles and switches `$count` to `string` at runtime.',
-        'It fails to compile with a type mismatch error (`cannot assign string to int`).',
-        'It converts `"hello"` to `0` automatically.',
+        'bool (`true` or `false`)',
+        'string (`"maybe"`)',
+        'float (`1.5`)',
       ],
-      answer: 1,
+      answer: 0,
       explanation:
-        'Variables keep a fixed static type in HolyPHP, so assigning a `string` to an `int` fails during compilation.',
+        'A `bool` can only ever be `true` or `false`, which makes impossible states (like `"maybe"`) completely unrepresentable.',
     },
   },
   {
     unitSlug: '02-types-control',
     unitNum: 2,
-    unitTitle: 'Types & Control Flow',
+    unitTitle: 'Types & Making Decisions',
     unitSummary: UNIT_SUMMARY,
     slug: '02-branches-and-match',
     lessonNum: 2,
-    title: 'Branches & match',
+    title: 'Making Decisions (if, else, match)',
     summary:
-      'Write explicit boolean checks in `if`/`else` and map values cleanly with `match` expressions.',
-    duration: '6 min',
+      'Teach your program to check a condition and pick the right path automatically.',
+    whyItMatters:
+      'Real software reacts to situations: "If the password is correct, open the account; otherwise, show a warning." Without decision-making, a program would always do the exact same thing every time.',
+    duration: '7 min',
     explanation: [
       {
-        heading: '`if` requires a real `bool`',
+        heading: 'Asking true-or-false questions',
         paragraphs: [
-          'HolyPHP refuses truthy/falsy shortcuts inside `if (...)`. Passing an `int` like `if ($count)` fails at compile time with `if condition must be bool, got int`.',
-          'Write the exact question you mean: `$count > 0`, `$name !== ""`, or `$ready === true`.',
+          'To make a decision, you first ask the computer a question whose answer is a `bool` (`true` or `false`). You compare two values using these symbols:',
         ],
         bullets: [
-          'Use `===` and `!==` for strict equality and inequality.',
-          'Combine conditions with `&&` (and), `||` (or), and `!` (not).',
-          'Chain mutually exclusive branches with `else if` and a final `else`.',
+          '`==` — are they equal? (Notice two equals signs! One `=` *stores* a value; two `==` *compare* values.)',
+          '`!=` — are they different?',
+          '`>` and `<` — greater than / less than.',
+          '`>=` and `<=` — greater than or equal / less than or equal.',
         ],
+        codeExample: {
+          caption: 'Choosing between two paths with if and else',
+          code: `<?php
+
+$temperature = 4;
+
+if ($temperature < 5) {
+    echo "Wear a warm jacket!";
+} else {
+    echo "A light sweater is fine.";
+}`,
+          output: 'Wear a warm jacket!',
+        },
+        callout: {
+          kind: 'watch-out',
+          title: 'One = stores, two == compare',
+          body: '`$score = 10` puts `10` inside `$score`. `$score == 10` asks the question "is `$score` equal to `10`?" Mixing these up is a classic beginner surprise.',
+        },
       },
       {
-        heading: 'Use `match` when mapping values',
+        heading: 'Handling several choices in order',
         paragraphs: [
-          '`match ($value)` is an expression that returns a result directly. Each arm maps one or more patterns separated by commas to a value with `=>`, with no fall-through bugs between arms.',
-          'Always include a `default => ...` arm so unexpected values produce a clear fallback.',
+          'When there are more than two possibilities, add `elseif` checks in the middle. The computer checks them from top to bottom and runs **only the first block** that matches.',
+          'You can also combine two questions with `&&` (meaning "and": both must be true) or `||` (meaning "or": at least one must be true).',
         ],
-        codeNote: '$label = match ($code) {\n    200, 201 => "OK",\n    404 => "Not Found",\n    default => "Unknown",\n};',
+        codeExample: {
+          caption: 'Checking multiple options from top to bottom',
+          code: `<?php
+
+$age = 15;
+$hasTicket = true;
+
+if ($age >= 18 && $hasTicket) {
+    echo "Adult entry allowed.";
+} elseif ($age >= 12 && $hasTicket) {
+    echo "Teen entry allowed.";
+} else {
+    echo "Please visit the ticket desk.";
+}`,
+          output: 'Teen entry allowed.',
+        },
+      },
+      {
+        heading: 'Clean value lookup with match',
+        paragraphs: [
+          'When you want to translate one exact value (like a day number or plan name) straight into another value, `match` is cleaner and shorter than a long chain of `if` / `elseif` blocks.',
+        ],
+        codeExample: {
+          caption: 'Mapping a status code directly to a readable message',
+          code: `<?php
+
+$dayNumber = 3;
+
+$dayName = match ($dayNumber) {
+    1 => "Monday",
+    2 => "Tuesday",
+    3 => "Wednesday",
+    default => "Another day",
+};
+
+echo "Today is $dayName.";`,
+          output: 'Today is Wednesday.',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-$code = 404;
-$label = match ($code) {
-    200, 201 => "OK",
-    404 => "Not Found",
-    default => "Unknown",
-};
-if ($code >= 400) {
-    println("Error $code: $label");
-}`,
-      python: `code = 404
-match code:
-    case 200 | 201:
-        label = "OK"
-    case 404:
-        label = "Not Found"
-    case _:
-        label = "Unknown"
-if code >= 400:
-    print(f"Error {code}: {label}")`,
-      php: `<?php
-$code = 404;
-$label = match ($code) {
-    200, 201 => "OK",
-    404 => "Not Found",
-    default => "Unknown",
-};
-if ($code >= 400) {
-    echo "Error $code: $label\\n";
-}`,
-      note: 'HolyPHP\'s `match` expression mirrors PHP 8\'s syntax, and its strict `bool` rule catches accidental `if ($code)` checks at compile time.',
-    },
     exercise: {
       id: 'u02-l02',
-      filename: 'http_status.hphp',
-      goal: 'Add the `404 => "Not Found"` and `500 => "Server Error"` arms to `match ($code)` so the program prints `Error 404: Not Found`.',
+      filename: 'ticket_price.hphp',
+      goal: 'Use `if`, `elseif`, and `else` to set `$priceLabel`: under 12 is `"Child: 8"`, 12 to 64 is `"Adult: 15"`, and 65 or older is `"Senior: 10"`.',
       starterCode: `<?php
-$code = 404;
-$label = match ($code) {
-    200, 201 => "OK",
-    default => "Unknown",
-};
-if ($code >= 400) {
-    println("Error $code: $label");
+
+$visitorAge = 70;
+$priceLabel = "";
+
+if ($visitorAge < 12) {
+    $priceLabel = "Child: 8";
 } else {
-    println("Status $code: $label");
-}`,
+    $priceLabel = "Adult: 15";
+}
+
+echo $priceLabel;`,
       solutionCode: `<?php
-$code = 404;
-$label = match ($code) {
-    200, 201 => "OK",
-    404 => "Not Found",
-    500 => "Server Error",
-    default => "Unknown",
-};
-if ($code >= 400) {
-    println("Error $code: $label");
+
+$visitorAge = 70;
+$priceLabel = "";
+
+if ($visitorAge < 12) {
+    $priceLabel = "Child: 8";
+} elseif ($visitorAge < 65) {
+    $priceLabel = "Adult: 15";
 } else {
-    println("Status $code: $label");
-}`,
-      expectedOutput: 'Error 404: Not Found',
-      sampleOutput: 'Error 404: Unknown',
-      hint: 'Add two arms above `default`: `404 => "Not Found",` and `500 => "Server Error",`.',
+    $priceLabel = "Senior: 10";
+}
+
+echo $priceLabel;`,
+      expectedOutput: 'Senior: 10',
+      sampleOutput: 'Adult: 15',
+      hint: 'Add an `elseif ($visitorAge < 65)` branch for `"Adult: 15"`, and let the final `else` handle `"Senior: 10"`.',
     },
+    solutionWalkthrough: [
+      'First, the computer checks `$visitorAge < 12`. For `70`, that is `false`, so it moves on.',
+      'Next, it checks `$visitorAge < 65`. That is also `false`, because we already know it is 12 or older.',
+      'Finally, `else` catches every age of `65` or higher and assigns `"Senior: 10"`.',
+    ],
     quiz: {
       id: 'u02-q2',
-      question: 'Why does `if ($items)` fail to compile when `$items` is an `int`?',
+      question: 'When using `&&` (and), when is `$hasKey && $doorUnlocked` equal to `true`?',
       options: [
-        'HolyPHP does not allow integers to be used in comparisons.',
-        '`if` conditions must be strictly `bool`, with no implicit int-to-bool coercion.',
-        'Variable names inside `if` must be wrapped in braces.',
+        'Only when BOTH `$hasKey` and `$doorUnlocked` are `true`.',
+        'Whenever at least one of them is `true`.',
+        'Only when both of them are `false`.',
       ],
-      answer: 1,
+      answer: 0,
       explanation:
-        'HolyPHP requires an explicit `bool` expression such as `if ($items > 0)` instead of relying on truthiness.',
+        '`&&` means "both must be true." Use `||` ("or") when either one being true is enough.',
     },
   },
   {
     unitSlug: '02-types-control',
     unitNum: 2,
-    unitTitle: 'Types & Control Flow',
+    unitTitle: 'Types & Making Decisions',
     unitSummary: UNIT_SUMMARY,
     slug: '03-loops',
     lessonNum: 3,
-    title: 'Loops & Control',
+    title: 'Repeating Work (while & for)',
     summary:
-      'Walk lists and maps with `foreach`, run counted ranges with `for`, loop conditionally with `while`, and control flow with `continue` and `break`.',
+      'Stop copying and pasting the same line — let a loop repeat instructions cleanly for you.',
+    whyItMatters:
+      'Humans hate repeating the same step 100 times; computers love it. Loops let you write an instruction once and ask the computer to repeat it until the job is done.',
     duration: '6 min',
     explanation: [
       {
-        heading: 'Pick the loop that matches your data',
+        heading: 'Counting with a for loop',
         paragraphs: [
-          'Choosing the clearest loop form removes index boilerplate and off-by-one bugs.',
+          'A `for` loop is ideal when you know how many times you want to repeat. It has three tiny parts separated by semicolons inside parentheses:',
         ],
         bullets: [
-          '`foreach ($items as $item)` — iterate lists without managing an index (or `$map as $key => $val` for maps).',
-          '`for ($i = 0; $i < $n; $i++)` — step through a numeric range when the index itself matters.',
-          '`while ($cond)` — repeat as long as a `bool` condition remains true.',
+          '**Start:** `$round = 1` — where the counter begins.',
+          '**Keep going while:** `$round <= 4` — the question checked before every turn.',
+          '**Step:** `$round = $round + 1` (short form: `$round++`) — how the counter changes after each turn.',
         ],
+        codeExample: {
+          caption: 'Counting from 1 to 4 without repeating echo four times',
+          code: `<?php
+
+for ($round = 1; $round <= 4; $round++) {
+    echo "Round $round";
+}`,
+          output: 'Round 1\nRound 2\nRound 3\nRound 4',
+        },
       },
       {
-        heading: 'Steer iterations with `continue` and `break`',
+        heading: 'Repeating until a condition changes (while)',
         paragraphs: [
-          '`continue` skips the rest of the current iteration and moves to the next item — handy for filtering out invalid or irrelevant entries without deep nesting.',
-          '`break` exits the enclosing loop immediately once you have found what you need.',
+          'A `while` loop keeps running as long as its question answers `true`. Always make sure something inside the loop moves you closer to stopping — otherwise the loop would never end.',
         ],
-        codeNote: 'foreach ($nums as $n) {\n    if ($n <= 0) {\n        continue;\n    }\n    $sum += $n;\n}',
+        codeExample: {
+          caption: 'Countdown using while',
+          code: `<?php
+
+$secondsLeft = 3;
+
+while ($secondsLeft > 0) {
+    echo "Launching in $secondsLeft...";
+    $secondsLeft = $secondsLeft - 1;
+}
+
+echo "Lift off!";`,
+          output: 'Launching in 3...\nLaunching in 2...\nLaunching in 1...\nLift off!',
+        },
+        callout: {
+          kind: 'watch-out',
+          title: 'Always make progress inside a while loop',
+          body: 'If you forget `$secondsLeft = $secondsLeft - 1;`, `$secondsLeft` would stay `3` forever and the loop would never stop. The online playground also blocks endless loops for safety.',
+        },
       },
       {
-        heading: 'Initialize accumulators outside the loop',
+        heading: 'Skipping one turn or stopping early',
         paragraphs: [
-          'Declare counters and totals (`$count = 0;`, `$sum = 0;`) before the loop starts so their type is fixed and their value persists after the loop finishes.',
+          'Inside any loop, `continue` skips the rest of the current turn and jumps straight to the next one. `break` stops the loop completely right away.',
         ],
+        codeExample: {
+          caption: 'Skipping number 3 and stopping after 5',
+          code: `<?php
+
+for ($number = 1; $number <= 6; $number++) {
+    if ($number == 3) {
+        continue;
+    }
+
+    if ($number > 5) {
+        break;
+    }
+
+    echo "Number: $number";
+}`,
+          output: 'Number: 1\nNumber: 2\nNumber: 4\nNumber: 5',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-$nums = [10, -5, 20, 0, 15, -2];
-$sum = 0;
-foreach ($nums as $n) {
-    if ($n <= 0) {
-        continue;
-    }
-    $sum += $n;
-}
-println("Sum: $sum");`,
-      python: `nums = [10, -5, 20, 0, 15, -2]
-total = 0
-for n in nums:
-    if n <= 0:
-        continue
-    total += n
-print(f"Sum: {total}")`,
-      php: `<?php
-$nums = [10, -5, 20, 0, 15, -2];
-$sum = 0;
-foreach ($nums as $n) {
-    if ($n <= 0) {
-        continue;
-    }
-    $sum += $n;
-}
-echo "Sum: $sum\\n";`,
-      note: 'HolyPHP loops match PHP directly (`foreach`, `for`, `while`), including `continue` and `break` semantics.',
-    },
     exercise: {
       id: 'u02-l03',
-      filename: 'filter_sum.hphp',
-      goal: 'Skip zero and negative values using `continue` so the loop counts and sums only positive numbers: `Count: 3, Sum: 45`.',
+      filename: 'sum_loop.hphp',
+      goal: 'Use a `for` loop to add the numbers `1` through `5` into `$runningTotal`, then print `Sum: 15`.',
       starterCode: `<?php
-$nums = [10, -5, 20, 0, 15, -2];
-$count = 0;
-$sum = 0;
-foreach ($nums as $n) {
-    $count += 1;
-    $sum += $n;
+
+$runningTotal = 0;
+
+for ($number = 1; $number <= 5; $number++) {
+    // Add $number to $runningTotal here.
 }
-println("Count: $count, Sum: $sum");`,
+
+echo "Sum: $runningTotal";`,
       solutionCode: `<?php
-$nums = [10, -5, 20, 0, 15, -2];
-$count = 0;
-$sum = 0;
-foreach ($nums as $n) {
-    if ($n <= 0) {
-        continue;
-    }
-    $count += 1;
-    $sum += $n;
+
+$runningTotal = 0;
+
+for ($number = 1; $number <= 5; $number++) {
+    $runningTotal = $runningTotal + $number;
 }
-println("Count: $count, Sum: $sum");`,
-      expectedOutput: 'Count: 3, Sum: 45',
-      sampleOutput: 'Count: 6, Sum: 38',
-      hint: 'Add `if ($n <= 0) { continue; }` at the top of the `foreach` body.',
+
+echo "Sum: $runningTotal";`,
+      expectedOutput: 'Sum: 15',
+      sampleOutput: 'Sum: 0',
+      hint: 'Inside the loop body, write `$runningTotal = $runningTotal + $number;`.',
     },
+    solutionWalkthrough: [
+      '`$runningTotal` starts at `0` before the loop begins so we have a clean box to accumulate into.',
+      'On each turn, `$number` takes the values `1`, `2`, `3`, `4`, `5`.',
+      'Adding `$number` to `$runningTotal` updates the total: `1 -> 3 -> 6 -> 10 -> 15`.',
+      'After the loop finishes, `echo` prints the final sum once.',
+    ],
     quiz: {
       id: 'u02-q3',
-      question: 'What does `continue` do inside a `foreach` loop?',
+      question: 'What does `continue` do inside a loop?',
       options: [
-        'Exits the entire loop immediately.',
-        'Skips the rest of the current iteration and moves to the next element.',
-        'Restarts the loop from the first element.',
+        'It skips the rest of the current turn and starts the next turn.',
+        'It shuts down the entire program immediately.',
+        'It restarts the loop counter back to 1.',
       ],
-      answer: 1,
+      answer: 0,
       explanation:
-        '`continue` jumps straight to the next iteration, while `break` terminates the loop completely.',
+        '`continue` skips only the current turn, whereas `break` exits the loop completely.',
     },
   },
   {
     unitSlug: '02-types-control',
     unitNum: 2,
-    unitTitle: 'Types & Control Flow',
+    unitTitle: 'Types & Making Decisions',
     unitSummary: UNIT_SUMMARY,
     slug: '04-control-flow-challenge',
     lessonNum: 4,
-    title: 'Challenge: FizzBuzz Report',
+    title: 'Mini-App: Score & Grade Analyzer',
     summary:
-      'Combine a counted loop, ordered strict conditionals, and typed counters into a verified FizzBuzz summary.',
-    duration: '8 min',
+      'Combine types, decisions, and loops to inspect a group of test scores and produce a clear summary report.',
+    whyItMatters:
+      'Almost every real program follows this pattern: go through a set of values one by one, make a decision about each one, count what you find, and display a helpful summary.',
+    duration: '10 min',
+    isMiniApp: true,
     explanation: [
       {
-        heading: 'Order conditions from most specific to general',
+        heading: 'How the analyzer works',
         paragraphs: [
-          'In an `if / else if` chain, the first branch that evaluates to `true` wins and the rest are skipped. Any number divisible by `15` is also divisible by `3`, so checking `% 3` first swallows `FizzBuzz` before it can ever run.',
+          'We will look at 4 student scores stored one after another in a list (we will explore lists in full detail in Unit 04 — for now just know `[92, 74, 58, 86]` holds four numbers in order).',
+          'Using a `foreach` loop, HolyPHP visits each `$score` one by one so we can decide its grade label and count how many students passed (`>= 60`).',
         ],
-        bullets: [
-          'Check `$i % 15 === 0` first.',
-          'Check `$i % 3 === 0` second.',
-          'Check `$i % 5 === 0` third.',
-          'Use `else` for plain numbers.',
-        ],
+        codeExample: {
+          caption: 'Preview: visiting each score in a list',
+          code: `<?php
+
+$scores = [92, 74, 58, 86];
+
+foreach ($scores as $score) {
+    echo "Checking score: $score";
+}`,
+          output: 'Checking score: 92\nChecking score: 74\nChecking score: 58\nChecking score: 86',
+        },
       },
       {
-        heading: 'Track totals to verify behavior',
+        heading: 'Choosing the grade cleanly',
         paragraphs: [
-          'Keeping integer counters alongside the output lets you confirm at a glance that every branch ran the expected number of times across `1..15`.',
+          'Order matters in `if` / `elseif` chains. Always check the highest threshold first (`>= 90`), then `>= 80`, then `>= 60`, and finally let `else` handle anything below `60`.',
         ],
-        codeNote: '$fizz: int = 0;\n$buzz: int = 0;\n$fizzbuzz: int = 0;',
+        callout: {
+          kind: 'tip',
+          title: 'Test your boundaries mentally',
+          body: 'What happens if a score is exactly `60`? With `$score >= 60`, it earns `"C"` and counts as passed. With `>`, `60` would accidentally fail!',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-for ($i = 1; $i <= 15; $i++) {
-    if ($i % 15 === 0) {
-        println("FizzBuzz");
-    } else if ($i % 3 === 0) {
-        println("Fizz");
-    } else if ($i % 5 === 0) {
-        println("Buzz");
-    } else {
-        println((string)$i);
-    }
-}`,
-      python: `for i in range(1, 16):
-    if i % 15 == 0:
-        print("FizzBuzz")
-    elif i % 3 == 0:
-        print("Fizz")
-    elif i % 5 == 0:
-        print("Buzz")
-    else:
-        print(i)`,
-      php: `<?php
-for ($i = 1; $i <= 15; $i++) {
-    if ($i % 15 === 0) {
-        echo "FizzBuzz\\n";
-    } elseif ($i % 3 === 0) {
-        echo "Fizz\\n";
-    } elseif ($i % 5 === 0) {
-        echo "Buzz\\n";
-    } else {
-        echo "$i\\n";
-    }
-}`,
-      note: 'HolyPHP\'s `for` loop and strict `===` make FizzBuzz identical in shape to PHP, with `(string)$i` keeping the `println` argument explicitly typed.',
-    },
+    miniAppSteps: [
+      'Start `$passedCount = 0;` and `$totalScore = 0;` before the loop.',
+      'Loop over `$scores` with `foreach ($scores as $score)`.',
+      'Inside the loop, add `$score` to `$totalScore` and decide `$grade`: `>= 90` is `"A"`, `>= 80` is `"B"`, `>= 60` is `"C"`, otherwise `"Needs practice"`.',
+      'If `$score >= 60`, increase `$passedCount` by 1.',
+      'After the loop, print `Passed: 3 of 4` and `Average: 77.5`.',
+    ],
     exercise: {
       id: 'u02-l04',
-      filename: 'fizzbuzz.hphp',
-      goal: 'Fix the branch order so multiples of 15 print `FizzBuzz` and increment `$fizzbuzz`, producing the summary `Fizz: 4, Buzz: 2, FizzBuzz: 1`.',
+      filename: 'grade_analyzer.hphp',
+      goal: 'Complete the grade logic and counters so all four grades plus `Passed: 3 of 4` and `Average: 77.5` print cleanly.',
       starterCode: `<?php
-$fizz: int = 0;
-$buzz: int = 0;
-$fizzbuzz: int = 0;
 
-for ($i = 1; $i <= 15; $i++) {
-    if ($i % 3 === 0) {
-        println("Fizz");
-        $fizz += 1;
-    } else if ($i % 5 === 0) {
-        println("Buzz");
-        $buzz += 1;
-    } else if ($i % 15 === 0) {
-        println("FizzBuzz");
-        $fizzbuzz += 1;
-    } else {
-        println((string)$i);
+$scores = [92, 74, 58, 86];
+
+$passedCount = 0;
+$totalScore = 0;
+
+echo "=== Grade Report ===";
+
+foreach ($scores as $score) {
+    $totalScore = $totalScore + $score;
+
+    // Pick a grade label for this score.
+    $grade = "C";
+
+    if ($score >= 60) {
+        $passedCount = $passedCount + 1;
     }
+
+    echo "Score $score -> $grade";
 }
 
-println("Fizz: $fizz, Buzz: $buzz, FizzBuzz: $fizzbuzz");`,
+$studentCount = count($scores);
+$averageScore = (float) $totalScore / (float) $studentCount;
+
+echo "--------------------";
+echo "Passed: $passedCount of $studentCount";
+echo "Average: $averageScore";`,
       solutionCode: `<?php
-$fizz: int = 0;
-$buzz: int = 0;
-$fizzbuzz: int = 0;
 
-for ($i = 1; $i <= 15; $i++) {
-    if ($i % 15 === 0) {
-        println("FizzBuzz");
-        $fizzbuzz += 1;
-    } else if ($i % 3 === 0) {
-        println("Fizz");
-        $fizz += 1;
-    } else if ($i % 5 === 0) {
-        println("Buzz");
-        $buzz += 1;
+$scores = [92, 74, 58, 86];
+
+$passedCount = 0;
+$totalScore = 0;
+
+echo "=== Grade Report ===";
+
+foreach ($scores as $score) {
+    $totalScore = $totalScore + $score;
+    $grade = "";
+
+    if ($score >= 90) {
+        $grade = "A";
+    } elseif ($score >= 80) {
+        $grade = "B";
+    } elseif ($score >= 60) {
+        $grade = "C";
     } else {
-        println((string)$i);
+        $grade = "Needs practice";
     }
+
+    if ($score >= 60) {
+        $passedCount = $passedCount + 1;
+    }
+
+    echo "Score $score -> $grade";
 }
 
-println("Fizz: $fizz, Buzz: $buzz, FizzBuzz: $fizzbuzz");`,
-      expectedOutput: 'Fizz: 4, Buzz: 2, FizzBuzz: 1',
-      sampleOutput: `1
-2
-Fizz
-4
-Buzz
-Fizz
-7
-8
-Fizz
-Buzz
-11
-Fizz
-13
-14
-Fizz
-Fizz: 5, Buzz: 2, FizzBuzz: 0`,
-      hint: 'Move the `if ($i % 15 === 0)` block to the top of the `if / else if` chain.',
+$studentCount = count($scores);
+$averageScore = (float) $totalScore / (float) $studentCount;
+
+echo "--------------------";
+echo "Passed: $passedCount of $studentCount";
+echo "Average: $averageScore";`,
+      expectedOutput: 'Score 92 -> A\nScore 74 -> C\nScore 58 -> Needs practice\nScore 86 -> B\n--------------------\nPassed: 3 of 4\nAverage: 77.5',
+      sampleOutput: '=== Grade Report ===\nScore 92 -> C\nScore 74 -> C\nScore 58 -> C\nScore 86 -> C\n--------------------\nPassed: 3 of 4\nAverage: 77.5',
+      hint: 'Replace `$grade = "C";` with an `if / elseif / elseif / else` block checking `>= 90`, `>= 80`, and `>= 60`.',
     },
+    solutionWalkthrough: [
+      'Before the loop, we prepare two counter boxes (`$passedCount` and `$totalScore`) starting at `0`.',
+      'On every turn of `foreach`, `$totalScore` grows by the current score.',
+      'The `if / elseif / else` chain maps `92 -> A`, `74 -> C`, `58 -> Needs practice`, and `86 -> B`.',
+      'After the loop, `(float)` ensures decimal division gives `77.5` instead of dropping the `.5`.',
+    ],
     quiz: {
       id: 'u02-q4',
-      question: 'Why must `$i % 15 === 0` be checked before `$i % 3 === 0` in FizzBuzz?',
+      question: 'Why did we write `(float) $totalScore / (float) $studentCount` when computing the average?',
       options: [
-        'The `%` operator only works with 15 on the first branch.',
-        'Every multiple of 15 is also divisible by 3, so checking `% 3` first matches early and skips the `FizzBuzz` branch.',
-        'HolyPHP evaluates `else if` branches in reverse order.',
+        'To make sure the computer keeps the decimal part (`.5`) instead of rounding down to a whole number.',
+        'Because `echo` cannot print whole numbers.',
+        'To turn the number into text.',
       ],
-      answer: 1,
+      answer: 0,
       explanation:
-        'An `if / else if` chain stops at the first `true` condition, so the combined case must come before either single-divisor check.',
+        'Casting to `float` explicitly tells HolyPHP we want decimal division so `310 / 4` produces `77.5`.',
     },
   },
 ];

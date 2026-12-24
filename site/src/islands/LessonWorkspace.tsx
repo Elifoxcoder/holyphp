@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Play, RotateCcw, ArrowUpRight, ArrowLeft, ArrowRight, Check, Lightbulb } from 'lucide-react';
+import { Play, RotateCcw, ArrowUpRight, ArrowLeft, ArrowRight, Check, Lightbulb, ChevronDown, ChevronRight, Sparkles, Compass, AlertTriangle, Wrench } from 'lucide-react';
 import type { Lesson } from '@/content/lessons/types';
 import CodeEditor from '@/editor/CodeEditor';
+import HphpCodeBlock from '@/editor/HphpCodeBlock';
 import { appStore } from '@/lib/appStore';
 import { useAppState } from '@/lib/useAppState';
 import { bridge } from '@/lib/bridge';
@@ -9,7 +10,7 @@ import { CompilationPipelineVisualizer, OwnershipMoveVisualizer, BorrowStateVisu
 
 export interface LessonWorkspaceProps {
   lesson: Lesson;
-  unitLessons: Array<{ slug: string; title: string; lessonNum: number; exerciseId: string }>;
+  unitLessons: Array<{ slug: string; title: string; lessonNum: number; exerciseId: string; isMiniApp?: boolean }>;
   prevHref?: string;
   nextHref?: string;
   lessonIndex: number;
@@ -43,9 +44,9 @@ export default function LessonWorkspace({
 }: LessonWorkspaceProps) {
   const state = useAppState();
   const [code, setCode] = useState(lesson.exercise.starterCode);
-  const [cmpTab, setCmpTab] = useState<'holyphp' | 'python' | 'php'>('holyphp');
   const [outTab, setOutTab] = useState<'output' | 'hint'>('output');
-  const [output, setOutput] = useState(lesson.exercise.sampleOutput || 'Edit the code and click Run to compile.');
+  const [showSolution, setShowSolution] = useState(false);
+  const [output, setOutput] = useState(lesson.exercise.sampleOutput || 'Edit the code and click Run to see what happens.');
   const [outStatus, setOutStatus] = useState<'idle' | 'ok' | 'err' | 'passed'>('idle');
   const [running, setRunning] = useState(false);
   const [ms, setMs] = useState<number | null>(null);
@@ -143,7 +144,15 @@ export default function LessonWorkspace({
                   <span className="w-4 shrink-0 text-center font-code text-[10px]" style={{ color: done ? 'var(--accent)' : 'var(--muted)' }}>
                     {done ? '✓' : ul.lessonNum}
                   </span>
-                  <span className="truncate">{ul.title}</span>
+                  <span className="truncate flex-1">{ul.title}</span>
+                  {ul.isMiniApp && (
+                    <span
+                      className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-code uppercase tracking-wide"
+                      style={{ background: 'color-mix(in srgb, var(--cyan) 14%, transparent)', color: 'var(--cyan)' }}
+                    >
+                      App
+                    </span>
+                  )}
                 </a>
               );
             })}
@@ -156,6 +165,14 @@ export default function LessonWorkspace({
             <span>{String(lesson.unitNum).padStart(2, '0')}.{String(lesson.lessonNum).padStart(2, '0')}</span>
             <span style={{ color: 'var(--muted)' }}>·</span>
             <span style={{ color: 'var(--muted)' }}>{lesson.duration}</span>
+            {lesson.isMiniApp && (
+              <span
+                className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold"
+                style={{ background: 'color-mix(in srgb, var(--cyan) 15%, transparent)', color: 'var(--cyan)' }}
+              >
+                <Wrench size={10} /> Mini-App
+              </span>
+            )}
             {isDone && (
               <span className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px]" style={{ background: 'var(--accent-soft)', color: 'var(--accent)' }}>
                 <Check size={10} /> Completed
@@ -163,35 +180,24 @@ export default function LessonWorkspace({
             )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight m-0">{lesson.title}</h1>
-          <p className="text-sm mt-2 mb-6" style={{ color: 'var(--secondary)' }}>{lesson.summary}</p>
+          <p className="text-sm mt-2 mb-4" style={{ color: 'var(--secondary)' }}>{lesson.summary}</p>
 
-          {/* Language comparison tabs */}
-          {lesson.comparisons && (
-            <div className="rounded-[var(--radius-md)] border overflow-hidden mb-6" style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}>
-              <div className="flex items-center gap-1 px-2 py-1.5 border-b" style={{ background: 'var(--raised)', borderColor: 'var(--border)' }}>
-                {(['holyphp', ...(lesson.comparisons.python ? ['python'] : []), ...(lesson.comparisons.php ? ['php'] : [])] as Array<'holyphp' | 'python' | 'php'>).map((t) => (
-                  <button
-                    key={t}
-                    type="button"
-                    onClick={() => setCmpTab(t)}
-                    className="px-2.5 py-1 rounded text-xs font-medium cursor-pointer"
-                    style={{
-                      background: cmpTab === t ? 'var(--editor)' : 'transparent',
-                      color: cmpTab === t ? 'var(--accent)' : 'var(--muted)',
-                    }}
-                  >
-                    {t === 'holyphp' ? 'HolyPHP' : t === 'python' ? 'From Python' : 'From PHP'}
-                  </button>
-                ))}
-              </div>
-              <pre className="m-0 p-3.5 text-xs font-code overflow-x-auto" style={{ background: 'var(--editor)', color: 'var(--text)' }}>
-                {lesson.comparisons[cmpTab] || lesson.comparisons.holyphp}
-              </pre>
-              <div className="px-3.5 py-2 border-t text-[11px]" style={{ borderColor: 'var(--border)', color: 'var(--muted)' }}>
-                {lesson.comparisons.note}
-              </div>
+          {/* Why this matters */}
+          <div
+            className="rounded-[var(--radius-md)] border border-l-[3px] px-4 py-3 mb-6"
+            style={{
+              background: 'var(--surface)',
+              borderColor: 'var(--border)',
+              borderLeftColor: 'var(--accent)',
+            }}
+          >
+            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider mb-1" style={{ color: 'var(--accent)' }}>
+              <Compass size={12} /> Why this matters
             </div>
-          )}
+            <p className="text-sm leading-relaxed m-0" style={{ color: 'var(--text)' }}>
+              {renderInline(lesson.whyItMatters)}
+            </p>
+          </div>
 
           {/* Interactive Mental-Model Visualizer */}
           {lesson.visualizer && (
@@ -203,10 +209,10 @@ export default function LessonWorkspace({
           )}
 
           {/* Explanation sections */}
-          <div className="space-y-5">
+          <div className="space-y-6">
             {lesson.explanation.map((sec) => (
               <section key={sec.heading}>
-                <h2 className="text-lg font-semibold mb-2 mt-0">{sec.heading}</h2>
+                <h2 className="text-lg font-semibold mb-2.5 mt-0">{sec.heading}</h2>
                 {sec.paragraphs.map((p, i) => (
                   <p key={i} className="text-sm leading-relaxed mb-3" style={{ color: 'var(--secondary)' }}>{renderInline(p)}</p>
                 ))}
@@ -215,14 +221,117 @@ export default function LessonWorkspace({
                     {sec.bullets.map((b, i) => <li key={i}>{renderInline(b)}</li>)}
                   </ul>
                 )}
-                {sec.codeNote && (
-                  <pre className="p-3 rounded-[var(--radius-sm)] border text-xs font-code overflow-x-auto" style={{ background: 'var(--editor)', borderColor: 'var(--border)', color: 'var(--text)' }}>
-                    {sec.codeNote}
-                  </pre>
+                {sec.codeExample && (
+                  <HphpCodeBlock
+                    code={sec.codeExample.code}
+                    caption={sec.codeExample.caption}
+                    output={sec.codeExample.output}
+                    onTry={sec.codeExample.tryable === false ? undefined : (snippet) => setCode(snippet)}
+                  />
+                )}
+                {!sec.codeExample && sec.codeNote && (
+                  <HphpCodeBlock code={sec.codeNote} showLineNumbers={false} compact />
+                )}
+                {sec.callout && (
+                  <div
+                    className="mt-3 rounded-[var(--radius-sm)] border px-3.5 py-3 text-xs leading-relaxed"
+                    style={{
+                      background:
+                        sec.callout.kind === 'watch-out'
+                          ? 'color-mix(in srgb, var(--warning) 10%, var(--surface))'
+                          : sec.callout.kind === 'tip'
+                          ? 'color-mix(in srgb, var(--cyan) 9%, var(--surface))'
+                          : 'color-mix(in srgb, var(--accent) 9%, var(--surface))',
+                      borderColor:
+                        sec.callout.kind === 'watch-out'
+                          ? 'color-mix(in srgb, var(--warning) 35%, var(--border))'
+                          : sec.callout.kind === 'tip'
+                          ? 'color-mix(in srgb, var(--cyan) 35%, var(--border))'
+                          : 'color-mix(in srgb, var(--accent) 35%, var(--border))',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <div
+                      className="flex items-center gap-1.5 font-semibold mb-1"
+                      style={{
+                        color:
+                          sec.callout.kind === 'watch-out'
+                            ? 'var(--warning)'
+                            : sec.callout.kind === 'tip'
+                            ? 'var(--cyan)'
+                            : 'var(--accent)',
+                      }}
+                    >
+                      {sec.callout.kind === 'watch-out' ? <AlertTriangle size={12} /> : sec.callout.kind === 'tip' ? <Sparkles size={12} /> : <Lightbulb size={12} />}
+                      {sec.callout.title}
+                    </div>
+                    <div style={{ color: 'var(--secondary)' }}>{renderInline(sec.callout.body)}</div>
+                  </div>
                 )}
               </section>
             ))}
           </div>
+
+          {/* Step-by-step Mini-App checklist */}
+          {lesson.isMiniApp && lesson.miniAppSteps && lesson.miniAppSteps.length > 0 && (
+            <section
+              className="mt-8 rounded-[var(--radius-md)] border p-4"
+              style={{ background: 'var(--surface)', borderColor: 'color-mix(in srgb, var(--cyan) 40%, var(--border))' }}
+            >
+              <div className="flex items-center gap-2 text-sm font-semibold mb-3" style={{ color: 'var(--cyan)' }}>
+                <Wrench size={14} /> Build it step by step
+              </div>
+              <ol className="list-decimal pl-5 space-y-2 text-sm m-0" style={{ color: 'var(--secondary)' }}>
+                {lesson.miniAppSteps.map((step, idx) => (
+                  <li key={idx} className="leading-relaxed">{renderInline(step)}</li>
+                ))}
+              </ol>
+            </section>
+          )}
+
+          {/* Collapsible Sample Solution & Walkthrough */}
+          <section
+            className="mt-6 rounded-[var(--radius-md)] border overflow-hidden"
+            style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
+          >
+            <button
+              type="button"
+              onClick={() => setShowSolution((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left text-sm font-semibold cursor-pointer"
+              style={{ background: 'var(--raised)', color: 'var(--text)' }}
+            >
+              <span className="inline-flex items-center gap-2">
+                {showSolution ? <ChevronDown size={15} style={{ color: 'var(--accent)' }} /> : <ChevronRight size={15} style={{ color: 'var(--accent)' }} />}
+                Sample Solution &amp; Walkthrough
+              </span>
+              <span className="text-[11px] font-normal" style={{ color: 'var(--muted)' }}>
+                {showSolution ? 'Hide' : 'Show explanation'}
+              </span>
+            </button>
+            {showSolution && (
+              <div className="p-4 border-t" style={{ borderColor: 'var(--border)' }}>
+                <p className="text-xs m-0 mb-2" style={{ color: 'var(--secondary)' }}>
+                  Stuck or want to compare approaches? Here is one clean way to solve this lesson. Try changing values after loading it!
+                </p>
+                <HphpCodeBlock
+                  code={lesson.exercise.solutionCode}
+                  caption={`${lesson.exercise.filename} (sample solution)`}
+                  output={lesson.exercise.expectedOutput}
+                  onTry={(snippet) => setCode(snippet)}
+                />
+                {lesson.solutionWalkthrough && lesson.solutionWalkthrough.length > 0 && (
+                  <div className="mt-3">
+                    <div className="text-xs font-semibold mb-2" style={{ color: 'var(--text)' }}>How this solution works</div>
+                    <ol className="list-decimal pl-5 space-y-1.5 text-xs leading-relaxed m-0" style={{ color: 'var(--secondary)' }}>
+                      {lesson.solutionWalkthrough.map((item, idx) => (
+                        <li key={idx}>{renderInline(item)}</li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
 
           {/* Quiz */}
           {lesson.quiz && (
@@ -359,7 +468,7 @@ export default function LessonWorkspace({
                 </>
               ) : (
                 <p className="text-xs leading-relaxed m-0" style={{ color: 'var(--secondary)' }}>
-                  {lesson.exercise.hint}
+                  {renderInline(lesson.exercise.hint)}
                 </p>
               )}
             </div>

@@ -1,426 +1,478 @@
 import type { Lesson } from './types';
 
+const UNIT_SUMMARY =
+  'Package steps into reusable functions, handle optional values safely, keep variables private with scope, and build a Unit Converter Toolkit.';
+
 export const unit03: Lesson[] = [
   {
     unitSlug: '03-functions',
     unitNum: 3,
-    unitTitle: 'Functions & Scope',
-    unitSummary:
-      'Write typed functions, default and nullable parameters, closures with explicit scope capture, and recursive or higher-order helpers.',
+    unitTitle: 'Functions & Organizing Code',
+    unitSummary: UNIT_SUMMARY,
     slug: '01-typed-functions',
     lessonNum: 1,
-    title: 'Typed Functions',
+    title: 'Building Reusable Tools (Functions)',
     summary:
-      'Define strict input and return contracts so the compiler catches mismatched arguments and missing returns before your binary runs.',
-    duration: '7 min',
+      'Turn any useful chunk of code into a named tool you can call whenever you need it.',
+    whyItMatters:
+      'If you calculate a price with tax in ten places and the tax rate changes, you would have to fix all ten places by hand. Putting that logic inside one **function** means you write it once, test it once, and reuse it everywhere.',
+    duration: '6 min',
     explanation: [
       {
-        heading: 'Functions as checked contracts',
+        heading: 'Think of a function like a coffee machine',
         paragraphs: [
-          'In HolyPHP, a function signature is enforced at compile time. Parameter types, parameter count, and the return type form a contract between the function body and every call site.',
-          'When a function only performs side effects such as printing, declare its return type as void. When it computes a value, every code path must return a matching type.',
+          'You put **inputs** into a coffee machine (water and beans). Inside, it does a specific job you do not need to think about every morning. At the end, it hands you back a **result** (a cup of coffee).',
+          'In HolyPHP, inputs are listed inside parentheses `(...)`, the return type comes after `:`, and the `return` keyword hands the finished result back to whoever called the function.',
         ],
-        bullets: [
-          'Annotate every parameter with a type: int $w, int $h, string $label.',
-          'Declare the return type after a colon: : int, : string, : bool, or : void.',
-          'The compiler rejects wrong argument counts and mismatched types before generating machine code.',
-        ],
-        codeNote:
-          'Unlike dynamic PHP where type errors wait until a branch executes, HolyPHP checks every call site ahead of time.',
+        codeExample: {
+          caption: 'A simple machine that doubles a whole number',
+          code: `<?php
+
+function doubleNumber(int $value): int {
+    return $value * 2;
+}
+
+$firstResult = doubleNumber(7);
+$secondResult = doubleNumber(15);
+
+echo "First: $firstResult";
+echo "Second: $secondResult";`,
+          output: 'First: 14\nSecond: 30',
+        },
+        callout: {
+          kind: 'why',
+          title: 'Why write types on functions?',
+          body: 'Writing `(int $value): int` acts like a clear label on a machine: "Feed me a whole number, and I promise to hand back a whole number." If someone accidentally passes `"hello"`, HolyPHP catches the mistake right away.',
+        },
       },
       {
-        heading: 'Keep calculations separate from output',
+        heading: 'Functions that perform an action instead of returning a value',
         paragraphs: [
-          'Returning a value instead of echoing inside a helper makes the function reusable across tests, formatters, and later calculations.',
-          'Pair small pure helpers with a thin caller that formats and prints the final result.',
+          'Not every function produces a value to save in a variable. If a function just prints a banner or greeting, write `: void` to mean "this function returns nothing."',
         ],
-        bullets: [
-          'Compute in typed functions (rectangle_area, perimeter) and print at the boundary.',
-          'Keep names specific to what the function returns so call sites read without comments.',
-        ],
+        codeExample: {
+          caption: 'A void function prints a reusable heading',
+          code: `<?php
+
+function printBanner(string $title): void {
+    echo "=== $title ===";
+}
+
+printBanner("Daily Summary");
+printBanner("Weekly Summary");`,
+          output: '=== Daily Summary ===\n=== Weekly Summary ===',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-function rectangle_area(int $w, int $h): int {
-    return $w * $h;
-}
-
-echo rectangle_area(6, 4) . "\\n";`,
-      python: `def rectangle_area(w: int, h: int) -> int:
-    return w * h
-
-print(rectangle_area(6, 4))`,
-      php: `<?php
-function rectangle_area(int $w, int $h): int {
-    return $w * $h;
-}
-
-echo rectangle_area(6, 4) . "\\n";`,
-      note: 'HolyPHP matches PHP function syntax, except type annotations are mandatory for native codegen and always checked ahead of time rather than at runtime.',
-    },
     exercise: {
       id: 'u03-l01',
       filename: 'area.hphp',
-      goal: 'Fix rectangle_area so it multiplies width by height instead of adding them, then print the area of a 6 by 4 rectangle as "area: 24".',
+      goal: 'Write a function `rectangleArea(int $width, int $height): int` that returns `$width * $height`, then print `Room area: 24`.',
       starterCode: `<?php
-function rectangle_area(int $w, int $h): int {
-    return $w + $h;
+
+function rectangleArea(int $width, int $height): int {
+    return 0;
 }
 
-function show_area(int $w, int $h): void {
-    $area = rectangle_area($w, $h);
-    echo "area: " . $area . "\\n";
-}
-
-show_area(6, 4);`,
+$area = rectangleArea(6, 4);
+echo "Room area: $area";`,
       solutionCode: `<?php
-function rectangle_area(int $w, int $h): int {
-    return $w * $h;
+
+function rectangleArea(int $width, int $height): int {
+    return $width * $height;
 }
 
-function show_area(int $w, int $h): void {
-    $area = rectangle_area($w, $h);
-    echo "area: " . $area . "\\n";
-}
-
-show_area(6, 4);`,
-      expectedOutput: 'area: 24',
-      sampleOutput: 'area: 10',
-      hint: 'Change $w + $h inside rectangle_area to $w * $h.',
+$area = rectangleArea(6, 4);
+echo "Room area: $area";`,
+      expectedOutput: 'Room area: 24',
+      sampleOutput: 'Room area: 0',
+      hint: 'Replace `return 0;` with `return $width * $height;`.',
     },
+    solutionWalkthrough: [
+      '`function rectangleArea(int $width, int $height): int` declares a tool that expects two whole numbers and returns a whole number.',
+      '`return $width * $height;` sends the calculated answer straight back to the caller.',
+      '`$area = rectangleArea(6, 4);` saves `24` inside `$area`, which `echo` then displays.',
+    ],
     quiz: {
       id: 'u03-q1',
-      question: 'Which return type declares a HolyPHP function that prints output and returns no value?',
-      options: ['void', 'none', 'empty'],
+      question: 'What does `: void` mean on a function?',
+      options: [
+        'The function performs work (like printing) and does not hand back a value.',
+        'The function is broken and will never run.',
+        'The function can only accept zero inputs.',
+      ],
       answer: 0,
-      explanation: 'Use : void for side-effect-only functions that do not return a value.',
+      explanation:
+        '`: void` simply promises that the function does not return a value to store in a variable.',
     },
   },
   {
     unitSlug: '03-functions',
     unitNum: 3,
-    unitTitle: 'Functions & Scope',
-    unitSummary:
-      'Write typed functions, default and nullable parameters, closures with explicit scope capture, and recursive or higher-order helpers.',
+    unitTitle: 'Functions & Organizing Code',
+    unitSummary: UNIT_SUMMARY,
     slug: '02-defaults-and-returns',
     lessonNum: 2,
-    title: 'Defaults & Nullable Returns',
+    title: 'Default Inputs & Missing Values',
     summary:
-      'Keep call sites concise with trailing default parameters and represent optional values explicitly with nullable ?T types.',
-    duration: '8 min',
+      'Make functions convenient with sensible defaults and represent "nothing found" safely with null.',
+    whyItMatters:
+      'In real life, not every detail is always provided. Someone might skip an optional greeting, or a search might find zero matches. Default inputs and explicit missing values keep your program honest and crash-free.',
+    duration: '6 min',
     explanation: [
       {
-        heading: 'Optional parameters with defaults',
+        heading: 'Default parameter values',
         paragraphs: [
-          'Default values let a function stay simple for the common case while allowing callers to override behavior when needed. Defaults belong on trailing parameters after all required ones.',
-          'Each default must match its parameter type, so string $prefix = "#" and bool $upper = false are both checked at compile time.',
+          'If an input usually has the same value, you can write a fallback directly inside the parentheses. Callers can skip it for the common case or pass a custom value when they need something different.',
         ],
-        bullets: [
-          'Place required parameters first and parameters with defaults at the end.',
-          'Callers can omit trailing defaults or pass all arguments in order.',
-          'Avoid relying on unannotated variadic parameters; pass an explicit array instead when the count varies.',
-        ],
+        codeExample: {
+          caption: 'A greeting with a sensible default',
+          code: `<?php
+
+function greet(string $name, string $greeting = "Hello"): string {
+    return "$greeting, $name!";
+}
+
+echo greet("Sofia");
+echo greet("Sofia", "Good evening");`,
+          output: 'Hello, Sofia!\nGood evening, Sofia!',
+        },
       },
       {
-        heading: 'Explicit absence with nullable types',
+        heading: 'Returning early keeps code flat',
         paragraphs: [
-          'Instead of returning magic values like "" or -1 to mean "not found", prefix the type with ? — such as ?string or ?int. Callers must check for null before treating the value as present.',
-          'Early returns keep nullable handling flat: handle the !== null or === null branch first and leave the main path unindented.',
+          'When `return` runs, the function stops immediately and hands back the result. Checking special cases first and returning early saves you from deeply nested `if` / `else` blocks.',
         ],
-        bullets: [
-          '?string accepts either a string or null.',
-          'Check $value !== null before passing a nullable value to code expecting string.',
-          'Early return guards prevent deeply nested if/else chains.',
+        codeExample: {
+          caption: 'Checking invalid input first with an early return',
+          code: `<?php
+
+function discountPercent(int $orderTotal): int {
+    if ($orderTotal < 50) {
+        return 0;
+    }
+
+    if ($orderTotal < 100) {
+        return 10;
+    }
+
+    return 20;
+}
+
+echo "Discount: " . discountPercent(120) . "%";`,
+          output: 'Discount: 20%',
+        },
+      },
+      {
+        heading: 'Saying "no value" safely with ?string and null',
+        paragraphs: [
+          'Suppose you search for a nickname and it does not exist. Returning `""` or `"NONE"` can confuse other code. Instead, HolyPHP uses `null` to mean "intentionally empty — no value here."',
+          'Adding a question mark in front of a type — like `?string` — tells the computer: "This is either a real piece of text OR `null`." That forces callers to check before using it.',
         ],
-        codeNote:
-          'When you guard with if ($custom !== null) { return $custom; }, the rest of the function knows no custom value was provided.',
+        codeExample: {
+          caption: 'Returning null when a lookup has no match',
+          code: `<?php
+
+function findCapital(string $country): ?string {
+    if ($country == "Switzerland") {
+        return "Bern";
+    }
+
+    return null;
+}
+
+$capital = findCapital("Mars");
+
+if ($capital === null) {
+    echo "No capital found.";
+} else {
+    echo "Capital: $capital";
+}`,
+          output: 'No capital found.',
+        },
+        callout: {
+          kind: 'tip',
+          title: 'Use === null to check for empty',
+          body: 'Three equals signs (`===`) check both the value AND the exact type, so `0` or `""` are never accidentally confused with `null`.',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-function nickname(?string $custom = null): string {
-    if ($custom !== null) {
-        return $custom;
-    }
-    return "guest";
-}`,
-      python: `def nickname(custom: str | None = None) -> str:
-    if custom is not None:
-        return custom
-    return "guest"`,
-      php: `<?php
-function nickname(?string $custom = null): string {
-    return $custom ?? "guest";
-}`,
-      note: 'Prefix any type with ? to allow null explicitly. Early null checks make control flow clear and satisfy strict compile-time narrowing.',
-    },
     exercise: {
       id: 'u03-l02',
-      filename: 'format_tag.hphp',
-      goal: 'Complete format_tag so $upper converts $name with strtoupper(), and finish nickname() so null returns "guest". Print "@HOLYPHP" and "guest".',
+      filename: 'lookup_label.hphp',
+      goal: 'Complete `tierLabel(int $points): ?string` so `100` or more returns `"Gold"`, `50` to `99` returns `"Silver"`, and anything below `50` returns `null`.',
       starterCode: `<?php
-function format_tag(string $name, string $prefix = "#", bool $upper = false): string {
-    return $prefix . $name;
-}
 
-function nickname(?string $custom): string {
-    if ($custom !== null) {
-        return $custom;
+function tierLabel(int $points): ?string {
+    if ($points >= 100) {
+        return "Gold";
     }
-    return "unknown";
+
+    return null;
 }
 
-echo format_tag("holyphp") . "\\n";
-echo format_tag("holyphp", "@", true) . "\\n";
-echo nickname(null) . "\\n";
-echo nickname("ada") . "\\n";`,
+$first = tierLabel(75);
+$second = tierLabel(20);
+
+echo "75 -> " . ($first === null ? "None" : $first);
+echo "20 -> " . ($second === null ? "None" : $second);`,
       solutionCode: `<?php
-function format_tag(string $name, string $prefix = "#", bool $upper = false): string {
-    $label = $upper ? strtoupper($name) : $name;
-    return $prefix . $label;
-}
 
-function nickname(?string $custom): string {
-    if ($custom !== null) {
-        return $custom;
+function tierLabel(int $points): ?string {
+    if ($points >= 100) {
+        return "Gold";
     }
-    return "guest";
+
+    if ($points >= 50) {
+        return "Silver";
+    }
+
+    return null;
 }
 
-echo format_tag("holyphp") . "\\n";
-echo format_tag("holyphp", "@", true) . "\\n";
-echo nickname(null) . "\\n";
-echo nickname("ada") . "\\n";`,
-      expectedOutput: '@HOLYPHP\nguest',
-      sampleOutput: '#holyphp\n@holyphp\nunknown\nada',
-      hint: 'Use $upper ? strtoupper($name) : $name inside format_tag, and return "guest" at the end of nickname.',
+$first = tierLabel(75);
+$second = tierLabel(20);
+
+echo "75 -> " . ($first === null ? "None" : $first);
+echo "20 -> " . ($second === null ? "None" : $second);`,
+      expectedOutput: '75 -> Silver\n20 -> None',
+      sampleOutput: '75 -> None\n20 -> None',
+      hint: 'Add `if ($points >= 50) { return "Silver"; }` right before `return null;`.',
     },
+    solutionWalkthrough: [
+      'The return type `?string` clearly signals that callers might receive either text or `null`.',
+      'Early returns handle `"Gold"` first, then `"Silver"`, and fall back to `null` below `50`.',
+      'At the bottom, `=== null` safely turns `null` into the readable word `"None"` before printing.',
+    ],
     quiz: {
       id: 'u03-q2',
-      question: 'Why should you guard a ?string value with $custom !== null before using it as a string?',
+      question: 'When should a function return `?string` instead of `string`?',
       options: [
-        'It narrows away null so the non-null path is guaranteed to hold a string',
-        'It converts integers to strings automatically',
-        'It makes the parameter optional at the call site',
+        'When there is a real chance that no text result exists (so `null` is a valid answer).',
+        'Whenever the text is longer than 10 letters.',
+        'Always, because question marks make code faster.',
       ],
       answer: 0,
-      explanation: 'A nullable ?string can be null; checking !== null guarantees the branch holds a real string before you return or inspect it.',
+      explanation:
+        'A nullable type (`?string`) communicates honestly that "no answer found" (`null`) is possible.',
     },
   },
   {
     unitSlug: '03-functions',
     unitNum: 3,
-    unitTitle: 'Functions & Scope',
-    unitSummary:
-      'Write typed functions, default and nullable parameters, closures with explicit scope capture, and recursive or higher-order helpers.',
+    unitTitle: 'Functions & Organizing Code',
+    unitSummary: UNIT_SUMMARY,
     slug: '03-closures-and-use',
     lessonNum: 3,
-    title: 'Closures & Scope',
+    title: 'Scope & Small Inline Functions',
     summary:
-      'Functions do not leak outer local variables automatically. Capture them explicitly with use ($x), use (&$x), or short arrow syntax.',
-    duration: '9 min',
+      'Learn why variables inside a function stay private, and how to create small inline functions on the fly.',
+    whyItMatters:
+      'In a large program with hundreds of variables, if every function could secretly overwrite every other function\'s variables, bugs would explode. Private rooms (called **scope**) keep functions safe and predictable.',
+    duration: '6 min',
     explanation: [
       {
-        heading: 'Explicit scope capture with use',
+        heading: 'Every function has its own private room (scope)',
         paragraphs: [
-          'Every function in HolyPHP has its own local scope. An anonymous function (closure) only sees surrounding variables that you list in its use (...) clause.',
-          'By default, use ($tax) copies the value at the moment the closure is created. Even if a mutable outer variable changes later, the closure keeps the snapshot it captured.',
+          'A variable created inside a function exists only while that function is running. Once the function returns, its temporary boxes are cleaned up automatically.',
+          'That means two different functions can both use a variable named `$total` without ever stepping on each other\'s toes.',
         ],
-        bullets: [
-          'use ($tax) captures a value snapshot when the closure is defined.',
-          'use (&$total) captures a mutable binding so assignments inside the closure update the outer variable.',
-          'Listing captures explicitly makes data dependencies visible right in the closure header.',
-        ],
-        codeNote:
-          'Variables declared with let are immutable by default. To reassign an outer variable after creating a closure, declare it with let mut.',
+        codeExample: {
+          caption: 'Two $total boxes that never interfere',
+          code: `<?php
+
+function addTax(int $amount): int {
+    $total = $amount + 2;
+    return $total;
+}
+
+$total = 100;
+$afterTax = addTax($total);
+
+echo "Outside total: $total";
+echo "After tax: $afterTax";`,
+          output: 'Outside total: 100\nAfter tax: 102',
+        },
       },
       {
-        heading: 'Concise arrow functions',
+        heading: 'Small inline functions (closures)',
         paragraphs: [
-          'For single-expression callbacks, arrow syntax fn(int $n): int => $n * $factor removes boilerplate. Arrow functions automatically capture outer variables by value.',
-          'Use arrow functions for short pure transforms and full function (...) use (...) closures when you need multiple statements or by-reference mutation.',
+          'Sometimes you want to store a tiny function inside a variable — for example, a rule like "add a fixed bonus." You can write an unnamed function with `function (...) { ... }`.',
+          'Because every function has a private room, if an inline function needs a variable from outside, you invite that variable in explicitly with `use ($bonus)`.',
         ],
-        bullets: [
-          'Arrow syntax: fn(int $n): int => $n * $factor.',
-          'Outer variables read in an arrow body are captured by value automatically.',
-          'Switch to function (...) use (&$acc) when the callback must mutate an outer accumulator.',
-        ],
+        codeExample: {
+          caption: 'Inviting an outside variable with use (...)',
+          code: `<?php
+
+$bonus = 5;
+
+$addBonus = function (int $score) use ($bonus): int {
+    return $score + $bonus;
+};
+
+echo "Final score: " . $addBonus(40);`,
+          output: 'Final score: 45',
+        },
+        callout: {
+          kind: 'why',
+          title: 'Why require `use ($bonus)`?',
+          body: 'Making outside dependencies explicit lets you see at a single glance which extra values an inline function relies on — no hidden surprises!',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-$factor = 3;
-$triple = fn(int $n): int => $n * $factor;
-
-$total = 0;
-$add = function (int $n) use (&$total): void {
-    $total = $total + $n;
-};
-$add(10);
-echo $triple(4) . " " . $total . "\\n";`,
-      python: `factor = 3
-triple = lambda n: n * factor
-
-total = 0
-def add(n: int) -> None:
-    nonlocal total
-    total += n`,
-      php: `<?php
-$factor = 3;
-$triple = fn(int $n): int => $n * $factor;
-
-$total = 0;
-$add = function (int $n) use (&$total): void {
-    $total += $n;
-};`,
-      note: 'HolyPHP follows PHP’s explicit capture model: regular closures require use ($x) for value capture or use (&$x) to mutate an outer variable, while arrow functions capture by value.',
-    },
     exercise: {
       id: 'u03-l03',
-      filename: 'counter_closure.hphp',
-      goal: 'Change the closure capture from by-value to by-reference so calling $add(10) and $add(25) updates the outer $total to 35.',
+      filename: 'multiplier.hphp',
+      goal: 'Use `use ($factor)` inside `$multiply` so calling `$multiply(8)` prints `Result: 24`.',
       starterCode: `<?php
-$total = 0;
-$add = function (int $n) use ($total): void {
-    $total = $total + $n;
+
+$factor = 3;
+
+$multiply = function (int $value): int {
+    return $value;
 };
 
-$add(10);
-$add(25);
-echo "total: " . $total . "\\n";`,
+echo "Result: " . $multiply(8);`,
       solutionCode: `<?php
-$total = 0;
-$add = function (int $n) use (&$total): void {
-    $total = $total + $n;
+
+$factor = 3;
+
+$multiply = function (int $value) use ($factor): int {
+    return $value * $factor;
 };
 
-$add(10);
-$add(25);
-echo "total: " . $total . "\\n";`,
-      expectedOutput: 'total: 35',
-      sampleOutput: 'total: 0',
-      hint: 'Add & before $total inside the use (...) clause: use (&$total).',
+echo "Result: " . $multiply(8);`,
+      expectedOutput: 'Result: 24',
+      sampleOutput: 'Result: 8',
+      hint: 'Add `use ($factor)` right after `(int $value)` and return `$value * $factor`.',
     },
+    solutionWalkthrough: [
+      '`$factor = 3;` lives outside the inline function.',
+      'Adding `use ($factor)` brings a copy of `$factor` safely into the inline function\'s private room.',
+      'Calling `$multiply(8)` multiplies `8 * 3` and prints `Result: 24`.',
+    ],
     quiz: {
       id: 'u03-q3',
-      question: 'What happens if a closure uses use ($tax) instead of use (&$tax) and $tax is later reassigned?',
+      question: 'Why does changing `$total` inside `addTax()` leave the outside `$total` unchanged?',
       options: [
-        'The closure keeps the value $tax held when the closure was created',
-        'The closure fails to compile with a lifetime error',
-        'The closure always reads the newest value of $tax',
+        'Each function has its own private scope, so its local variables are separate.',
+        'Because `echo` always prints the older value.',
+        'Because numbers over 10 cannot be modified.',
       ],
       answer: 0,
-      explanation: 'use ($tax) takes a snapshot by value at creation time; later reassignments to $tax do not affect the closure.',
+      explanation:
+        'Local scope protects the rest of your program from accidental changes inside helper functions.',
     },
   },
   {
     unitSlug: '03-functions',
     unitNum: 3,
-    unitTitle: 'Functions & Scope',
-    unitSummary:
-      'Write typed functions, default and nullable parameters, closures with explicit scope capture, and recursive or higher-order helpers.',
+    unitTitle: 'Functions & Organizing Code',
+    unitSummary: UNIT_SUMMARY,
     slug: '04-recursion-and-composition',
     lessonNum: 4,
-    title: 'Recursion & Composition',
+    title: 'Mini-App: Unit Converter Toolkit',
     summary:
-      'Solve self-similar problems with base-case recursion and build reusable helpers by accepting or returning callable functions.',
-    duration: '10 min',
+      'Compose several small, single-purpose functions together to build a clean temperature and distance converter.',
+    whyItMatters:
+      'Professional programs are rarely one huge block of code. They are collections of small, clear functions that each do *one* job well and call one another like Lego bricks.',
+    duration: '9 min',
+    isMiniApp: true,
     explanation: [
       {
-        heading: 'Base case plus smaller step',
+        heading: 'One job per function',
         paragraphs: [
-          'A recursive function calls itself on a strictly smaller input until it hits a base case that returns directly without recursing.',
-          'Every recursive call gets its own stack frame with its own parameter values. Without a reachable base case, the stack overflows.',
+          'Instead of mixing math formulas and screen printing together, we separate them cleanly:',
         ],
         bullets: [
-          'Write the base case first (for example, if ($n <= 1) { return 1; }).',
-          'Move strictly closer to the base case on every recursive call ($n - 1).',
-          'Use loops for huge linear counts; use recursion when the problem naturally splits into subproblems.',
+          '`celsiusToFahrenheit(float $celsius): float` — only does the temperature math.',
+          '`kilometersToMiles(float $kilometers): float` — only does the distance math.',
+          '`printTripSummary(...)` — only formats and prints the final lines.',
         ],
-      },
-      {
-        heading: 'Higher-order functions with callable',
-        paragraphs: [
-          'Functions can be passed as arguments or returned as values using the callable type. This lets you separate control flow (run twice, retry, transform) from the specific operation.',
-          'Factory functions pair naturally with closures: make_adder(int $base): callable captures $base and hands back a specialized function.',
-        ],
-        bullets: [
-          'Accept callbacks with callable $fn and invoke them directly: $fn($x).',
-          'Return closures with : callable to specialize behavior with captured configuration.',
-          'Pass arrow functions inline for readable call sites: apply_twice(3, fn(int $n): int => $n + 4).',
-        ],
-        codeNote:
-          'When composing two calls like $fn($fn($x)), the output of the first call flows straight into the second without extra temporary variables.',
+        codeExample: {
+          caption: 'Small helper functions calling each other cleanly',
+          code: `<?php
+
+function celsiusToFahrenheit(float $celsius): float {
+    return ($celsius * 1.8) + 32.0;
+}
+
+echo "Water freezes at " . celsiusToFahrenheit(0.0) . " F";
+echo "Water boils at " . celsiusToFahrenheit(100.0) . " F";`,
+          output: 'Water freezes at 32 F\nWater boils at 212 F',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-function make_adder(int $base): callable {
-    return function (int $x) use ($base): int {
-        return $base + $x;
-    };
-}
-
-$add5 = make_adder(5);
-echo $add5(12) . "\\n";`,
-      python: `def make_adder(base: int):
-    def add(x: int) -> int:
-        return base + x
-    return add
-
-add5 = make_adder(5)
-print(add5(12))`,
-      note: 'HolyPHP types both callback parameters and returned closures as callable. Explicit use ($base) makes captured state clear inside factory functions.',
-    },
+    miniAppSteps: [
+      'Implement `celsiusToFahrenheit(float $celsius): float` using `($celsius * 1.8) + 32.0`.',
+      'Implement `kilometersToMiles(float $kilometers): float` using `$kilometers * 0.62`.',
+      'Call both functions inside `printTripSummary()` and display the city, temperature in both units, and distance in both units.',
+      'Run the program and verify `20 C = 68 F` and `10 km = 6.2 miles`.',
+    ],
     exercise: {
       id: 'u03-l04',
-      filename: 'compose.hphp',
-      goal: 'Fix factorial so it multiplies $n by factorial($n - 1), and update apply_twice so it applies $fn twice instead of once.',
+      filename: 'converter_toolkit.hphp',
+      goal: 'Complete both conversion functions so the trip summary prints `20 C = 68 F` and `10 km = 6.2 miles`.',
       starterCode: `<?php
-function factorial(int $n): int {
-    if ($n <= 1) {
-        return 1;
-    }
-    return $n;
+
+function celsiusToFahrenheit(float $celsius): float {
+    return 0.0;
 }
 
-function apply_twice(int $x, callable $fn): int {
-    return $fn($x);
+function kilometersToMiles(float $kilometers): float {
+    return 0.0;
 }
 
-$step = fn(int $n): int => $n + 4;
-echo "fact: " . factorial(5) . "\\n";
-echo "twice: " . apply_twice(3, $step) . "\\n";`,
+function printTripSummary(string $city, float $celsius, float $kilometers): void {
+    $fahrenheit = celsiusToFahrenheit($celsius);
+    $miles = kilometersToMiles($kilometers);
+
+    echo "=== Trip to $city ===";
+    echo "$celsius C = $fahrenheit F";
+    echo "$kilometers km = $miles miles";
+}
+
+printTripSummary("Alpine Pass", 20.0, 10.0);`,
       solutionCode: `<?php
-function factorial(int $n): int {
-    if ($n <= 1) {
-        return 1;
-    }
-    return $n * factorial($n - 1);
+
+function celsiusToFahrenheit(float $celsius): float {
+    return ($celsius * 1.8) + 32.0;
 }
 
-function apply_twice(int $x, callable $fn): int {
-    return $fn($fn($x));
+function kilometersToMiles(float $kilometers): float {
+    return $kilometers * 0.62;
 }
 
-$step = fn(int $n): int => $n + 4;
-echo "fact: " . factorial(5) . "\\n";
-echo "twice: " . apply_twice(3, $step) . "\\n";`,
-      expectedOutput: 'fact: 120\ntwice: 11',
-      sampleOutput: 'fact: 5\ntwice: 7',
-      hint: 'Return $n * factorial($n - 1) in factorial, and $fn($fn($x)) in apply_twice.',
+function printTripSummary(string $city, float $celsius, float $kilometers): void {
+    $fahrenheit = celsiusToFahrenheit($celsius);
+    $miles = kilometersToMiles($kilometers);
+
+    echo "=== Trip to $city ===";
+    echo "$celsius C = $fahrenheit F";
+    echo "$kilometers km = $miles miles";
+}
+
+printTripSummary("Alpine Pass", 20.0, 10.0);`,
+      expectedOutput: '20 C = 68 F\n10 km = 6.2 miles',
+      sampleOutput: '=== Trip to Alpine Pass ===\n20 C = 0 F\n10 km = 0 miles',
+      hint: 'Return `($celsius * 1.8) + 32.0;` in the first function and `$kilometers * 0.62;` in the second.',
     },
+    solutionWalkthrough: [
+      '`celsiusToFahrenheit` and `kilometersToMiles` each solve one tiny math problem and return a `float`.',
+      '`printTripSummary` composes both tools together and focuses purely on showing readable output.',
+      'Adding a second trip is now just one extra line: `printTripSummary("Coastline", 25.0, 50.0);`.',
+    ],
     quiz: {
       id: 'u03-q4',
-      question: 'What two parts must every terminating recursive function have?',
+      question: 'Why is it better to keep math inside its own function instead of mixing it into `echo` lines?',
       options: [
-        'A base case that stops recursion and a step that moves closer to it',
-        'A global counter and a try/catch block',
-        'A default parameter and an arrow function',
+        'You can reuse the formula anywhere and verify it easily without rewriting output text.',
+        'Because `echo` stops working when functions exist.',
+        'Because formulas only work in `float` files.',
       ],
       answer: 0,
-      explanation: 'A reachable base case stops the call chain, and every recursive call must shrink the problem toward that base case.',
+      explanation:
+        'Separating calculations from display makes code easier to read, test, and reuse as your programs grow.',
     },
   },
 ];

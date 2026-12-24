@@ -1,423 +1,580 @@
 import type { Lesson } from './types';
 
+const UNIT_SUMMARY =
+  'Work with text, group data in lists and labeled maps, design your own types with classes, handle errors safely, and build a Store Inventory app.';
+
 export const unit04: Lesson[] = [
   {
-    unitSlug: '04-ownership',
+    unitSlug: '04-data-structures',
     unitNum: 4,
-    unitTitle: 'Ownership & Borrowing',
-    unitSummary:
-      'Prevent use-after-move bugs, aliasing conflicts, and reference cycles at compile time with single ownership, borrows, and weak references.',
-    slug: '01-single-ownership',
+    unitTitle: 'Lists, Maps & Blueprints',
+    unitSummary: UNIT_SUMMARY,
+    slug: '01-strings-and-text',
     lessonNum: 1,
-    title: 'Single Ownership',
+    title: 'Working with Text (Strings)',
     summary:
-      'Mark a handle with own ClassName to enforce exactly one live owner at a time, turning use-after-move bugs into compile-time errors.',
-    duration: '9 min',
-    visualizer: 'ownership-move',
+      'Clean up messy user input, measure lengths, search for words, and replace parts of a message.',
+    whyItMatters:
+      'Real users type extra spaces, mix uppercase and lowercase letters, or leave words misspelled. Almost every app cleans and inspects text before saving or displaying it.',
+    duration: '6 min',
     explanation: [
       {
-        heading: 'One owner at a time',
+        heading: 'How computers store text',
         paragraphs: [
-          'Ordinary objects in HolyPHP are already reference-counted automatically. When you want stricter single-owner guarantees, type a binding or return type as own ClassName — written without angle brackets.',
-          'Assigning an owned binding to another variable moves ownership instead of copying it. After the move, the original variable is no longer valid to read.',
+          'A **string** is simply a row of characters stored side by side in memory — letters, digits, spaces, and punctuation.',
+          'HolyPHP gives you built-in tools to clean and inspect any string without changing the original unless you save the result back into a variable.',
         ],
-        bullets: [
-          'Declare an owned binding with let $vault: own Locker = new Locker("vault");.',
-          'Assigning let $backup = $vault; transfers ownership to $backup.',
-          'Reading $vault->label after the move fails at compile time: use of $vault->label while overlapping place $vault is moved.',
-        ],
-        codeNote:
-          'HolyPHP 2.4.0 uses own ClassName directly (no angle brackets like own<Locker>). You can also return an owned value from a factory function with : own Locker.',
+        codeExample: {
+          caption: 'Cleaning messy input step by step',
+          code: `<?php
+
+$rawInput = "   Hello World   ";
+
+$cleaned = trim($rawInput);
+$shouted = strtoupper($cleaned);
+$length = strlen($cleaned);
+
+echo "Cleaned: [$cleaned]";
+echo "Shouted: $shouted";
+echo "Length: $length";`,
+          output: 'Cleaned: [Hello World]\nShouted: HELLO WORLD\nLength: 11',
+        },
+        callout: {
+          kind: 'tip',
+          title: 'Always save the returned string',
+          body: 'Tools like `trim($text)` and `str_replace(...)` hand back a *new* piece of text. If you forget to store it with `$cleaned = trim($rawInput);`, the cleaned version disappears immediately.',
+        },
       },
       {
-        heading: 'Restoring ownership by reassignment',
+        heading: 'Searching and replacing words',
         paragraphs: [
-          'Moving out of a binding invalidates only the old value inside it, not the variable name itself. If the variable was declared with let mut, assigning a fresh Locker restores ownership immediately.',
-          'Use owned bindings for resources whose lifecycle should stay unambiguous, such as locks, buffers, or uniquely owned state records.',
+          'You can ask whether a sentence contains a word using `str_contains()`, which returns a `bool` (`true` or `false`). To swap one word for another, use `str_replace()`.',
         ],
-        bullets: [
-          'let mut $a: own Locker = new Locker("first"); allows re-initializing $a after a move.',
-          'After let $b = $a; and $a = new Locker("second");, both $b and $a own distinct objects.',
-        ],
+        codeExample: {
+          caption: 'Checking for a keyword and replacing text',
+          code: `<?php
+
+$email = "  Maya@Example.COM ";
+
+$normalized = strtolower(trim($email));
+$hasAtSign = str_contains($normalized, "@");
+$updated = str_replace("example.com", "holyphp.local", $normalized);
+
+echo "Normalized: $normalized";
+echo "Looks valid: " . ($hasAtSign ? "yes" : "no");
+echo "Updated: $updated";`,
+          output: 'Normalized: maya@example.com\nLooks valid: yes\nUpdated: maya@holyphp.local',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-let $vault: own Locker = new Locker("vault");
-let $backup: own Locker = $vault;
-// $vault is moved here — reading $vault->label fails to compile
-echo $backup->label . "\\n";`,
-      python: `vault = Locker("vault")
-backup = vault
-# Both names still alias the same object at runtime
-print(vault.label, backup.label)`,
-      php: `<?php
-$vault = new Locker("vault");
-$backup = $vault;
-// Both variables point to the same object handle
-echo $vault->label . " " . $backup->label . "\\n";`,
-      note: 'In Python and PHP, assigning an object creates another alias to the same instance. HolyPHP’s own ClassName enforces a single live owner and rejects reads through the moved binding at compile time.',
-    },
     exercise: {
       id: 'u04-l01',
-      filename: 'move_locker.hphp',
-      goal: 'Fix the use-after-move compile error by reading label from the new owner ($backup) instead of the moved binding ($vault).',
+      filename: 'clean_username.hphp',
+      goal: 'Trim spaces around `$rawUsername`, convert it to lowercase, replace spaces inside it with `"_"`, and print `Username: anna_smith`.',
       starterCode: `<?php
-class Locker {
-    public string $label;
-    public function __construct(string $label) {
-        $this->label = $label;
-    }
-}
 
-let $vault: own Locker = new Locker("vault");
-let $backup: own Locker = $vault;
-echo $vault->label . "\\n";`,
+$rawUsername = "  Anna Smith  ";
+
+$username = $rawUsername;
+
+echo "Username: $username";`,
       solutionCode: `<?php
-class Locker {
-    public string $label;
-    public function __construct(string $label) {
-        $this->label = $label;
-    }
-}
 
-let $vault: own Locker = new Locker("vault");
-let $backup: own Locker = $vault;
-echo $backup->label . "\\n";`,
-      expectedOutput: 'vault',
-      sampleOutput: '',
-      hint: 'Ownership moved into $backup, so print $backup->label instead of $vault->label.',
+$rawUsername = "  Anna Smith  ";
+
+// Clean outer spaces, make lowercase, then swap inner space for "_".
+$trimmed = trim($rawUsername);
+$lower = strtolower($trimmed);
+$username = str_replace(" ", "_", $lower);
+
+echo "Username: $username";`,
+      expectedOutput: 'Username: anna_smith',
+      sampleOutput: 'Username:   Anna Smith  ',
+      hint: 'Run `trim()`, then `strtolower()`, then `str_replace(" ", "_", ...)` step by step.',
     },
+    solutionWalkthrough: [
+      '`trim($rawUsername)` removes the extra spaces at the start and end.',
+      '`strtolower($trimmed)` makes every letter lowercase so `"Anna"` and `"anna"` match consistently.',
+      '`str_replace(" ", "_", $lower)` turns the remaining space between the names into an underscore.',
+    ],
     quiz: {
       id: 'u04-q1',
-      question: 'Which syntax declares an owned Locker binding in HolyPHP 2.4.0?',
+      question: 'What happens if you write `trim($name);` without storing its result?',
       options: [
-        'let $vault: own Locker = new Locker("vault");',
-        'let $vault: own<Locker> = new Locker("vault");',
-        'let own $vault = move Locker("vault");',
+        'The trimmed version is thrown away and `$name` stays unchanged.',
+        '`$name` is deleted from memory.',
+        'It prints `$name` automatically.',
       ],
       answer: 0,
-      explanation: 'HolyPHP spells owned types as own ClassName without angle brackets.',
+      explanation:
+        'String helpers return a fresh string instead of mutating the original box, so assign the result to a variable.',
     },
   },
   {
-    unitSlug: '04-ownership',
+    unitSlug: '04-data-structures',
     unitNum: 4,
-    unitTitle: 'Ownership & Borrowing',
-    unitSummary:
-      'Prevent use-after-move bugs, aliasing conflicts, and reference cycles at compile time with single ownership, borrows, and weak references.',
-    slug: '02-shared-vs-mutable-borrows',
+    unitTitle: 'Lists, Maps & Blueprints',
+    unitSummary: UNIT_SUMMARY,
+    slug: '02-lists-and-maps',
     lessonNum: 2,
-    title: 'Shared vs Mutable Borrows',
+    title: 'Lists & Key-Value Maps',
     summary:
-      'Borrow values temporarily with &$x (many readers) or &mut $x (one writer), and see how non-lexical lifetimes end borrows at their last use.',
-    duration: '10 min',
-    visualizer: 'borrow-checker',
+      'Store many related values in one organized collection instead of juggling dozens of separate variables.',
+    whyItMatters:
+      'Imagine tracking a shopping cart with `$item1`, `$item2`, `$item3`… what if someone buys 50 things? **Lists** hold items in order, and **maps** attach meaningful labels to each piece of data.',
+    duration: '7 min',
     explanation: [
       {
-        heading: 'Many readers or one writer',
+        heading: 'Ordered lists',
         paragraphs: [
-          'Borrowing lets you access a value without moving ownership. A shared borrow (&$x) allows multiple simultaneous readers; an exclusive mutable borrow (&mut $x) grants write access to a single borrower.',
-          'The compiler forbids taking &mut $x while a shared borrow of $x is still live, and forbids mutating $x directly while any borrow still has a later use.',
+          'A **list** groups multiple values inside square brackets `[...]`. Computers start counting positions from **`0`** (called the *index*), so the first item is at position `0`, the second at `1`, and so on.',
         ],
-        bullets: [
-          'Create a shared borrow with let $r = &$x; and read through it with *$r.',
-          'Create a mutable borrow of a let mut variable with let $m = &mut $x;.',
-          'Write through a mutable borrow explicitly with *$m = *$m + 5; or *$m = 25;.',
-        ],
-        codeNote:
-          'In HolyPHP 2.4.0, write *$m = *$m + 5; rather than compound *$m += 5; when updating through a dereferenced mutable borrow.',
+        codeExample: {
+          caption: 'Creating a list, adding an item, and looping through it',
+          code: `<?php
+
+$groceries = ["Apples", "Bread", "Milk"];
+
+array_push($groceries, "Cheese");
+
+$itemCount = count($groceries);
+echo "Items in list: $itemCount";
+echo "First item: " . $groceries[0];
+
+foreach ($groceries as $item) {
+    echo "- $item";
+}`,
+          output: 'Items in list: 4\nFirst item: Apples\n- Apples\n- Bread\n- Milk\n- Cheese',
+        },
+        callout: {
+          kind: 'why',
+          title: 'Why do computers start counting at 0?',
+          body: 'An index means "how many steps from the start." The very first item is 0 steps away from the beginning, the second item is 1 step away, and the third is 2 steps away.',
+        },
       },
       {
-        heading: 'Non-lexical lifetimes (NLL)',
+        heading: 'Key-value maps',
         paragraphs: [
-          'A borrow does not stay alive until the closing brace } of its block. It ends right after its last use.',
-          'If you finish reading *$r before taking let $m = &mut $score;, the compiler sees that the shared borrow is already done and accepts the mutable borrow cleanly.',
+          'When positions like `0` and `1` are hard to remember, use a **map**. A map pairs a clear label (the *key*) with a value using `=>`. Think of a contact card: `"name"` points to `"Lukas"`, and `"city"` points to `"Bern"`.',
         ],
-        bullets: [
-          'Error: taking $m = &mut $score while $r is still read below.',
-          'Valid: finish all reads of *$r first, then take $m = &mut $score and mutate.',
-        ],
+        codeExample: {
+          caption: 'Reading labeled fields from a map',
+          code: `<?php
+
+$contact = [
+    "name" => "Lukas",
+    "city" => "Bern",
+];
+
+echo "Name: " . $contact["name"];
+echo "City: " . $contact["city"];`,
+          output: 'Name: Lukas\nCity: Bern',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-let mut $score: int = 10;
-let $r = &$score;
-echo "before: " . *$r . "\\n";
-// $r is no longer used, so its shared borrow ends here
-let $m = &mut $score;
-*$m = 25;
-echo "after: " . $score . "\\n";`,
-      python: `score = 10
-r = score
-print(f"before: {r}")
-score = 25
-print(f"after: {score}")`,
-      php: `<?php
-$score = 10;
-$r = &$score;
-echo "before: " . $r . "\\n";
-$score = 25; // Silently changes what $r sees too`,
-      note: 'PHP references alias freely and let writes surprise readers. HolyPHP checks shared vs mutable borrows at compile time and releases each borrow after its last use.',
-    },
     exercise: {
       id: 'u04-l02',
-      filename: 'borrow_score.hphp',
-      goal: 'Fix the conflicting borrow error by finishing the read of *$r before creating the mutable borrow $m, then print "before: 10" and "after: 25".',
+      filename: 'shopping_list.hphp',
+      goal: 'Add `"Tea"` to `$items` with `array_push`, loop through `$items` with `foreach`, and print the count as `Total items: 4`.',
       starterCode: `<?php
-let mut $score: int = 10;
-let $r = &$score;
-let $m = &mut $score;
-*$m = 25;
-echo "before: " . *$r . "\\n";
-echo "after: " . $score . "\\n";`,
+
+$items = ["Coffee", "Sugar", "Oats"];
+
+// Add "Tea" here.
+
+foreach ($items as $item) {
+    echo "- $item";
+}
+
+echo "Total items: " . count($items);`,
       solutionCode: `<?php
-let mut $score: int = 10;
-let $r = &$score;
-echo "before: " . *$r . "\\n";
-let $m = &mut $score;
-*$m = 25;
-echo "after: " . $score . "\\n";`,
-      expectedOutput: 'after: 25',
-      sampleOutput: '',
-      hint: 'Move echo "before: " . *$r . "\\n"; right above let $m = &mut $score; so $r ends before $m starts.',
+
+$items = ["Coffee", "Sugar", "Oats"];
+
+array_push($items, "Tea");
+
+foreach ($items as $item) {
+    echo "- $item";
+}
+
+echo "Total items: " . count($items);`,
+      expectedOutput: '- Coffee\n- Sugar\n- Oats\n- Tea\nTotal items: 4',
+      sampleOutput: '- Coffee\n- Sugar\n- Oats\nTotal items: 3',
+      hint: 'Call `array_push($items, "Tea");` before the `foreach` loop.',
     },
+    solutionWalkthrough: [
+      '`array_push($items, "Tea");` appends `"Tea"` to the end of the list.',
+      '`foreach ($items as $item)` visits each item cleanly without needing manual index numbers.',
+      '`count($items)` counts how many items are inside the list (`4`).',
+    ],
     quiz: {
       id: 'u04-q2',
-      question: 'When does a shared borrow let $r = &$score end under non-lexical lifetimes?',
+      question: 'In `$colors = ["red", "green", "blue"];`, what is `$colors[1]`?',
       options: [
-        'Immediately after the last use of $r',
-        'Only when the program exits',
-        'At the line where let $m = &mut $score is declared, even if $r is used later',
+        '"green" (because counting starts at 0)',
+        '"red"',
+        '"blue"',
       ],
       answer: 0,
-      explanation: 'Borrows remain active only until their last use, so placing all reads of *$r before a mutable borrow resolves the conflict.',
+      explanation:
+        'Position `0` is `"red"`, position `1` is `"green"`, and position `2` is `"blue"`.',
     },
   },
   {
-    unitSlug: '04-ownership',
+    unitSlug: '04-data-structures',
     unitNum: 4,
-    unitTitle: 'Ownership & Borrowing',
-    unitSummary:
-      'Prevent use-after-move bugs, aliasing conflicts, and reference cycles at compile time with single ownership, borrows, and weak references.',
-    slug: '03-ref-parameters',
+    unitTitle: 'Lists, Maps & Blueprints',
+    unitSummary: UNIT_SUMMARY,
+    slug: '03-classes-and-interfaces',
     lessonNum: 3,
-    title: 'By-Reference Parameters',
+    title: 'Creating Your Own Types (Classes & Interfaces)',
     summary:
-      'Let a function mutate a caller’s variable in place with PHP-style Type &$x parameters, while the compiler ensures callers pass real variables.',
+      'Design custom blueprints that bundle related data and actions together into one tidy object.',
+    whyItMatters:
+      'Real things — like a bank account, a book, or a user — have several pieces of data *and* actions that belong to them. A **class** lets you describe that blueprint once and create as many real copies as you need.',
     duration: '8 min',
     explanation: [
       {
-        heading: 'Mutating caller variables with &$x',
+        heading: 'A class is a blueprint; new builds a copy',
         paragraphs: [
-          'In HolyPHP, plain scalar parameters are immutable by default — assigning to them directly is a compile-time error. Putting & before the parameter name (int &$n) marks it as a mutable reference bound directly to the caller’s variable.',
-          'The call site stays clean — you write bump($count, 3); without an extra &.',
+          'Think of a cookie cutter (`class`) versus the actual cookies (`new`). Inside a class, **properties** store the data (like `$title`), and **methods** are functions that belong to that blueprint.',
+          'The special method `__construct(...)` runs automatically when you build a new copy with `new`. Inside a method, `$this` means "this specific copy."',
         ],
-        bullets: [
-          'Declare a mutable reference parameter as Type &$name (for example, int &$a, int &$b).',
-          'Changes made inside the function update the caller’s variable immediately.',
-          'Passing a non-variable like bump(5) is rejected at compile time: a by-reference argument must be a variable.',
-        ],
+        codeExample: {
+          caption: 'A Book blueprint with data and a helper method',
+          code: `<?php
+
+class Book {
+    public string $title;
+    public int $pages;
+
+    public function __construct(string $title, int $pages) {
+        $this->title = $title;
+        $this->pages = $pages;
+    }
+
+    public function summary(): string {
+        return $this->title . " (" . $this->pages . " pages)";
+    }
+}
+
+$book = new Book("Star Map", 180);
+echo $book->summary();`,
+          output: 'Star Map (180 pages)',
+        },
+        callout: {
+          kind: 'why',
+          title: 'Why use private properties?',
+          body: 'Marking a property `private` keeps outside code from accidentally setting an impossible value (like `-50` pages). Outside code goes through your methods instead, where you can enforce sensible rules.',
+        },
       },
       {
-        heading: 'Choosing between return values and &$x',
+        heading: 'Shared promises with interface',
         paragraphs: [
-          'Prefer returning a new value when a function computes a single result — it composes more easily in expressions and tests. Reach for &$x when a helper naturally updates existing state in place, such as swap() or appending to an accumulator.',
+          'An **interface** describes *what* methods a class must provide without dictating *how* it implements them. Any class that writes `implements Labelable` promises to offer those exact methods.',
         ],
-        bullets: [
-          'Good fit for &$x: swap(int &$a, int &$b), normalize(string &$s), increment counters.',
-          'Good fit for return values: pure math, formatting helpers, and lookup functions.',
-        ],
-        codeNote:
-          'You can combine default values with reference parameters: function bump(int &$n, int $by = 1): void.',
+        codeExample: {
+          caption: 'Two classes honoring the same contract',
+          code: `<?php
+
+interface Labelable {
+    public function label(): string;
+}
+
+class Tag implements Labelable {
+    private string $name;
+
+    public function __construct(string $name) {
+        $this->name = $name;
+    }
+
+    public function label(): string {
+        return "#" . $this->name;
+    }
+}
+
+$tag = new Tag("urgent");
+echo $tag->label();`,
+          output: '#urgent',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-function swap(int &$a, int &$b): void {
-    $tmp = $a;
-    $a = $b;
-    $b = $tmp;
-}
-
-$x = 1;
-$y = 9;
-swap($x, $y);
-echo "$x $y\\n";`,
-      python: `x, y = 1, 9
-# Python cannot rebind caller scalar variables via parameters; return a tuple
-def swap(a: int, b: int) -> tuple[int, int]:
-    return b, a
-
-x, y = swap(x, y)`,
-      php: `<?php
-function swap(int &$a, int &$b): void {
-    $tmp = $a;
-    $a = $b;
-    $b = $tmp;
-}`,
-      note: 'HolyPHP preserves PHP’s Type &$x parameter syntax for in-place updates and enforces at compile time that callers pass a real variable rather than a literal or expression.',
-    },
     exercise: {
       id: 'u04-l03',
-      filename: 'swap_values.hphp',
-      goal: 'Add & to both parameters of swap() so calling swap($x, $y) swaps the caller’s variables and prints "9 1".',
+      filename: 'counter_class.hphp',
+      goal: 'Finish `increment()` so it increases `$this->count` by `1`, then call it twice and print `Count: 2`.',
       starterCode: `<?php
-function swap(int $a, int $b): void {
-    $tmp = $a;
-    $a = $b;
-    $b = $tmp;
+
+class Counter {
+    private int $count;
+
+    public function __construct() {
+        $this->count = 0;
+    }
+
+    public function increment(): void {
+        // Increase $this->count by 1.
+    }
+
+    public function value(): int {
+        return $this->count;
+    }
 }
 
-$x = 1;
-$y = 9;
-swap($x, $y);
-echo "$x $y\\n";`,
+$counter = new Counter();
+$counter->increment();
+$counter->increment();
+
+echo "Count: " . $counter->value();`,
       solutionCode: `<?php
-function swap(int &$a, int &$b): void {
-    $tmp = $a;
-    $a = $b;
-    $b = $tmp;
+
+class Counter {
+    private int $count;
+
+    public function __construct() {
+        $this->count = 0;
+    }
+
+    public function increment(): void {
+        $this->count = $this->count + 1;
+    }
+
+    public function value(): int {
+        return $this->count;
+    }
 }
 
-$x = 1;
-$y = 9;
-swap($x, $y);
-echo "$x $y\\n";`,
-      expectedOutput: '9 1',
-      sampleOutput: '',
-      hint: 'Change function swap(int $a, int $b): void to function swap(int &$a, int &$b): void.',
+$counter = new Counter();
+$counter->increment();
+$counter->increment();
+
+echo "Count: " . $counter->value();`,
+      expectedOutput: 'Count: 2',
+      sampleOutput: 'Count: 0',
+      hint: 'Write `$this->count = $this->count + 1;` inside `increment()`.',
     },
+    solutionWalkthrough: [
+      '`private int $count;` hides the raw counter so nothing outside can corrupt it.',
+      '`__construct()` starts every new `Counter` cleanly at `0`.',
+      'Each call to `increment()` updates `$this->count` by `1`, and `value()` hands back the current total.',
+    ],
     quiz: {
       id: 'u04-q3',
-      question: 'What happens when you call bump(5) on function bump(int &$n): void?',
+      question: 'What is the difference between a `class` and `new Book(...)`?',
       options: [
-        'Compilation fails because a by-reference argument must be a variable',
-        'It mutates a hidden constant inside the binary',
-        'It silently converts the call to pass-by-value',
+        'The `class` is the blueprint; `new Book(...)` builds a real usable object from that blueprint.',
+        'They are two completely unrelated files.',
+        '`new` deletes the class after running once.',
       ],
       answer: 0,
-      explanation: 'A mutable reference parameter needs a real variable slot to update, so the compiler rejects literals and temporary expressions.',
+      explanation:
+        'You define a `class` once, and you can build many independent objects from it with `new`.',
     },
   },
   {
-    unitSlug: '04-ownership',
+    unitSlug: '04-data-structures',
     unitNum: 4,
-    unitTitle: 'Ownership & Borrowing',
-    unitSummary:
-      'Prevent use-after-move bugs, aliasing conflicts, and reference cycles at compile time with single ownership, borrows, and weak references.',
-    slug: '04-memory-safety-lab',
+    unitTitle: 'Lists, Maps & Blueprints',
+    unitSummary: UNIT_SUMMARY,
+    slug: '04-inventory-mini-app',
     lessonNum: 4,
-    title: 'Weak Refs & Safety Lab',
+    title: 'Mini-App: Store Inventory & Order Checker',
     summary:
-      'Break object reference cycles with pub weak Node $owner; and opt a module into strict compile-time enforcement with declare(enforce_memory_safety=1);.',
+      'Combine enums, classes, and safe error handling (`try` / `catch`) to process store orders without crashing.',
+    whyItMatters:
+      'Things go wrong in the real world — a customer asks for 10 items when only 3 are in stock. Combining fixed states (`enum`) with graceful error handling (`try` / `catch`) lets your app explain the problem calmly instead of crashing.',
     duration: '10 min',
+    isMiniApp: true,
     explanation: [
       {
-        heading: 'Breaking cycles with weak properties',
+        heading: 'Fixed choices with enum',
         paragraphs: [
-          'When a child node holds a strong reference back to its owner node, neither object’s reference count drops to zero naturally. Marking the back-pointer with weak creates a non-owning link that turns into null automatically when the target is no longer strongly held.',
-          'Declare a weak property as pub weak Node $owner;. Avoid naming a property parent because parent is reserved after ->.',
+          'If a status can only ever be `InStock`, `LowStock`, or `SoldOut`, using plain strings invites typos like `"in_stok"`. An **enum** restricts a value to an exact list of approved names.',
         ],
-        bullets: [
-          'Reading a weak property produces a nullable ?Node.',
-          'Guard the resolved reference with if ($up !== null) before reading fields like $up->name.',
-          'After the last strong reference disappears, checking $child->owner == null confirms the link was cleared.',
-        ],
-        codeNote:
-          'Copy $child->owner into a local variable ($up = $child->owner;) before checking null so the target stays alive while you inspect it.',
+        codeExample: {
+          caption: 'Translating an enum value cleanly with match',
+          code: `<?php
+
+enum StockStatus {
+    InStock;
+    LowStock;
+    SoldOut;
+}
+
+function statusLabel(StockStatus $status): string {
+    return match ($status) {
+        StockStatus::InStock => "Available",
+        StockStatus::LowStock => "Almost gone",
+        StockStatus::SoldOut => "Sold out",
+    };
+}
+
+echo statusLabel(StockStatus::LowStock);`,
+          output: 'Almost gone',
+        },
       },
       {
-        heading: 'Opting into strict memory safety',
+        heading: 'Handling mistakes safely with try and catch',
         paragraphs: [
-          'Add declare(enforce_memory_safety=1); at the top of a file to guarantee the module compiles under strict memory-safety rules, rejecting unsafe blocks and unsafe builtins.',
-          'Combine declare(enforce_memory_safety=1); with own ClassName, borrows, and weak properties to keep ownership and lifetime contracts explicit across an entire file.',
+          'When an order asks for more items than exist in stock, `throw "Not enough stock";` stops the unsafe action immediately. Wrapping the call in `try { ... } catch (mixed $error) { ... }` lets you catch that message and show a friendly reply.',
         ],
-        bullets: [
-          'Place declare(enforce_memory_safety=1); as the first statement after <?php.',
-          'Use weak properties for caches, observers, and upward tree links.',
-        ],
+        callout: {
+          kind: 'watch-out',
+          title: 'Use one catch block per try',
+          body: 'In HolyPHP, each `try` pairs with a single `catch (mixed $error)` block. Keep your error handling simple and clear inside that block.',
+        },
       },
     ],
-    comparisons: {
-      holyphp: `<?php
-declare(enforce_memory_safety=1);
-
-class Node {
-    pub string $name = "";
-    pub weak Node $owner;
-}`,
-      python: `import weakref
-
-class Node:
-    def __init__(self, name: str):
-        self.name = name
-        self._owner = None
-    def set_owner(self, owner):
-        self._owner = weakref.ref(owner)`,
-      php: `<?php
-class Node {
-    public string $name = "";
-    public ?WeakReference $owner = null;
-}`,
-      note: 'HolyPHP builds weak references directly into property syntax (pub weak Node $owner;) and returns a checked ?Node on read, without wrapper calls.',
-    },
+    miniAppSteps: [
+      'Define the `StockStatus` enum (`InStock`, `LowStock`, `SoldOut`).',
+      'Inside `Product::sell(int $quantity)`, check if `$quantity <= 0` or `$quantity > $this->stock` and `throw` a clear message if so.',
+      'Subtract `$quantity` from `$this->stock` when the order is valid.',
+      'Wrap two orders inside `try / catch`: a valid order of `3` mugs and an invalid order of `10` mugs.',
+    ],
     exercise: {
       id: 'u04-l04',
-      filename: 'safety_lab.hphp',
-      goal: 'Fix the compile error by checking $up !== null before reading $up->name, then drop the strong reference and print "owner cleared" when $child->owner == null.',
+      filename: 'store_inventory.hphp',
+      goal: 'Complete `sell()` so selling `3` mugs leaves `2` in stock (`LowStock`), and selling `10` mugs is caught cleanly with `Order failed: Not enough stock`.',
       starterCode: `<?php
-declare(enforce_memory_safety=1);
 
-class Node {
-    pub string $name = "";
-    pub weak Node $owner;
+enum StockStatus {
+    InStock;
+    LowStock;
+    SoldOut;
 }
 
-$root = new Node();
-$root->name = "root";
-$child = new Node();
-$child->owner = $root;
+class Product {
+    public string $name;
+    public int $stock;
 
-$up = $child->owner;
-echo "owner: " . $up->name . "\\n";`,
-      solutionCode: `<?php
-declare(enforce_memory_safety=1);
+    public function __construct(string $name, int $stock) {
+        $this->name = $name;
+        $this->stock = $stock;
+    }
 
-class Node {
-    pub string $name = "";
-    pub weak Node $owner;
+    public function sell(int $quantity): void {
+        if ($quantity <= 0) {
+            throw "Quantity must be positive";
+        }
+
+        // Throw "Not enough stock" if $quantity is bigger than $this->stock.
+
+        $this->stock = $this->stock - $quantity;
+    }
+
+    public function status(): StockStatus {
+        if ($this->stock == 0) {
+            return StockStatus::SoldOut;
+        }
+        if ($this->stock <= 2) {
+            return StockStatus::LowStock;
+        }
+        return StockStatus::InStock;
+    }
 }
 
-$root = new Node();
-$root->name = "root";
-$child = new Node();
-$child->owner = $root;
+$mug = new Product("Ceramic Mug", 5);
 
-$up = $child->owner;
-if ($up !== null) {
-    echo "owner: " . $up->name . "\\n";
+try {
+    $mug->sell(3);
+    echo "Sold 3 mugs. Left: " . $mug->stock;
+} catch (mixed $error) {
+    echo "Order failed: " . strval($error);
 }
-$up = null;
-$root = new Node();
-if ($child->owner == null) {
-    echo "owner cleared\\n";
+
+$label = match ($mug->status()) {
+    StockStatus::InStock => "Available",
+    StockStatus::LowStock => "Low stock",
+    StockStatus::SoldOut => "Sold out",
+};
+echo "Status: $label";
+
+try {
+    $mug->sell(10);
+} catch (mixed $error) {
+    echo "Order failed: " . strval($error);
 }`,
-      expectedOutput: 'owner cleared',
-      sampleOutput: '',
-      hint: 'Wrap echo "owner: " . $up->name . "\\n"; in if ($up !== null) { ... }, then clear $up = null; and reassign $root = new Node(); before checking if ($child->owner == null).',
+      solutionCode: `<?php
+
+enum StockStatus {
+    InStock;
+    LowStock;
+    SoldOut;
+}
+
+class Product {
+    public string $name;
+    public int $stock;
+
+    public function __construct(string $name, int $stock) {
+        $this->name = $name;
+        $this->stock = $stock;
+    }
+
+    public function sell(int $quantity): void {
+        if ($quantity <= 0) {
+            throw "Quantity must be positive";
+        }
+
+        if ($quantity > $this->stock) {
+            throw "Not enough stock";
+        }
+
+        $this->stock = $this->stock - $quantity;
+    }
+
+    public function status(): StockStatus {
+        if ($this->stock == 0) {
+            return StockStatus::SoldOut;
+        }
+        if ($this->stock <= 2) {
+            return StockStatus::LowStock;
+        }
+        return StockStatus::InStock;
+    }
+}
+
+$mug = new Product("Ceramic Mug", 5);
+
+try {
+    $mug->sell(3);
+    echo "Sold 3 mugs. Left: " . $mug->stock;
+} catch (mixed $error) {
+    echo "Order failed: " . strval($error);
+}
+
+$label = match ($mug->status()) {
+    StockStatus::InStock => "Available",
+    StockStatus::LowStock => "Low stock",
+    StockStatus::SoldOut => "Sold out",
+};
+echo "Status: $label";
+
+try {
+    $mug->sell(10);
+} catch (mixed $error) {
+    echo "Order failed: " . strval($error);
+}`,
+      expectedOutput: 'Sold 3 mugs. Left: 2\nStatus: Low stock\nOrder failed: Not enough stock',
+      sampleOutput: 'Sold 3 mugs. Left: 2\nStatus: Low stock',
+      hint: 'Add `if ($quantity > $this->stock) { throw "Not enough stock"; }` inside `sell()`.',
     },
+    solutionWalkthrough: [
+      '`StockStatus` prevents invalid status strings by naming the only three possible states.',
+      '`sell()` guards against bad quantities *before* touching `$this->stock`, so stock never drops below zero.',
+      'The second `try / catch` catches `"Not enough stock"` cleanly and prints a helpful message instead of crashing.',
+    ],
     quiz: {
       id: 'u04-q4',
-      question: 'What happens to a pub weak Node $owner; property after the last strong reference to its target is gone?',
+      question: 'Why should `sell()` check `$quantity > $this->stock` before subtracting?',
       options: [
-        'It resolves to null instead of keeping the object alive',
-        'It becomes a strong reference automatically',
-        'It throws an exception when declared',
+        'To prevent stock from ever becoming negative or invalid.',
+        'Because subtraction does not work inside classes.',
+        'To make the enum print faster.',
       ],
       answer: 0,
-      explanation: 'A weak reference does not keep its target alive; once no strong reference remains, reading it evaluates to null.',
+      explanation:
+        'Validating inputs before changing state guarantees your data stays truthful even when an error happens.',
     },
   },
 ];

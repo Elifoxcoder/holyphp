@@ -10,8 +10,8 @@ function greet(string $name, int $year): string {
 }
 
 $msg = greet("Ada", 2026);
-echo $msg . "\\n";
-echo "Bytes: " . strlen($msg) . "\\n";`;
+echo $msg;
+echo "Bytes: " . strlen($msg);`;
 
 const HERO_CMD = `$ hphp check hello.hphp
 OK (types and borrows check)

@@ -17,6 +17,7 @@ export function getStaticPaths() {
           title: l.title,
           lessonNum: l.lessonNum,
           exerciseId: l.exercise.id,
+          isMiniApp: Boolean(l.isMiniApp),
         })),
         prevHref: prev ? `/learn/${prev.unitSlug}/${prev.slug}/` : undefined,
         nextHref: next ? `/learn/${next.unitSlug}/${next.slug}/` : undefined,

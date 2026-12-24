@@ -1,538 +1,460 @@
 import type { Lesson } from './types';
 
+const UNIT_SUMMARY =
+  'Learn how computers manage memory behind the scenes, prevent sneaky data bugs with ownership and borrowing, and build a Safe Bank Vault Ledger.';
+
 export const unit05: Lesson[] = [
   {
-    unitSlug: '05-data-classes',
+    unitSlug: '05-ownership',
     unitNum: 5,
-    unitTitle: 'Data Structures & Classes',
-    unitSummary:
-      'Parse strings and regex patterns, transform collections with pipelines, and model domain state with typed classes, interfaces, enums, and exceptions.',
-    slug: '01-strings-and-regex',
+    unitTitle: 'Ownership & Memory Safety',
+    unitSummary: UNIT_SUMMARY,
+    slug: '01-single-ownership',
     lessonNum: 1,
-    title: 'Strings and Regex',
+    title: 'Stack, Heap & Single Ownership',
     summary:
-      'Clean text, split and join tokens, and extract structured matches with preg_match_all without hitting PHP truthiness traps.',
+      'Understand where your data actually lives in the computer and how single ownership prevents memory bugs.',
+    whyItMatters:
+      'Every piece of data takes up real space inside your computer\'s RAM. Knowing **who owns** a piece of data ensures it gets cleaned up exactly once — never forgotten (a *memory leak*) and never deleted twice (a crash).',
     duration: '8 min',
+    visualizer: 'ownership-move',
     explanation: [
       {
-        heading: 'Strings are byte sequences with value semantics',
+        heading: 'Two areas of memory: Stack vs Heap',
         paragraphs: [
-          'Double-quoted strings interpolate variables (`"hi {$name}"`) and escape sequences (`\n`, `\t`), while single-quoted strings stay literal. Standard helpers like `trim`, `strtolower`, `str_replace`, `explode`, `implode`, and `substr` return a new string or array without mutating the input.',
-          'Because HolyPHP keeps `if` conditions strictly boolean, functions that return an integer offset or `false` on miss — like `strpos` and `preg_match` — must be compared explicitly with `!== false`.'
+          'When your program runs, it uses two main spaces in RAM:',
         ],
         bullets: [
-          '`trim($s)` strips leading and trailing whitespace (single argument in HolyPHP 2.4.0).',
-          '`strpos($haystack, $needle) !== false` checks substring presence safely, even at index `0`.',
-          '`explode($sep, $s)` and `implode($sep, $parts)` convert cleanly between strings and lists.'
+          '**Stack** — like a tidy stack of sticky notes for small, short-lived values (like a single number inside a function). Super fast to add and remove.',
+          '**Heap** — like a warehouse for bigger objects that may live longer (like a `Locker` or a growing list). Because warehouse space is shared, the program needs clear rules for when to return it.',
         ],
-        codeNote:
-          'Never write `if (strpos($s, "a"))` — index `0` is not a `bool` in HolyPHP, and the compiler rejects non-boolean conditions.'
       },
       {
-        heading: 'Pattern-ordered matches with preg_match_all',
+        heading: 'One owner at a time with own',
         paragraphs: [
-          '`preg_match_all($pattern, $subject, $matches)` returns the total match count and populates `$matches` in pattern order. Full matches live in `$matches[0]`, and capture group `n` lives in `$matches[n]`.',
-          'Start with `$matches = [];` before calling `preg_match_all`, then check the returned count or iterate over `$matches[0]` directly.'
+          'Normal objects in HolyPHP are cleaned up automatically for you. When you want extra-strict safety — like making sure a lock or vault handle can only be held in **one** place at a time — mark its type with `own ClassName`.',
+          'If you assign `$backup = $vault;`, ownership **moves** to `$backup`. The old name `$vault` is now empty, so HolyPHP refuses to let you read from `$vault` afterward.',
         ],
-        bullets: [
-          '`$matches[0]` holds every full match (`["#api", "#v2"]`).',
-          '`$matches[1]` holds the first capture group across all matches (`["api", "v2"]`).',
-          'In HolyPHP 2.4.0, `preg_match_all` always fills pattern-ordered arrays (`$all[0]`), not row-ordered pairs.'
-        ]
-      }
-    ],
-    comparisons: {
-      holyphp: `<?php
-$text = "ship #api and #cli today";
-$matches = [];
-$count = preg_match_all("/#([a-z0-9]+)/", $text, $matches);
-if ($count > 0 && strpos($text, "api") !== false) {
-    println(implode(", ", $matches[1]));
-}`,
-      python: `import re
+        codeExample: {
+          caption: 'Moving ownership from $vault to $backup',
+          code: `<?php
 
-text = "ship #api and #cli today"
-tags = re.findall(r"#([a-z0-9]+)", text)
-if tags and "api" in text:
-    print(", ".join(tags))`,
-      php: `<?php
-$text = "ship #api and #cli today";
-preg_match_all("/#([a-z0-9]+)/", $text, $matches);
-if ($matches[1] && strpos($text, "api") !== false) {
-    echo implode(", ", $matches[1]), "\\n";
-}`,
-      note: 'HolyPHP keeps PHP regex syntax and `strpos`, but enforces `bool` conditions (`!== false`, `> 0`) at compile time.'
-    },
+class Locker {
+    public string $label;
+
+    public function __construct(string $label) {
+        $this->label = $label;
+    }
+}
+
+let $vault: own Locker = new Locker("main-vault");
+let $backup: own Locker = $vault;
+
+// Only $backup owns the Locker now.
+echo "Active owner: " . $backup->label;`,
+          output: 'Active owner: main-vault',
+        },
+        callout: {
+          kind: 'why',
+          title: 'Why not just let both names point to it?',
+          body: 'Think of a real locker key: if two places think they alone are responsible for throwing away the key when they finish, one of them breaks the other\'s lock. Single ownership makes responsibility crystal clear.',
+        },
+      },
+    ],
     exercise: {
       id: 'u05-l01',
-      filename: 'slug_and_tags.hphp',
-      goal: 'Normalize `$title` into a lowercase hyphenated slug and print all `#tag` names (without `#`) extracted with `preg_match_all`.',
+      filename: 'move_locker.hphp',
+      goal: 'Fix the broken read so the program prints the label from the new owner (`$backup`) instead of the moved variable (`$vault`).',
       starterCode: `<?php
-$title = "  Release Notes  ";
-$note = "Shipped #compiler and #docs updates";
 
-// TODO: trim, lowercase, and replace spaces with "-"
-$slug = $title;
+class Locker {
+    public string $label;
 
-// TODO: capture tag names with "/#([a-z0-9]+)/" into $matches
-$tags = [];
+    public function __construct(string $label) {
+        $this->label = $label;
+    }
+}
 
-println("slug={$slug}");
-println("tags=" . implode(",", $tags));
-`,
+let $vault: own Locker = new Locker("vault");
+let $backup: own Locker = $vault;
+
+// $vault was moved above — switch this line to the new owner.
+echo $vault->label;`,
       solutionCode: `<?php
-$title = "  Release Notes  ";
-$note = "Shipped #compiler and #docs updates";
 
-$slug = str_replace(" ", "-", strtolower(trim($title)));
+class Locker {
+    public string $label;
 
-$matches = [];
-$n = preg_match_all("/#([a-z0-9]+)/", $note, $matches);
-$tags = $n > 0 ? $matches[1] : [];
+    public function __construct(string $label) {
+        $this->label = $label;
+    }
+}
 
-println("slug={$slug}");
-println("tags=" . implode(",", $tags));
-`,
-      expectedOutput: 'slug=release-notes\ntags=compiler,docs',
-      sampleOutput: 'slug=  Release Notes  \ntags=',
-      hint: 'Chain `str_replace(" ", "-", strtolower(trim($title)))`, then call `preg_match_all("/#([a-z0-9]+)/", $note, $matches)` and use `$matches[1]` when `$n > 0`.'
+let $vault: own Locker = new Locker("vault");
+let $backup: own Locker = $vault;
+
+echo $backup->label;`,
+      expectedOutput: 'vault',
+      sampleOutput: '',
+      hint: 'Ownership transferred into `$backup`, so print `$backup->label`.',
     },
+    solutionWalkthrough: [
+      '`let $vault: own Locker = new Locker("vault");` creates a uniquely owned `Locker`.',
+      '`let $backup: own Locker = $vault;` transfers ownership straight to `$backup` without copying.',
+      'Reading `$backup->label` succeeds safely because `$backup` is the sole current owner.',
+    ],
     quiz: {
       id: 'u05-q1',
-      question: 'After calling `preg_match_all("/#[a-z]+/", "a #one b #two", $all)` in HolyPHP 2.4.0, where is the list of full matches?',
+      question: 'After `let $backup: own Locker = $vault;`, which variable owns the `Locker`?',
       options: [
-        'In `$all[0]` as `["#one", "#two"]`',
-        'In `$all[0][0]` and `$all[1][0]` as row-ordered pairs',
-        'Returned directly as the function return value'
+        'Only `$backup` — `$vault` has been moved.',
+        'Both `$vault` and `$backup` equally.',
+        'Neither — it is deleted immediately.',
       ],
       answer: 0,
-      explanation: '`preg_match_all` returns the integer match count and writes pattern-ordered matches into `$all`, so `$all[0]` holds every full match.'
-    }
+      explanation:
+        'Single ownership moves responsibility from `$vault` to `$backup`, preventing accidental double-use.',
+    },
   },
   {
-    unitSlug: '05-data-classes',
+    unitSlug: '05-ownership',
     unitNum: 5,
-    unitTitle: 'Data Structures & Classes',
-    unitSummary:
-      'Parse strings and regex patterns, transform collections with pipelines, and model domain state with typed classes, interfaces, enums, and exceptions.',
-    slug: '02-arrays-and-pipelines',
+    unitTitle: 'Ownership & Memory Safety',
+    unitSummary: UNIT_SUMMARY,
+    slug: '02-shared-vs-mutable-borrows',
     lessonNum: 2,
-    title: 'Arrays and Pipelines',
+    title: 'Borrowing Without Giving Away',
     summary:
-      'Use lists and associative maps cleanly, compose filter/map/reduce pipelines, and avoid key-reindexing and missing-key surprises.',
+      'Let other code peek at a value (or safely edit it) without giving away ownership permanently.',
+    whyItMatters:
+      'Imagine lending a book to a friend. Many friends can *read* the same book at the same time without conflict. If someone starts *erasing and rewriting pages*, nobody else should be reading it right then. Borrowing turns that common-sense rule into a compiler guarantee.',
     duration: '8 min',
+    visualizer: 'borrow-checker',
     explanation: [
       {
-        heading: 'Lists, maps, and copy-on-write values',
+        heading: 'Many readers OR one writer',
         paragraphs: [
-          'HolyPHP uses arrays for both ordered lists (`[10, 20, 30]`) and string-keyed maps (`["host" => "localhost", "port" => 8080]`). Arrays follow copy-on-write semantics: passing an array into a function does not copy elements unless the callee mutates its copy.',
-          'Always check optional map keys with `isset($map[$key])` or `array_key_exists($key, $map)` rather than relying on `??`. On typed maps in HolyPHP 2.4.0, reading a missing key can evaluate to a default scalar (such as `""`) instead of `null`.'
+          'HolyPHP gives you two ways to borrow a value temporarily:',
         ],
         bullets: [
-          'Append to a list with `$items[] = $value;` or `array_push($items, $value);`.',
-          'Check map membership with `array_key_exists("port", $cfg)`.',
-          'Use `sort($list)` to sort in place when you want ascending order.'
-        ]
+          '**Read-only borrow (`&$score`)** — let as many places read the value as you like (`*$reader` peeks inside).',
+          '**Changeable borrow (`&mut $score`)** — give *one* place exclusive permission to change the value (`*$writer = 25;`). Needs `let mut` on the original variable.',
+        ],
+        codeExample: {
+          caption: 'Finish reading before starting a write borrow',
+          code: `<?php
+
+let mut $score: int = 10;
+
+// First, borrow just to read.
+let $reader = &$score;
+echo "Before: " . *$reader;
+
+// $reader is done being used, so now one writer can borrow it.
+let $writer = &mut $score;
+*$writer = 25;
+
+echo "After: $score";`,
+          output: 'Before: 10\nAfter: 25',
+        },
+        callout: {
+          kind: 'tip',
+          title: 'A borrow ends right after its last use',
+          body: 'You do not need extra curly braces to finish a borrow. The moment HolyPHP sees you never use `$reader` again, it knows the reading borrow is finished and allows `$writer`.',
+        },
       },
-      {
-        heading: 'Transform data with filter, map, and reduce',
-        paragraphs: [
-          'Instead of hand-writing accumulator loops with mutable counters, chain `array_filter`, `array_map`, and `array_reduce` with short arrow functions (`fn($x) => ...`). Each stage describes one transformation.',
-          'In HolyPHP 2.4.0, `array_filter` re-indexes its output to `0, 1, 2, ...` automatically. That makes the filtered result immediately safe to index by `$filtered[0]` without calling `array_values`.'
-        ],
-        bullets: [
-          '`array_filter($xs, fn($x) => $x >= 60)` keeps matching items and packs them from index `0`.',
-          '`array_map(fn($x) => $x * 2, $xs)` transforms every item one-to-one.',
-          '`array_reduce($xs, fn($acc, $x) => $acc + $x, 0)` folds a list into a single summary value.'
-        ],
-        codeNote:
-          'Remember the argument order: `array_filter($arr, $fn)` takes the array first, while `array_map($fn, $arr)` takes the callback first.'
-      }
     ],
-    comparisons: {
-      holyphp: `<?php
-$scores = [45, 72, 88, 59, 95];
-$passing = array_filter($scores, fn(int $s): bool => $s >= 60);
-$total = array_reduce($passing, fn(int $acc, int $s): int => $acc + $s, 0);
-println("first={$passing[0]} total={$total}");`,
-      python: `scores = [45, 72, 88, 59, 95]
-passing = [s for s in scores if s >= 60]
-print(f"first={passing[0]} total={sum(passing)}")`,
-      php: `<?php
-$scores = [45, 72, 88, 59, 95];
-$passing = array_values(array_filter($scores, fn($s) => $s >= 60));
-$total = array_reduce($passing, fn($acc, $s) => $acc + $s, 0);
-echo "first={$passing[0]} total={$total}\\n";`,
-      note: 'HolyPHP re-indexes `array_filter` results from `0`, so `$passing[0]` works directly without wrapping in `array_values()`.'
-    },
     exercise: {
       id: 'u05-l02',
-      filename: 'score_pipeline.hphp',
-      goal: 'Filter scores `>= 70`, add a 5-point bonus to each passing score (capped at 100), and print the count, first score, and rounded-down integer average.',
+      filename: 'borrow_score.hphp',
+      goal: 'Move the `echo "Before: " . *$reader;` line above `let $writer = &mut $score;` so reading finishes before writing begins.',
       starterCode: `<?php
-$raw = [52, 70, 98, 64, 82, 91];
 
-// TODO: keep only scores >= 70
-$passing = $raw;
+let mut $score: int = 10;
 
-// TODO: add 5 to each passing score, capped at 100
-$boosted = $passing;
+let $reader = &$score;
+let $writer = &mut $score;
+*$writer = 25;
 
-// TODO: compute sum with array_reduce
-$sum = 0;
-$count = count($boosted);
-$avg = $count > 0 ? intval($sum / $count) : 0;
-
-println("count={$count} first={$boosted[0]} avg={$avg}");
-`,
+echo "Before: " . *$reader;
+echo "After: $score";`,
       solutionCode: `<?php
-$raw = [52, 70, 98, 64, 82, 91];
 
-$passing = array_filter($raw, fn(int $s): bool => $s >= 70);
-$boosted = array_map(function(int $s): int {
-    $next = $s + 5;
-    return $next > 100 ? 100 : $next;
-}, $passing);
+let mut $score: int = 10;
 
-$sum = array_reduce($boosted, fn(int $acc, int $s): int => $acc + $s, 0);
-$count = count($boosted);
-$avg = $count > 0 ? intval($sum / $count) : 0;
+let $reader = &$score;
+echo "Before: " . *$reader;
 
-println("count={$count} first={$boosted[0]} avg={$avg}");
-`,
-      expectedOutput: 'count=4 first=75 avg=89',
-      sampleOutput: 'count=6 first=52 avg=0',
-      hint: 'Use `array_filter($raw, fn(int $s): bool => $s >= 70)`, `array_map` to add 5 (capping at 100), and `array_reduce($boosted, fn(int $acc, int $s): int => $acc + $s, 0)`.'
+let $writer = &mut $score;
+*$writer = 25;
+
+echo "After: $score";`,
+      expectedOutput: 'Before: 10\nAfter: 25',
+      sampleOutput: '',
+      hint: 'Print `*$reader` before creating `$writer = &mut $score;`.',
     },
+    solutionWalkthrough: [
+      'Moving `echo "Before: " . *$reader;` above `$writer` finishes all reads of `$reader` first.',
+      'Once `$reader` is no longer needed, `$writer = &mut $score;` has exclusive write access.',
+      'Setting `*$writer = 25;` updates `$score` cleanly to `25`.',
+    ],
     quiz: {
       id: 'u05-q2',
-      question: 'Which statement is true about `array_filter` in HolyPHP 2.4.0?',
+      question: 'Which combination is allowed at the exact same moment?',
       options: [
-        'It mutates the original array in place',
-        'It returns a re-indexed array starting at key `0`',
-        'It takes the callback as its first argument'
-      ],
-      answer: 1,
-      explanation: 'In HolyPHP 2.4.0, `array_filter($arr, $fn)` returns a new re-indexed array starting at `0`, so `$result[0]` always references the first kept item.'
-    }
-  },
-  {
-    unitSlug: '05-data-classes',
-    unitNum: 5,
-    unitTitle: 'Data Structures & Classes',
-    unitSummary:
-      'Parse strings and regex patterns, transform collections with pipelines, and model domain state with typed classes, interfaces, enums, and exceptions.',
-    slug: '03-classes-and-interfaces',
-    lessonNum: 3,
-    title: 'Classes and Interfaces',
-    summary:
-      'Encapsulate state with typed properties and visibility modifiers, and share behavior cleanly through interface contracts.',
-    duration: '9 min',
-    explanation: [
-      {
-        heading: 'Typed classes with explicit visibility',
-        paragraphs: [
-          'A class bundles related state and the operations allowed to mutate it. HolyPHP uses `pub` (or `public`) for public members and `private` for internal members, and every property carries a static type (and usually a default value).',
-          'Keep invariants inside methods rather than exposing raw state. If a balance cannot go negative, make `$balance` `private` and validate every withdrawal inside `withdraw()`.'
-        ],
-        bullets: [
-          '`pub string $label = "";` exposes a readable and writable field.',
-          '`private int $balance = 0;` restricts access to methods on the class.',
-          '`pub function __construct(...)` initializes the instance when `new` runs.'
-        ]
-      },
-      {
-        heading: 'Compose behavior with interfaces',
-        paragraphs: [
-          'An `interface` defines a contract of method signatures without storing data. Any class declaring `implements Formatter` guarantees it provides those methods, so helper functions can accept the interface type instead of a concrete class.',
-          'Prefer small, focused interfaces over deep inheritance trees. Two unrelated classes can satisfy the same contract with zero coupling between them.'
-        ],
-        bullets: [
-          'Declare method signatures only: `pub function format(string $msg): string;`.',
-          'Implement multiple contracts if needed: `class A implements X, Y`.',
-          'Accept `Formatter $f` in functions to decouple callers from specific implementations.'
-        ]
-      }
-    ],
-    comparisons: {
-      holyphp: `<?php
-interface Formatter {
-    pub function format(string $msg): string;
-}
-
-class UpperFormatter implements Formatter {
-    pub function format(string $msg): string {
-        return strtoupper($msg);
-    }
-}`,
-      python: `from typing import Protocol
-
-class Formatter(Protocol):
-    def format(self, msg: str) -> str: ...
-
-class UpperFormatter:
-    def format(self, msg: str) -> str:
-        return msg.upper()`,
-      php: `<?php
-interface Formatter {
-    public function format(string $msg): string;
-}
-
-class UpperFormatter implements Formatter {
-    public function format(string $msg): string {
-        return strtoupper($msg);
-    }
-}`,
-      note: 'HolyPHP supports concise `pub` (alongside `public`) and `private` modifiers while enforcing interface contracts at compile time.'
-    },
-    exercise: {
-      id: 'u05-l03',
-      filename: 'price_rules.hphp',
-      goal: 'Implement `FlatDiscount` and `PercentDiscount` satisfying `PriceRule`, then apply both inside `apply_rule(PriceRule $rule, int $cents): int`.',
-      starterCode: `<?php
-interface PriceRule {
-    pub function apply(int $cents): int;
-}
-
-class FlatDiscount implements PriceRule {
-    private int $off = 0;
-
-    pub function __construct(int $off) {
-        $this->off = $off;
-    }
-
-    pub function apply(int $cents): int {
-        // TODO: subtract $this->off, never go below 0
-        return $cents;
-    }
-}
-
-class PercentDiscount implements PriceRule {
-    private int $pct = 0;
-
-    pub function __construct(int $pct) {
-        $this->pct = $pct;
-    }
-
-    pub function apply(int $cents): int {
-        // TODO: subtract $this->pct percent (integer division)
-        return $cents;
-    }
-}
-
-function apply_rule(PriceRule $rule, int $cents): int {
-    return $rule->apply($cents);
-}
-
-$flat = new FlatDiscount(300);
-$pct = new PercentDiscount(10);
-println("flat=" . apply_rule($flat, 1000) . " pct=" . apply_rule($pct, 1000));
-`,
-      solutionCode: `<?php
-interface PriceRule {
-    pub function apply(int $cents): int;
-}
-
-class FlatDiscount implements PriceRule {
-    private int $off = 0;
-
-    pub function __construct(int $off) {
-        $this->off = $off;
-    }
-
-    pub function apply(int $cents): int {
-        $next = $cents - $this->off;
-        return $next < 0 ? 0 : $next;
-    }
-}
-
-class PercentDiscount implements PriceRule {
-    private int $pct = 0;
-
-    pub function __construct(int $pct) {
-        $this->pct = $pct;
-    }
-
-    pub function apply(int $cents): int {
-        $drop = intval(($cents * $this->pct) / 100);
-        $next = $cents - $drop;
-        return $next < 0 ? 0 : $next;
-    }
-}
-
-function apply_rule(PriceRule $rule, int $cents): int {
-    return $rule->apply($cents);
-}
-
-$flat = new FlatDiscount(300);
-$pct = new PercentDiscount(10);
-println("flat=" . apply_rule($flat, 1000) . " pct=" . apply_rule($pct, 1000));
-`,
-      expectedOutput: 'flat=700 pct=900',
-      sampleOutput: 'flat=1000 pct=1000',
-      hint: 'In `FlatDiscount::apply`, return `$cents - $this->off` clamped at `0`. In `PercentDiscount::apply`, compute `$drop = intval(($cents * $this->pct) / 100)` and subtract it from `$cents`.'
-    },
-    quiz: {
-      id: 'u05-q3',
-      question: 'What is the advantage of typing a parameter as `PriceRule $rule` instead of `FlatDiscount $rule`?',
-      options: [
-        'It skips type-checking at compile time',
-        'Any class implementing `PriceRule` can be passed to the same function',
-        'It automatically persists the object to disk'
-      ],
-      answer: 1,
-      explanation: 'Programming against an interface decouples the function from any single concrete class while keeping full static type checking.'
-    }
-  },
-  {
-    unitSlug: '05-data-classes',
-    unitNum: 5,
-    unitTitle: 'Data Structures & Classes',
-    unitSummary:
-      'Parse strings and regex patterns, transform collections with pipelines, and model domain state with typed classes, interfaces, enums, and exceptions.',
-    slug: '04-enums-and-errors',
-    lessonNum: 4,
-    title: 'Enums and Errors',
-    summary:
-      'Represent finite states with enums and match expressions, and handle failures cleanly with throw and single-catch try blocks.',
-    duration: '8 min',
-    explanation: [
-      {
-        heading: 'Finite states with enum and match',
-        paragraphs: [
-          'Use an `enum` whenever a value can only be one of a fixed set of states — like `Pending`, `Paid`, and `Shipped`. Pairing an `enum` with `match` keeps state transitions readable and eliminates typos from magic strings.',
-          'Note a HolyPHP 2.4.0 detail: enum variants cast to sequential integers (`0, 1, 2, ...`), even if you attach explicit initializer values. Always compare against the enum case itself (`OrderState::Paid`) rather than assuming a custom backing number.'
-        ],
-        bullets: [
-          'Access variants with `OrderState::Pending`.',
-          'Map variants to labels or fees using `match ($state) { ... }`.',
-          'Prefer enums over arbitrary strings for closed sets of domain states.'
-        ]
-      },
-      {
-        heading: 'Explicit error handling with try and a single catch',
-        paragraphs: [
-          'When a function cannot fulfill its contract — such as parsing a non-positive quantity — signal the failure with `throw "reason";` (or an exception object). Callers wrap fallible calls in `try { ... } catch ($e) { ... }`.',
-          'In HolyPHP 2.4.0, always use **one** `catch` block per `try`. If you need to distinguish error kinds, inspect the caught value inside that single `catch` block.'
-        ],
-        bullets: [
-          'Fail fast with `throw "quantity must be positive";` before corrupting state.',
-          'Keep one `catch (mixed $e)` block per `try` statement.',
-          'Handle expected invalid inputs at the boundary so inner logic stays simple.'
-        ],
-        codeNote:
-          'Do not attach multiple `catch` blocks to one `try` in HolyPHP 2.4.0 — consolidate handling into a single `catch` block.'
-      }
-    ],
-    comparisons: {
-      holyphp: `<?php
-enum Mode {
-    Fast;
-    Safe;
-}
-
-function label(Mode $m): string {
-    return match ($m) {
-        Mode::Fast => "fast",
-        Mode::Safe => "safe",
-    };
-}
-
-try {
-    println(label(Mode::Safe));
-} catch (mixed $e) {
-    println("err: " . strval($e));
-}`,
-      python: `from enum import Enum
-
-class Mode(Enum):
-    FAST = 0
-    SAFE = 1
-
-def label(m: Mode) -> str:
-    match m:
-        case Mode.FAST: return "fast"
-        case Mode.SAFE: return "safe"
-
-try:
-    print(label(Mode.SAFE))
-except Exception as e:
-    print(f"err: {e}")`,
-      note: 'HolyPHP combines typed `enum` cases and expression-based `match` with a single `catch` block per `try`.'
-    },
-    exercise: {
-      id: 'u05-l04',
-      filename: 'safe_parse.hphp',
-      goal: 'Map `OrderState` to lowercase labels with `match`, throw when `parse_qty` receives a value `<= 0`, and catch the error in a single `catch` block.',
-      starterCode: `<?php
-enum OrderState {
-    Pending;
-    Paid;
-    Cancelled;
-}
-
-function state_label(OrderState $state): string {
-    // TODO: return "pending", "paid", or "cancelled" using match
-    return "";
-}
-
-function parse_qty(int $n): int {
-    // TODO: throw "invalid qty" when $n <= 0
-    return $n;
-}
-
-println("state=" . state_label(OrderState::Paid));
-try {
-    $q = parse_qty(0);
-    println("qty={$q}");
-} catch (mixed $e) {
-    println("caught=" . strval($e));
-}
-`,
-      solutionCode: `<?php
-enum OrderState {
-    Pending;
-    Paid;
-    Cancelled;
-}
-
-function state_label(OrderState $state): string {
-    return match ($state) {
-        OrderState::Pending => "pending",
-        OrderState::Paid => "paid",
-        OrderState::Cancelled => "cancelled",
-    };
-}
-
-function parse_qty(int $n): int {
-    if ($n <= 0) {
-        throw "invalid qty";
-    }
-    return $n;
-}
-
-println("state=" . state_label(OrderState::Paid));
-try {
-    $q = parse_qty(0);
-    println("qty={$q}");
-} catch (mixed $e) {
-    println("caught=" . strval($e));
-}
-`,
-      expectedOutput: 'state=paid\ncaught=invalid qty',
-      sampleOutput: 'state=\nqty=0',
-      hint: 'Use `match ($state)` to map each `OrderState` variant to its label, and check `if ($n <= 0) { throw "invalid qty"; }` inside `parse_qty`.'
-    },
-    quiz: {
-      id: 'u05-q4',
-      question: 'How should you structure `try`/`catch` in HolyPHP 2.4.0 when a block might throw different errors?',
-      options: [
-        'Use a single `catch` block per `try` and branch inside it',
-        'Attach three separate `catch` blocks to the same `try`',
-        'Omit `catch` and return `false` automatically'
+        'Three read-only borrows OR one changeable borrow — never both together.',
+        'One changeable borrow and two read-only borrows at the same time.',
+        'Two changeable borrows writing to the same variable at once.',
       ],
       answer: 0,
-      explanation: 'HolyPHP 2.4.0 handles one `catch` block reliably per `try`; if you need different recovery logic, inspect the caught error inside that single block.'
+      explanation:
+        'Preventing simultaneous reading and writing eliminates an entire class of hard-to-spot bugs.',
+    },
+  },
+  {
+    unitSlug: '05-ownership',
+    unitNum: 5,
+    unitTitle: 'Ownership & Memory Safety',
+    unitSummary: UNIT_SUMMARY,
+    slug: '03-ref-parameters',
+    lessonNum: 3,
+    title: 'Passing Data Safely to Functions',
+    summary:
+      'Choose when a function should return a brand-new value and when it should update a caller\'s variable directly.',
+    whyItMatters:
+      'Normally, changing a parameter inside a function cannot touch the caller\'s variable. Sometimes, though, you *want* a helper like `swap()` or `deposit()` to update the caller\'s box directly.',
+    duration: '6 min',
+    explanation: [
+      {
+        heading: 'Updating a caller\'s variable with &$name',
+        paragraphs: [
+          'Adding `&` before a parameter name — like `int &$balance` — links that parameter directly to the caller\'s variable box. Any change inside the function immediately updates the original variable.',
+          'HolyPHP also checks that callers pass a real variable box (not a fixed number like `bump(5);`).',
+        ],
+        codeExample: {
+          caption: 'Swapping two variables using reference parameters',
+          code: `<?php
+
+function swap(int &$first, int &$second): void {
+    $temp = $first;
+    $first = $second;
+    $second = $temp;
+}
+
+$left = 10;
+$right = 99;
+
+swap($left, $right);
+
+echo "Left: $left";
+echo "Right: $right";`,
+          output: 'Left: 99\nRight: 10',
+        },
+        callout: {
+          kind: 'why',
+          title: 'When should I use &$value vs return?',
+          body: 'Use `return` whenever a function computes one clean answer (like `area()`). Use `&$value` when updating an existing variable in place is clearer (like `swap()` or `addDeposit()`).',
+        },
+      },
+    ],
+    exercise: {
+      id: 'u05-l03',
+      filename: 'add_bonus.hphp',
+      goal: 'Complete `addBonus(int &$score, int $bonus): void` so `$playerScore` becomes `55`.',
+      starterCode: `<?php
+
+function addBonus(int &$score, int $bonus): void {
+    // Add $bonus directly to $score.
+}
+
+$playerScore = 40;
+addBonus($playerScore, 15);
+
+echo "Score: $playerScore";`,
+      solutionCode: `<?php
+
+function addBonus(int &$score, int $bonus): void {
+    $score = $score + $bonus;
+}
+
+$playerScore = 40;
+addBonus($playerScore, 15);
+
+echo "Score: $playerScore";`,
+      expectedOutput: 'Score: 55',
+      sampleOutput: 'Score: 40',
+      hint: 'Inside `addBonus`, write `$score = $score + $bonus;`.',
+    },
+    solutionWalkthrough: [
+      '`int &$score` connects directly to the caller\'s `$playerScore` box.',
+      'Adding `$bonus` updates `$playerScore` in place from `40` to `55`.',
+      'At the call site, you just write `addBonus($playerScore, 15);` with no extra symbols.',
+    ],
+    quiz: {
+      id: 'u05-q3',
+      question: 'Why does `addBonus(40, 15);` fail to compile when `$score` is `int &$score`?',
+      options: [
+        'Because `40` is a fixed number, not a variable box that can be modified.',
+        'Because `40` is too large for an `int`.',
+        'Because functions cannot take two numbers.',
+      ],
+      answer: 0,
+      explanation:
+        'A reference parameter needs a real variable box so it has somewhere valid to save the updated value.',
+    },
+  },
+  {
+    unitSlug: '05-ownership',
+    unitNum: 5,
+    unitTitle: 'Ownership & Memory Safety',
+    unitSummary: UNIT_SUMMARY,
+    slug: '04-memory-safety-lab',
+    lessonNum: 4,
+    title: 'Mini-App: Safe Bank Vault Ledger',
+    summary:
+      'Build a tiny bank ledger combining uniquely owned vaults (`own`), safe reference updates, and clear balance checks.',
+    whyItMatters:
+      'Financial software cannot afford duplicate ownership or accidental overdrafts. Putting ownership, references, and validation together gives you a small blueprint for safe, trustworthy programs.',
+    duration: '10 min',
+    isMiniApp: true,
+    explanation: [
+      {
+        heading: 'How our ledger stays safe',
+        paragraphs: [
+          'We model a `Vault` whose label and balance are stored inside one uniquely owned object (`own Vault`), and we use a small reference helper `applyDeposit(int &$balance, int $amount)` to update balances safely.',
+        ],
+        codeExample: {
+          caption: 'A uniquely owned Vault object',
+          code: `<?php
+
+class Vault {
+    public string $owner;
+    public int $balance;
+
+    public function __construct(string $owner, int $balance) {
+        $this->owner = $owner;
+        $this->balance = $balance;
     }
-  }
+}
+
+let $vault: own Vault = new Vault("Noah", 100);
+echo $vault->owner . ": " . $vault->balance;`,
+          output: 'Noah: 100',
+        },
+      },
+    ],
+    miniAppSteps: [
+      'Complete `deposit(int &$balance, int $amount): void` so it rejects amounts `<= 0` and adds positive amounts to `$balance`.',
+      'Complete `withdraw(int &$balance, int $amount): bool` so it returns `false` if `$amount > $balance` or `<= 0`, otherwise subtracts and returns `true`.',
+      'Move ownership of the `Vault` from `$primaryVault` to `$auditVault` using `let $auditVault: own Vault = $primaryVault;`.',
+      'Print the final balance from `$auditVault`: `Final balance for Noah: 130`.',
+    ],
+    exercise: {
+      id: 'u05-l04',
+      filename: 'vault_ledger.hphp',
+      goal: 'Finish `deposit()` and `withdraw()` and print `Final balance for Noah: 130` from `$auditVault`.',
+      starterCode: `<?php
+
+class Vault {
+    public string $owner;
+    public int $balance;
+
+    public function __construct(string $owner, int $balance) {
+        $this->owner = $owner;
+        $this->balance = $balance;
+    }
+}
+
+function deposit(int &$balance, int $amount): void {
+    if ($amount <= 0) {
+        return;
+    }
+
+    // Add $amount to $balance.
+}
+
+function withdraw(int &$balance, int $amount): bool {
+    if ($amount <= 0 || $amount > $balance) {
+        return false;
+    }
+
+    // Subtract $amount from $balance and return true.
+    return false;
+}
+
+let $primaryVault: own Vault = new Vault("Noah", 100);
+let mut $workingBalance: int = $primaryVault->balance;
+
+deposit($workingBalance, 50);
+$ok = withdraw($workingBalance, 20);
+$blocked = withdraw($workingBalance, 500);
+
+echo "Withdraw 20 ok: " . ($ok ? "yes" : "no");
+echo "Withdraw 500 ok: " . ($blocked ? "yes" : "no");
+
+let $auditVault: own Vault = $primaryVault;
+echo "Final balance for " . $auditVault->owner . ": " . $workingBalance;`,
+      solutionCode: `<?php
+
+class Vault {
+    public string $owner;
+    public int $balance;
+
+    public function __construct(string $owner, int $balance) {
+        $this->owner = $owner;
+        $this->balance = $balance;
+    }
+}
+
+function deposit(int &$balance, int $amount): void {
+    if ($amount <= 0) {
+        return;
+    }
+
+    $balance = $balance + $amount;
+}
+
+function withdraw(int &$balance, int $amount): bool {
+    if ($amount <= 0 || $amount > $balance) {
+        return false;
+    }
+
+    $balance = $balance - $amount;
+    return true;
+}
+
+let $primaryVault: own Vault = new Vault("Noah", 100);
+let mut $workingBalance: int = $primaryVault->balance;
+
+deposit($workingBalance, 50);
+$ok = withdraw($workingBalance, 20);
+$blocked = withdraw($workingBalance, 500);
+
+echo "Withdraw 20 ok: " . ($ok ? "yes" : "no");
+echo "Withdraw 500 ok: " . ($blocked ? "yes" : "no");
+
+let $auditVault: own Vault = $primaryVault;
+echo "Final balance for " . $auditVault->owner . ": " . $workingBalance;`,
+      expectedOutput: 'Withdraw 20 ok: yes\nWithdraw 500 ok: no\nFinal balance for Noah: 130',
+      sampleOutput: 'Withdraw 20 ok: no\nWithdraw 500 ok: no\nFinal balance for Noah: 100',
+      hint: 'Write `$balance = $balance + $amount;` in `deposit()`, and `$balance = $balance - $amount; return true;` in `withdraw()`.',
+    },
+    solutionWalkthrough: [
+      '`deposit()` updates `$workingBalance` directly via `&$balance`, turning `100` into `150`.',
+      '`withdraw()` returns a `bool` so the caller knows immediately whether `20` succeeded (`yes`) and `500` was safely refused (`no`).',
+      'Transferring ownership to `$auditVault` guarantees only one variable holds the `Vault` at the end.',
+    ],
+    quiz: {
+      id: 'u05-q4',
+      question: 'Why does `withdraw(500)` leave `$workingBalance` at `130` instead of `-370`?',
+      options: [
+        'It checks `$amount > $balance` first and returns `false` before subtracting.',
+        'Because `int` cannot store negative numbers.',
+        'Because `echo` hides negative numbers.',
+      ],
+      answer: 0,
+      explanation:
+        'Guarding the withdrawal condition first prevents overdrafts while cleanly informing the caller.',
+    },
+  },
 ];

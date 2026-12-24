@@ -1,8 +1,23 @@
+export interface LessonCodeExample {
+  code: string;
+  caption?: string;
+  output?: string;
+  tryable?: boolean;
+}
+
+export interface LessonCallout {
+  kind: 'why' | 'tip' | 'watch-out';
+  title: string;
+  body: string;
+}
+
 export interface LessonExplanation {
   heading: string;
   paragraphs: string[];
   bullets?: string[];
+  codeExample?: LessonCodeExample;
   codeNote?: string;
+  callout?: LessonCallout;
 }
 
 export interface LessonExercise {
@@ -34,15 +49,13 @@ export interface Lesson {
   lessonNum: number;
   title: string;
   summary: string;
+  whyItMatters: string;
   duration: string;
+  isMiniApp?: boolean;
+  miniAppSteps?: string[];
+  solutionWalkthrough?: string[];
   visualizer?: 'compilation-pipeline' | 'ownership-move' | 'borrow-checker';
   explanation: LessonExplanation[];
-  comparisons?: {
-    holyphp: string;
-    python?: string;
-    php?: string;
-    note: string;
-  };
   exercise: LessonExercise;
   quiz?: LessonQuiz;
 }

@@ -32,7 +32,7 @@ export default function LearnIndex({ units }: { units: UnitGroup[] }) {
           <div>
             <h1 className="text-4xl font-bold tracking-tight m-0">Learn HolyPHP</h1>
             <p className="text-base mt-3 mb-0 max-w-2xl" style={{ color: 'var(--secondary)' }}>
-              Learn by editing and running real compiled code. Each unit pairs concise explanations with interactive visualizers, Python/PHP comparisons, and guided exercises.
+              Learn programming and HolyPHP from the ground up — step by step, with clear explanations, syntax-highlighted examples, interactive exercises, and 6 hands-on mini-apps.
             </p>
           </div>
           <img
@@ -128,6 +128,14 @@ export default function LearnIndex({ units }: { units: UnitGroup[] }) {
                               {ld ? '✓' : `${String(u.unitNum).padStart(2, '0')}.${String(l.lessonNum).padStart(2, '0')}`}
                             </span>
                             <span className="truncate">{l.title}</span>
+                            {l.isMiniApp && (
+                              <span
+                                className="shrink-0 px-1.5 py-0.5 rounded text-[9px] font-code uppercase tracking-wide"
+                                style={{ background: 'color-mix(in srgb, var(--cyan) 14%, transparent)', color: 'var(--cyan)' }}
+                              >
+                                Mini-App
+                              </span>
+                            )}
                           </span>
                           <span className="text-[10px] shrink-0" style={{ color: 'var(--muted)' }}>{l.duration}</span>
                         </a>
