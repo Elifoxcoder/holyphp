@@ -1,0 +1,8 @@
+<?hphp
+trait BadOutTrait {
+    //@ out $return > 0
+    public function bad(int $x): int { return -5; }
+}
+class C { use BadOutTrait; }
+$c = new C();
+echo strval($c->bad(1)) . "\n";

@@ -43,7 +43,7 @@ typedef enum {
     T_QUESTIONQUESTION, T_QUESTIONCOLON, T_QQASSIGN,   /* ??= */
     T_DOT, T_INCR, T_DECR,
     T_AT, T_ELLIPSIS, T_HASH, T_BACKSLASH,
-    T_NEWLINE,
+    T_NEWLINE, T_CONTRACT,
     T_ANNOTATION, /* #[...] */
 } TokKind;
 

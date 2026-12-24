@@ -1,0 +1,88 @@
+<?hphp
+// Mini-App 5: Round-Robin Task Scheduler & Worker Pool
+
+class BaseWorker {
+    public string $name;
+
+    //@ in strlen($name) > 0
+    public function __construct(string $name) {
+        $this->name = $name;
+    }
+
+    //@ in $slot >= 0
+    //@ out $return >= 0
+    public function dispatch(int $slot): int {
+        return $slot + 1;
+    }
+}
+
+class PriorityWorker extends BaseWorker {
+    public int $boost;
+
+    //@ in strlen($name) > 0 && $boost >= 0
+    //@ out $this->boost >= 0
+    public function __construct(string $name, int $boost) {
+        parent::__construct($name);
+        $this->boost = $boost;
+    }
+
+    public function dispatch(int $slot): int {
+        if ($this->boost >= 0) {
+            return parent::dispatch($slot) + $this->boost;
+        }
+        return parent::dispatch($slot);
+    }
+}
+
+//@ in $tick >= 0 && $workers > 0
+//@ out $return >= 0 && $return < $workers
+function pick_slot(int $tick, int $workers): int {
+    return $tick % $workers;
+}
+
+//@ in $a >= 0 && $b > 0
+//@ out $return >= 1
+function gcd(int $a, int $b): int {
+    if ($a == 0) {
+        return $b;
+    }
+    return gcd($b % $a, $a);
+}
+
+//@ in $n >= 0
+//@ out $return >= 1
+function factorial(int $n): int {
+    if ($n <= 1) {
+        return 1;
+    }
+    return $n * factorial($n - 1);
+}
+
+//@ in $priority >= 1 && $priority <= 3
+//@ out $return > 0
+function weight_for(int $priority): int {
+    switch ($priority) {
+        case 1:
+            return 10;
+        case 2:
+            return 20;
+        default:
+            return 30;
+    }
+}
+
+//@ in $workers > 0
+function run_schedule(int $workers): int {
+    $pw = new PriorityWorker("worker-a", 2);
+    let mut $total = 0;
+    for ($i = 0; $i < $workers; $i++) {
+        $slot = pick_slot($i, $workers);
+        $total = $total + $pw->dispatch($slot);
+    }
+    $g = gcd(12, 8);
+    $f = factorial(5);
+    $w = weight_for(2);
+    return $total + $g + $f + $w;
+}
+
+echo "scheduler=" . run_schedule(4) . "\n";

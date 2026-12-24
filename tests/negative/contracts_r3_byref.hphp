@@ -1,0 +1,7 @@
+<?hphp
+function zero_out(int &$x): void { $x = 0; }
+//@ in $v > 0
+function need_pos(int $v): int { return $v; }
+let mut $x = 10;
+zero_out($x);
+echo strval(need_pos($x)) . "\n";

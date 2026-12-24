@@ -1,0 +1,137 @@
+// src/runtime/selftest.hphp — end-to-end self-test for the pure-HolyPHP runtime.
+//
+//   hphp build --freestanding src/runtime/selftest.hphp -o /tmp/rt_selftest && /tmp/rt_selftest; echo $?
+//
+// Exit code 42 = all checks passed (writes a few lines to stdout/stderr and two
+// scratch files /tmp/hphp_rt_selftest_*.txt). Any other code identifies the
+// failing check (1xx = allocator/memory primitives, 1..26 = str/vec/io).
+
+import "./io.hphp";
+import "./vec.hphp";
+
+fn kernel_main(): int {
+    if (rt_init() != 0) { return 1; }
+    if (rt_init() != 0) { return 2; }
+
+
+    $a = rt_alloc(10);
+    $b = rt_alloc(100);
+    if ($a == 0 || $b == 0) { return 100 + 3; }
+    if (($a & 15) != 0 || ($b & 15) != 0) { return 100 + 4; }
+    rt_memset($a, 0x41, 10);
+    unsafe { if (u8_at($a, 9) != 0x41) { return 100 + 5; } }
+    // reuse
+    rt_free($a);
+    $c = rt_alloc(12);
+    if ($c != $a) { return 100 + 6; }
+    if (rt_free($c) != 0) { return 100 + 7; }
+    if (rt_free($c) != -22) { return 100 + 8; }   // double free
+    // many allocations, all classes
+    $i = 0;
+    $prev = 0;
+    $sizes = 0;
+    while ($i < 200) {
+        $n = $i * 37 + 1;
+        $p = rt_alloc($n);
+        if ($p == 0) { return 100 + 9; }
+        if (($p & 15) != 0) { return 100 + 10; }
+        rt_memset($p, $i, $n);
+        unsafe { if (u8_at($p, $n - 1) != ($i & 255)) { return 100 + 11; } }
+        if (rt_usable($p) < $n) { return 100 + 12; }
+        rt_free($p);
+        $i = $i + 1;
+    }
+    // large direct mmap
+    $big = rt_alloc(1000000);
+    if ($big == 0) { return 100 + 13; }
+    rt_memset($big, 7, 1000000);
+    unsafe { if (u8_at($big, 999999) != 7) { return 100 + 14; } }
+    $big2 = rt_realloc($big, 3000000);
+    if ($big2 == 0) { return 100 + 15; }
+    unsafe { if (u8_at($big2, 999999) != 7) { return 100 + 16; } }
+    if (rt_free($big2) != 0) { return 100 + 17; }
+    // realloc grow preserving
+    $r = rt_alloc(20);
+    rt_memset($r, 0x5A, 20);
+    $r = rt_realloc($r, 5000);
+    if ($r == 0) { return 100 + 18; }
+    unsafe { if (u8_at($r, 19) != 0x5A) { return 100 + 19; } }
+    // memcpy overlap + memcmp
+    $m = rt_alloc(64);
+    $k = 0;
+    unsafe { while ($k < 64) { u8_set($m, $k, $k); $k = $k + 1; } }
+    rt_memcpy($m + 3, $m, 40);
+    unsafe { if (u8_at($m, 3) != 0 || u8_at($m, 42) != 39) { return 100 + 20; } }
+    rt_memcpy($m, $m + 3, 40);
+    unsafe { if (u8_at($m, 0) != 0 || u8_at($m, 39) != 39) { return 100 + 21; } }
+    $m2 = rt_alloc(64);
+    rt_memcpy($m2, $m, 40);
+    if (rt_memcmp($m, $m2, 40) != 0) { return 100 + 22; }
+    unsafe { u8_set($m2, 33, 200); }
+    if (rt_memcmp($m, $m2, 40) >= 0) { return 100 + 23; }
+    if (rt_memcmp($m2, $m, 40) <= 0) { return 100 + 24; }
+    // stress: fill a chunk to force retire + new chunk
+    $j = 0;
+    while ($j < 3000) {
+        $q = rt_alloc(1500);
+        if ($q == 0) { return 100 + 25; }
+        $j = $j + 1;
+    }
+    if (rt_heap_mapped() < 4000000) { return 100 + 26; }
+
+
+
+    rt_println_lit("hello from zero-libc HolyPHP");
+    $a = rt_str_from_lit("foo");
+    $b = rt_str_from_lit("bar");
+    $c = rt_str_concat($a, $b);
+    if (rt_str_len($c) != 6) { return 2; }
+    rt_println_str($c);
+    if (rt_str_eq($c, rt_str_from_lit("foobar")) != 1) { return 3; }
+    if (rt_str_eq($c, $a) != 0) { return 4; }
+    if (rt_str_cmp($a, $b) != 1 || rt_str_cmp($b, $a) != -1 || rt_str_cmp($a, $a) != 0) { return 5; }
+    if (rt_str_cmp($a, $c) != -1) { return 6; }
+    $sub = rt_str_substr($c, 2, 3);
+    rt_println_str($sub);
+    if (rt_str_eq($sub, rt_str_from_lit("oba")) != 1) { return 7; }
+    if (rt_str_eq(rt_str_substr($c, -3, 10), rt_str_from_lit("bar")) != 1) { return 8; }
+    if (rt_str_eq(rt_str_substr($c, 1, -1), rt_str_from_lit("ooba")) != 1) { return 9; }
+    if (rt_str_indexof($c, rt_str_from_lit("ar"), 0) != 4) { return 10; }
+    if (rt_str_indexof($c, rt_str_from_lit("zz"), 0) != -1) { return 11; }
+    if (rt_str_indexof($c, rt_str_from_lit("o"), 2) != 2) { return 12; }
+    if (rt_str_indexof($c, rt_str_from_lit("o"), 3) != -1) { return 13; }
+    rt_println_int(0);
+    rt_println_int(12345);
+    rt_println_int(-987654321);
+    rt_println_int(-9223372036854775807 - 1);
+    rt_println_int(9223372036854775807);
+    $v = rt_vec_new(0);
+    $i = 0;
+    while ($i < 1000) { if (rt_vec_push($v, $i * 3) != 0) { return 14; } $i = $i + 1; }
+    if (rt_vec_len($v) != 1000 || rt_vec_cap($v) < 1000) { return 15; }
+    if (rt_vec_get($v, 999) != 2997 || rt_vec_get($v, 0) != 0) { return 16; }
+    if (rt_vec_set($v, 5, 77) != 0 || rt_vec_get($v, 5) != 77) { return 17; }
+    if (rt_vec_set($v, 1000, 1) != -22 || rt_vec_get($v, 1000) != 0) { return 18; }
+    if (rt_vec_pop($v) != 2997 || rt_vec_len($v) != 999) { return 19; }
+    rt_vec_free($v);
+    // files
+    $txt = rt_str_from_lit("line1\nline2 \xC3\xA9\n");
+    if (rt_file_write_all(rt_lit_cstr("/tmp/hphp_rt_selftest_out.txt"), rt_str_data($txt), rt_str_len($txt)) != 0) { return 20; }
+    $back = rt_file_read_all(rt_lit_cstr("/tmp/hphp_rt_selftest_out.txt"));
+    if ($back == 0) { return 21; }
+    if (rt_str_eq($back, $txt) != 1) { return 22; }
+    rt_print_str($back);
+    if (rt_file_read_all(rt_lit_cstr("/nonexistent/x")) != 0) { return 23; }
+    $proc = rt_file_read_all(rt_lit_cstr("/proc/self/status"));
+    if ($proc == 0 || rt_str_len($proc) < 100) { return 24; }
+    rt_eprintln_lit("to stderr");
+    rt_str_free($txt); rt_str_free($back); rt_str_free($proc);
+    // bulk file > 4096 to test growth
+    $big = rt_str_alloc(20000);
+    rt_memset(rt_str_data($big), 66, 20000);
+    rt_str_set_len($big, 20000);
+    if (rt_file_write_all(rt_lit_cstr("/tmp/hphp_rt_selftest_big.txt"), rt_str_data($big), 20000) != 0) { return 25; }
+    $bb = rt_file_read_all(rt_lit_cstr("/tmp/hphp_rt_selftest_big.txt"));
+    if (rt_str_len($bb) != 20000 || rt_str_eq($bb, $big) != 1) { return 26; }
+    return 42;
+}

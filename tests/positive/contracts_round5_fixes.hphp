@@ -1,0 +1,80 @@
+<?hphp
+// Positive regression suite for Round 5 contract fixes
+
+//@ in count($a) > 0
+function need_nonempty(array $a): int {
+    return count($a);
+}
+
+//@ out $return >= 1.0
+function good_match_float(int $k): float {
+    return match ($k) {
+        1 => 1.5,
+        2 => 2.5,
+        default => 3.0,
+    };
+}
+
+//@ out $return >= 0.5
+function good_ternary_float(bool $flag): float {
+    return $flag ? 1.5 : 0.5;
+}
+
+//@ out $return > $x
+function inc(int $x): int {
+    return $x + 1;
+}
+
+//@ in $x > 0
+function need_pos(int $x): int {
+    return $x;
+}
+
+//@ out $return > 0
+function good_switch_fallthrough(int $x): int {
+    switch ($x) {
+        case 1:
+        case 2:
+            return 10;
+        default:
+            return 20;
+    }
+}
+
+class BaseService {
+    //@ in $n >= 10
+    //@ out $return >= 0
+    public function handle(int $n): int {
+        return $n - 10;
+    }
+}
+
+class SubService extends BaseService {
+    // Weaker (implied) precondition & stronger postcondition are Liskov-sound
+    //@ in $n >= 0
+    //@ out $return >= 1
+    public function handle(int $n): int {
+        return $n + 1;
+    }
+}
+
+// Array append proves count > 0
+let mut $arr = [];
+$arr[] = 10;
+$cnt = need_nonempty($arr);
+
+// Safe self-referencing call arg ($a = inc($a + 0)) without contradiction
+let mut $a = 1;
+$a = inc($a + 0);
+$pa = need_pos($a);
+
+$mf = good_match_float(9);
+$tf = good_ternary_float(false);
+$sw = good_switch_fallthrough(2);
+$svc: BaseService = new SubService();
+$sr = $svc->handle(12);
+
+if ($cnt != 1 || $pa != 2 || $mf != 3.0 || $tf != 0.5 || $sw != 10 || $sr != 13) {
+    exit(1);
+}
+echo "OK\n";

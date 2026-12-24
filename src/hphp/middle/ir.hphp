@@ -158,12 +158,35 @@ fn ir_op_br_cond(): int     { return 82; }
 fn ir_op_ret(): int         { return 83; }
 fn ir_op_unreachable(): int { return 84; }
 
-/* Extended pure math, unsigned compare & raw load ops (85..89) */
-fn ir_op_sqrt_f(): int      { return 85; }
-fn ir_op_abs_f(): int       { return 86; }
-fn ir_op_ult_i(): int       { return 87; }
+/* Bare-metal memory widths & x86-64 hardware ops (88..115) */
 fn ir_op_load_u16(): int    { return 88; }
-fn ir_op_load_u32(): int    { return 89; }
+fn ir_op_store_u16(): int   { return 89; }
+fn ir_op_load_u32(): int    { return 90; }
+fn ir_op_store_u32(): int   { return 91; }
+fn ir_op_inb(): int         { return 92; }
+fn ir_op_inw(): int         { return 93; }
+fn ir_op_inl(): int         { return 94; }
+fn ir_op_outb(): int        { return 95; }
+fn ir_op_outw(): int        { return 96; }
+fn ir_op_outl(): int        { return 97; }
+fn ir_op_cli(): int         { return 98; }
+fn ir_op_sti(): int         { return 99; }
+fn ir_op_hlt(): int         { return 100; }
+fn ir_op_rdtsc(): int       { return 101; }
+fn ir_op_read_cr0(): int    { return 102; }
+fn ir_op_read_cr2(): int    { return 103; }
+fn ir_op_read_cr3(): int    { return 104; }
+fn ir_op_write_cr3(): int   { return 105; }
+fn ir_op_invlpg(): int      { return 106; }
+fn ir_op_rdmsr(): int       { return 107; }
+fn ir_op_wrmsr(): int       { return 108; }
+fn ir_op_mfence(): int      { return 109; }
+fn ir_op_lfence(): int      { return 110; }
+fn ir_op_sfence(): int      { return 111; }
+fn ir_op_pause(): int       { return 112; }
+fn ir_op_nop(): int         { return 113; }
+fn ir_op_wbinvd(): int      { return 114; }
+fn ir_op_syscall(): int     { return 115; } /* args = [nr, a1..aN] (N<=6), dst = i64 result */
 
 /* Call / instruction flag bits */
 fn ir_flag_none(): int        { return 0; }
@@ -181,6 +204,7 @@ fn ir_op_has_side_effects(int $op): bool {
     if ($op == 33 || $op == 34) { return true; } /* i128 div/mod may throw */
     if ($op == 63 || $op == 65 || $op == 67 || $op == 69 || $op == 72) { return true; } /* alloca/stores */
     if ($op >= 76 && $op <= 84) { return true; } /* cleanup/loc/calls/terminators */
+    if ($op == 89 || $op == 91 || ($op >= 92 && $op <= 115)) { return true; } /* u16/u32 stores, hw ops & syscall */
     return false;
 }
 
@@ -281,7 +305,34 @@ fn ir_op_name(int $op): string {
     if ($op == 86) { return "abs.f"; }
     if ($op == 87) { return "ult.i"; }
     if ($op == 88) { return "load.u16"; }
-    if ($op == 89) { return "load.u32"; }
+    if ($op == 89) { return "store.u16"; }
+    if ($op == 90) { return "load.u32"; }
+    if ($op == 91) { return "store.u32"; }
+    if ($op == 92) { return "inb"; }
+    if ($op == 93) { return "inw"; }
+    if ($op == 94) { return "inl"; }
+    if ($op == 95) { return "outb"; }
+    if ($op == 96) { return "outw"; }
+    if ($op == 97) { return "outl"; }
+    if ($op == 98) { return "cli"; }
+    if ($op == 99) { return "sti"; }
+    if ($op == 100) { return "hlt"; }
+    if ($op == 101) { return "rdtsc"; }
+    if ($op == 102) { return "read.cr0"; }
+    if ($op == 103) { return "read.cr2"; }
+    if ($op == 104) { return "read.cr3"; }
+    if ($op == 105) { return "write.cr3"; }
+    if ($op == 106) { return "invlpg"; }
+    if ($op == 107) { return "rdmsr"; }
+    if ($op == 108) { return "wrmsr"; }
+    if ($op == 109) { return "mfence"; }
+    if ($op == 110) { return "lfence"; }
+    if ($op == 111) { return "sfence"; }
+    if ($op == 112) { return "pause"; }
+    if ($op == 113) { return "nop"; }
+    if ($op == 114) { return "wbinvd"; }
+    if ($op == 115) { return "syscall"; }
+>>>>>>> feat/native-bootstrap
     return "op?" . $op;
 }
 
@@ -528,6 +579,21 @@ fn ir_class_add_field(IrClassMeta $c, string $name, int $ty, bool $is_weak, bool
     return $f;
 }
 
+fn ir_class_add_packed_field(IrClassMeta $c, string $name, int $ty, int $byte_size): IrFieldMeta {
+    $off = $c->size;
+    $f = new IrFieldMeta();
+    $f->name = $name;
+    $f->ty = $ty;
+    $f->offset = $off;
+    $f->size = $byte_size;
+    $f->is_weak = false;
+    $f->is_managed = false;
+    $f->hv_tag = 0;
+    array_push($c->fields, $f);
+    $c->size = $off + $byte_size;
+    return $f;
+}
+
 fn ir_class_finish_layout(IrClassMeta $c): void {
     $rem = $c->size % 8;
     if ($rem != 0) {
@@ -620,7 +686,7 @@ fn ir_inst_new(int $op, int $ty, int $dst): IrInst {
     $ins->imm_f = 0.0;
     $ins->sym = "";
     $ea = ir_empty_ints();
-    if ($op == 79 || $op == 80) {
+    if ($op == 79 || $op == 80 || $op == 115) {
         $ins->args = [];
         $ins->arg_types = [];
         $ins->phi_blocks = $ea;
@@ -961,7 +1027,7 @@ fn ir_dump_inst_operands(IrInst $ins): string {
     if ($op == 63) { return "bytes=" . $ins->imm_i; }
     if ($op == 64 || $op == 71) { return "[%v" . $ins->a . " + " . $ins->imm_i . "]"; }
     if ($op == 65 || $op == 72) { return "[%v" . $ins->a . " + " . $ins->imm_i . "], %v" . $ins->b; }
-    if ($op == 67 || $op == 69) { return "%v" . $ins->a . ", %v" . $ins->b . ", %v" . $ins->c; }
+    if ($op == 67 || $op == 69 || $op == 89 || $op == 91) { return "%v" . $ins->a . ", %v" . $ins->b . ", %v" . $ins->c; }
     if ($op == 70) { return "%v" . $ins->a . " + %v" . $ins->b . "*" . $ins->imm_i . " + " . $ins->imm_i2; }
     if ($op == 78) { return "loc=" . $ins->imm_i; }
     if ($op == 79 || $op == 80) {
@@ -971,6 +1037,17 @@ fn ir_dump_inst_operands(IrInst $ins): string {
         while ($i < $n) {
             if ($i > 0) { $head = $head . ", "; }
             $head = $head . ir_ty_name($ins->arg_types[$i]) . " %v" . $ins->args[$i];
+            $i = $i + 1;
+        }
+        return $head . ")";
+    }
+    if ($op == 115) {
+        $head = "(";
+        $n = count($ins->args);
+        $i = 0;
+        while ($i < $n) {
+            if ($i > 0) { $head = $head . ", "; }
+            $head = $head . "%v" . $ins->args[$i];
             $i = $i + 1;
         }
         return $head . ")";
@@ -1104,6 +1181,17 @@ fn ir_verify_inst(array $errs, IrModule $mod, IrFunc $fn, IrBlock $blk, int $ii,
         $ai = 0;
         while ($ai < $na) {
             ir_verify_vreg($errs, $ctx . ".arg" . $ai, $ins->args[$ai], $mv);
+            $ai = $ai + 1;
+        }
+    }
+    if ($ins->op == ir_op_syscall()) {
+        $na = count($ins->args);
+        if ($na < 1 || $na > 7) {
+            array_push($errs, $ctx . ": syscall needs 1..7 args (nr + up to 6), got " . $na);
+        }
+        $ai = 0;
+        while ($ai < $na) {
+            ir_verify_vreg($errs, $ctx . ".sysarg" . $ai, $ins->args[$ai], $mv);
             $ai = $ai + 1;
         }
     }

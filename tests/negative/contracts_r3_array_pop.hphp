@@ -1,0 +1,6 @@
+<?hphp
+//@ in count($arr) > 0
+function need_nonempty(array $arr): int { return count($arr); }
+let mut $arr = [1];
+array_pop($arr);
+echo strval(need_nonempty($arr)) . "\n";

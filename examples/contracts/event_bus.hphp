@@ -1,0 +1,75 @@
+<?hphp
+// Mini-App 9: Event Bus (extends + parent:: + trait + ?? + queue)
+
+trait Timestamped {
+    //@ in $ts >= 0
+    //@ out $return >= 0
+    public function clamp_ts(int $ts): int {
+        return $ts;
+    }
+}
+
+class Event {
+    public string $kind;
+
+    //@ in strlen($kind) > 0
+    public function __construct(string $kind) {
+        $this->kind = $kind;
+    }
+
+    //@ in strlen($prefix) > 0
+    public function describe(string $prefix): string {
+        return $prefix . ":" . $this->kind;
+    }
+}
+
+class TimedEvent extends Event {
+    use Timestamped;
+
+    public int $at;
+
+    //@ in strlen($kind) > 0 && $at >= 0
+    //@ out $this->at >= 0
+    public function __construct(string $kind, int $at) {
+        parent::__construct($kind);
+        $this->at = $at;
+    }
+
+    public function describe(string $prefix): string {
+        return parent::describe($prefix) . "@" . strval($this->at);
+    }
+}
+
+//@ in count($queue) > 0
+//@ out $return >= 1
+function queue_size(array $queue): int {
+    return count($queue);
+}
+
+//@ in $code >= 1 && $code <= 3
+//@ out $return > 0
+function severity(int $code): int {
+    switch ($code) {
+        case 1:
+            return 10;
+        case 2:
+            return 20;
+        default:
+            return 30;
+    }
+}
+
+function maybe_event(bool $present): TimedEvent {
+    if ($present) {
+        return new TimedEvent("hit", 123);
+    }
+    return null;
+}
+
+$ev = maybe_event(false) ?? new TimedEvent("fallback", 42);
+$ts = $ev->clamp_ts(42);
+let mut $queue = [];
+array_push($queue, $ev->describe("ev"));
+$qn = queue_size($queue);
+$sev = severity(2);
+echo "bus=" . strval($queue[0]) . " ts=" . $ts . " qn=" . $qn . " sev=" . $sev . "\n";

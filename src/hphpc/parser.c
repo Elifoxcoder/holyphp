@@ -172,6 +172,38 @@ static PtrVec lex_all(const char *src, const char *file) {
     return toks;
 }
 
+/* Contracts are lexed as whole lines, then parsed with the ordinary expression
+ * grammar. Preserve the original location for diagnostics. */
+static void read_contracts(Parser *p) {
+    while (ts_check(p->ts, T_CONTRACT)) {
+        Token t = *ts_advance(p->ts);
+        const char *s = t.text;
+        size_t n = t.len;
+        while (n && isspace((unsigned char)*s)) { s++; n--; }
+        size_t k = 0;
+        while (k < n && !isspace((unsigned char)s[k])) k++;
+        bool out = k == 3 && memcmp(s, "out", 3) == 0;
+        if (!out && !(k == 2 && memcmp(s, "in", 2) == 0))
+            fatal("%s:%zu:%zu: unknown contract directive", t.file, t.line, t.col);
+        s += k; n -= k;
+        while (n && isspace((unsigned char)*s)) { s++; n--; }
+        if (!n) fatal("%s:%zu:%zu: empty contract", t.file, t.line, t.col);
+        char *source = xstrndup(s, n);
+        Parser *q = parser_new(lex_all(source, t.file), t.file);
+        Expr *expr = parse_expr(q);
+        if (!ts_check(q->ts, T_EOF) && !ts_check(q->ts, T_NEWLINE))
+            fatal("%s:%zu:%zu: unexpected token in contract", t.file, t.line, t.col);
+        AstContract *ct = xcalloc(1, sizeof(*ct));
+        ct->is_out = out; ct->tok = t; ct->expr = expr;
+        ptrvec_push(&p->pending_contracts, ct);
+        skip_nl(p);
+    }
+}
+static void attach_contracts(Parser *p, AstFn *fn) {
+    fn->contracts = p->pending_contracts;
+    memset(&p->pending_contracts, 0, sizeof(p->pending_contracts));
+}
+
 Program *parse_program(const char *src, const char *filename) {
     Parser *p = parser_new(lex_all(src, filename), filename);
     Program *prog = xcalloc(1, sizeof(Program));
@@ -207,6 +239,7 @@ Program *parse_program(const char *src, const char *filename) {
             expect_nl_or_semi(p);
             continue;
         }
+        if (ts_check(p->ts, T_CONTRACT)) read_contracts(p);
         if (ts_check(p->ts, T_KW_FN) || ts_check(p->ts, T_KW_FUNCTION) ||
             ts_check(p->ts, T_KW_CLASS) ||
             ts_check(p->ts, T_KW_INTERFACE) || ts_check(p->ts, T_KW_TRAIT) ||
@@ -221,6 +254,7 @@ Program *parse_program(const char *src, const char *filename) {
             ptrvec_push(&prog->decls, d);
             continue;
         }
+        if (p->pending_contracts.len) fatal("%s: contract must precede a function", filename);
         ptrvec_push(&prog->stmts, parse_stmt(p));
     }
     return prog;
@@ -311,12 +345,14 @@ static Decl *parse_decl(Parser *p) {
         d->kind = DK_FN;
         const Token *nm = ts_expect(p->ts, T_IDENT, "function name");
         d->u.fn = parse_fn_after_name(p, nm, false, false);
+        attach_contracts(p, d->u.fn);
         d->u.fn->is_export = attr_export;
         d->u.fn->is_extern = attr_extern;
         d->name = d->u.fn->name;
         expect_nl_or_semi(p);
         return d;
     }
+    if (p->pending_contracts.len) fatal("%s: contract must precede a function", p->file);
     if (ts_match(p->ts, T_KW_CLASS) || eat_ident(p, "struct")) {
         d->kind = DK_CLASS;
         const Token *nm = ts_expect(p->ts, T_IDENT, "class name");
@@ -507,6 +543,7 @@ static void parse_class_body(Parser *p, AstClass *c) {
     skip_nl(p);
     while (!ts_check(p->ts, T_RBRACE) && !ts_check(p->ts, T_EOF)) {
         if (ts_check(p->ts, T_NEWLINE) || ts_check(p->ts, T_SEMI)) { ts_advance(p->ts); continue; }
+        if (ts_check(p->ts, T_CONTRACT)) read_contracts(p);
         Vis vis = VIS_PUBLIC;
         if (ts_check(p->ts, T_KW_PRIVATE)) { vis = VIS_PRIVATE; ts_advance(p->ts); }
         else if (ts_check(p->ts, T_KW_PROTECTED)) { vis = VIS_PROTECTED; ts_advance(p->ts); }
@@ -522,6 +559,7 @@ static void parse_class_body(Parser *p, AstClass *c) {
     if (nm->kind == T_IDENT && nm->len == 11 && memcmp(nm->text, "__construct", 11) == 0) {
         ts_advance(p->ts);
         AstFn *m = parse_fn_after_name(p, nm, true, is_static);
+        attach_contracts(p, m);
         m->vis = vis;
         m->is_ctor = true;
         ptrvec_push(&c->methods, m);
@@ -529,8 +567,11 @@ static void parse_class_body(Parser *p, AstClass *c) {
     }
     nm = expect_member_name(p, "method name");
     AstFn *m = parse_fn_after_name(p, nm, true, is_static);
+    attach_contracts(p, m);
     m->vis = vis;
     ptrvec_push(&c->methods, m);
+        } else if (p->pending_contracts.len) {
+            fatal("%s: contract must precede a method", p->file);
         } else if (ts_check(p->ts, T_VAR) || ts_check(p->ts, T_KW_MUT) || ts_check(p->ts, T_KW_OWN) ||
                    ts_check(p->ts, T_KW_WEAK) ||
                    ts_check(p->ts, T_INT) || ts_check(p->ts, T_IDENT) ||

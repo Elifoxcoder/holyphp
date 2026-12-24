@@ -1,0 +1,13 @@
+<?hphp
+// By-ref mutation inside if branch must invalidate $x after join
+function zero_ref(int &$x): void { $x = -5; }
+//@ in $x > 0
+function need_pos(int $x): int { return $x; }
+function test_ref(bool $flag): int {
+    let mut $x = 10;
+    if ($flag) {
+        zero_ref($x);
+    }
+    return need_pos($x);
+}
+echo test_ref(true) . "\n";

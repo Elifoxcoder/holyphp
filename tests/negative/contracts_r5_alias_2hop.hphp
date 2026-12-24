@@ -1,0 +1,19 @@
+<?hphp
+// 2-hop object alias mutation must invalidate field facts on root object
+class Box {
+    public int $v;
+    public function __construct(int $v) { $this->v = $v; }
+}
+//@ in $x > 0
+function need_pos(int $x): int { return $x; }
+function test_alias2(): int {
+    $a = new Box(10);
+    if ($a->v > 0) {
+        $b = $a;
+        $c = $b;
+        $c->v = -1;
+        return need_pos($a->v);
+    }
+    return 0;
+}
+echo test_alias2() . "\n";

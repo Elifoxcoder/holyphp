@@ -1,0 +1,10 @@
+<?hphp
+interface Validator {
+    //@ in $x > 0
+    public function check_val(int $x): int;
+}
+class Impl implements Validator {
+    public function check_val(int $x): int { return $x; }
+}
+$i = new Impl();
+echo $i->check_val(-1) . "\n";

@@ -1,0 +1,6 @@
+<?hphp
+//@ in $k > 0
+function pick_fn(int $k): mixed {
+    return function(int $v): int { return $v + 1; };
+}
+echo strval(pick_fn(-1)(5)) . "\n";

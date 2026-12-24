@@ -1,0 +1,151 @@
+// src/runtime/io.hphp — pure-HolyPHP console and file I/O (zero libc).
+//
+// Replaces stdio / echo / file_get_contents / file_put_contents for freestanding
+// programs. Status codes: 0 on success, negative errno on failure. Strings the
+// module returns are heap string handles (see str.hphp) — free with rt_str_free().
+//
+// `*_lit` functions take a compiler `string` (literal or ABI string) and print its
+// bytes directly with no allocation. `*_str` functions take a string handle.
+// Paths are NUL-terminated C-string addresses: `rt_lit_cstr($lit)` for compiler
+// strings, `rt_str_data($h)` for heap strings (both are NUL-terminated).
+//
+// Include graph: io.hphp -> str.hphp -> alloc.hphp -> linux_x86_64.hphp
+
+import "./str.hphp";
+
+// write(2) all `len` bytes from `ptr` to `fd`, retrying short writes and EINTR.
+fn rt_write_fd(int $fd, int $buf, int $count): int {
+    $ptr = $buf;
+    $len = $count;
+    while ($len > 0) {
+        $r = sys_write($fd, $ptr, $len);
+        if ($r == -4) { continue; }
+        if ($r < 0) { return $r; }
+        if ($r == 0) { return -5; }
+        $ptr = $ptr + $r;
+        $len = $len - $r;
+    }
+    return 0;
+}
+
+fn rt_print_raw(int $ptr, int $len): int {
+    return rt_write_fd(1, $ptr, $len);
+}
+
+fn rt_eprint_raw(int $ptr, int $len): int {
+    return rt_write_fd(2, $ptr, $len);
+}
+
+fn rt_print_lit(string $s): int {
+    return rt_write_fd(1, rt_lit_cstr($s), strlen($s));
+}
+
+fn rt_println_lit(string $s): int {
+    $r = rt_print_lit($s);
+    if ($r != 0) { return $r; }
+    return rt_print_lit("\n");
+}
+
+fn rt_eprint_lit(string $s): int {
+    return rt_write_fd(2, rt_lit_cstr($s), strlen($s));
+}
+
+fn rt_eprintln_lit(string $s): int {
+    $r = rt_eprint_lit($s);
+    if ($r != 0) { return $r; }
+    return rt_eprint_lit("\n");
+}
+
+fn rt_print_str(int $s): int {
+    return rt_write_fd(1, rt_str_data($s), rt_str_len($s));
+}
+
+fn rt_println_str(int $s): int {
+    $r = rt_print_str($s);
+    if ($r != 0) { return $r; }
+    return rt_print_lit("\n");
+}
+
+fn rt_print_int(int $n): int {
+    $s = rt_str_from_int($n);
+    if ($s == 0) { return -12; }
+    $r = rt_print_str($s);
+    rt_str_free($s);
+    return $r;
+}
+
+fn rt_println_int(int $n): int {
+    $r = rt_print_int($n);
+    if ($r != 0) { return $r; }
+    return rt_print_lit("\n");
+}
+
+// Create/truncate `path` (mode 0644) and write `len` bytes from `data`. 0 or -errno.
+fn rt_file_write_all(int $path, int $data, int $len): int {
+    $flags = LinuxFlags::O_WRONLY | LinuxFlags::O_CREAT | LinuxFlags::O_TRUNC | LinuxFlags::O_CLOEXEC;
+    $fd = sys_openat(LinuxFlags::AT_FDCWD, $path, $flags, 420);
+    if (sys_is_err($fd)) { return $fd; }
+    $r = rt_write_fd($fd, $data, $len);
+    $c = sys_close($fd);
+    if ($r != 0) { return $r; }
+    if (sys_is_err($c)) { return $c; }
+    return 0;
+}
+
+// Read a whole file into a new heap string. Returns 0 on any failure (open, read,
+// out of memory). Works for files of unknown size (/proc, pipes) by growing.
+fn rt_file_read_all(int $path): int {
+    $fd = sys_openat(LinuxFlags::AT_FDCWD, $path, LinuxFlags::O_RDONLY | LinuxFlags::O_CLOEXEC, 0);
+    if (sys_is_err($fd)) { return 0; }
+    $cap = 4096;
+    $st = rt_alloc(144);
+    if ($st != 0) {
+        if (sys_fstat($fd, $st) == 0) {
+            $sz = 0;
+            unsafe { $sz = u64_at($st, 6); }     // st_size @ +48
+            if ($sz > 0 && $sz < 0x10000000000) { $cap = $sz + 1; }
+        }
+        rt_free($st);
+    }
+    $s = rt_str_alloc($cap);
+    if ($s == 0) {
+        sys_close($fd);
+        return 0;
+    }
+    $len = 0;
+    $done = 0;
+    while ($done == 0) {
+        if ($len >= $cap) {
+            $ncap = $cap * 2;
+            $s2 = rt_realloc($s, RtStr::HDR + $ncap + 1);
+            if ($s2 == 0) {
+                rt_free($s);
+                sys_close($fd);
+                return 0;
+            }
+            $s = $s2;
+            $cap = $ncap;
+            unsafe { u64_set($s, 1, $cap); }
+        }
+        $r = sys_read($fd, $s + RtStr::HDR + $len, $cap - $len);
+        if ($r == -4) { continue; }
+        if ($r < 0) {
+            rt_free($s);
+            sys_close($fd);
+            return 0;
+        }
+        if ($r == 0) {
+            $done = 1;
+        } else {
+            $len = $len + $r;
+        }
+    }
+    sys_close($fd);
+    rt_str_set_len($s, $len);
+    return $s;
+}
+
+// Terminate the process (exit_group). Does not return.
+fn rt_exit(int $code): int {
+    return sys_exit_group($code);
+}

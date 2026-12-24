@@ -1,0 +1,87 @@
+<?hphp
+// Mini-App 1: Bank Ledger with //@ in / //@ out contracts
+
+class Account {
+    public string $owner;
+    public int $balance;
+
+    //@ in $initial >= 0 && strlen($owner) > 0
+    //@ out $this->balance >= 0
+    public function __construct(string $owner, int $initial) {
+        $this->owner = $owner;
+        $this->balance = $initial;
+    }
+
+    //@ in $amount > 0
+    public function deposit(int $amount): int {
+        $this->balance += $amount;
+        return $this->balance;
+    }
+
+    //@ in $amount > 0 && $this->balance >= $amount
+    //@ out $return >= 0 && $this->balance >= 0
+    public function withdraw(int $amount): int {
+        $this->balance -= $amount;
+        return $this->balance;
+    }
+
+    //@ in $amount > 0 && $this->balance >= $amount
+    //@ out $this->balance >= 0
+    public function transfer(Account $to, int $amount): int {
+        $this->withdraw($amount);
+        $to->deposit($amount);
+        return $this->balance;
+    }
+}
+
+//@ in $amount > 0
+//@ out $return >= 0
+function calc_fee(int $amount, bool $is_vip): int {
+    if ($is_vip) {
+        return 0;
+    } else {
+        if ($amount >= 1000) {
+            return intdiv($amount, 100);
+        }
+        return 5;
+    }
+}
+
+//@ in $balance >= 0 && $amount > 0 && $balance >= $amount
+//@ out $return >= 0
+function apply_withdrawal(int $balance, int $amount): int {
+    return $balance - $amount;
+}
+
+//@ in $total > 0 && $parts >= 1
+//@ out $return >= 0
+function split_transfer(int $total, int $parts): int {
+    return intdiv($total, $parts);
+}
+
+function run_ledger(): int {
+    $alice = new Account("Alice", 500);
+    $bob = new Account("Bob", 100);
+
+    $fee = calc_fee(200, false);
+    if ($alice->balance >= 200) {
+        $alice->transfer($bob, 200);
+    }
+
+    $raw = intval(getenv("HPHP_TEST_AMOUNT"));
+    try {
+        assert($raw > 0 && $alice->balance >= $raw, "invalid withdrawal amount");
+        $left = apply_withdrawal($alice->balance, $raw);
+        return $left;
+    } catch ($err) {
+        // Fallback when env var is unset or out of range
+        $share = split_transfer(200, 4);
+        if ($fee >= 0 && $share > 0 && $alice->balance >= $share) {
+            return apply_withdrawal($alice->balance, $share);
+        }
+        return $alice->balance;
+    }
+}
+
+$res = run_ledger();
+echo "ledger result=" . $res . "\n";

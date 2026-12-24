@@ -1,0 +1,11 @@
+<?hphp
+// Empty trailing default: in switch must not count as returning
+//@ out $return > 0
+function bad_switch(int $x): int {
+    switch ($x) {
+        case 1:
+            return 1;
+        default:
+    }
+}
+echo bad_switch(2) . "\n";

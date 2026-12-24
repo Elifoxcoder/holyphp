@@ -7,6 +7,11 @@
 // Context & Symbol / Scope / Refinement Structures
 // =====================================================================
 
+fn sema_set_freestanding(bool $v): void {
+    global $g_sema_freestanding;
+    $g_sema_freestanding = $v;
+}
+
 class SemaScope {
     public int $id;
     public int $up_id;
@@ -2475,6 +2480,94 @@ fn sema_declare_decls(SemaCtx $ctx, AstProgram $prog): void {
             $steps = $steps + 1;
         }
     }
+    sema_expand_traits($ctx);
+}
+
+fn sema_clone_trait_param(AstParam $p): AstParam {
+    $c = new AstParam($p->name, $p->name_tok);
+    $c->type = $p->type;
+    $c->by_ref = $p->by_ref;
+    $c->is_mut = $p->is_mut;
+    $c->is_own = $p->is_own;
+    $c->variadic = $p->variadic;
+    $c->dflt = $p->dflt;
+    return $c;
+}
+
+fn sema_clone_trait_fn(AstFn $m, AstClass $dst): AstFn {
+    $c = new AstFn($m->name, $m->name_tok);
+    $np = count($m->params);
+    for ($i = 0; $i < $np; $i++) {
+        array_push($c->params, sema_clone_trait_param($m->params[$i]));
+    }
+    $c->ret = $m->ret;
+    $c->body = $m->body;
+    $nc = count($m->contracts);
+    for ($i = 0; $i < $nc; $i++) {
+        array_push($c->contracts, $m->contracts[$i]);
+    }
+    $c->is_method = $m->is_method;
+    $c->is_static = $m->is_static;
+    $c->is_abstract = $m->is_abstract;
+    $c->is_pub = $m->is_pub;
+    $c->has_body = $m->has_body;
+    $c->is_unsafe = $m->is_unsafe;
+    $c->is_ctor = $m->is_ctor;
+    $c->vis = $m->vis;
+    $c->enforce_memory_safety = $m->enforce_memory_safety;
+    $c->cls = $dst;
+    $c->owner_cls = $dst;
+    return $c;
+}
+
+fn sema_class_has_own_field(AstClass $c, string $name): bool {
+    $nf = count($c->fields);
+    for ($i = 0; $i < $nf; $i++) {
+        $f: AstField = $c->fields[$i];
+        if ($f != null && $f->name === $name) { return true; }
+    }
+    return false;
+}
+
+fn sema_class_has_own_method(AstClass $c, string $name): bool {
+    $nm = count($c->methods);
+    for ($i = 0; $i < $nm; $i++) {
+        $m: AstFn = $c->methods[$i];
+        if ($m != null && $m->name === $name) { return true; }
+    }
+    return false;
+}
+
+fn sema_expand_traits(SemaCtx $ctx): void {
+    global $g_sema_cls_list;
+    $nc = count($g_sema_cls_list);
+    for ($i = 0; $i < $nc; $i++) {
+        $c: AstClass = $g_sema_cls_list[$i];
+        $nt = count($c->traits);
+        if ($nt == 0) { continue; }
+        for ($j = 0; $j < $nt; $j++) {
+            $tname = strval($c->traits[$j]);
+            $tr = sema_find_class($ctx, $tname);
+            if ($tr == null || !$tr->is_trait) {
+                sema_error($ctx, $c->name_tok, "unknown trait '" . $tname . "'");
+                continue;
+            }
+            $nf = count($tr->fields);
+            for ($k = 0; $k < $nf; $k++) {
+                $f: AstField = $tr->fields[$k];
+                if ($f != null && !sema_class_has_own_field($c, $f->name)) {
+                    array_push($c->fields, $f);
+                }
+            }
+            $nm = count($tr->methods);
+            for ($k = 0; $k < $nm; $k++) {
+                $m: AstFn = $tr->methods[$k];
+                if ($m != null && !sema_class_has_own_method($c, $m->name)) {
+                    array_push($c->methods, sema_clone_trait_fn($m, $c));
+                }
+            }
+        }
+    }
 }
 
 // =====================================================================
@@ -2541,13 +2634,23 @@ fn sema_align_up(int $off, int $align): int {
     return $off + ($align - $rem);
 }
 
+fn sema_packed_field_size(AstType $t): int {
+    if ($t == null) { return 8; }
+    $k = $t->kind;
+    if ($k == TY_I8() || $k == TY_BOOL()) { return 1; }
+    if ($k == TY_I16()) { return 2; }
+    if ($k == TY_I32() || $k == TY_F32()) { return 4; }
+    if ($k == TY_I128() || $k == TY_RESULT()) { return 16; }
+    return 8;
+}
+
 fn sema_compute_class_layout_rec(AstClass $c, int $depth): void {
     if ($c == null || $c->instance_size > 0 || $depth > 64) {
         return;
     }
     $all = [];
-    $off = 48; // hobj (40B) + int32_t __cls (4B) + 4B pad (matching ABI.md & ir.hphp:485)
-    if ($c->base != null && $c->base !== $c) {
+    $off = $c->is_packed ? 0 : 48; // packed: offset 0, no hobj header
+    if (!$c->is_packed && $c->base != null && $c->base !== $c) {
         sema_compute_class_layout_rec($c->base, $depth + 1);
         $nb = count($c->base->all_fields);
         for ($i = 0; $i < $nb; $i++) {
@@ -2564,8 +2667,8 @@ fn sema_compute_class_layout_rec(AstClass $c, int $depth): void {
         if ($f->is_static) {
             continue;
         }
-        $al = sema_field_align($f);
-        $sz = sema_field_size($f);
+        $al = $c->is_packed ? 1 : sema_field_align($f);
+        $sz = $c->is_packed ? sema_packed_field_size($f->type) : sema_field_size($f);
         $off = sema_align_up($off, $al);
         $f->byte_offset = $off;
         $f->index = count($all);
@@ -2573,7 +2676,7 @@ fn sema_compute_class_layout_rec(AstClass $c, int $depth): void {
         $off = $off + $sz;
     }
     $c->all_fields = $all;
-    $c->instance_size = sema_align_up($off, 8);
+    $c->instance_size = $c->is_packed ? $off : sema_align_up($off, 8);
 }
 
 fn sema_compute_class_layout(AstClass $c): void {
@@ -3249,7 +3352,14 @@ fn sema_check_bin(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
         if (($lt != null && $lt->kind == TY_I128()) || ($rt != null && $rt->kind == TY_I128())) {
             sema_error($ctx, $e->tok, "i128 cannot flow through ??; convert with (int) or strval() first");
         }
-        $e->type = $lt;
+        if ($lt != null && $lt->kind == TY_NULL()) {
+            $e->type = $rt;
+        } elseif ($lt != null && $lt->kind == TY_NULLABLE() && $lt->elem != null &&
+                  $rt != null && $rt->kind != TY_NULL() && $rt->kind != TY_NULLABLE()) {
+            $e->type = $lt->elem;
+        } else {
+            $e->type = $lt;
+        }
         return $e->type;
     }
     if ($op == TOK_DOT()) {
@@ -3295,7 +3405,10 @@ fn sema_check_bin(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             $wide_div = $op == TOK_SLASH() &&
                         ast_type_is_integral($lt->kind) && ast_type_is_integral($rt->kind) &&
                         ($lt->kind == TY_I128() || $rt->kind == TY_I128());
-            if ($op == TOK_SLASH() && !$wide_div) {
+            global $g_sema_freestanding;
+            $fs_int_div = $g_sema_freestanding && $op == TOK_SLASH() &&
+                          ast_type_is_integral($lt->kind) && ast_type_is_integral($rt->kind);
+            if ($op == TOK_SLASH() && !$wide_div && !$fs_int_div) {
                 $e->type = ast_ty_float();
             } else {
                 $e->type = sema_unify_numeric($lt, $rt);
@@ -3530,6 +3643,8 @@ fn sema_check_static_field(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             if ($ec->name === $e->name) {
                 $e->type = sema_sym_type_of_enum($ctx, $en);
                 $e->case_index = $ec->index;
+                $e->case_ival = $ec->ival;
+                $e->has_case_ival = $ec->has_value;
                 return $e->type;
             }
         }
@@ -3569,7 +3684,7 @@ fn sema_check_field(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
         return sema_check_static_field($ctx, $sc, $e);
     }
     $ot = sema_check_expr($ctx, $sc, $e->obj);
-    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF()) {
+    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF() || $ot->kind == TY_PTR()) {
         if ($ot->elem != null) {
             $ot = $ot->elem;
         }
@@ -3740,6 +3855,48 @@ fn sema_check_builtin_shape(SemaCtx $ctx, SemaScope $sc, AstExpr $e, BuiltinDef 
         }
         if ($b->name === "compact") {
             return sema_check_builtin_compact($ctx, $sc, $e);
+        }
+        if ($b->name === "Ok" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            $rt = ast_type_new(TY_RESULT());
+            $rt->ok = $a0->type != null ? $a0->type : ast_ty_mixed();
+            $rt->err = ast_ty_mixed();
+            $e->type = $rt;
+            return $e->type;
+        }
+        if ($b->name === "Err" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            $rt = ast_type_new(TY_RESULT());
+            $rt->ok = ast_ty_mixed();
+            $rt->err = $a0->type != null ? $a0->type : ast_ty_mixed();
+            $e->type = $rt;
+            return $e->type;
+        }
+        if ($b->name === "result_unwrap" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            if ($a0->type != null && $a0->type->kind == TY_RESULT() && $a0->type->ok != null) {
+                $e->type = $a0->type->ok;
+                return $e->type;
+            }
+        }
+        if ($b->name === "result_unwrap_err" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            if ($a0->type != null && $a0->type->kind == TY_RESULT() && $a0->type->err != null) {
+                $e->type = $a0->type->err;
+                return $e->type;
+            }
+        }
+        if ($b->name === "result_unwrap_or" && $na == 2) {
+            $a0: AstExpr = $e->args[0];
+            $a1: AstExpr = $e->args[1];
+            if ($a0->type != null && $a0->type->kind == TY_RESULT() && $a0->type->ok != null) {
+                $e->type = $a0->type->ok;
+                return $e->type;
+            }
+            if ($a1->type != null) {
+                $e->type = $a1->type;
+                return $e->type;
+            }
         }
         if ($b->name === "array_pop" && $na > 0) {
             $a0: AstExpr = $e->args[0];
@@ -4209,7 +4366,7 @@ fn sema_check_method_call(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             return $ct;
         }
     }
-    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF()) {
+    if ($ot->kind == TY_OWN() || $ot->kind == TY_RC() || $ot->kind == TY_REF() || $ot->kind == TY_MUTREF() || $ot->kind == TY_PTR()) {
         $inner = $ot->elem;
         if ($inner != null && ($inner->kind == TY_CLASS() || $inner->kind == TY_STRUCT() || $inner->kind == TY_INTERFACE())) {
             $c = $inner->decl;
@@ -4235,6 +4392,48 @@ fn sema_check_method_call(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             return $e->type;
         }
         return sema_check_class_method_call($ctx, $sc, $e, $c, false);
+    }
+    if ($ot != null && $ot->kind == TY_RESULT()) {
+        $mn = $e->name;
+        if ($mn === "is_ok" || $mn === "is_err") {
+            if (count($e->args) != 0) {
+                sema_error($ctx, $e->name_tok, "Result::" . $mn . "() expects 0 arguments");
+            }
+            $e->builtin = ($mn === "is_ok") ? "result_is_ok" : "result_is_err";
+            $e->type = ast_ty_bool();
+            return $e->type;
+        }
+        if ($mn === "unwrap") {
+            if (count($e->args) != 0) {
+                sema_error($ctx, $e->name_tok, "Result::unwrap() expects 0 arguments");
+            }
+            $e->builtin = "result_unwrap";
+            $e->type = ($ot->ok != null) ? $ot->ok : ast_ty_mixed();
+            return $e->type;
+        }
+        if ($mn === "unwrap_err") {
+            if (count($e->args) != 0) {
+                sema_error($ctx, $e->name_tok, "Result::unwrap_err() expects 0 arguments");
+            }
+            $e->builtin = "result_unwrap_err";
+            $e->type = ($ot->err != null) ? $ot->err : ast_ty_mixed();
+            return $e->type;
+        }
+        if ($mn === "unwrap_or") {
+            if (count($e->args) != 1) {
+                sema_error($ctx, $e->name_tok, "Result::unwrap_or() expects 1 argument");
+            }
+            $e->builtin = "result_unwrap_or";
+            if ($ot->ok != null) {
+                $e->type = $ot->ok;
+            } elseif (count($e->args) > 0) {
+                $a0: AstExpr = $e->args[0];
+                $e->type = ($a0 != null && $a0->type != null) ? $a0->type : ast_ty_mixed();
+            } else {
+                $e->type = ast_ty_mixed();
+            }
+            return $e->type;
+        }
     }
     sema_error($ctx, $e->name_tok, "cannot call method '" . $e->name . "' on type " . sema_type_str($ot));
     $e->type = ast_ty_mixed();
@@ -4693,7 +4892,8 @@ fn sema_check_assign(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             }
         } elseif (ast_type_is_numeric($ttk) && ast_type_is_numeric($vt->kind)) {
             // ok
-        } elseif (($op == TOK_SHLASSIGN() || $op == TOK_SHRASSIGN()) &&
+        } elseif (($op == TOK_SHLASSIGN() || $op == TOK_SHRASSIGN() ||
+                   $op == TOK_AMPASSIGN() || $op == TOK_PIPEASSIGN() || $op == TOK_CARETASSIGN()) &&
                   ($vt->kind == TY_STRING() || $vt->kind == TY_MIXED() || ast_type_is_numeric($vt->kind)) &&
                   ($tt == null || $tt->kind == TY_MIXED() || $tt->kind == TY_STRING() || ast_type_is_numeric($tt->kind))) {
             // ok
@@ -5106,7 +5306,8 @@ fn sema_check_cast(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
     if ($to != null && $to->kind == TY_PTR() && !$sc->in_unsafe) {
         sema_error($ctx, $e->tok, "cast to raw pointer '" . sema_type_str($to) . "' requires an unsafe block");
     }
-    if ($to != null && $to->kind == TY_PTR() && !ast_type_is_pointerish($from->kind) && $from->kind != TY_INT()) {
+    if ($to != null && $to->kind == TY_PTR() && !ast_type_is_pointerish($from->kind) &&
+        !($from->kind >= TY_INT() && $from->kind <= TY_I64())) {
         sema_error($ctx, $e->tok, "cannot cast " . sema_type_str($from) . " to raw pointer");
     }
     if ($from != null && $from->kind == TY_I128() && $to != null) {
@@ -5927,6 +6128,36 @@ fn sema_check_block(SemaCtx $ctx, SemaScope $sc, array $stmts): void {
 // Function & Class Body Checking
 // =====================================================================
 
+fn sema_contract_type_ok(AstType $t): bool {
+    return $t == null || $t->kind == TY_BOOL() || $t->kind == TY_MIXED();
+}
+
+fn sema_contract_uses_var(AstExpr $e, string $name): bool {
+    if ($e == null) {
+        return false;
+    }
+    $k = $e->kind;
+    if ($k == EX_VAR()) {
+        return $e->name === $name;
+    }
+    if (sema_contract_uses_var($e->left, $name)) { return true; }
+    if (sema_contract_uses_var($e->right, $name)) { return true; }
+    if (sema_contract_uses_var($e->third, $name)) { return true; }
+    if (sema_contract_uses_var($e->operand, $name)) { return true; }
+    if (sema_contract_uses_var($e->obj, $name)) { return true; }
+    if (sema_contract_uses_var($e->idx, $name)) { return true; }
+    if (sema_contract_uses_var($e->callee, $name)) { return true; }
+    $na = count($e->args);
+    for ($i = 0; $i < $na; $i++) {
+        if (sema_contract_uses_var($e->args[$i], $name)) { return true; }
+    }
+    $ne = count($e->elems);
+    for ($i = 0; $i < $ne; $i++) {
+        if (sema_contract_uses_var($e->elems[$i], $name)) { return true; }
+    }
+    return false;
+}
+
 fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_type): void {
     $sc = sema_scope_new($ctx, $parent);
     sema_sc_set_fn($sc, $fn);
@@ -5949,6 +6180,10 @@ fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_
         if ($v != null) {
             $v->is_param = true;
             $v->owner_fn = $fn;
+            global $g_sema_freestanding;
+            if ($g_sema_freestanding && !$pm->by_ref) {
+                $v->is_mut = true;
+            }
             if ($pm->by_ref) {
                 $v->is_param_ref = true;
                 $v->is_mut = true;
@@ -5973,6 +6208,35 @@ fn sema_check_fn_body(SemaCtx $ctx, SemaScope $parent, AstFn $fn, AstType $self_
     }
     if ($fn->ret == null && sema_fn_has_value_return($fn)) {
         $fn->ret = ast_ty_mixed();
+    }
+    $nct = count($fn->contracts);
+    if ($nct > 0) {
+        $out_sc = sema_scope_new($ctx, $sc);
+        $ret_ty = $fn->ret != null ? $fn->ret : ast_ty_mixed();
+        sema_scope_declare($ctx, $out_sc, "return", $ret_ty, $fn->name_tok, false);
+        for ($i = 0; $i < $nct; $i++) {
+            $ct: AstContract = $fn->contracts[$i];
+            if ($ct->expr == null) {
+                continue;
+            }
+            if ($ct->kind == CONTRACT_IN()) {
+                if (sema_contract_uses_var($ct->expr, "return")) {
+                    sema_error($ctx, $ct->tok, "\$return is only valid in //@ out contracts");
+                }
+                $ct_ty = sema_check_expr($ctx, $sc, $ct->expr);
+                if (!sema_contract_type_ok($ct_ty)) {
+                    sema_error($ctx, $ct->tok, "contract expression must be bool, got " . sema_type_str($ct_ty));
+                }
+            } else {
+                $ct_ty = sema_check_expr($ctx, $out_sc, $ct->expr);
+                if (!sema_contract_type_ok($ct_ty)) {
+                    sema_error($ctx, $ct->tok, "contract expression must be bool, got " . sema_type_str($ct_ty));
+                }
+            }
+        }
+    }
+    if ($fn->is_extern) {
+        return;
     }
     $rmark = sema_refine_mark($ctx);
     $nb = count($fn->body);
@@ -7218,6 +7482,44 @@ fn sema_check(AstProgram $prog): bool {
     for ($i = 0; $i < $nc; $i++) {
         $c: AstClass = $g_sema_cls_list[$i];
         sema_compute_class_layout($c);
+    }
+
+    // 2.5 Pre-register typed constant-initialized top-level globals so functions
+    //     referencing them via `global $g;` get exact scalar types (e.g. u64).
+    $pre_sc = sema_scope_new($ctx, null);
+    $ns = count($prog->stmts);
+    for ($i = 0; $i < $ns; $i++) {
+        $st: AstStmt = $prog->stmts[$i];
+        if ($st == null) { continue; }
+        $gname = "";
+        $gann: AstType = null;
+        $grhs: AstExpr = null;
+        $gtok = $st->tok;
+        if ($st->kind == ST_EXPR() && $st->expr != null && $st->expr->kind == EX_ASSIGN() &&
+            $st->expr->op != null && $st->expr->op->kind == TOK_ASSIGN() &&
+            $st->expr->left != null && $st->expr->left->kind == EX_VAR() &&
+            $st->expr->ann != null) {
+            $gname = $st->expr->left->name;
+            $gann = $st->expr->ann;
+            $grhs = $st->expr->right;
+            $gtok = $st->expr->left->tok;
+        } elseif ($st->kind == ST_LET() && $st->ann != null) {
+            $gname = $st->name;
+            $gann = $st->ann;
+            $grhs = $st->expr;
+            $gtok = $st->name_tok != null ? $st->name_tok : $st->tok;
+        }
+        if (strlen($gname) == 0 || $grhs == null) { continue; }
+        $is_const_rhs = ($grhs->kind == EX_INT() || $grhs->kind == EX_BOOL() ||
+                         ($grhs->kind == EX_UN() && $grhs->op != null && $grhs->op->kind == TOK_MINUS() &&
+                          $grhs->operand != null && $grhs->operand->kind == EX_INT()));
+        if (!$is_const_rhs) { continue; }
+        if (sema_program_global_find($ctx, $gname) != null) { continue; }
+        $gty = sema_resolve_type($ctx, $pre_sc, $gann, $gtok);
+        $gv = sema_program_global_get($ctx, $gname, $gtok);
+        $gv->type = $gty;
+        $gv->is_mut = true;
+        $gv->is_program_global = true;
     }
 
     // 3. Check class method bodies

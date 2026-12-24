@@ -9,6 +9,9 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- **Native Freestanding & Pure-HolyPHP Runtime:**
+  - The self-hosted compiler can build restricted Linux x86-64 programs with `build --freestanding` without linking the C runtime or libc, including `linux_syscall0..6`, `str_data_ptr`, bare-metal MMIO/port/CPU ops, `#[packed]` structs, and a pure-HolyPHP runtime foundation under `src/runtime/`.
+  - The C freestanding backend checks supported integer `//@ in` and `//@ out` contracts and rejects unproved obligations.
 - **Stock PHP Standard Library — Milestone 4 (335 new built-ins, zero external libraries):**
   - Completes **100% of procedural stock PHP** across all 27 function-bearing loaded extensions (**1,195/1,196 = 99.92%**; 26/27 extensions at 100%, sole remaining entry is PHP 8.4's namespaced alias `Dom\import_simplexml`).
   - Added full **`curl` (35/35)** (pure C11 HTTP/1.1 client over POSIX TCP sockets + multi/share handle APIs), **`openssl` (64/64)** (pure C11 AES-128/192/256 ECB/CBC/CTR/GCM, `openssl_digest`, `openssl_pbkdf2`, PEM key/CSR/X.509/PKCS12/PKCS7/CMS/SPKI APIs, `openssl_sign`/`verify`, envelope encryption), **`mysqli` (106/106)** (pure C11 MySQL wire protocol v10 client + prepared-statement interpolation + `mysqli_fetch_*` + diagnostics), and **`PDO` (1/1)** (`pdo_drivers()`).

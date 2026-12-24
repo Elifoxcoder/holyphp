@@ -231,9 +231,12 @@ struct StructField {
     AstClass *cls;             /* defining class (sema) — for inherited fields */
 };
 
+typedef struct { bool is_out; Token tok; Expr *expr; } AstContract;
+
 struct AstFn {
     const char *name;
     Token name_tok;
+    PtrVec contracts;          /* AstContract* */
     PtrVec params;             /* Param* */
     PtrVec use_vars;           /* Param* — PHP use() captures (closure) */
     Type *ret;                 /* may be NULL */

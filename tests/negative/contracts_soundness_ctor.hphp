@@ -1,0 +1,9 @@
+<?hphp
+class Account {
+    public int $balance;
+    //@ in $initial >= 0
+    public function __construct(int $initial) {
+        $this->balance = $initial;
+    }
+}
+$a = new Account(-50);

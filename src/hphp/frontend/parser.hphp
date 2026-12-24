@@ -54,6 +54,15 @@ class Parser {
         return $g_parse_toks[$this->ntoks - 1];
     }
 
+    public function peek4(): Token {
+        global $g_parse_toks;
+        $i = $this->idx + 3;
+        if ($i < $this->ntoks) {
+            return $g_parse_toks[$i];
+        }
+        return $g_parse_toks[$this->ntoks - 1];
+    }
+
     public function adv(): Token {
         global $g_parse_toks;
         $t = $this->cur_tok;
@@ -148,6 +157,11 @@ class Parser {
 }
 
 fn parse_skip_attr(Parser $p): void {
+    parse_attrs_has_packed($p);
+}
+
+fn parse_attrs_has_packed(Parser $p): bool {
+    $packed = false;
     while ($p->match_tok(TOK_ANNOTATION())) {
         $depth = 1;
         while (!$p->had_error && $depth > 0 && !$p->check(TOK_EOF())) {
@@ -155,11 +169,48 @@ fn parse_skip_attr(Parser $p): void {
                 $depth = $depth + 1;
             } elseif ($p->check(TOK_RBRACKET())) {
                 $depth = $depth - 1;
+            } elseif ($p->check(TOK_IDENT()) && $p->peek()->text === "packed") {
+                $packed = true;
             }
             $p->adv();
         }
         $p->skip_nl();
     }
+    return $packed;
+}
+
+fn parse_contracts(Parser $p): array {
+    $out = [];
+    while (!$p->had_error && $p->check(TOK_CONTRACT())) {
+        $ctok = $p->adv();
+        $kind = 0;
+        if ($p->match_tok(TOK_KW_IN())) {
+            $kind = CONTRACT_IN();
+        } elseif ($p->check(TOK_IDENT()) && $p->peek()->text === "out") {
+            $p->adv();
+            $kind = CONTRACT_OUT();
+        } else {
+            $bad = $p->peek();
+            $btxt = strlen($bad->text) > 0 ? $bad->text : tok_kind_name($bad->kind);
+            $p->error_at($bad, "unknown contract directive '" . $btxt . "' (expected 'in' or 'out')");
+            while (!$p->check(TOK_NEWLINE()) && !$p->check(TOK_SEMI()) && !$p->check(TOK_EOF())) {
+                $p->adv();
+            }
+            $p->skip_nl();
+            continue;
+        }
+        if ($p->check(TOK_NEWLINE()) || $p->check(TOK_SEMI()) || $p->check(TOK_EOF())) {
+            $kw = $kind == CONTRACT_IN() ? "in" : "out";
+            $p->error_at($ctok, "expected boolean expression after '//@ " . $kw . "'");
+            $p->skip_nl();
+            continue;
+        }
+        $expr = parse_expr($p);
+        $p->expect_nl_or_semi();
+        $p->skip_nl();
+        array_push($out, new AstContract($kind, $expr, $ctok));
+    }
+    return $out;
 }
 
 fn parse_cast_type_name(Token $t): bool {
@@ -535,9 +586,33 @@ fn parse_class_body(Parser $p, AstClass $c): void {
             $p->adv();
             continue;
         }
-        parse_skip_attr($p);
+        $decl_packed = parse_attrs_has_packed($p);
+        $cts = parse_contracts($p);
+        if (parse_attrs_has_packed($p)) {
+            $decl_packed = true;
+        }
         if ($p->check(TOK_RBRACE()) || $p->check(TOK_EOF())) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             break;
+        }
+        if ($p->match_tok(TOK_KW_USE())) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
+            while (!$p->had_error) {
+                $tn = $p->expect(TOK_IDENT(), "trait name after 'use'");
+                array_push($c->traits, $tn->text);
+                if (!$p->match_tok(69)) {
+                    break;
+                }
+            }
+            $p->expect_nl_or_semi();
+            $p->skip_nl();
+            continue;
         }
         $vis = VIS_PUBLIC();
         if ($p->match_tok(TOK_KW_PRIVATE())) { $vis = VIS_PRIVATE(); }
@@ -557,12 +632,18 @@ fn parse_class_body(Parser $p, AstClass $c): void {
             $m->vis = $vis;
             if ($is_abs) { $m->is_abstract = true; }
             if ($nm->text === "__construct") { $m->is_ctor = true; }
+            $m->contracts = $cts;
             array_push($c->methods, $m);
         } elseif ($p->check(TOK_VAR()) || $p->check(TOK_KW_MUT()) || $p->check(TOK_KW_OWN()) ||
                   $p->check(TOK_KW_WEAK()) || $p->check(TOK_INT()) || $p->check(TOK_IDENT()) ||
                   $p->check(TOK_LBRACKET()) || $p->check(TOK_QUESTION()) ||
                   $lead_static || $p->check(TOK_KW_STATIC()) || $is_const) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             $f = parse_field($p, $vis, $is_const || $lead_static);
+            if ($is_const) { $f->is_const = true; }
             array_push($c->fields, $f);
         } else {
             $t = $p->peek();
@@ -595,6 +676,13 @@ fn parse_enum_decl(Parser $p, Token $start): AstDecl {
         if ($p->match_tok(TOK_ASSIGN())) {
             $ec->value = parse_expr($p);
             $ec->has_value = true;
+            if ($ec->value != null && $ec->value->kind == EX_INT()) {
+                $ec->ival = $ec->value->ival;
+            } elseif ($ec->value != null && $ec->value->kind == EX_UN() &&
+                      $ec->value->op != null && $ec->value->op->kind == TOK_MINUS() &&
+                      $ec->value->operand != null && $ec->value->operand->kind == EX_INT()) {
+                $ec->ival = 0 - $ec->value->operand->ival;
+            }
         }
         array_push($e->cases, $ec);
         $p->skip_nl();
@@ -1021,6 +1109,13 @@ fn parse_stmt_inner(Parser $p): AstStmt {
             }
             $p->expect_nl_or_semi();
             return $s;
+        case 123: // TOK_CONTRACT
+            $p->error_at($t0, "//@ in / //@ out contracts are only allowed directly before a function or method declaration");
+            while (!$p->check(TOK_NEWLINE()) && !$p->check(TOK_SEMI()) && !$p->check(TOK_EOF())) {
+                $p->adv();
+            }
+            $p->skip_nl();
+            return ast_stmt_new(ST_BLOCK(), $t0);
         default:
             $e = parse_expr($p);
             $s = ast_stmt_new(ST_EXPR(), $e->tok);
@@ -1054,7 +1149,9 @@ fn parse_expr(Parser $p): AstExpr {
 }
 
 fn parse_is_assign_op(int $k): bool {
-    return ($k >= TOK_ASSIGN() && $k <= TOK_SHRASSIGN()) || $k == TOK_QQASSIGN();
+    return ($k >= TOK_ASSIGN() && $k <= TOK_SHRASSIGN()) ||
+           $k == TOK_QQASSIGN() ||
+           $k == TOK_AMPASSIGN() || $k == TOK_PIPEASSIGN() || $k == TOK_CARETASSIGN();
 }
 
 fn parse_assign(Parser $p): AstExpr {
@@ -1229,6 +1326,33 @@ fn parse_unary_inner(Parser $p): AstExpr {
             $e->target_type = $to;
             $e->operand = $opnd;
             $e->ty_tok = $n1;
+            return $e;
+        }
+        if ($n1->kind == TOK_IDENT() && $n2->kind == TOK_RPAREN() &&
+            strlen($n1->text) > 0 && str_u8_at($n1->text, 0) >= 65 && str_u8_at($n1->text, 0) <= 90) {
+            $k3 = $p->peek4()->kind;
+            if ($k3 == TOK_VAR() || $k3 == TOK_LPAREN() || $k3 == TOK_INT() ||
+                $k3 == TOK_FLOAT() || $k3 == TOK_NOT() || $k3 == TOK_TILDE()) {
+                $lp = $p->adv();
+                $to = parse_type($p);
+                $p->expect(TOK_RPAREN(), "')' after cast type");
+                $opnd = parse_unary($p);
+                $e = ast_expr_new(EX_CAST(), $lp);
+                $e->target_type = $to;
+                $e->operand = $opnd;
+                $e->ty_tok = $n1;
+                return $e;
+            }
+        }
+        if ($n1->kind == TOK_STAR() && $n2->kind == TOK_IDENT() && $p->peek4()->kind == TOK_RPAREN()) {
+            $lp = $p->adv();
+            $to = parse_type($p);
+            $p->expect(TOK_RPAREN(), "')' after cast type");
+            $opnd = parse_unary($p);
+            $e = ast_expr_new(EX_CAST(), $lp);
+            $e->target_type = $to;
+            $e->operand = $opnd;
+            $e->ty_tok = $n2;
             return $e;
         }
     }
@@ -1686,11 +1810,23 @@ fn parse_tokens([Token] $toks, string $file): AstProgram {
             $p->adv();
             continue;
         }
-        parse_skip_attr($p);
+        $decl_packed = parse_attrs_has_packed($p);
+        $cts = parse_contracts($p);
+        if (parse_attrs_has_packed($p)) {
+            $decl_packed = true;
+        }
         if ($p->cur_kind == 0) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             break;
         }
         if ($p->at_ident("declare")) {
+            if (count($cts) > 0) {
+                $c0: AstContract = $cts[0];
+                $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+            }
             $dir = $p->adv();
             $p->expect(TOK_LPAREN(), "'(' after declare");
             $key = $p->expect(TOK_IDENT(), "declare setting");
@@ -1721,14 +1857,49 @@ fn parse_tokens([Token] $toks, string $file): AstProgram {
                 $p->adv();
             }
         }
+        $decl_export = false;
+        $decl_extern = false;
+        if ($p->cur_kind == 46 && ($p->peek2()->kind == 8 || $p->peek2()->kind == 48)) { // TOK_KW_EXPORT fn
+            $p->adv();
+            $decl_export = true;
+        } elseif ($p->at_ident("extern") && ($p->peek2()->kind == 8 || $p->peek2()->kind == 48)) {
+            $p->adv();
+            $decl_extern = true;
+        }
         if ($p->cur_kind == 8 || $p->cur_kind == 48 ||
             $p->cur_kind == 28 || $p->cur_kind == 31 ||
             $p->cur_kind == 32 || $p->cur_kind == 44) {
             $d = parse_decl($p);
             if ($d != null) {
+                if ($d->kind == DK_FN() && $d->fn_decl != null) {
+                    if ($decl_export) {
+                        $d->fn_decl->is_export = true;
+                    }
+                    if ($decl_extern) {
+                        $d->fn_decl->is_extern = true;
+                        if (!$d->fn_decl->has_body) {
+                            $d->fn_decl->is_abstract = false;
+                        }
+                    }
+                }
+                if ($decl_packed && ($d->kind == DK_CLASS() || $d->kind == DK_STRUCT()) && $d->cls_decl != null) {
+                    $d->cls_decl->is_packed = true;
+                }
+                if (count($cts) > 0) {
+                    if ($d->kind == DK_FN() && $d->fn_decl != null) {
+                        $d->fn_decl->contracts = $cts;
+                    } else {
+                        $c0: AstContract = $cts[0];
+                        $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
+                    }
+                }
                 array_push($prog->decls, $d);
             }
             continue;
+        }
+        if (count($cts) > 0) {
+            $c0: AstContract = $cts[0];
+            $p->error_at($c0->tok, "//@ in / //@ out contracts must precede a function or method declaration");
         }
         array_push($prog->stmts, parse_stmt($p));
     }

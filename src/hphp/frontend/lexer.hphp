@@ -262,7 +262,7 @@ fn lex_parse_u128(Token $t, string $digits, int $base): void {
     }
     $t->ival = ($w1 << 32) | $w0;
     $t->ival_hi = ($w3 << 32) | $w2;
-    $t->ival_big = ($w3 != 0) || ($w2 != 0) || (($w1 & 0x80000000) != 0);
+    $t->ival_big = ($w3 != 0) || ($w2 != 0) || (($base == 10) && (($w1 & 0x80000000) != 0));
     $t->ival_str = $digits;
 }
 
@@ -440,6 +440,10 @@ fn lex_skip_trivia(Lexer $lx): void {
         if ($c == 47 && ($pos + 1) < $len) {
             $c1 = str_u8_at($src, $pos + 1);
             if ($c1 == 47) {
+                // Preserve //@ contract directives for the parser (// @... with space stays a comment)
+                if (($pos + 2) < $len && str_u8_at($src, $pos + 2) == 64) {
+                    break;
+                }
                 $pos = $pos + 2;
                 $col = $col + 2;
                 while ($pos < $len && str_u8_at($src, $pos) != 10) {
@@ -802,7 +806,9 @@ fn lex_punct(Lexer $lx, int $c, int $sl, int $sc): int {
         case 10: return TOK_NEWLINE();
         case 64: return TOK_AT();
         case 92: return TOK_BACKSLASH();
-        case 94: return TOK_CARET();
+        case 94:
+            if ($lx->match_byte(61)) { return TOK_CARETASSIGN(); }
+            return TOK_CARET();
         case 126: return TOK_TILDE();
         case 35:
             if ($lx->match_byte(91)) { return TOK_ANNOTATION(); }
@@ -870,9 +876,11 @@ fn lex_punct(Lexer $lx, int $c, int $sl, int $sc): int {
             return TOK_GT();
         case 38:
             if ($lx->match_byte(38)) { return TOK_ANDAND(); }
+            if ($lx->match_byte(61)) { return TOK_AMPASSIGN(); }
             return TOK_AMP();
         case 124:
             if ($lx->match_byte(124)) { return TOK_OROR(); }
+            if ($lx->match_byte(61)) { return TOK_PIPEASSIGN(); }
             return TOK_PIPE();
         case 46:
             if ($lx->match_byte(61)) { return TOK_DOTASSIGN(); }
@@ -971,6 +979,16 @@ fn lex_next(Lexer $lx): Token {
     }
     if ($c == 39) {
         lex_single_string($lx, $t, $sl, $sc);
+        return $t;
+    }
+    // Contract directive prefix: //@
+    if ($c == 47 && ($sp + 2) < $len && str_u8_at($src, $sp + 1) == 47 && str_u8_at($src, $sp + 2) == 64) {
+        $lx->pos = $sp + 3;
+        $lx->col = $sc + 3;
+        $t->kind = TOK_CONTRACT();
+        $t->text = "//@";
+        $t->raw = "//@";
+        $t->len = 3;
         return $t;
     }
     // Newline fast path (very frequent!)

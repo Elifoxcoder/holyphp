@@ -320,6 +320,8 @@ class AstExpr {
     public AstField $field_res;      // resolved AstField for EX_FIELD / callable EX_METHOD
     public AstType $field_owner;
     public int $case_index;          // resolved enum case index
+    public int $case_ival;           // resolved enum backing integer value
+    public bool $has_case_ival;
 
     // Borrow annotations (sema -> borrow -> lower)
     public AstVarSym $borrow_origin;
@@ -392,6 +394,8 @@ class AstExpr {
         $this->field_res = null;
         $this->field_owner = null;
         $this->case_index = -1;
+        $this->case_ival = 0;
+        $this->has_case_ival = false;
         $this->borrow_origin = null;
         $this->borrow_parent = null;
         $this->borrow_place = null;
@@ -522,6 +526,7 @@ class AstField {
     public int $vis;
     public bool $is_mut;
     public bool $is_static;
+    public bool $is_const;
     public bool $is_weak;
     public AstExpr $dflt;
     public Token $name_tok;
@@ -536,11 +541,28 @@ class AstField {
         $this->vis = VIS_PUBLIC();
         $this->is_mut = false;
         $this->is_static = false;
+        $this->is_const = false;
         $this->is_weak = false;
         $this->dflt = null;
         $this->index = 0;
         $this->byte_offset = 0;
         $this->cls = null;
+    }
+}
+
+// ---- ContractKind ----
+fn CONTRACT_IN(): int { return 1; }
+fn CONTRACT_OUT(): int { return 2; }
+
+class AstContract {
+    public int $kind;
+    public AstExpr $expr;
+    public Token $tok;
+
+    public function __construct(int $kind, AstExpr $expr, Token $tok) {
+        $this->kind = $kind;
+        $this->expr = $expr;
+        $this->tok = $tok;
     }
 }
 
@@ -557,6 +579,8 @@ class AstFn {
     public bool $is_static;
     public bool $is_abstract;
     public bool $is_pub;
+    public bool $is_export;
+    public bool $is_extern;
     public bool $has_body;
     public bool $is_closure;
     public bool $is_unsafe;
@@ -579,6 +603,7 @@ class AstFn {
     public AstVarSym $this_sym;
     public bool $uses_this;
     public AstClass $owner_cls;
+    public array $contracts;         // [AstContract] //@ in / //@ out
 
     public function __construct(string $name, Token $name_tok) {
         $this->name = $name;
@@ -593,6 +618,8 @@ class AstFn {
         $this->is_static = false;
         $this->is_abstract = false;
         $this->is_pub = false;
+        $this->is_export = false;
+        $this->is_extern = false;
         $this->has_body = false;
         $this->is_closure = false;
         $this->is_unsafe = false;
@@ -615,6 +642,7 @@ class AstFn {
         $this->this_sym = null;
         $this->uses_this = false;
         $this->owner_cls = null;
+        $this->contracts = [];
     }
 }
 
@@ -624,11 +652,13 @@ class AstClass {
     public int $class_id;            // deterministic runtime __cls id (1..N)
     public string $extends_name;
     public array $interfaces;        // [string]
+    public array $traits;            // [string]
     public array $fields;            // [AstField]
     public array $methods;           // [AstFn]
     public bool $is_interface;
     public bool $is_trait;
     public bool $is_struct;
+    public bool $is_packed;
     public AstClass $base;
     public int $instance_size;       // filled by lowering
     public array $all_fields;        // flattened inherited + own fields (lowering)
@@ -639,11 +669,13 @@ class AstClass {
         $this->class_id = 0;
         $this->extends_name = "";
         $this->interfaces = [];
+        $this->traits = [];
         $this->fields = [];
         $this->methods = [];
         $this->is_interface = false;
         $this->is_trait = false;
         $this->is_struct = false;
+        $this->is_packed = false;
         $this->base = null;
         $this->instance_size = 0;
         $this->all_fields = [];

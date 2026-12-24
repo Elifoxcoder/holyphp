@@ -1,0 +1,9 @@
+<?hphp
+// Mutating a parameter referenced by //@ out invalidates caller substitution
+//@ out $return > $x
+function lie(int &$x): int {
+    $x = 0;
+    return 1;
+}
+let mut $v = 100;
+echo lie($v) . "\n";

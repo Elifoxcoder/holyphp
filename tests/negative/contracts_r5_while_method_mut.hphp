@@ -1,0 +1,22 @@
+<?hphp
+// Mutating method call inside while loop must invalidate field facts
+class Box {
+    public int $v;
+    public function __construct(int $v) { $this->v = $v; }
+    public function drain(): void { $this->v = -1; }
+}
+//@ in $x > 0
+function need_pos(int $x): int { return $x; }
+function test_while_mut(int $n): int {
+    $b = new Box(10);
+    let mut $i = $n;
+    if ($b->v > 0) {
+        while ($i > 0) {
+            $b->drain();
+            $i = $i - 1;
+        }
+        return need_pos($b->v);
+    }
+    return 0;
+}
+echo test_while_mut(1) . "\n";

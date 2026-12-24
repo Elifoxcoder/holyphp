@@ -349,6 +349,7 @@ static void skip_trivia(Lexer *lx) {
         }
         if (cur(lx) == ' ' || cur(lx) == '\t' || cur(lx) == '\r') { adv(lx); continue; }
         if (cur(lx) == '/' && peek(lx, 1) == '/') {
+            if (peek(lx, 2) == '@') break;
             while (!eof(lx) && cur(lx) != '\n') adv(lx);
             continue;
         }
@@ -391,6 +392,14 @@ bool lex_next(Lexer *lx, Token *out) {
     Token t; memset(&t, 0, sizeof(t));
     t.line = sl; t.col = sc; t.pos = sp; t.file = lx->file;
 
+    if (c == '/' && peek(lx, 1) == '/' && peek(lx, 2) == '@') {
+        adv(lx); adv(lx); adv(lx);
+        size_t body = lx->pos;
+        while (!eof(lx) && cur(lx) != '\n') adv(lx);
+        t.kind = T_CONTRACT; t.text = lx->src + body; t.len = lx->pos - body;
+        *out = t;
+        return true;
+    }
     if (isalpha((unsigned char)c) || c == '_') {
         while (isalnum((unsigned char)cur(lx)) || cur(lx) == '_') adv(lx);
         set_text(&t, lx, sp);

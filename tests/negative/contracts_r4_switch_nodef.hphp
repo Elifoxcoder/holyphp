@@ -1,0 +1,9 @@
+<?hphp
+//@ out $return > 0
+function missing_def(int $k): int {
+    switch ($k) {
+        case 1: return 10;
+        case 2: return 20;
+    }
+}
+echo strval(missing_def(3)) . "\n";

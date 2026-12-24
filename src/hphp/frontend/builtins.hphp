@@ -167,6 +167,20 @@ fn bi_add(BiRegistry $r, string $name, int $shape, AstType $ret, bool $is_unsafe
     $r->by_name["b:" . $name] = $idx;
 }
 
+/* Linux x86-64 syscall intrinsic: linux_syscallN(int $nr, N x int args): int */
+fn bi_add_syscall(BiRegistry $r, string $name, int $nargs): void {
+    bi_add($r, $name, BI_SHAPE_MISC(), ast_ty_int(), true, false, "core");
+    $d = $r->all[count($r->all) - 1];
+    $d->min_arity = $nargs + 1;
+    $d->max_arity = $nargs + 1;
+    $d->params = [];
+    $i = 0;
+    while ($i <= $nargs) {
+        array_push($d->params, ast_ty_int());
+        $i = $i + 1;
+    }
+}
+
 fn bi_set_twin(BiRegistry $r, string $name, string $fast_name, string $fast_params, string $fast_ret): void {
     $k = "b:" . $name;
     if (!array_key_exists($k, $r->by_name)) {
@@ -501,6 +515,7 @@ fn bi_init_chunk_3(BiRegistry $r): void {
     bi_add($r, "sleep", BI_SHAPE_INT_INT(), $t_int, false, false, "core");
     bi_add($r, "exit", BI_SHAPE_MISC(), $t_void, false, false, "core");
     bi_add($r, "die", BI_SHAPE_MISC(), $t_void, false, false, "core");
+    bi_add($r, "assert", BI_SHAPE_MISC(), $t_bool, false, false, "core");
     bi_add($r, "php_sapi", BI_SHAPE_MISC(), $t_str, false, false, "core");
     bi_add($r, "ui_dispatch", BI_SHAPE_INT_INT(), $t_int, false, false, "core");
     bi_add($r, "ui_run_main", BI_SHAPE_ZERO(), $t_void, false, false, "core");
@@ -869,10 +884,64 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "str_u8_at", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "u8_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "u16_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "u16_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "u32_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "u32_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "u64_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "u64_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "i64_at", BI_SHAPE_MISC(), $t_int, true, false, "core");
     bi_add($r, "str_i64_at", BI_SHAPE_MISC(), $t_int, false, false, "core");
     bi_add($r, "i64_set", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "volatile_read_u8", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "volatile_read_u16", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "volatile_read_u32", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "volatile_read_u64", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "mmio_read8", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "mmio_read16", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "mmio_read32", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "mmio_read64", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "volatile_write_u8", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "volatile_write_u16", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "volatile_write_u32", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "volatile_write_u64", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "mmio_write8", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "mmio_write16", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "mmio_write32", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "mmio_write64", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "inb", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "inw", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "inl", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add($r, "outb", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "outw", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "outl", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "io_wait", BI_SHAPE_ZERO(), $t_void, true, false, "core");
+    bi_add($r, "cli", BI_SHAPE_ZERO(), $t_void, true, false, "core");
+    bi_add($r, "sti", BI_SHAPE_ZERO(), $t_void, true, false, "core");
+    bi_add($r, "hlt", BI_SHAPE_ZERO(), $t_void, true, false, "core");
+    bi_add($r, "rdtsc", BI_SHAPE_ZERO(), $t_int, true, false, "core");
+    bi_add($r, "read_cr0", BI_SHAPE_ZERO(), $t_int, true, false, "core");
+    bi_add($r, "read_cr2", BI_SHAPE_ZERO(), $t_int, true, false, "core");
+    bi_add($r, "read_cr3", BI_SHAPE_ZERO(), $t_int, true, false, "core");
+    bi_add($r, "write_cr3", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "invlpg", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "rdmsr", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add_syscall($r, "linux_syscall0", 0);
+    bi_add_syscall($r, "linux_syscall1", 1);
+    bi_add_syscall($r, "linux_syscall2", 2);
+    bi_add_syscall($r, "linux_syscall3", 3);
+    bi_add_syscall($r, "linux_syscall4", 4);
+    bi_add_syscall($r, "linux_syscall5", 5);
+    bi_add_syscall($r, "linux_syscall6", 6);
+    bi_add($r, "str_data_ptr", BI_SHAPE_STR1(), $t_int, true, false, "core");
+    bi_add($r, "wrmsr", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "asm", BI_SHAPE_MISC(), $t_void, true, false, "core");
+    bi_add($r, "Ok", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "Err", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "result_is_ok", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "result_is_err", BI_SHAPE_MISC(), $t_bool, false, false, "core");
+    bi_add($r, "result_unwrap", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "result_unwrap_err", BI_SHAPE_MISC(), $t_mix, false, false, "core");
+    bi_add($r, "result_unwrap_or", BI_SHAPE_MISC(), $t_mix, false, false, "core");
     bi_add($r, "array_diff_key", BI_SHAPE_MISC(), $t_mix, false, true, "core");
     bi_add($r, "array_intersect_key", BI_SHAPE_MISC(), $t_mix, false, true, "core");
     bi_add($r, "array_diff_assoc", BI_SHAPE_MISC(), $t_mix, false, true, "core");

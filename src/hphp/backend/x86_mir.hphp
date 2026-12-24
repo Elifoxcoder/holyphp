@@ -93,6 +93,26 @@ fn x86_reg_name32(int $r): string {
     return "%v" . ($r - 32) . "d";
 }
 
+fn x86_reg_name16(int $r): string {
+    if ($r == 0)  { return "%ax"; }
+    if ($r == 1)  { return "%cx"; }
+    if ($r == 2)  { return "%dx"; }
+    if ($r == 3)  { return "%bx"; }
+    if ($r == 4)  { return "%sp"; }
+    if ($r == 5)  { return "%bp"; }
+    if ($r == 6)  { return "%si"; }
+    if ($r == 7)  { return "%di"; }
+    if ($r == 8)  { return "%r8w"; }
+    if ($r == 9)  { return "%r9w"; }
+    if ($r == 10) { return "%r10w"; }
+    if ($r == 11) { return "%r11w"; }
+    if ($r == 12) { return "%r12w"; }
+    if ($r == 13) { return "%r13w"; }
+    if ($r == 14) { return "%r14w"; }
+    if ($r == 15) { return "%r15w"; }
+    return "%v" . ($r - 32) . "w";
+}
+
 fn x86_reg_name8(int $r): string {
     if ($r == 0)  { return "%al"; }
     if ($r == 1)  { return "%cl"; }
@@ -231,6 +251,31 @@ fn x86_op_ud2(): int         { return 86; } /* ud2 */
 
 /* TLS fast path */
 fn x86_op_tls_load(): int    { return 90; } /* movq %fs:sym@tpoff, dst(r1) */
+
+/* Bare-metal 16-bit store & privileged/port-I/O instructions */
+fn x86_op_mov16_mr(): int    { return 91; } /* movw src16(r1), [mem] */
+fn x86_op_inb(): int         { return 92; } /* inb %dx, %al */
+fn x86_op_inw(): int         { return 93; } /* inw %dx, %ax */
+fn x86_op_inl(): int         { return 94; } /* inl %dx, %eax */
+fn x86_op_outb(): int        { return 95; } /* outb %al, %dx */
+fn x86_op_outw(): int        { return 96; } /* outw %ax, %dx */
+fn x86_op_outl(): int        { return 97; } /* outl %eax, %dx */
+fn x86_op_cli(): int         { return 98; } /* cli */
+fn x86_op_sti(): int         { return 99; } /* sti */
+fn x86_op_hlt(): int         { return 100; } /* hlt */
+fn x86_op_rdtsc(): int       { return 101; } /* rdtsc */
+fn x86_op_read_cr(): int     { return 102; } /* movq %cr<imm>, dst(r1) */
+fn x86_op_write_cr(): int    { return 103; } /* movq src(r1), %cr<imm> */
+fn x86_op_invlpg(): int      { return 104; } /* invlpg [mem] */
+fn x86_op_rdmsr(): int       { return 105; } /* rdmsr */
+fn x86_op_wrmsr(): int       { return 106; } /* wrmsr */
+fn x86_op_mfence(): int      { return 107; } /* mfence */
+fn x86_op_lfence(): int      { return 108; } /* lfence */
+fn x86_op_sfence(): int      { return 109; } /* sfence */
+fn x86_op_pause(): int       { return 110; } /* pause */
+fn x86_op_nop(): int         { return 111; } /* nop */
+fn x86_op_wbinvd(): int      { return 112; } /* wbinvd */
+fn x86_op_syscall(): int     { return 113; } /* syscall (imm = #regs staged: nr + args; clobbers rax/rcx/r11) */
 
 /* ---------------- Relocation Kinds (ELF64 x86-64) ---------------- */
 fn x86_rel_abs64(): int   { return 1; }  /* R_X86_64_64 */

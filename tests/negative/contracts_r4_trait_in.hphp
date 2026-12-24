@@ -1,0 +1,8 @@
+<?hphp
+trait PosTrait {
+    //@ in $x > 0
+    public function check(int $x): int { return $x; }
+}
+class C { use PosTrait; }
+$c = new C();
+echo strval($c->check(-1)) . "\n";

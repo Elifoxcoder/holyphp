@@ -1449,7 +1449,7 @@ fn opt_const_fold_func(IrFunc $fn): bool {
             elseif ($op == 57) { $kind[$d] = 8; $ival[$d] = $ins->a; }
             elseif ($op == 66) { $kind[$d] = 10; }
             elseif ($op == 88) { $kind[$d] = 11; }
-            elseif ($op == 89) { $kind[$d] = 12; }
+            elseif ($op == 90) { $kind[$d] = 12; }
             elseif ($op == 79 && ($ins->sym === "hpbi_array_sum" || $ins->sym === "hpbi_array_product" || $ins->sym === "hpbi_in_array")) {
                 $kind[$d] = 9; // guaranteed scalar-only hval (int/float/bool), never heap RC
             }
@@ -2587,7 +2587,8 @@ fn opt_licm_loop_has_calls(IrFunc $fn, [int] $in_loop): bool {
         $ni = count($insts);
         for ($ii = 0; $ii < $ni; $ii++) {
             $op = $insts[$ii]->op;
-            if ($op == 79 || $op == 80 || $op == 72 || $op == 67 || $op == 69) {
+            if ($op == 79 || $op == 80 || $op == 72 || $op == 67 || $op == 69 ||
+                $op == 89 || $op == 91 || ($op >= 92 && $op <= 115)) {
                 return true;
             }
         }
@@ -3171,7 +3172,7 @@ fn opt_unroll_body_is_pure(IrBlock $bblk, int $opt_level): bool {
         if ($op == 11 || $op == 64 || $op == 74 || $op == 75) {
             return false;
         }
-        if ($op == 66 || $op == 68 || $op == 88 || $op == 89) {
+        if ($op == 66 || $op == 68 || $op == 88 || $op == 90) {
             if ($opt_level < 3 || ($ins->flags & 1) == 0) { return false; }
         }
         if ($op == 71 && $opt_level < 3) {
@@ -4660,7 +4661,7 @@ fn opt_simplify_cfg_func(IrFunc $fn): bool {
 // =====================================================================
 
 fn opt_is_raw_mem_op(int $op): bool {
-    return ($op >= 66 && $op <= 69) || $op == 88 || $op == 89;
+    return ($op >= 66 && $op <= 69) || ($op >= 88 && $op <= 91);
 }
 
 fn opt_raw_guard_extract(IrInst $cmp, [int] $is_ci, [int] $cval, int $nv, int $t_blk, int $e_blk): int {

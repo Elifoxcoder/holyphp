@@ -1,0 +1,14 @@
+<?hphp
+class Acc {
+    public int $balance;
+    public function __construct(int $b) { $this->balance = $b; }
+    public function drain(): void { $this->balance = 0; }
+}
+//@ in $a->balance >= 100
+function vip_check(Acc $a): int { return $a->balance; }
+$a = new Acc(500);
+$b = $a;
+if ($b->balance >= 100) {
+    $a->drain();
+    echo strval(vip_check($b)) . "\n";
+}

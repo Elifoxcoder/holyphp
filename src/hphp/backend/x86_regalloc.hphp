@@ -61,12 +61,12 @@ fn ra_op_writes_r1(int $op): bool {
     if ($op == 60 || $op == 61) { return true; }
     if ($op >= 63 && $op <= 70) { return true; }
     if ($op >= 72 && $op <= 75) { return true; }
-    if ($op == 90) { return true; }
+    if ($op == 90 || $op == 102) { return true; }
     return false;
 }
 
 fn ra_op_reads_r1(int $op): bool {
-    if ($op == 4 || $op == 6 || $op == 8) { return true; }
+    if ($op == 4 || $op == 6 || $op == 8 || $op == 91 || $op == 103) { return true; }
     if ($op == 12 || $op == 13 || $op == 15) { return true; }
     if ($op >= 20 && $op <= 24) { return true; }
     if ($op >= 26 && $op <= 29) { return true; }
@@ -102,9 +102,10 @@ fn ra_inst_phys_def_mask(X86Inst $ins): int {
         if ($ins->sym === "hp_throw_str") { return 0; }
         return 4039 | (65535 << 16);
     }
-    if ($op == 84) { return 4039 | (65535 << 16); }
+    if ($op == 84 || $op == 113) { return 4039 | (65535 << 16); } /* indirect call / syscall: full caller-saved clobber */
     if ($op == 30) { return 4; } /* rdx */
-    if ($op == 31 || $op == 26) { return 5; } /* rax | rdx */
+    if ($op == 31 || $op == 26 || $op == 101 || $op == 105) { return 5; } /* rax | rdx */
+    if ($op >= 92 && $op <= 94) { return 1; } /* inb/inw/inl -> rax */
     if ($ins->r1 >= 0 && $ins->r1 < 32 && ra_op_writes_r1($op)) {
         return 1 << $ins->r1;
     }
@@ -125,12 +126,27 @@ fn ra_inst_phys_use_mask(X86Inst $ins): int {
             $mask = $mask | (1 << $r2);
         }
     }
-    if ($op == 30 || $op == 26) {
+    if ($op == 113) {
+        /* syscall reads rax + the first (imm-1) of rdi,rsi,rdx,r10,r8,r9 */
+        $mask = 1;
+        if ($ins->imm > 1) { $mask = $mask | 128; }   /* rdi */
+        if ($ins->imm > 2) { $mask = $mask | 64; }    /* rsi */
+        if ($ins->imm > 3) { $mask = $mask | 4; }     /* rdx */
+        if ($ins->imm > 4) { $mask = $mask | 1024; }  /* r10 */
+        if ($ins->imm > 5) { $mask = $mask | 256; }   /* r8 */
+        if ($ins->imm > 6) { $mask = $mask | 512; }   /* r9 */
+    } else if ($op == 30 || $op == 26) {
         $mask = $mask | 1; /* rax */
     } else if ($op == 31) {
         $mask = $mask | 5; /* rax | rdx */
-    } else if ($op == 40 || $op == 42 || $op == 44 || $op == 46 || $op == 47) {
+    } else if ($op == 40 || $op == 42 || $op == 44 || $op == 46 || $op == 47 || $op == 105) {
         $mask = $mask | 2; /* rcx */
+    } else if ($op >= 92 && $op <= 94) {
+        $mask = $mask | 4; /* rdx */
+    } else if ($op >= 95 && $op <= 97) {
+        $mask = $mask | 5; /* rax | rdx */
+    } else if ($op == 106) {
+        $mask = $mask | 7; /* rax | rcx | rdx */
     }
     return $mask;
 }
@@ -1774,7 +1790,7 @@ fn ra_block_touches_mask_or_call(X86Block $blk, int $rmask): bool {
     while ($ii < $ni) {
         $ins = $insts[$ii];
         $op = $ins->op;
-        if ($op == 83 || $op == 84) { return true; }
+        if ($op == 83 || $op == 84 || $op == 113) { return true; }
         if ($ins->r1 >= 0 && $ins->r1 < 32 && (($rmask >> $ins->r1) & 1) != 0) { return true; }
         if ($ins->r2 >= 0 && $ins->r2 < 32 && (($rmask >> $ins->r2) & 1) != 0) { return true; }
         if ($ins->base >= 0 && $ins->base < 32 && (($rmask >> $ins->base) & 1) != 0) { return true; }
@@ -1828,7 +1844,7 @@ fn ra_scan_phys_flags(X86Func $f): int {
         while ($ii < $ni) {
             $ins = $insts[$ii];
             $op = $ins->op;
-            if ($op == 83 || $op == 84) { $flags = $flags | 1; }
+            if ($op == 83 || $op == 84 || $op == 113) { $flags = $flags | 1; }
             if ($ins->r1 == 5 || $ins->r2 == 5 || $ins->base == 5 || $ins->index == 5) {
                 $flags = $flags | 2;
             }

@@ -1,0 +1,352 @@
+// src/runtime/alloc.hphp — pure-HolyPHP zero-libc heap allocator.
+//
+// Layer 1 of the runtime: replaces malloc/realloc/free/memcpy/memset/memcmp from
+// libc / libhphp_rt.a. Backed only by sys_mmap / sys_munmap.
+//
+// Design
+//   * Every block carries a 16-byte header, so payloads are 16-byte aligned:
+//         +0  u64  block size in bytes (header included) | flags
+//                  flag bit0 = in use, bit1 = direct mmap block
+//         +8  u64  cookie (RtHeap::COOKIE) — catches bad / double frees
+//         +16 ...  payload (free blocks keep the next-free pointer in the first 8 bytes)
+//   * small  (total <= 2048): exact 16-byte size classes (2..128), LIFO free lists.
+//   * medium (total <= 65536): power-of-two classes 4096 .. 65536.
+//   * large  (total >  65536): one direct mmap per block, page-rounded, munmap on free.
+//   * Small/medium blocks are bump-carved from 1 MiB mmap chunks. When a chunk cannot
+//     satisfy a request its tail is split into free blocks (no bytes are lost except
+//     < 32). Freed blocks are reused exactly (clean free-list reuse, no coalescing).
+//
+// State without top-level globals
+//   The loader only keeps the ROOT file's top-level statements, so an imported module
+//   cannot own a global. The allocator state therefore lives in one 4 KiB control page
+//   mapped at the fixed address RtHeap::STATE_ADDR (MAP_FIXED_NOREPLACE). Call
+//   `rt_init()` once at the start of kernel_main (idempotent). When the loader merges
+//   imported constant globals, only `rt_g_get` / `rt_g_set` need to change.
+//
+// Error convention: rt_alloc/rt_realloc return 0 on failure; mmap errors are detected
+// with `$p < 0 && $p > -4096`.
+//
+// Include graph: alloc.hphp -> linux_x86_64.hphp
+
+import "./linux_x86_64.hphp";
+
+class RtHeap {
+    public const int STATE_ADDR   = 0x200000000000;      // 32 TiB, far from exe/stack/mmap base
+    public const int STATE_SIZE   = 4096;
+    public const int MAGIC        = 0x484F4C5952544D31;  // "HOLYRTM1"
+    public const int COOKIE       = 0x484F4C4B;          // "HOLK"
+    public const int SLOT_MAGIC   = 0;
+    public const int SLOT_CUR     = 1;      // bump pointer inside the current chunk
+    public const int SLOT_END     = 2;      // end of the current chunk
+    public const int SLOT_MAPPED  = 3;      // bytes currently mapped by the heap
+    public const int SLOT_LIVE    = 4;      // bytes (headers included) handed out
+    public const int SLOT_CLASSES = 8;      // free-list heads, one slot per class
+    public const int NCLASSES     = 134;    // classes 2..133 used
+    public const int CHUNK        = 1048576;
+    public const int HDR          = 16;
+    public const int MIN_BLOCK    = 32;
+    public const int SMALL_MAX    = 2048;
+    public const int MMAP_MIN     = 65536;  // total > this -> direct mmap
+    public const int MAX_ALLOC    = 0x400000000000;      // 2^46
+}
+
+// ---------------------------------------------------------------- state access
+
+fn rt_g_get(int $slot): int {
+    $v = 0;
+    unsafe { $v = u64_at(RtHeap::STATE_ADDR, $slot); }
+    return $v;
+}
+
+fn rt_g_set(int $slot, int $v): int {
+    unsafe { u64_set(RtHeap::STATE_ADDR, $slot, $v); }
+    return $v;
+}
+
+// Map the control page. Idempotent; returns 0 or -errno.
+fn rt_init(): int {
+    $flags = LinuxFlags::MAP_ANON_PRIVATE | LinuxFlags::MAP_FIXED_NOREPLACE;
+    $r = sys_mmap(RtHeap::STATE_ADDR, RtHeap::STATE_SIZE, LinuxFlags::PROT_RW, $flags, -1, 0);
+    if ($r == RtHeap::STATE_ADDR) {
+        rt_g_set(RtHeap::SLOT_MAGIC, RtHeap::MAGIC);
+        return 0;
+    }
+    if ($r == -17) {
+        // EEXIST: already mapped by an earlier rt_init(); verify it is ours.
+        if (rt_g_get(RtHeap::SLOT_MAGIC) == RtHeap::MAGIC) {
+            return 0;
+        }
+        return -16;
+    }
+    if (sys_is_err($r)) {
+        return $r;
+    }
+    // Kernel < 4.17 ignored MAP_FIXED_NOREPLACE and mapped elsewhere.
+    sys_munmap($r, RtHeap::STATE_SIZE);
+    return -12;
+}
+
+fn rt_heap_mapped(): int { return rt_g_get(RtHeap::SLOT_MAPPED); }
+fn rt_heap_live(): int { return rt_g_get(RtHeap::SLOT_LIVE); }
+
+// ---------------------------------------------------------------- size classes
+
+fn rt_class_of(int $total): int {
+    if ($total <= 2048) { return $total >> 4; }
+    if ($total <= 4096) { return 129; }
+    if ($total <= 8192) { return 130; }
+    if ($total <= 16384) { return 131; }
+    if ($total <= 32768) { return 132; }
+    return 133;
+}
+
+fn rt_class_size(int $cls): int {
+    if ($cls <= 128) { return $cls << 4; }
+    return 4096 << ($cls - 129);
+}
+
+// ---------------------------------------------------------------- free lists
+
+fn rt_free_push(int $blk, int $size): int {
+    $slot = RtHeap::SLOT_CLASSES + rt_class_of($size);
+    $head = rt_g_get($slot);
+    unsafe {
+        u64_set($blk, 0, $size);
+        u64_set($blk, 1, RtHeap::COOKIE);
+        u64_set($blk, 2, $head);
+    }
+    rt_g_set($slot, $blk);
+    return 0;
+}
+
+// Split a leftover region into free blocks (every piece is exactly one class size).
+fn rt_retire(int $start, int $size): int {
+    $addr = $start;
+    $rem = $size;
+    while ($rem >= 32) {
+        $sz = $rem;
+        if ($rem > 2048) {
+            $sz = 65536;
+            while ($sz > $rem) { $sz = $sz >> 1; }
+        }
+        rt_free_push($addr, $sz);
+        $addr = $addr + $sz;
+        $rem = $rem - $sz;
+    }
+    return 0;
+}
+
+// Carve `size` bytes (a class size) from the current chunk; maps a new chunk when needed.
+fn rt_carve(int $size): int {
+    $cur = rt_g_get(RtHeap::SLOT_CUR);
+    $end = rt_g_get(RtHeap::SLOT_END);
+    if ($cur + $size > $end) {
+        if ($cur != 0) {
+            rt_retire($cur, $end - $cur);
+        }
+        $chunk = sys_mmap(0, RtHeap::CHUNK, LinuxFlags::PROT_RW, LinuxFlags::MAP_ANON_PRIVATE, -1, 0);
+        if (sys_is_err($chunk)) {
+            rt_g_set(RtHeap::SLOT_CUR, 0);
+            rt_g_set(RtHeap::SLOT_END, 0);
+            return 0;
+        }
+        rt_g_set(RtHeap::SLOT_MAPPED, rt_g_get(RtHeap::SLOT_MAPPED) + RtHeap::CHUNK);
+        $cur = $chunk;
+        $end = $chunk + RtHeap::CHUNK;
+    }
+    rt_g_set(RtHeap::SLOT_CUR, $cur + $size);
+    rt_g_set(RtHeap::SLOT_END, $end);
+    return $cur;
+}
+
+fn rt_block_take(int $blk, int $size): int {
+    unsafe {
+        u64_set($blk, 0, $size | 1);
+        u64_set($blk, 1, RtHeap::COOKIE);
+    }
+    rt_g_set(RtHeap::SLOT_LIVE, rt_g_get(RtHeap::SLOT_LIVE) + $size);
+    return $blk + RtHeap::HDR;
+}
+
+fn rt_alloc_direct(int $n): int {
+    $len = (($n + 16 + 4095) >> 12) << 12;
+    $p = sys_mmap(0, $len, LinuxFlags::PROT_RW, LinuxFlags::MAP_ANON_PRIVATE, -1, 0);
+    if (sys_is_err($p)) {
+        return 0;
+    }
+    unsafe {
+        u64_set($p, 0, $len | 3);
+        u64_set($p, 1, RtHeap::COOKIE);
+    }
+    rt_g_set(RtHeap::SLOT_MAPPED, rt_g_get(RtHeap::SLOT_MAPPED) + $len);
+    rt_g_set(RtHeap::SLOT_LIVE, rt_g_get(RtHeap::SLOT_LIVE) + $len);
+    return $p + RtHeap::HDR;
+}
+
+// ---------------------------------------------------------------- public API
+
+// Allocate `n` bytes (16-byte aligned, uninitialised). Returns 0 on failure.
+fn rt_alloc(int $n): int {
+    if ($n < 0 || $n > RtHeap::MAX_ALLOC) {
+        return 0;
+    }
+    $total = (($n + 31) >> 4) << 4;
+    if ($total < 32) { $total = 32; }
+    if ($total > RtHeap::MMAP_MIN) {
+        return rt_alloc_direct($n);
+    }
+    $cls = rt_class_of($total);
+    $size = rt_class_size($cls);
+    $slot = RtHeap::SLOT_CLASSES + $cls;
+    $head = rt_g_get($slot);
+    if ($head != 0) {
+        $next = 0;
+        unsafe { $next = u64_at($head, 2); }
+        rt_g_set($slot, $next);
+        return rt_block_take($head, $size);
+    }
+    $blk = rt_carve($size);
+    if ($blk == 0) {
+        return 0;
+    }
+    return rt_block_take($blk, $size);
+}
+
+// Allocate `n` zeroed bytes.
+fn rt_calloc(int $n): int {
+    $p = rt_alloc($n);
+    if ($p != 0) {
+        rt_memset($p, 0, $n);
+    }
+    return $p;
+}
+
+// Usable payload size of a live block (0 for null / bad pointers).
+fn rt_usable(int $p): int {
+    if ($p == 0) { return 0; }
+    $w0 = 0;
+    $w1 = 0;
+    unsafe {
+        $w0 = u64_at($p - 16, 0);
+        $w1 = u64_at($p - 16, 1);
+    }
+    if ($w1 != RtHeap::COOKIE || ($w0 & 1) == 0) { return 0; }
+    return ($w0 & ~15) - RtHeap::HDR;
+}
+
+// Release a block. Returns 0, or -22 (EINVAL) for a bad pointer / double free.
+fn rt_free(int $p): int {
+    if ($p == 0) { return 0; }
+    $blk = $p - RtHeap::HDR;
+    $w0 = 0;
+    $w1 = 0;
+    unsafe {
+        $w0 = u64_at($blk, 0);
+        $w1 = u64_at($blk, 1);
+    }
+    if ($w1 != RtHeap::COOKIE || ($w0 & 1) == 0) {
+        return -22;
+    }
+    $size = $w0 & ~15;
+    rt_g_set(RtHeap::SLOT_LIVE, rt_g_get(RtHeap::SLOT_LIVE) - $size);
+    if (($w0 & 2) != 0) {
+        unsafe { u64_set($blk, 1, 0); }
+        rt_g_set(RtHeap::SLOT_MAPPED, rt_g_get(RtHeap::SLOT_MAPPED) - $size);
+        return sys_munmap($blk, $size);
+    }
+    rt_free_push($blk, $size);
+    return 0;
+}
+
+// Resize a block, preserving contents. realloc(0, n) == alloc(n); realloc(p, 0) frees.
+// On failure returns 0 and leaves the original block valid.
+fn rt_realloc(int $p, int $n): int {
+    if ($p == 0) { return rt_alloc($n); }
+    if ($n < 0) { return 0; }
+    if ($n == 0) {
+        rt_free($p);
+        return 0;
+    }
+    $usable = rt_usable($p);
+    if ($usable == 0) { return 0; }
+    if ($n <= $usable) { return $p; }
+    $q = rt_alloc($n);
+    if ($q == 0) { return 0; }
+    rt_memcpy($q, $p, $usable);
+    rt_free($p);
+    return $q;
+}
+
+// ---------------------------------------------------------------- memory primitives
+
+// memmove-safe copy of `n` bytes. Returns `dst`.
+fn rt_memcpy(int $dst, int $src, int $n): int {
+    if ($n <= 0 || $dst == $src) { return $dst; }
+    $i = 0;
+    if ($dst < $src || $dst >= $src + $n) {
+        unsafe {
+            while ($i + 8 <= $n) {
+                u64_set($dst + $i, 0, u64_at($src + $i, 0));
+                $i = $i + 8;
+            }
+            while ($i < $n) {
+                u8_set($dst + $i, 0, u8_at($src + $i, 0));
+                $i = $i + 1;
+            }
+        }
+    } else {
+        $i = $n;
+        unsafe {
+            while ($i >= 8) {
+                $i = $i - 8;
+                u64_set($dst + $i, 0, u64_at($src + $i, 0));
+            }
+            while ($i > 0) {
+                $i = $i - 1;
+                u8_set($dst + $i, 0, u8_at($src + $i, 0));
+            }
+        }
+    }
+    return $dst;
+}
+
+fn rt_memmove(int $dst, int $src, int $n): int {
+    return rt_memcpy($dst, $src, $n);
+}
+
+// Fill `n` bytes with the low byte of `byte`. Returns `dst`.
+fn rt_memset(int $dst, int $byte, int $n): int {
+    if ($n <= 0) { return $dst; }
+    $b = $byte & 255;
+    $pat = $b * 0x0101010101010101;
+    $i = 0;
+    unsafe {
+        while ($i + 8 <= $n) {
+            u64_set($dst + $i, 0, $pat);
+            $i = $i + 8;
+        }
+        while ($i < $n) {
+            u8_set($dst + $i, 0, $b);
+            $i = $i + 1;
+        }
+    }
+    return $dst;
+}
+
+// Compare `n` bytes. Returns <0, 0, >0 (difference of the first differing bytes).
+fn rt_memcmp(int $a, int $b, int $n): int {
+    $i = 0;
+    $d = 0;
+    unsafe {
+        while ($i < $n) {
+            if ($i + 8 <= $n && u64_at($a + $i, 0) == u64_at($b + $i, 0)) {
+                $i = $i + 8;
+            } else {
+                $d = u8_at($a + $i, 0) - u8_at($b + $i, 0);
+                if ($d != 0) { return $d; }
+                $i = $i + 1;
+            }
+        }
+    }
+    return 0;
+}

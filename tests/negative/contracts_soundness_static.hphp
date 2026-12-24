@@ -1,0 +1,8 @@
+<?hphp
+class Math {
+    //@ in $d != 0
+    public static function safe_div(int $a, int $d): int {
+        return intdiv($a, $d);
+    }
+}
+echo Math::safe_div(10, 0) . "\n";

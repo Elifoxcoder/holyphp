@@ -1,0 +1,57 @@
+<?hphp
+// Mini-App 8: Binary Search & Safe Window Slicer
+
+//@ in $lo >= 0 && $hi >= $lo
+//@ out $return >= $lo && $return <= $hi
+function midpoint(int $lo, int $hi): int {
+    return $lo + intdiv($hi - $lo, 2);
+}
+
+//@ in $lo >= 0 && $hi < count($arr)
+function bsearch_rec(array $arr, int $target, int $lo, int $hi): int {
+    if ($lo > $hi) {
+        return -1;
+    }
+    $mid = midpoint($lo, $hi);
+    $v = intval($arr[$mid]);
+    if ($v == $target) {
+        return $mid;
+    }
+    if ($v < $target) {
+        return bsearch_rec($arr, $target, $mid + 1, $hi);
+    }
+    return bsearch_rec($arr, $target, $lo, $mid - 1);
+}
+
+//@ in $idx >= 0
+function format_found(int $idx): string {
+    return "found={$idx}";
+}
+
+function search_iter(array $arr, int $target): int {
+    let mut $lo = 0;
+    let mut $hi = count($arr) - 1;
+    while ($lo <= $hi) {
+        if ($lo < 0) {
+            break;
+        }
+        $mid = midpoint($lo, $hi);
+        $v = intval($arr[$mid]);
+        if ($v == $target) {
+            return $mid;
+        }
+        if ($v < $target) {
+            $lo = $mid + 1;
+        } else {
+            $hi = $mid - 1;
+        }
+    }
+    return -1;
+}
+
+$data = [2, 5, 9, 14, 21, 34];
+$idx1 = search_iter($data, 14);
+$idx2 = (count($data) > 0) ? bsearch_rec($data, 21, 0, count($data) - 1) : -1;
+$msg = ($idx1 >= 0) ? format_found($idx1) : "miss";
+$summary = ["idx" => $idx1, "count" => count($data)];
+echo "bsearch msg={$msg} idx2={$idx2} n=" . strval($summary["count"]) . "\n";

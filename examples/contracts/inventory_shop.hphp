@@ -1,0 +1,69 @@
+<?hphp
+// Mini-App 2: E-Commerce Inventory & Cart Manager
+
+class LineItem {
+    public string $sku;
+    public int $unit_price;
+    public int $qty;
+
+    //@ in strlen($sku) >= 3 && $unit_price > 0 && $qty > 0
+    public function __construct(string $sku, int $unit_price, int $qty) {
+        $this->sku = $sku;
+        $this->unit_price = $unit_price;
+        $this->qty = $qty;
+    }
+}
+
+//@ in $price > 0 && $qty > 0
+//@ out $return > 0
+function calc_subtotal(int $price, int $qty): int {
+    return $price * $qty;
+}
+
+//@ in $amount >= 0 && $pct >= 0 && $pct <= 100
+//@ out $return >= 0
+function apply_discount(int $amount, int $pct): int {
+    $discount = intdiv($amount * $pct, 100);
+    if ($discount > $amount) {
+        return 0;
+    }
+    return $amount - $discount;
+}
+
+//@ in $stock >= $qty && $qty > 0
+//@ out $return >= 0
+function reserve_stock(int $stock, int $qty): int {
+    return $stock - $qty;
+}
+
+//@ in strlen($sku) >= 3
+//@ out $return >= 3
+function validate_sku(string $sku): int {
+    return strlen($sku);
+}
+
+//@ in $page >= 1 && $limit >= 1 && $limit <= 100
+//@ out $return >= 0
+function paginate(int $page, int $limit): int {
+    return ($page - 1) * $limit;
+}
+
+//@ in count($items) > 0
+//@ out $return >= 1
+function first_count(array $items): int {
+    return count($items);
+}
+
+$sku = "ABC-123";
+$sl = validate_sku($sku);
+$item = new LineItem($sku, 2500, 3);
+$sub = calc_subtotal(2500, 3);
+$final = apply_discount($sub, 20);
+$stock = 10;
+if ($stock >= 3) {
+    $stock = reserve_stock($stock, 3);
+}
+$off = paginate(2, 25);
+$cart = [$item];
+$n = first_count($cart);
+echo "shop sku_len=" . $sl . " final=" . $final . " stock=" . $stock . " off=" . $off . " n=" . $n . "\n";

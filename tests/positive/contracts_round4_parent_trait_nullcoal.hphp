@@ -1,0 +1,84 @@
+<?hphp
+// Regression test for HolyPHP compiler fixes (parent::, nullable ??, trait use) + contracts
+
+trait DoubleHelper {
+    //@ in $x >= 0
+    //@ out $return >= 0
+    public function dbl(int $x): int {
+        return $x * 2;
+    }
+}
+
+class BaseObj {
+    public int $base;
+
+    //@ in $base >= 0
+    //@ out $this->base >= 0
+    public function __construct(int $base) {
+        $this->base = $base;
+    }
+
+    //@ in $v >= 0 && $this->base >= 0
+    //@ out $return >= 0
+    public function compute(int $v): int {
+        return $v + $this->base;
+    }
+}
+
+class SubObj extends BaseObj {
+    use DoubleHelper;
+
+    public int $extra;
+
+    //@ in $base >= 0 && $extra >= 0
+    //@ out $this->extra >= 0
+    public function __construct(int $base, int $extra) {
+        parent::__construct($base);
+        $this->extra = $extra;
+        assert($this->base >= 0);
+    }
+
+    public function compute_all(int $v): int {
+        if ($v >= 0 && $this->base >= 0 && $this->extra >= 0) {
+            return parent::compute($v) + $this->dbl($this->extra);
+        }
+        return 0;
+    }
+}
+
+function maybe_sub(bool $ok): SubObj {
+    if ($ok) {
+        return new SubObj(10, 3);
+    }
+    return null;
+}
+
+//@ in count($arr) > 0
+function need_nonempty(array $arr): int {
+    return count($arr);
+}
+
+// Nullable object ?? both arms + literal null + mixed boxing
+$a = maybe_sub(false) ?? new SubObj(2, 4);
+$b = maybe_sub(true) ?? new SubObj(2, 4);
+$c = null ?? new SubObj(5, 1);
+$m: mixed = maybe_sub(false);
+if ($m != null) { exit(1); }
+$x = $m ?? new SubObj(7, 2);
+$y: SubObj = $x;
+
+// parent:: + trait
+$r1 = $a->compute_all(3); // (3+2) + 8 = 13
+$r2 = $b->compute_all(5); // (5+10) + 6 = 21
+$r3 = $c->dbl(6);         // 12
+$r4 = $y->compute_all(1); // (1+7) + 4 = 12
+
+// array_push proves count > 0
+let mut $arr = [];
+array_push($arr, 42);
+$n = need_nonempty($arr);
+
+if ($r1 != 13 || $r2 != 21 || $r3 != 12 || $r4 != 12 || $n != 1) {
+    exit(1);
+}
+echo "OK\n";

@@ -1,0 +1,12 @@
+<?hphp
+// Mutation inside ternary arm must invalidate prior facts
+//@ in $x > 0
+function need_pos(int $x): int {
+    return $x;
+}
+function test_tern(int $y): int {
+    let mut $x = 5;
+    $z = ($y > 0) ? ($x = -1) : 1;
+    return need_pos($x) + $z;
+}
+echo test_tern(1) . "\n";

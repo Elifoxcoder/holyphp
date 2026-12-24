@@ -1,0 +1,8 @@
+<?hphp
+//@ out $return >= 0
+function missing_ret(bool $flag): int {
+    if ($flag) {
+        return 5;
+    }
+}
+echo missing_ret(false) . "\n";

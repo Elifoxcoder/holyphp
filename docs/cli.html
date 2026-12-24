@@ -43,6 +43,7 @@
   <table>
     <tr><th>Flag</th><th>Effect</th></tr>
     <tr><td><code>-O0</code> / <code>-O1</code> / <code>-O2</code>, <code>--debug</code> / <code>--release</code></td><td>Select optimization level (<code>-O2</code> / <code>--release</code> enables full native optimizations).</td></tr>
+    <tr><td><code>--freestanding</code></td><td>For the self-hosted compiler: build a static Linux x86-64 executable with <code>fn kernel_main(): int</code> as entry. Only free functions that need no hosted runtime symbols are supported. The result exits with the returned status. Requires an ELF linker. This mode does not yet support a bootable kernel.</td></tr>
     <tr><td><code>--no-cache</code></td><td>Bypass the incremental build cache and force a clean compile.</td></tr>
     <tr><td><code>--verbose</code></td><td>Print compiler pipeline details and linker invocations.</td></tr>
     <tr><td><code>--time</code></td><td>Print per-phase compilation timings (<code>load/parse</code>, <code>sema</code>, <code>borrow</code>, <code>lower</code>, <code>opt</code>, <code>backend</code>, <code>link</code>, <code>total</code>).</td></tr>
