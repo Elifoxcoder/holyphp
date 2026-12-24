@@ -243,6 +243,12 @@ fn enc_hw_op(ByteBuf $b, X86Inst $ins): void {
         enc_mem($b, 7, $ins->base, $ins->index, $ins->scale, $ins->disp);
     } else if ($op == 105) { $b->put_u8(15); $b->put_u8(50); } /* rdmsr */
     else if ($op == 106) { $b->put_u8(15); $b->put_u8(48); } /* wrmsr */
+    else if ($op == 107) { $b->put_u8(15); $b->put_u8(174); $b->put_u8(240); } /* mfence */
+    else if ($op == 108) { $b->put_u8(15); $b->put_u8(174); $b->put_u8(232); } /* lfence */
+    else if ($op == 109) { $b->put_u8(15); $b->put_u8(174); $b->put_u8(248); } /* sfence */
+    else if ($op == 110) { $b->put_u8(243); $b->put_u8(144); } /* pause */
+    else if ($op == 111) { $b->put_u8(144); } /* nop */
+    else if ($op == 112) { $b->put_u8(15); $b->put_u8(9); } /* wbinvd */
 }
 
 fn enc_alu(ByteBuf $b, X86Inst $ins): void {
@@ -614,7 +620,7 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
                 $b->put_u8(37);  /* SIB 0x25: [disp32] */
                 enc_add_reloc($fn_relocs, $b->len(), $ins->sym, x86_rel_tpoff32(), 0);
                 $b->put_u32_le(0);
-            } else if ($op >= 91 && $op <= 106) {
+            } else if ($op >= 91 && $op <= 112) {
                 enc_hw_op($b, $ins);
             }
             $ii = $ii + 1;

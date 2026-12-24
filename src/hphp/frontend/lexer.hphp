@@ -262,7 +262,7 @@ fn lex_parse_u128(Token $t, string $digits, int $base): void {
     }
     $t->ival = ($w1 << 32) | $w0;
     $t->ival_hi = ($w3 << 32) | $w2;
-    $t->ival_big = ($w3 != 0) || ($w2 != 0) || (($w1 & 0x80000000) != 0);
+    $t->ival_big = ($w3 != 0) || ($w2 != 0) || (($base == 10) && (($w1 & 0x80000000) != 0));
     $t->ival_str = $digits;
 }
 
@@ -806,7 +806,9 @@ fn lex_punct(Lexer $lx, int $c, int $sl, int $sc): int {
         case 10: return TOK_NEWLINE();
         case 64: return TOK_AT();
         case 92: return TOK_BACKSLASH();
-        case 94: return TOK_CARET();
+        case 94:
+            if ($lx->match_byte(61)) { return TOK_CARETASSIGN(); }
+            return TOK_CARET();
         case 126: return TOK_TILDE();
         case 35:
             if ($lx->match_byte(91)) { return TOK_ANNOTATION(); }
@@ -874,9 +876,11 @@ fn lex_punct(Lexer $lx, int $c, int $sl, int $sc): int {
             return TOK_GT();
         case 38:
             if ($lx->match_byte(38)) { return TOK_ANDAND(); }
+            if ($lx->match_byte(61)) { return TOK_AMPASSIGN(); }
             return TOK_AMP();
         case 124:
             if ($lx->match_byte(124)) { return TOK_OROR(); }
+            if ($lx->match_byte(61)) { return TOK_PIPEASSIGN(); }
             return TOK_PIPE();
         case 46:
             if ($lx->match_byte(61)) { return TOK_DOTASSIGN(); }

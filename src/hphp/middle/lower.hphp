@@ -3084,6 +3084,27 @@ fn lower_builtin_hw_op(LowerCtx $c, string $name, array $args, AstType $ret): Lo
         lower_emit($c, $ins);
         return lower_void_val();
     }
+    if ($name === "asm" && $na == 1) {
+        $s0: AstExpr = $args[0];
+        if ($s0 != null && $s0->kind == EX_STR()) {
+            $txt = $s0->sval;
+            $op = -1;
+            if ($txt === "mfence") { $op = ir_op_mfence(); }
+            elseif ($txt === "lfence") { $op = ir_op_lfence(); }
+            elseif ($txt === "sfence") { $op = ir_op_sfence(); }
+            elseif ($txt === "pause") { $op = ir_op_pause(); }
+            elseif ($txt === "nop") { $op = ir_op_nop(); }
+            elseif ($txt === "cli") { $op = ir_op_cli(); }
+            elseif ($txt === "sti") { $op = ir_op_sti(); }
+            elseif ($txt === "hlt") { $op = ir_op_hlt(); }
+            elseif ($txt === "wbinvd") { $op = ir_op_wbinvd(); }
+            elseif ($txt === "ud2") { $op = ir_op_unreachable(); }
+            if ($op >= 0) {
+                lower_emit($c, ir_inst_new($op, ir_ty_void(), -1));
+                return lower_void_val();
+            }
+        }
+    }
     return null;
 }
 
@@ -4753,6 +4774,9 @@ fn lower_compound_op_to_bin(int $aop): int {
     if ($aop == TOK_POWASSIGN()) { return TOK_POW(); }
     if ($aop == TOK_SHLASSIGN()) { return TOK_SHL(); }
     if ($aop == TOK_SHRASSIGN()) { return TOK_SHR(); }
+    if ($aop == TOK_AMPASSIGN()) { return TOK_AMP(); }
+    if ($aop == TOK_PIPEASSIGN()) { return TOK_PIPE(); }
+    if ($aop == TOK_CARETASSIGN()) { return TOK_CARET(); }
     if ($aop == TOK_DOTASSIGN()) { return TOK_DOT(); }
     return TOK_PLUS();
 }

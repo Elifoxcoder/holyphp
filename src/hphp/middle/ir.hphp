@@ -185,6 +185,12 @@ fn ir_op_write_cr3(): int   { return 105; }
 fn ir_op_invlpg(): int      { return 106; }
 fn ir_op_rdmsr(): int       { return 107; }
 fn ir_op_wrmsr(): int       { return 108; }
+fn ir_op_mfence(): int      { return 109; }
+fn ir_op_lfence(): int      { return 110; }
+fn ir_op_sfence(): int      { return 111; }
+fn ir_op_pause(): int       { return 112; }
+fn ir_op_nop(): int         { return 113; }
+fn ir_op_wbinvd(): int      { return 114; }
 
 /* Call / instruction flag bits */
 fn ir_flag_none(): int        { return 0; }
@@ -202,7 +208,7 @@ fn ir_op_has_side_effects(int $op): bool {
     if ($op == 33 || $op == 34) { return true; } /* i128 div/mod may throw */
     if ($op == 63 || $op == 65 || $op == 67 || $op == 69 || $op == 72) { return true; } /* alloca/stores */
     if ($op >= 76 && $op <= 84) { return true; } /* cleanup/loc/calls/terminators */
-    if ($op == 89 || $op == 91 || ($op >= 92 && $op <= 108)) { return true; } /* u16/u32 stores & hw ops */
+    if ($op == 89 || $op == 91 || ($op >= 92 && $op <= 114)) { return true; } /* u16/u32 stores & hw ops */
     return false;
 }
 
@@ -323,6 +329,12 @@ fn ir_op_name(int $op): string {
     if ($op == 106) { return "invlpg"; }
     if ($op == 107) { return "rdmsr"; }
     if ($op == 108) { return "wrmsr"; }
+    if ($op == 109) { return "mfence"; }
+    if ($op == 110) { return "lfence"; }
+    if ($op == 111) { return "sfence"; }
+    if ($op == 112) { return "pause"; }
+    if ($op == 113) { return "nop"; }
+    if ($op == 114) { return "wbinvd"; }
     return "op?" . $op;
 }
 

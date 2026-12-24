@@ -4385,6 +4385,48 @@ fn sema_check_method_call(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
         }
         return sema_check_class_method_call($ctx, $sc, $e, $c, false);
     }
+    if ($ot != null && $ot->kind == TY_RESULT()) {
+        $mn = $e->name;
+        if ($mn === "is_ok" || $mn === "is_err") {
+            if (count($e->args) != 0) {
+                sema_error($ctx, $e->name_tok, "Result::" . $mn . "() expects 0 arguments");
+            }
+            $e->builtin = ($mn === "is_ok") ? "result_is_ok" : "result_is_err";
+            $e->type = ast_ty_bool();
+            return $e->type;
+        }
+        if ($mn === "unwrap") {
+            if (count($e->args) != 0) {
+                sema_error($ctx, $e->name_tok, "Result::unwrap() expects 0 arguments");
+            }
+            $e->builtin = "result_unwrap";
+            $e->type = ($ot->ok != null) ? $ot->ok : ast_ty_mixed();
+            return $e->type;
+        }
+        if ($mn === "unwrap_err") {
+            if (count($e->args) != 0) {
+                sema_error($ctx, $e->name_tok, "Result::unwrap_err() expects 0 arguments");
+            }
+            $e->builtin = "result_unwrap_err";
+            $e->type = ($ot->err != null) ? $ot->err : ast_ty_mixed();
+            return $e->type;
+        }
+        if ($mn === "unwrap_or") {
+            if (count($e->args) != 1) {
+                sema_error($ctx, $e->name_tok, "Result::unwrap_or() expects 1 argument");
+            }
+            $e->builtin = "result_unwrap_or";
+            if ($ot->ok != null) {
+                $e->type = $ot->ok;
+            } elseif (count($e->args) > 0) {
+                $a0: AstExpr = $e->args[0];
+                $e->type = ($a0 != null && $a0->type != null) ? $a0->type : ast_ty_mixed();
+            } else {
+                $e->type = ast_ty_mixed();
+            }
+            return $e->type;
+        }
+    }
     sema_error($ctx, $e->name_tok, "cannot call method '" . $e->name . "' on type " . sema_type_str($ot));
     $e->type = ast_ty_mixed();
     return $e->type;
@@ -4842,7 +4884,8 @@ fn sema_check_assign(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
             }
         } elseif (ast_type_is_numeric($ttk) && ast_type_is_numeric($vt->kind)) {
             // ok
-        } elseif (($op == TOK_SHLASSIGN() || $op == TOK_SHRASSIGN()) &&
+        } elseif (($op == TOK_SHLASSIGN() || $op == TOK_SHRASSIGN() ||
+                   $op == TOK_AMPASSIGN() || $op == TOK_PIPEASSIGN() || $op == TOK_CARETASSIGN()) &&
                   ($vt->kind == TY_STRING() || $vt->kind == TY_MIXED() || ast_type_is_numeric($vt->kind)) &&
                   ($tt == null || $tt->kind == TY_MIXED() || $tt->kind == TY_STRING() || ast_type_is_numeric($tt->kind))) {
             // ok

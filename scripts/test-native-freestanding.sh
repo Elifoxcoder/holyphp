@@ -425,4 +425,76 @@ if [ -f "$root/../ElifoxOS/api/boot_info.hphp" ]; then
     fi
 fi
 
+# Phase 4: |=, &=, ^=, C-style named enum cast (OsError)$code, Result<T, E> methods,
+# 64-bit hex masks (0xFFFFFFFFFFFFFFFF), and 0-operand inline asm barriers.
+cat > "$tmp/p4_test.hphp" <<'PHP'
+enum OsError: i64 {
+    Ok = 0,
+    InvalidArg = 22,
+    Unknown = 255
+}
+
+fn make_err(bool $ok, u64 $v): Result<u64, OsError> {
+    if ($ok) {
+        return Ok($v);
+    }
+    $code: i64 = 22;
+    return Err((OsError)$code);
+}
+
+fn kernel_main(): int {
+    $mask: u64 = 0xFFFFFFFFFFFFFFFF;
+    $flags: u64 = 1;
+    $flags |= 8;
+    $flags &= 0x0F;
+    $flags ^= 2;
+    // 1 | 8 = 9, 9 & 15 = 9, 9 ^ 2 = 11
+    if ($flags != 11) { return 1; }
+    if (($mask & 0xFF) != 0xFF) { return 2; }
+
+    $r1 = make_err(true, 31);
+    $r2 = make_err(false, 0);
+    if (!$r1->is_ok() || $r1->is_err()) { return 3; }
+    if ($r2->is_ok() || !$r2->is_err()) { return 4; }
+    $e: OsError = $r2->unwrap_err();
+    if ($e != OsError::InvalidArg) { return 5; }
+    $total = $r1->unwrap() + $r2->unwrap_or(11) - $flags;
+    // 31 + 11 - 11 = 31; + 11 = 42
+    unsafe {
+        asm("mfence");
+        asm("lfence");
+        asm("sfence");
+        asm("pause");
+    }
+    return $total + $flags;
+}
+PHP
+"$compiler" build "$tmp/p4_test.hphp" --freestanding -o "$tmp/p4_test"
+if readelf -lW "$tmp/p4_test" | grep -Eq 'INTERP|DYNAMIC'; then
+    echo "unexpected dynamic runtime in p4_test" >&2
+    exit 1
+fi
+test -z "$(nm -u "$tmp/p4_test")"
+objdump -d "$tmp/p4_test" > "$tmp/p4_test.dis"
+for pat in 'mfence' 'lfence' 'sfence' 'pause'; do
+    if ! grep -q "$pat" "$tmp/p4_test.dis"; then
+        echo "missing expected barrier instruction '$pat' in p4_test.dis" >&2
+        exit 1
+    fi
+done
+set +e
+"$tmp/p4_test"
+rc_p4=$?
+set -e
+test "$rc_p4" -eq 42
+
+if [ -f "$root/../ElifoxOS/api/v1/syscalls.hphp" ]; then
+    "$compiler" emit --freestanding --emit=obj "$root/../ElifoxOS/api/v1/syscalls.hphp" -o "$tmp/syscalls.o"
+    test -z "$(nm -u "$tmp/syscalls.o")"
+    if nm "$tmp/syscalls.o" | grep -Eq ' hp_| hpbi_| hpcls_'; then
+        echo "unexpected runtime symbol in syscalls.o" >&2
+        exit 1
+    fi
+fi
+
 echo "native freestanding tests passed"

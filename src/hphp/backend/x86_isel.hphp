@@ -1480,6 +1480,8 @@ fn isel_emit_hw_op(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
         x86_emit_rr($xb, 1, 2, 11);
         x86_emit_ri($xb, 45, 2, 32);
         x86_emit($xb, x86_inst_new(106));
+    } else if ($op >= 109 && $op <= 114) { /* mfence/lfence/sfence/pause/nop/wbinvd */
+        x86_emit($xb, x86_inst_new($op - 2));
     }
 }
 
@@ -2000,7 +2002,7 @@ fn isel_lower_block(IrFunc $fn, IrBlock $ib, X86Func $xf, IselCtx $c, X86Block $
             isel_emit_i128_op($xf, $c, $xb, $ins);
         } else if (($op >= 66 && $op <= 69) || ($op >= 88 && $op <= 91)) {
             isel_emit_raw_mem($xf, $c, $xb, $ins);
-        } else if ($op >= 92 && $op <= 108) {
+        } else if ($op >= 92 && $op <= 114) {
             isel_emit_hw_op($xf, $c, $xb, $ins);
         } else if ($op == 70) {
             isel_emit_gep($xf, $c, $xb, $ins);

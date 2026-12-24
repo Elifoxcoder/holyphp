@@ -269,6 +269,12 @@ fn x86_op_write_cr(): int    { return 103; } /* movq src(r1), %cr<imm> */
 fn x86_op_invlpg(): int      { return 104; } /* invlpg [mem] */
 fn x86_op_rdmsr(): int       { return 105; } /* rdmsr */
 fn x86_op_wrmsr(): int       { return 106; } /* wrmsr */
+fn x86_op_mfence(): int      { return 107; } /* mfence */
+fn x86_op_lfence(): int      { return 108; } /* lfence */
+fn x86_op_sfence(): int      { return 109; } /* sfence */
+fn x86_op_pause(): int       { return 110; } /* pause */
+fn x86_op_nop(): int         { return 111; } /* nop */
+fn x86_op_wbinvd(): int      { return 112; } /* wbinvd */
 
 /* ---------------- Relocation Kinds (ELF64 x86-64) ---------------- */
 fn x86_rel_abs64(): int   { return 1; }  /* R_X86_64_64 */

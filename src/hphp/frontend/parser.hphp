@@ -1149,7 +1149,9 @@ fn parse_expr(Parser $p): AstExpr {
 }
 
 fn parse_is_assign_op(int $k): bool {
-    return ($k >= TOK_ASSIGN() && $k <= TOK_SHRASSIGN()) || $k == TOK_QQASSIGN();
+    return ($k >= TOK_ASSIGN() && $k <= TOK_SHRASSIGN()) ||
+           $k == TOK_QQASSIGN() ||
+           $k == TOK_AMPASSIGN() || $k == TOK_PIPEASSIGN() || $k == TOK_CARETASSIGN();
 }
 
 fn parse_assign(Parser $p): AstExpr {
@@ -1325,6 +1327,22 @@ fn parse_unary_inner(Parser $p): AstExpr {
             $e->operand = $opnd;
             $e->ty_tok = $n1;
             return $e;
+        }
+        if ($n1->kind == TOK_IDENT() && $n2->kind == TOK_RPAREN() &&
+            strlen($n1->text) > 0 && str_u8_at($n1->text, 0) >= 65 && str_u8_at($n1->text, 0) <= 90) {
+            $k3 = $p->peek4()->kind;
+            if ($k3 == TOK_VAR() || $k3 == TOK_LPAREN() || $k3 == TOK_INT() ||
+                $k3 == TOK_FLOAT() || $k3 == TOK_NOT() || $k3 == TOK_TILDE()) {
+                $lp = $p->adv();
+                $to = parse_type($p);
+                $p->expect(TOK_RPAREN(), "')' after cast type");
+                $opnd = parse_unary($p);
+                $e = ast_expr_new(EX_CAST(), $lp);
+                $e->target_type = $to;
+                $e->operand = $opnd;
+                $e->ty_tok = $n1;
+                return $e;
+            }
         }
         if ($n1->kind == TOK_STAR() && $n2->kind == TOK_IDENT() && $p->peek4()->kind == TOK_RPAREN()) {
             $lp = $p->adv();
