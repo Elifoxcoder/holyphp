@@ -46,6 +46,8 @@ typedef struct Builtin {
 } Builtin;
 
 const Builtin *builtin_lookup(const char *name);
+int builtin_php_min_args(const char *name);
+int builtin_php_max_args(const char *name);
 void builtins_init(void);      /* create shared Type singletons */
 
 /* shared primitive type singletons */

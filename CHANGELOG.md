@@ -9,6 +9,19 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- **Stock PHP Standard Library — Milestone 1 (245 new built-ins):**
+  - Added full `ctype` (11/11), `json` (`json_validate`, `json_last_error`, `json_last_error_msg`), `random` (`mt_getrandmax`, `getrandmax`), `filter` (7/7), and `hash` (12/12 incl. built-in SHA-384, SHA-512, streaming contexts, `hash_pbkdf2`, and `hash_hkdf`).
+  - Added core `standard` functions across strings/encoding (`htmlspecialchars_decode`, `addslashes`/`stripslashes`, `addcslashes`/`stripcslashes`, `quotemeta`, `str_rot13`, `strspn`/`strcspn`, `strpbrk`, `strrchr`, `strtok`, `substr_compare`, `strnatcmp`/`strnatcasecmp`, `count_chars`, `soundex`, `metaphone`, `quoted_printable_*`, `convert_uu*`, `escapeshell*`, `vprintf`), math (`sinh`/`cosh`/`tanh`/`asinh`/`acosh`/`atanh`, `expm1`, `log1p`, `fpow`, `gettimeofday`), arrays/types/net/binary (`array_first`/`array_last`, `key_exists`, `arsort`, `natsort`/`natcasesort`, `array_merge_recursive`, `array_replace_recursive`, `is_long`/`is_double`/`is_object`/`is_callable`/`is_iterable`/`is_countable`/`is_resource`, `version_compare`, `uniqid`, `ip2long`/`long2ip`, `inet_pton`/`inet_ntop`, `pack`/`unpack`), filesystem/CSV/INI (`opendir`/`readdir`/`rewinddir`/`closedir`, `chdir`, `readfile`, `rewind`, `fseek`/`ftell`/`fflush`/`ftruncate`/`fstat`/`flock`/`fputs`/`fpassthru`/`tmpfile`, `fputcsv`/`fgetcsv`, `fnmatch`, `stat`/`lstat`/`file*`/`is_writeable`/`is_executable`/`is_link`, `chmod`, `disk_*`, `readlink`/`symlink`/`link`, `umask`, `md5_file`/`sha1_file`, `parse_ini_*`, `gethostname`/`getmy*`), output buffering (`ob_start`..`ob_list_handlers` capturing `echo`/`print`/`printf`), errors (`error_get_last`, `error_clear_last`, `error_log`, `trigger_error`), and INI (`ini_get`/`ini_set`/`ini_restore`/`ini_parse_quantity`).
+  - Added UTF-8 `mbstring` core (30 functions), `date` core (12 functions), `posix` core (20 functions), and `Core`/`SPL`/`pcre` helpers (15 functions).
+  - Documented the full 1,196-function stock PHP roadmap in `docs/PHP_STDLIB_ROADMAP.md`.
+- **Layered YAML Package Config System & Bundled `mail` Library:**
+  - Added `pkg_config_get()`, `pkg_config_all()`, and `pkg_config_path()` resolving `HPHP_<PKG>_<KEY>` env > `config/<pkg>.local.yaml` > `config/<pkg>.yaml` > `~/.config/hphp/packages/<pkg>.yaml` > `packages/lib/<pkg>/config.default.yaml` with `${ENV_VAR}` expansion.
+  - Added `hphp config init <pkg> [--global] [--force]` (auto-adding `config/*.local.yaml` to `.gitignore`) and `hphp config path <pkg> [--global]`.
+  - Added bundled core library `mail` (`import "mail";` — `MailMessage`, `Mailer::fromConfig()`, `mail_send()`) and global `mail()` supporting `log`/`file`, `sendmail`, and `smtp` drivers.
+- **Self-Hosted Compiler Fix:**
+  - Updated `lower_builtin_min_args()` / `lower_builtin_max_args()` in `src/hphp/middle/lower.hphp` to fall back to `bi_lookup($name)->c_min_args` / `c_max_args`, enabling automatic `hp_null` optional-arg padding for all registered builtins.
+  - Added `unsigned long: hp_of_int` to the `hv()` `_Generic` macro in `src/hphpc/runtime/hphp_rt.h`.
+
 ## 2.4.0 — 2026-12-20
 
 - **HolyUI 1.2.0 — Cursors, Themes, and Cross-Platform CSS:**

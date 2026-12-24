@@ -2747,7 +2747,10 @@ fn lower_builtin_min_args(string $name): int {
         case "str_getcsv": return 1;
         case "file": return 1;
         case "hash": return 2;
-        default: return 0;
+        default: {
+            $d = bi_lookup($name);
+            return ($d != null && $d->c_max_args > $d->c_min_args) ? $d->c_min_args : 0;
+        }
     }
 }
 
@@ -2828,7 +2831,10 @@ fn lower_builtin_max_args(string $name): int {
         case "str_getcsv": return 4;
         case "file": return 2;
         case "hash": return 3;
-        default: return -1;
+        default: {
+            $d = bi_lookup($name);
+            return ($d != null && $d->c_max_args > $d->c_min_args) ? $d->c_max_args : -1;
+        }
     }
 }
 

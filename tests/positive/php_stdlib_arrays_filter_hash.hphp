@@ -1,0 +1,86 @@
+<?php
+// Test arrays, types, filter (7/7), hash (12/12) incl. SHA-384 / SHA-512 / PBKDF2 / HKDF
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// Arrays & types
+check(array_first([10, 20, 30]) === 10, "array_first");
+check(array_last([10, 20, 30]) === 30, "array_last");
+check(array_first([]) === null, "array_first empty");
+check(key_exists("a", ["a" => 1]) === true, "key_exists");
+$m = ["a" => 1, "b" => 3, "c" => 2];
+arsort($m);
+check(array_first($m) === 3, "arsort");
+$nat = ["img10", "img2", "img1"];
+natsort($nat);
+check($nat[0] === "img1" && $nat[1] === "img2", "natsort");
+$mr = array_merge_recursive(["cfg" => ["a" => 1]], ["cfg" => ["b" => 2]]);
+check($mr["cfg"]["a"] === 1 && $mr["cfg"]["b"] === 2, "array_merge_recursive");
+$rr = array_replace_recursive(["cfg" => ["a" => 1, "b" => 2]], ["cfg" => ["b" => 9]]);
+check($rr["cfg"]["a"] === 1 && $rr["cfg"]["b"] === 9, "array_replace_recursive");
+check(is_long(42) === true, "is_long");
+check(is_double(3.14) === true, "is_double");
+check(is_iterable([1, 2]) === true, "is_iterable");
+check(is_countable([1, 2]) === true, "is_countable");
+check(is_callable(fn($x) => $x) === true, "is_callable");
+
+// filter (7/7)
+check(filter_id("validate_email") === 274, "filter_id email");
+check(count(filter_list()) >= 10, "filter_list");
+check(filter_var("42", 257) === 42, "FILTER_VALIDATE_INT ok");
+check(filter_var("42x", 257) === false, "FILTER_VALIDATE_INT bad");
+check(filter_var("yes", 258) === true, "FILTER_VALIDATE_BOOLEAN");
+check(filter_var("3.5", 259) === 3.5, "FILTER_VALIDATE_FLOAT");
+check(filter_var("ada@example.com", 274) === "ada@example.com", "FILTER_VALIDATE_EMAIL ok");
+check(filter_var("not-an-email", 274) === false, "FILTER_VALIDATE_EMAIL bad");
+check(filter_var("https://hphp.ch", 273) === "https://hphp.ch", "FILTER_VALIDATE_URL ok");
+check(filter_var("127.0.0.1", 275) === "127.0.0.1", "FILTER_VALIDATE_IP ok");
+check(filter_var("00:11:22:33:44:55", 276) === "00:11:22:33:44:55", "FILTER_VALIDATE_MAC ok");
+check(filter_var("a<b>c 123", 519) === "123", "FILTER_SANITIZE_NUMBER_INT");
+$fv = filter_var_array(["age" => "25", "mail" => "a@b.ch"], ["age" => 257, "mail" => 274]);
+check($fv["age"] === 25 && $fv["mail"] === "a@b.ch", "filter_var_array");
+
+// hash (12/12)
+$algos = hash_algos();
+check(in_array("sha256", $algos) && in_array("sha512", $algos), "hash_algos");
+check(in_array("sha384", hash_hmac_algos()), "hash_hmac_algos");
+
+$ctx = hash_init("sha256");
+hash_update($ctx, "hello ");
+$ctx2 = hash_copy($ctx);
+hash_update($ctx, "world");
+hash_update($ctx2, "hphp");
+$h1 = hash_final($ctx);
+$h2 = hash_final($ctx2);
+check($h1 === "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9", "hash_init/update/final sha256");
+check($h1 !== $h2 && strlen($h2) === 64, "hash_copy independent");
+
+$hctx512 = hash_init("sha512");
+hash_update($hctx512, "abc");
+check(strlen(hash_final($hctx512)) === 128, "sha512 length");
+
+$hmac = hash_init("sha256", 1, "secret");
+hash_update($hmac, "msg");
+check(strlen(hash_final($hmac)) === 64, "hash_init HMAC");
+
+$pbk = hash_pbkdf2("sha256", "password", "salt", 2, 32);
+check(strlen($pbk) === 32, "hash_pbkdf2");
+
+$okm = hash_hkdf("sha256", "keymaterial", 32, "info", "salt");
+check(strlen($okm) === 32, "hash_hkdf");
+
+// hash_file / md5_file / sha1_file
+$tmp = "/tmp/hphp_hash_test.txt";
+file_put_contents($tmp, "hello world");
+check(hash_file("sha256", $tmp) === "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9", "hash_file");
+check(strlen(md5_file($tmp)) === 32, "md5_file");
+check(strlen(sha1_file($tmp)) === 40, "sha1_file");
+check(strlen(hash_hmac_file("sha256", $tmp, "k")) === 64, "hash_hmac_file");
+unlink($tmp);
+
+echo "OK arrays_filter_hash";

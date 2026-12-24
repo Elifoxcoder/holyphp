@@ -1,0 +1,108 @@
+<?php
+// Test filesystem, CSV, INI, OB capture, errors, mbstring, date, posix, Core/SPL/pcre
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// Output buffering captures echo & print
+ob_start();
+check(ob_get_level() === 1, "ob_get_level 1");
+print("hello ");
+echo "world";
+check(ob_get_length() > 0, "ob_get_length");
+$captured = ob_get_clean();
+check(ob_get_level() === 0, "ob_get_level 0");
+check($captured === "hello world\n", "ob_get_clean captured exact output");
+
+// Errors & INI
+error_clear_last();
+check(error_get_last() === null, "error_get_last cleared");
+trigger_error("test warning", 512);
+$err = error_get_last();
+check($err["message"] === "test warning", "trigger_error/error_get_last");
+ini_set("app.mode", "testing");
+check(ini_get("app.mode") === "testing", "ini_set/ini_get");
+check(ini_parse_quantity("2M") === 2097152, "ini_parse_quantity 2M");
+check(ini_parse_quantity("4k") === 4096, "ini_parse_quantity 4k");
+
+// Filesystem, CSV & INI
+$csvPath = "/tmp/hphp_csv_test.csv";
+$fh = fopen($csvPath, "w+");
+fputcsv($fh, ["name", "score"]);
+fputcsv($fh, ["Ada", 99]);
+fflush($fh);
+rewind($fh);
+$row1 = fgetcsv($fh);
+$row2 = fgetcsv($fh);
+check($row1[0] === "name" && $row1[1] === "score", "fputcsv/fgetcsv row1");
+check($row2[0] === "Ada" && $row2[1] === "99", "fputcsv/fgetcsv row2");
+check(fseek($fh, 0, 0) === 0, "fseek");
+check(ftell($fh) === 0, "ftell");
+$st = fstat($fh);
+check($st["size"] > 0, "fstat");
+check(flock($fh, 2) === true, "flock ex");
+check(flock($fh, 3) === true, "flock un");
+fclose($fh);
+check(fnmatch("*.csv", $csvPath) === true, "fnmatch");
+check(filetype($csvPath) === "file", "filetype");
+check(fileperms($csvPath) > 0, "fileperms");
+check(disk_total_space("/") > 0.0, "disk_total_space");
+check(disk_free_space("/") > 0.0, "disk_free_space");
+unlink($csvPath);
+
+$dh = opendir("/tmp");
+check($dh !== false, "opendir");
+$firstEntry = readdir($dh);
+check(is_string($firstEntry) && strlen($firstEntry) > 0, "readdir");
+closedir($dh);
+
+$ini = parse_ini_string("[db]\nhost = localhost\nport = 3306\n", true);
+check($ini["db"]["host"] === "localhost" && $ini["db"]["port"] === "3306", "parse_ini_string");
+
+// mbstring UTF-8
+check(mb_strlen("café") === 4, "mb_strlen UTF-8");
+check(mb_substr("héllo", 1, 2) === "él", "mb_substr UTF-8");
+check(mb_strpos("café latte", "é") === 3, "mb_strpos UTF-8");
+check(mb_strtoupper("café") === "CAFÉ", "mb_strtoupper UTF-8");
+check(mb_strtolower("CAFÉ") === "café", "mb_strtolower UTF-8");
+check(mb_ucfirst("école") === "École", "mb_ucfirst");
+check(mb_ord("é") === 233, "mb_ord");
+check(mb_chr(233) === "é", "mb_chr");
+check(mb_check_encoding("héllo") === true, "mb_check_encoding");
+check(mb_detect_encoding("héllo") === "UTF-8", "mb_detect_encoding");
+check(count(mb_str_split("café")) === 4, "mb_str_split");
+check(mb_trim("  hi  ") === "hi", "mb_trim");
+
+// date core
+check(gmdate("Y-m-d", 0) === "1970-01-01", "gmdate epoch");
+check(gmmktime(0, 0, 0, 1, 1, 1970) === 0, "gmmktime epoch");
+check(idate("Y", 0) >= 1969, "idate");
+$gd = getdate(0);
+check($gd["year"] >= 1969, "getdate");
+$dp = date_parse("2026-12-24 14:30:00");
+check($dp["year"] === 2026 && $dp["month"] === 12 && $dp["day"] === 24, "date_parse");
+check(date_default_timezone_set("UTC") === true, "tz set");
+check(date_default_timezone_get() === "UTC", "tz get");
+
+// posix
+check(posix_getpid() > 0, "posix_getpid");
+check(strlen(posix_getcwd()) > 0, "posix_getcwd");
+$un = posix_uname();
+check(strlen($un["sysname"]) > 0, "posix_uname");
+check(posix_access("/tmp", 0) === true, "posix_access");
+
+// Core / SPL / pcre
+check(preg_last_error() === 0, "preg_last_error");
+check(preg_last_error_msg() === "No error", "preg_last_error_msg");
+check(extension_loaded("standard") === true, "extension_loaded standard");
+check(extension_loaded("mail") === true, "extension_loaded mail");
+check(in_array("mbstring", get_loaded_extensions()), "get_loaded_extensions");
+check(gc_enabled() === true, "gc_enabled");
+check(strlen(zend_version()) > 0, "zend_version");
+check(iterator_count([1, 2, 3]) === 3, "iterator_count");
+
+echo "OK fs_ob_date_mb_posix";

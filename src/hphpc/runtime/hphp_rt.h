@@ -183,6 +183,7 @@ hval hp_of_i128_str(hp_i128 v);     /* box an i128 as its decimal string */
     long long: hp_of_int, \
     unsigned long long: hp_of_int, \
     long: hp_of_int, \
+    unsigned long: hp_of_int, \
     unsigned int: hp_of_int, \
     double: hp_of_float, \
     bool: hp_of_bool, \

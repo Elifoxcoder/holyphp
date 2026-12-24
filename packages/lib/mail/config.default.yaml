@@ -1,0 +1,22 @@
+# HolyPHP mail package configuration
+# Resolution order (highest priority wins):
+#   1. Environment variables: HPHP_MAIL_<KEY>
+#   2. Project local override (gitignored): config/mail.local.yaml
+#   3. Project defaults: config/mail.yaml
+#   4. Global user config: ~/.config/hphp/packages/mail.yaml
+#   5. This bundled default file
+#
+# Values support ${ENV_VAR} expansion, e.g.:
+#   password: "${SMTP_PASSWORD}"
+
+driver: log
+host: 127.0.0.1
+port: 587
+encryption: none
+username: ""
+password: ""
+from_address: noreply@localhost
+from_name: HolyPHP
+timeout: 15
+sendmail_path: /usr/sbin/sendmail -t -i
+log_path: mail.log

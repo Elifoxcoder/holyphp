@@ -135,6 +135,8 @@ static void itoa_bin(int64_t v, int base, char *out) {
 #include <time.h>
 #include <ctype.h>
 
+static void hp_stdout_write(const char *data, size_t len);
+
 #define RETI(v) return hp_of_int(v)
 #define RETF(v) return hp_of_float(v)
 #define RETB(v) return hp_of_bool(v)
@@ -1070,7 +1072,7 @@ hval hpbi_printf(hval fmt, hval args) {
     hval r = hpbi_sprintf(fmt, args);
     hstr *s = r.u.s;
     size_t len = s->len;
-    fwrite(s->data, 1, len, stdout);
+    hp_stdout_write(s->data, len);
     hp_val_rc_dec(r);
     RETI((int64_t)len);
 }
@@ -1959,11 +1961,11 @@ hval hpbi_print_color(hval text, hval color) {
     hstr *s = io_text(text, color);
     const char *ansi = color.tag == HV_INT ? ansi_for_color((int)color.u.i) : NULL;
     if (ansi) {
-        fwrite(ansi, 1, strlen(ansi), stdout);
-        fwrite(s->data, 1, s->len, stdout);
-        fwrite(HP_ANSI_RESET, 1, strlen(HP_ANSI_RESET), stdout);
+        hp_stdout_write(ansi, strlen(ansi));
+        hp_stdout_write(s->data, s->len);
+        hp_stdout_write(HP_ANSI_RESET, strlen(HP_ANSI_RESET));
     } else {
-        fwrite(s->data, 1, s->len, stdout);
+        hp_stdout_write(s->data, s->len);
     }
     return hp_null;   /* print() is void */
 }
@@ -1973,13 +1975,13 @@ hval hpbi_println_color(hval text, hval color) {
     hstr *s = io_text(text, color);
     const char *ansi = color.tag == HV_INT ? ansi_for_color((int)color.u.i) : NULL;
     if (ansi) {
-        fwrite(ansi, 1, strlen(ansi), stdout);
-        fwrite(s->data, 1, s->len, stdout);
-        fwrite(HP_ANSI_RESET, 1, strlen(HP_ANSI_RESET), stdout);
+        hp_stdout_write(ansi, strlen(ansi));
+        hp_stdout_write(s->data, s->len);
+        hp_stdout_write(HP_ANSI_RESET, strlen(HP_ANSI_RESET));
     } else {
-        fwrite(s->data, 1, s->len, stdout);
+        hp_stdout_write(s->data, s->len);
     }
-    fwrite("\n", 1, 1, stdout);
+    hp_stdout_write("\n", 1);
     return hp_null;   /* println() is void */
 }
 
@@ -8114,3 +8116,5 @@ hval hpbi_get_debug_type(hval v) {
 hval hpbi_is_scalar(hval v) {
     RETB(v.tag == HV_INT || v.tag == HV_FLOAT || v.tag == HV_STR || v.tag == HV_BOOL);
 }
+
+#include "hphp_php_core.c"

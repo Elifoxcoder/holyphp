@@ -606,7 +606,7 @@ static int builtin_min_args(const char *name) {
     if (strcmp(name, "print") == 0) return 1;
     if (strcmp(name, "println") == 0) return 1;
     if (strcmp(name, "input") == 0) return 1;
-    return 0; /* 0 = no optional-arg protocol known */
+    return builtin_php_min_args(name); /* 0 = no optional-arg protocol known */
 }/* the C arity of a builtin implementation (max args it accepts) */
 static int builtin_max_args(const char *name) {
     if (strcmp(name, "substr") == 0) return 3;
@@ -660,7 +660,7 @@ static int builtin_max_args(const char *name) {
     if (strcmp(name, "print") == 0) return 2;
     if (strcmp(name, "println") == 0) return 2;
     if (strcmp(name, "input") == 0) return 2;
-    return -1;
+    return builtin_php_max_args(name);
 }
 
 /* color-aware io builtins are emitted under their underscore-prefixed C
