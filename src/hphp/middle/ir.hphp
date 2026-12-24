@@ -158,6 +158,11 @@ fn ir_op_br_cond(): int     { return 82; }
 fn ir_op_ret(): int         { return 83; }
 fn ir_op_unreachable(): int { return 84; }
 
+/* Extended pure math & unsigned compare ops (85..87) */
+fn ir_op_sqrt_f(): int      { return 85; }
+fn ir_op_abs_f(): int       { return 86; }
+fn ir_op_ult_i(): int       { return 87; }
+
 /* Bare-metal memory widths & x86-64 hardware ops (88..115) */
 fn ir_op_load_u16(): int    { return 88; }
 fn ir_op_store_u16(): int   { return 89; }
@@ -332,7 +337,6 @@ fn ir_op_name(int $op): string {
     if ($op == 113) { return "nop"; }
     if ($op == 114) { return "wbinvd"; }
     if ($op == 115) { return "syscall"; }
->>>>>>> feat/native-bootstrap
     return "op?" . $op;
 }
 

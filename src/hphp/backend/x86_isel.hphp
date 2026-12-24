@@ -496,7 +496,7 @@ fn isel_prescan_fold_inst(IselCtx $c, IrInst $ins, int $bi): void {
     }
     /* Box non-f64 const_i32 */
     if ($op == 60) { /* ir_op_box */
-        if ($ins->imm_i != 0 && $a >= 0 && iarr_get($c->vreg_types, $a) != 2 && isel_is_const_i32($c, $a)) {
+        if ($a >= 0 && iarr_get($c->vreg_types, $a) != 2 && isel_is_const_i32($c, $a)) {
             isel_bump_fold($fcnt, $a);
         }
         return;
@@ -2181,7 +2181,7 @@ fn isel_emit_cmp_or_conv_fast(IselCtx $c, X86Block $xb, IrInst $ins): void {
     } else if ($op == 60) {
         $dhi = iarr_get($c->hi_map, $ins->dst);
         x86_emit_ri($xb, 2, $dst, $ins->imm_i);
-        if ($ins->imm_i == 0 || $a < 0) {
+        if ($a < 0) {
             x86_emit_ri($xb, 2, $dhi, 0);
         } else if (iarr_get($c->vreg_types, $a) == 2) {
             x86_emit_rr($xb, 65, $dhi, $va);

@@ -1810,7 +1810,11 @@ fn lower_layout_single_class(LowerCtx $c, AstClass $cls, int $cid): LowerClassIn
     $depth = 0;
     while ($cur != null && $depth < 256) {
         array_push($chain, $cur);
-        $cur = $cls->is_packed ? null : $cur->base;
+        if ($cls->is_packed) {
+            $cur = null;
+        } else {
+            $cur = $cur->base;
+        }
         $depth = $depth + 1;
     }
     $cls->all_fields = [];
@@ -2876,10 +2880,9 @@ fn lower_builtin_min_args(string $name): int {
         case "file": return 1;
         case "hash": return 2;
         case "assert": return 1;
-        default: {
+        default:
             $d = bi_lookup($name);
             return ($d != null && $d->c_max_args > $d->c_min_args) ? $d->c_min_args : 0;
-        }
     }
 }
 
@@ -2961,10 +2964,9 @@ fn lower_builtin_max_args(string $name): int {
         case "file": return 2;
         case "hash": return 3;
         case "assert": return 2;
-        default: {
+        default:
             $d = bi_lookup($name);
             return ($d != null && $d->c_max_args > $d->c_min_args) ? $d->c_max_args : -1;
-        }
     }
 }
 

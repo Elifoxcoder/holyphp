@@ -3036,16 +3036,6 @@ hval hpbi_exit(hval code) {
     return hp_null;
 }
 hval hpbi_die(hval code) { return hpbi_exit(code); }
-hval hpbi_assert(hval cond, hval msg) {
-    if (!hp_val_to_bool(cond)) {
-        if (msg.tag == HV_STR && msg.u.s != NULL && msg.u.s->len > 0) {
-            hp_throw(hp_of_str(msg.u.s));
-        } else {
-            hp_throw_str("Assertion failed");
-        }
-    }
-    return hp_of_bool(true);
-}
 
 /* ------------------------------------------------------------------ */
 /* sockets — the transport layer PHP calls "streams"                   */

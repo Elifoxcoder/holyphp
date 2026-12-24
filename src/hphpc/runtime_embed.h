@@ -7886,8 +7886,13 @@ static const char hp_embed_std_c[] =
 "hval hpbi_unlink(hval path) { RETB(remove(hp_val_to_str(path"
 ")->data) == 0); }\n"
 "hval hpbi_rename(hval from, hval to) {\n"
+"#if defined(_WIN32)\n"
+"    RETB(MoveFileExA(hp_val_to_str(from)->data, hp_val_to_st"
+"r(to)->data, MOVEFILE_REPLACE_EXISTING) != 0);\n"
+"#else\n"
 "    RETB(rename(hp_val_to_str(from)->data, hp_val_to_str(to)"
 "->data) == 0);\n"
+"#endif\n"
 "}\n"
 "hval hpbi_copy(hval from, hval to) {\n"
 "    FILE *a = fopen(hp_val_to_str(from)->data, \"rb\");\n"
@@ -7927,38 +7932,62 @@ static const char hp_embed_std_c[] =
 "} HpFileBuf;\n"
 "static FILE *g_files[HP_MAX_FILES];\n"
 "static bool g_file_open[HP_MAX_FILES];\n"
+"static bool g_file_no_close[HP_MAX_FILES];\n"
 "static HpFileBuf g_fbuf[HP_MAX_FILES];\n"
 "\n"
 "hval hpbi_fopen(hval path, hval mode) {\n"
 "    hstr *p = hp_std_as_str(path), *m = hp_std_as_str(mode);"
 "\n"
-"    FILE *f = fopen(p->data, m->data);\n"
+"    bool no_close = false;\n"
+"    FILE *f = NULL;\n"
+"#if defined(_WIN32)\n"
+"    if (strcmp(p->data, \"/dev/stderr\") == 0 || strcmp(p->dat"
+"a, \"php://stderr\") == 0) {\n"
+"        f = stderr; no_close = true;\n"
+"    } else if (strcmp(p->data, \"/dev/stdout\") == 0 || strcmp"
+"(p->data, \"php://stdout\") == 0) {\n"
+"        f = stdout; no_close = true;\n"
+"    } else if (strcmp(p->data, \"/dev/stdin\") == 0 || strcmp("
+"p->data, \"php://stdin\") == 0) {\n"
+"        f = stdin; no_close = true;\n"
+"    } else {\n"
+"        f = fopen(p->data, m->data);\n"
+"    }\n"
+"#else\n"
+"    f = fopen(p->data, m->data);\n"
+"#endif\n"
 "    if (!f) RETB(false);\n"
 "    for (int i = 1; i < HP_MAX_FILES; i++) {\n"
 "        if (!g_file_open[i]) {\n"
-"            bool unbuf = false;\n"
+"            bool unbuf = no_close;\n"
 "#if defined(_WIN32)\n"
-"            int fd = _fileno(f);\n"
-"            if (fd >= 0) {\n"
-"                if (_isatty(fd)) unbuf = true;\n"
-"                else {\n"
-"                    HANDLE h = (HANDLE)_get_osfhandle(fd);\n"
-"                    if (h == INVALID_HANDLE_VALUE || GetFile"
-"Type(h) != FILE_TYPE_DISK)\n"
-"                        unbuf = true;\n"
+"            if (!no_close) {\n"
+"                int fd = _fileno(f);\n"
+"                if (fd >= 0) {\n"
+"                    if (_isatty(fd)) unbuf = true;\n"
+"                    else {\n"
+"                        HANDLE h = (HANDLE)_get_osfhandle(fd"
+");\n"
+"                        if (h == INVALID_HANDLE_VALUE || Get"
+"FileType(h) != FILE_TYPE_DISK)\n"
+"                            unbuf = true;\n"
+"                    }\n"
 "                }\n"
 "            }\n"
 "#else\n"
-"            int fd = fileno(f);\n"
-"            if (fd >= 0) {\n"
-"                struct stat st;\n"
-"                if (isatty(fd) || fstat(fd, &st) != 0 || !S_"
-"ISREG(st.st_mode))\n"
-"                    unbuf = true;\n"
+"            if (!no_close) {\n"
+"                int fd = fileno(f);\n"
+"                if (fd >= 0) {\n"
+"                    struct stat st;\n"
+"                    if (isatty(fd) || fstat(fd, &st) != 0 ||"
+" !S_ISREG(st.st_mode))\n"
+"                        unbuf = true;\n"
+"                }\n"
 "            }\n"
 "#endif\n"
 "            g_files[i] = f;\n"
 "            g_file_open[i] = true;\n"
+"            g_file_no_close[i] = no_close;\n"
 "            g_fbuf[i].buf = NULL;\n"
 "            g_fbuf[i].pos = 0;\n"
 "            g_fbuf[i].end = 0;\n"
@@ -7967,7 +7996,7 @@ static const char hp_embed_std_c[] =
 "            RETI(i);\n"
 "        }\n"
 "    }\n"
-"    fclose(f);\n"
+"    if (!no_close) fclose(f);\n"
 "    RETB(false);\n"
 "}\n"
 "static inline bool file_ok(hval fh) {\n"
@@ -8269,7 +8298,8 @@ static const char hp_embed_std_c[] =
 "    fb->pos = fb->end = 0;\n"
 "    fb->eof = false;\n"
 "    fb->unbuffered = false;\n"
-"    fclose(g_files[fh.u.i]);\n"
+"    if (!g_file_no_close[fh.u.i]) fclose(g_files[fh.u.i]);\n"
+"    g_file_no_close[fh.u.i] = false;\n"
 "    g_file_open[fh.u.i] = false;\n"
 "    g_files[fh.u.i] = NULL;\n"
 "    RETB(true);\n"
@@ -8407,8 +8437,12 @@ static const char hp_embed_std_c[] =
 "    CloseHandle(child_out); child_out = NULL;\n"
 "    CloseHandle(child_err); child_err = NULL;\n"
 "    if (!ok) goto win_fail;\n"
-"    CloseHandle(pi.hThread);\n"
+"    if (pi.hThread) CloseHandle(pi.hThread);\n"
 "    p->process = pi.hProcess;\n"
+"    if (!p->process) {\n"
+"        p->exited = true;\n"
+"        p->exit_code = 0;\n"
+"    }\n"
 "#else\n"
 "    int in_pipe[2] = {-1,-1}, out_pipe[2] = {-1,-1}, err_pip"
 "e[2] = {-1,-1};\n"
@@ -8465,11 +8499,18 @@ static const char hp_embed_std_c[] =
 "    if (!p) return false;\n"
 "    if (p->exited) return false;\n"
 "#if defined(_WIN32)\n"
+"    if (!p->process) {\n"
+"        p->exit_code = 0;\n"
+"        p->exited = true;\n"
+"        return false;\n"
+"    }\n"
 "    DWORD wait = WaitForSingleObject(p->process, 0);\n"
 "    if (wait == WAIT_OBJECT_0) {\n"
 "        DWORD code = 1;\n"
 "        GetExitCodeProcess(p->process, &code);\n"
 "        p->exit_code = (int)code; p->exited = true;\n"
+"    } else if (wait == WAIT_FAILED) {\n"
+"        p->exit_code = 0; p->exited = true;\n"
 "    }\n"
 "#else\n"
 "    int status = 0;\n"
@@ -8580,7 +8621,8 @@ static const char hp_embed_std_c[] =
 "    if (!p) RETI(0);\n"
 "    if (!p->exited) (void)hpbi_proc_kill(handle);\n"
 "#if defined(_WIN32)\n"
-"    CloseHandle(p->process); CloseHandle(p->input);\n"
+"    if (p->process) CloseHandle(p->process);\n"
+"    CloseHandle(p->input);\n"
 "    CloseHandle(p->output); CloseHandle(p->error);\n"
 "#else\n"
 "    close(p->input); close(p->output); close(p->error);\n"
@@ -8710,17 +8752,6 @@ static const char hp_embed_std_c[] =
 "    return hp_null;\n"
 "}\n"
 "hval hpbi_die(hval code) { return hpbi_exit(code); }\n"
-"hval hpbi_assert(hval cond, hval msg) {\n"
-"    if (!hp_val_to_bool(cond)) {\n"
-"        if (msg.tag == HV_STR && msg.u.s != NULL && msg.u.s-"
-">len > 0) {\n"
-"            hp_throw(hp_of_str(msg.u.s));\n"
-"        } else {\n"
-"            hp_throw_str(\"Assertion failed\");\n"
-"        }\n"
-"    }\n"
-"    return hp_of_bool(true);\n"
-"}\n"
 "\n"
 "/* ---------------------------------------------------------"
 "--------- */\n"
@@ -9883,7 +9914,15 @@ static const char hp_embed_std_c[] =
 "    hstr *p = hp_val_to_str(path);\n"
 "#if defined(_WIN32)\n"
 "    char out[MAX_PATH];\n"
+"    if (strcmp(p->data, \"/proc/self/exe\") == 0) {\n"
+"        DWORD n = GetModuleFileNameA(NULL, out, sizeof out);"
+"\n"
+"        if (n == 0 || n >= sizeof out) RETB(false);\n"
+"        RETS(hp_str_new(out, n));\n"
+"    }\n"
 "    if (!_fullpath(out, p->data, sizeof out)) RETB(false);\n"
+"    if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES) "
+"RETB(false);\n"
 "    RETS(hp_str_cstr(out));\n"
 "#else\n"
 "    char out[4096];\n"
@@ -71335,69 +71374,17 @@ static const size_t hp_embed_libs_len = 18;
 
 /* all official library package names (bundled + registry-hosted official) */
 static const char *hp_official_libs[] = {
-    "ansi",
     "async",
-    "base32",
-    "bitset",
-    "bloom",
-    "checksum",
-    "cipher",
     "cli",
-    "cliargs",
-    "collections",
-    "color",
-    "cron",
-    "csv",
-    "datetime",
-    "di",
-    "diff",
     "dotenv",
-    "envfile",
-    "event",
-    "format",
-    "fsm",
-    "fuzzy",
-    "glob",
-    "graph",
-    "heap",
-    "holyui",
     "html",
     "http",
     "ide",
-    "ini",
-    "jwt",
-    "lexer",
-    "logger",
-    "lru",
     "mail",
-    "markdown",
-    "mathx",
-    "password",
-    "plural",
-    "ratelimit",
-    "retry",
-    "ringbuffer",
-    "router",
-    "sanitize",
-    "semver",
-    "set",
-    "stats",
-    "str",
-    "table",
-    "template",
-    "test",
     "testing",
     "thread",
-    "toml",
-    "totp",
-    "trie",
-    "url",
-    "uuid",
-    "validate",
     "websocket",
-    "xml",
-    "yaml",
     NULL
 };
-static const size_t hp_official_libs_len = 62;
+static const size_t hp_official_libs_len = 10;
 #endif
