@@ -16,15 +16,22 @@ export const hphpEditorTheme = EditorView.theme({
     borderLeftColor: 'var(--accent)',
     borderLeftWidth: '2px',
   },
-  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-    backgroundColor: 'color-mix(in srgb, var(--accent) 22%, transparent)',
+  '&.cm-focused .cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground': {
+    backgroundColor: 'var(--selection-bg) !important',
+  },
+  '.cm-selectionBackground': {
+    backgroundColor: 'var(--selection-bg-unfocused)',
+  },
+  '.cm-content ::selection': {
+    backgroundColor: 'var(--selection-bg)',
   },
   '.cm-activeLine': {
-    backgroundColor: 'color-mix(in srgb, var(--raised) 55%, transparent)',
+    backgroundColor: 'var(--active-line-bg)',
   },
   '.cm-activeLineGutter': {
-    backgroundColor: 'transparent',
+    backgroundColor: 'var(--active-line-bg)',
     color: 'var(--text)',
+    fontWeight: '600',
   },
   '.cm-gutters': {
     backgroundColor: 'var(--editor)',
@@ -53,7 +60,7 @@ export const hphpEditorTheme = EditorView.theme({
 
 export const hphpHighlightStyle = syntaxHighlighting(
   HighlightStyle.define([
-    { tag: [t.keyword, t.controlKeyword, t.operatorKeyword], color: 'var(--syntax-keyword)', fontWeight: '500' },
+    { tag: [t.keyword, t.controlKeyword, t.operatorKeyword], color: 'var(--syntax-keyword)', fontWeight: '600' },
     { tag: [t.typeName, t.className], color: 'var(--syntax-type)' },
     { tag: [t.function(t.variableName), t.standard(t.variableName)], color: 'var(--syntax-function)' },
     { tag: [t.string, t.special(t.string)], color: 'var(--syntax-string)' },

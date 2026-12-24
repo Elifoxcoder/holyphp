@@ -9,6 +9,7 @@ import { vim } from '@replit/codemirror-vim';
 import { hphpLanguage } from './hphpLanguage';
 import { hphpEditorTheme, hphpHighlightStyle } from './hphpTheme';
 import { createHphpCompletionSource, extractProjectSymbols } from './hphpCompletion';
+import { createHphpHoverExtension } from './hphpHover';
 import { getSignatureHelpAt, type SignatureHelpInfo } from './signatureHelp';
 
 export interface CodeEditorProps {
@@ -75,6 +76,7 @@ export default function CodeEditor({
         hphpLanguage,
         hphpEditorTheme,
         hphpHighlightStyle,
+        createHphpHoverExtension(() => cbRef.current.extraSources),
         autocompletion({ override: [completionSource], activateOnTyping: true }),
         keymap.of([
           {
