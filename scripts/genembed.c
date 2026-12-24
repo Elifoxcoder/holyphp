@@ -166,6 +166,10 @@ int main(int argc, char **argv) {
     emit(o, "hp_embed_php_m2_c", p);
     snprintf(p, sizeof p, "%s/hphp_php_m3.c", argv[2]);
     emit(o, "hp_embed_php_m3_c", p);
+    snprintf(p, sizeof p, "%s/hphp_php_m4_net.c", argv[2]);
+    emit(o, "hp_embed_php_m4_net_c", p);
+    snprintf(p, sizeof p, "%s/hphp_php_m4_core.c", argv[2]);
+    emit(o, "hp_embed_php_m4_core_c", p);
     snprintf(p, sizeof p, "%s/hphp_thr.c", argv[2]);
     emit(o, "hp_embed_thr_c", p);
     snprintf(p, sizeof p, "%s/hphp_ui.c", argv[2]);

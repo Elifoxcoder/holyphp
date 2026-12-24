@@ -1378,12 +1378,15 @@ hval hpbi_array_pop(hval a) {
     if (a.tag != HV_ARR) return hp_null;
     return hp_arr_pop(a.u.a);
 }
+static void (*hp_arr_cursor_hook)(harr *a, int64_t pos) = NULL;
 hval hpbi_end(hval a) {
     if (a.tag != HV_ARR || a.u.a->len == 0) return hp_null;
+    if (hp_arr_cursor_hook) hp_arr_cursor_hook(a.u.a, (int64_t)(a.u.a->len - 1));
     return a.u.a->vals[a.u.a->len - 1];
 }
 hval hpbi_reset(hval a) {
     if (a.tag != HV_ARR || a.u.a->len == 0) return hp_null;
+    if (hp_arr_cursor_hook) hp_arr_cursor_hook(a.u.a, 0);
     return a.u.a->vals[0];
 }
 hval hpbi_array_shift(hval a) {
@@ -8120,3 +8123,5 @@ hval hpbi_is_scalar(hval v) {
 #include "hphp_php_core.c"
 #include "hphp_php_m2.c"
 #include "hphp_php_m3.c"
+#include "hphp_php_m4_net.c"
+#include "hphp_php_m4_core.c"

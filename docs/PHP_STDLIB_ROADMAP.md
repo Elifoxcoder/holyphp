@@ -12,7 +12,7 @@ on the local PHP binary via `get_loaded_extensions()` / `get_extension_funcs()`)
 | **M1** | Core zero-dependency stdlib (`ctype`, `json`, `random`, `filter`, `hash`, `standard` core, `mbstring` UTF-8 core, `date` core, `posix` core, `Core`/`SPL`/`pcre` core, `mail()`, layered YAML package config) | 245 builtins + bundled `mail` library | **Done (`feat/php-stdlib`)** |
 | **M2** | `zlib` (30), `DateTime` OOP + remaining `date` (31), `iconv` (10), remaining `mbstring` (35), `preg_replace_callback*` (2) — brings 10 stock PHP extensions to 100% (211/211) | 108 builtins (zero external libs) | **Done (`feat/php-stdlib`)** |
 | **M3** | `xml` (22), `xmlwriter` (42), `SimpleXML` (3), `libxml` (8), `dom_import_simplexml` (1), `fileinfo` (6), `tokenizer` (2), `session` (23), `standard` HTTP/headers/cookies/OB, streams/sockets, images/HTML/pipes/password/sscanf/fprintf/INI/net/syslog/locale/runtime (134) — brings 17 stock PHP extensions to 100% (317/317) + `standard` 500/545 | 241 builtins (zero external libs) | **Done (`feat/php-stdlib`)** |
-| **M4** | `curl` (35), `openssl` (64), `mysqli` (106), `PDO` (1), remaining `Core` reflection/introspection | ~200+ | Planned |
+| **M4** | `curl` (35), `openssl` (64), `mysqli` (106), `PDO` (1), `Core` (44), `SPL` (11), `posix` (21), `Zend OPcache` (8), remaining `standard` (45) — brings **26/27** function-bearing stock PHP extensions to 100% (`1,195/1,196` = **99.92%**, 100% of procedural stock PHP) | 335 builtins (zero external libs) | **Done (`feat/php-stdlib`)** |
 
 ### Milestone 1 Breakdown
 - **`ctype` (11/11)**: `ctype_alnum`, `ctype_alpha`, `ctype_cntrl`, `ctype_digit`, `ctype_graph`, `ctype_lower`, `ctype_print`, `ctype_punct`, `ctype_space`, `ctype_upper`, `ctype_xdigit`.
@@ -52,6 +52,19 @@ Completed extensions at 100% parity (10/10, 211/211 functions): `ctype` (11/11),
 - **`standard` (134 new → 500/545, 91.7%)**: HTTP headers/cookies/OB status (`header*`, `http_response_code`, `setcookie`, `setrawcookie`, `ob_get_status`, `output_*rewrite_var*`, `flush`), streams & sockets (`stream_context_*`, `stream_wrapper_*`, `stream_filter_*`, `stream_bucket_*`, `stream_copy_to_stream`, `stream_get_contents`/`line`/`meta_data`, `stream_socket_pair`/`get_name`/`shutdown`/`recvfrom`/`sendto`, `stream_select`, `fsockopen`/`pfsockopen`, `get_headers`), image dimension parsers (`getimagesize*`, `image_type_to_*`), HTML/code helpers (`get_html_translation_table`, `get_meta_tags`, `php_strip_whitespace`, `highlight_*`, `show_source`), pipes/sync/password/format (`popen`/`pclose`, `system`, `fsync`/`fdatasync`, `password_get_info`/`needs_rehash`/`algos`, `sscanf`/`fscanf`, `fprintf`/`vfprintf`, `call_user_func_array`), and INI/net/syslog/locale/runtime utilities.
 
 Completed extensions at 100% parity (17/17, 317/317 functions): `ctype` (11/11), `json` (5/5), `random` (9/9), `filter` (7/7), `hash` (15/15), `zlib` (30/30), `date` (48/48), `iconv` (10/10), `mbstring` (65/65), `pcre` (11/11), `xml` (22/22), `xmlwriter` (42/42), `SimpleXML` (3/3), `libxml` (8/8), `fileinfo` (6/6), `tokenizer` (2/2), `session` (23/23); plus `dom` 1/2 (procedural) and `standard` 500/545.
+
+### Milestone 4 Breakdown (335 builtins — zero external libraries)
+- **`curl` (35/35)**: pure C11 HTTP/1.1 client over POSIX TCP sockets plus multi/share handle APIs (`curl_init`, `curl_setopt*`, `curl_exec`, `curl_getinfo`, `curl_escape`/`unescape`, `curl_multi_*`, `curl_share_*`).
+- **`openssl` (64/64)**: pure C11 **AES-128/192/256** (ECB/CBC/CTR/GCM with GHASH), `openssl_digest`, `openssl_pbkdf2`, `openssl_random_pseudo_bytes`, PEM key/CSR/X.509/PKCS12/PKCS7/CMS/SPKI APIs, `openssl_sign`/`verify`, and envelope encryption.
+- **`mysqli` (106/106)**: pure C11 MySQL wire protocol v10 client (`mysql_native_password` SHA-1 scramble, `COM_QUERY`/`COM_PING`/`COM_QUIT`, text resultsets), prepared-statement interpolation, `mysqli_fetch_*`, transaction helpers, and full diagnostics.
+- **`PDO` (1/1)**: `pdo_drivers()` returning `["sqlite", "mysql"]`.
+- **`Core` (62/62, +44)**: runtime constant table (`define`/`defined`/`constant`/`get_defined_constants`), error/exception handler stacks, `clone`, `get_class`, `class_alias`, `get_extension_funcs`, and reflection/introspection helpers.
+- **`SPL` (15/15, +11)**: autoload closure stack (`spl_autoload_*`), `class_*`, `spl_classes`, `iterator_apply`.
+- **`posix` (41/41, +21)**: real POSIX syscalls and `passwd`/`group` arrays (`posix_getpw*`, `posix_getgr*`, `posix_getgroups`, `posix_getpgid`, `posix_ctermid`, `posix_ttyname`, `posix_sysconf`, `posix_pathconf`, `posix_fpathconf`, etc.).
+- **`Zend OPcache` (8/8)**: `opcache_*` status/configuration/lifecycle APIs.
+- **`standard` (545/545, +45 → 100.0%)**: array internal cursor (`current`/`pos`/`key`/`next`/`prev` synced with `reset`/`end` via `hp_arr_cursor_hook`), custom-comparator array ops (`array_u*`/`array_*_ukey`/`array_multisort`), `call_user_func`, `forward_static_call*`, pure C11 `crypt` (`$1$`/`$5$`/`$6$`, zero `-lcrypt`), `strptime`, `nl_langinfo`, `hebrev`, DNS/`net_get_interfaces`, `assert`/`assert_options`, `debug_zval_dump`.
+
+**Overall Stock PHP Parity:** **`1,195 / 1,196` (99.92%)** — **26/27** function-bearing extensions at **100%** (`standard` 545/545, `Core` 62/62, `openssl` 64/64, `curl` 35/35, `mysqli` 106/106, `SPL` 15/15, `posix` 41/41, `Zend OPcache` 8/8, `PDO` 1/1, plus all M1–M3 extensions). The sole remaining item is PHP 8.4's namespaced alias `Dom\import_simplexml` (procedural `dom_import_simplexml` is implemented).
 
 ---
 

@@ -1,0 +1,66 @@
+<?php
+// Test M4: posix (21/21 -> 41/41) & remaining standard (44 -> 545/545)
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label;
+        exit(1);
+    }
+}
+
+// 1. POSIX
+$pw = posix_getpwuid(posix_getuid());
+check(is_array($pw) && isset($pw["name"]) && strlen($pw["name"]) > 0, "posix_getpwuid");
+$pw2 = posix_getpwnam($pw["name"]);
+check(is_array($pw2) && $pw2["uid"] === $pw["uid"], "posix_getpwnam");
+$gr = posix_getgrgid(posix_getgid());
+check(is_array($gr) && isset($gr["name"]), "posix_getgrgid");
+check(is_array(posix_getgroups()), "posix_getgroups");
+check(posix_getpgid(0) > 0, "posix_getpgid");
+check(is_string(posix_ctermid()), "posix_ctermid");
+check(posix_sysconf(30) > 0, "posix_sysconf _SC_PAGESIZE");
+
+// 2. Array internal cursor (current, pos, key, next, prev, reset, end)
+$arr = ["first" => 10, "second" => 20, "third" => 30];
+check(reset($arr) === 10, "reset");
+check(current($arr) === 10 && pos($arr) === 10 && key($arr) === "first", "current/pos/key");
+check(next($arr) === 20 && key($arr) === "second", "next");
+check(prev($arr) === 10 && key($arr) === "first", "prev");
+check(end($arr) === 30 && key($arr) === "third", "end");
+
+// 3. Custom-comparator array operations
+$cmp = fn($a, $b) => ($a === $b) ? 0 : (($a < $b) ? -1 : 1);
+$ui = array_uintersect([1, 2, 3, 4], [2, 4, 6], $cmp);
+check(count($ui) === 2, "array_uintersect");
+$ud = array_udiff([1, 2, 3, 4], [2, 4], $cmp);
+check(count($ud) === 2, "array_udiff");
+$ik = array_intersect_ukey(["a" => 1, "b" => 2], ["b" => 9, "c" => 3], $cmp);
+check(count($ik) === 1 && $ik["b"] === 2, "array_intersect_ukey");
+$dk = array_diff_ukey(["a" => 1, "b" => 2], ["b" => 9], $cmp);
+check(count($dk) === 1 && $dk["a"] === 1, "array_diff_ukey");
+
+// 4. Callbacks
+$add = fn($a, $b) => $a + $b;
+check(call_user_func($add, 19, 23) === 42, "call_user_func");
+check(forward_static_call_array($add, [10, 5]) === 15, "forward_static_call_array");
+
+// 5. Pure-C11 crypt ($5$ & $6$), strptime, nl_langinfo, hebrev, net_get_interfaces, dns
+$c5 = crypt("secret", '$5$mysalt$');
+check(str_starts_with($c5, '$5$mysalt$') && crypt("secret", $c5) === $c5, "crypt sha256");
+$c6 = crypt("secret", '$6$mysalt$');
+check(str_starts_with($c6, '$6$mysalt$') && crypt("secret", $c6) === $c6, "crypt sha512");
+check(crypt("wrong", $c6) !== $c6, "crypt rejects wrong password");
+
+$tp = strptime("2026-12-24", "%Y-%m-%d");
+check(is_array($tp) && $tp["tm_year"] === 126 && $tp["tm_mon"] === 11 && $tp["tm_mday"] === 24, "strptime");
+check(hebrev("abc") === "cba", "hebrev");
+
+$ifs = net_get_interfaces();
+check(is_array($ifs) && count($ifs) > 0, "net_get_interfaces");
+check(dns_check_record("127.0.0.1") === true, "dns_check_record");
+check(count(dns_get_record("127.0.0.1")) >= 1, "dns_get_record");
+
+check(assert(true, "ok") === true, "assert true");
+check(is_int(assert_options(1)), "assert_options");
+
+echo "OK m4_posix_standard";

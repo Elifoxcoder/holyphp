@@ -598,6 +598,8 @@ static char *embed_read(const char *self, const char *file) {
     if (strcmp(file, "hphp_php_core.c") == 0) return xstrdup(hp_embed_php_core_c);
     if (strcmp(file, "hphp_php_m2.c") == 0) return xstrdup(hp_embed_php_m2_c);
     if (strcmp(file, "hphp_php_m3.c") == 0) return xstrdup(hp_embed_php_m3_c);
+    if (strcmp(file, "hphp_php_m4_net.c") == 0) return xstrdup(hp_embed_php_m4_net_c);
+    if (strcmp(file, "hphp_php_m4_core.c") == 0) return xstrdup(hp_embed_php_m4_core_c);
     if (strcmp(file, "hphp_thr.c") == 0) return xstrdup(hp_embed_thr_c);
     if (strcmp(file, "hphp_ui.c") == 0) return xstrdup(hp_embed_ui_c);
     if (strcmp(file, "hphp_wv2.c") == 0) return xstrdup(hp_embed_wv2_c);
@@ -623,7 +625,7 @@ static void mkdir_p(const char *dir) {
 /* Write the runtime files into <wd>/rt. Overwrite unconditionally so
  * the runtime always matches the compiler version. */
 static void extract_runtime(const char *wd, const char *self) {
-    static const char *files[] = {"hphp_rt.c", "hphp_std.c", "hphp_php_core.c", "hphp_php_m2.c", "hphp_php_m3.c", "hphp_thr.c", "hphp_ui.c",
+    static const char *files[] = {"hphp_rt.c", "hphp_std.c", "hphp_php_core.c", "hphp_php_m2.c", "hphp_php_m3.c", "hphp_php_m4_net.c", "hphp_php_m4_core.c", "hphp_thr.c", "hphp_ui.c",
                                   "hphp_wv2.c", "hphp_uring.c", "hphp_sqlite.c",
                                   "hphp_rt.h", "hphp_modules.h", "hphp_ext.h",
                                   "hphp_sort.h", "sqlite3.h"};
@@ -2192,7 +2194,7 @@ int main(int argc, char **argv) {
      * the cache just did not know the tools had changed. */
     PtrVec tool_files = {0};
     ptrvec_push(&tool_files, (void *)self);
-    static const char *rt_names[] = {"hphp_rt.c", "hphp_std.c", "hphp_php_core.c", "hphp_php_m2.c", "hphp_php_m3.c", "hphp_thr.c",
+    static const char *rt_names[] = {"hphp_rt.c", "hphp_std.c", "hphp_php_core.c", "hphp_php_m2.c", "hphp_php_m3.c", "hphp_php_m4_net.c", "hphp_php_m4_core.c", "hphp_thr.c",
                                      "hphp_ui.c", "hphp_wv2.c", "hphp_rt.h"};
     for (size_t i = 0; i < sizeof rt_names / sizeof rt_names[0]; i++) {
         char *p = path_join(rt, rt_names[i]);

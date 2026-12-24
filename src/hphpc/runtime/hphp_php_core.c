@@ -2899,6 +2899,7 @@ static const char *const HP_LOADED_EXTS[] = {
     "Core", "standard", "ctype", "json", "random", "filter", "hash",
     "pcre", "date", "mbstring", "posix", "SPL", "sqlite3", "mail", "zlib", "iconv",
     "xml", "xmlwriter", "SimpleXML", "libxml", "dom", "fileinfo", "tokenizer", "session",
+    "curl", "openssl", "mysqli", "PDO", "Zend OPcache",
     NULL
 };
 

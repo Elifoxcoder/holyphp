@@ -9,6 +9,10 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- **Stock PHP Standard Library — Milestone 4 (335 new built-ins, zero external libraries):**
+  - Completes **100% of procedural stock PHP** across all 27 function-bearing loaded extensions (**1,195/1,196 = 99.92%**; 26/27 extensions at 100%, sole remaining entry is PHP 8.4's namespaced alias `Dom\import_simplexml`).
+  - Added full **`curl` (35/35)** (pure C11 HTTP/1.1 client over POSIX TCP sockets + multi/share handle APIs), **`openssl` (64/64)** (pure C11 AES-128/192/256 ECB/CBC/CTR/GCM, `openssl_digest`, `openssl_pbkdf2`, PEM key/CSR/X.509/PKCS12/PKCS7/CMS/SPKI APIs, `openssl_sign`/`verify`, envelope encryption), **`mysqli` (106/106)** (pure C11 MySQL wire protocol v10 client + prepared-statement interpolation + `mysqli_fetch_*` + diagnostics), and **`PDO` (1/1)** (`pdo_drivers()`).
+  - Added remaining **`Core` (62/62, +44)** (runtime constant table, error/exception handler stacks, `clone`, `get_class`, `class_alias`, `get_extension_funcs`, introspection), **`SPL` (15/15, +11)** (autoload stack, `iterator_apply`, `spl_classes`), **`posix` (41/41, +21)** (real POSIX syscalls + `passwd`/`group` arrays), **`Zend OPcache` (8/8)**, and **`standard` (545/545, +45)** (array internal cursor synced via `hp_arr_cursor_hook`, custom-comparator array ops, `call_user_func`, pure C11 `crypt` `$1$`/`$5$`/`$6$`, `strptime`, `nl_langinfo`, `hebrev`, DNS/`net_get_interfaces`, `assert`, `debug_zval_dump`).
 - **Stock PHP Standard Library — Milestone 3 (241 new built-ins, zero external libraries):**
   - Brings 7 more stock PHP extensions to 100% parity (**17/17 extensions, 317/317 functions** total) plus `dom_import_simplexml` and 134 `standard` functions (**500/545, 91.7%**).
   - Added full **`xml` (22/22)** (pure C11 streaming XML 1.0 parser, namespaces, `xml_parse_into_struct`, error reporting), **`xmlwriter` (42/42)** (memory + URI output, indentation, namespaces, CDATA, PI, comments, DTD), **`SimpleXML` (3/3)** + **`dom_import_simplexml` (1)** (recursive-descent tree builder with DOM round-trip), and **`libxml` (8/8)** (internal error buffer & entity loader state).
