@@ -1,0 +1,140 @@
+// src/runtime/sb.hphp — pure-HolyPHP growable StringBuilder (zero libc).
+//
+// Header (24 bytes = 3 u64s):
+//   +0  len   (bytes currently written)
+//   +8  cap   (allocated byte capacity of data buffer)
+//   +16 data  (raw byte buffer allocated via rt_alloc/rt_realloc)
+//
+// Include graph: sb.hphp -> str.hphp -> alloc.hphp -> linux_x86_64.hphp
+
+import "./str.hphp";
+
+class RtSb {
+    public const int HDR     = 24;
+    public const int MIN_CAP = 64;
+}
+
+fn rt_sb_new(int $init_cap): int {
+    $cap = ($init_cap < RtSb::MIN_CAP) ? RtSb::MIN_CAP : $init_cap;
+    $sb = rt_alloc(RtSb::HDR);
+    if ($sb == 0) { return 0; }
+    $data = rt_alloc($cap);
+    if ($data == 0) {
+        rt_free($sb);
+        return 0;
+    }
+    unsafe {
+        u64_set($sb, 0, 0);
+        u64_set($sb, 1, $cap);
+        u64_set($sb, 2, $data);
+    }
+    return $sb;
+}
+
+fn rt_sb_len(int $sb): int {
+    if ($sb == 0) { return 0; }
+    $n = 0;
+    unsafe { $n = u64_at($sb, 0); }
+    return $n;
+}
+
+fn rt_sb_cap(int $sb): int {
+    if ($sb == 0) { return 0; }
+    $n = 0;
+    unsafe { $n = u64_at($sb, 1); }
+    return $n;
+}
+
+fn rt_sb_reset(int $sb): void {
+    if ($sb == 0) { return; }
+    unsafe { u64_set($sb, 0, 0); }
+}
+
+fn rt_sb_free(int $sb): void {
+    if ($sb == 0) { return; }
+    $data = 0;
+    unsafe { $data = u64_at($sb, 2); }
+    if ($data != 0) { rt_free($data); }
+    rt_free($sb);
+}
+
+fn rt_sb_reserve(int $sb, int $extra): int {
+    if ($sb == 0 || $extra < 0) { return -22; }
+    $len = 0;
+    $cap = 0;
+    $data = 0;
+    unsafe {
+        $len = u64_at($sb, 0);
+        $cap = u64_at($sb, 1);
+        $data = u64_at($sb, 2);
+    }
+    $need = $len + $extra;
+    if ($need <= $cap) { return 0; }
+    $ncap = $cap;
+    if ($ncap < RtSb::MIN_CAP) { $ncap = RtSb::MIN_CAP; }
+    while ($ncap < $need) {
+        $ncap = $ncap << 1;
+    }
+    $nd = rt_realloc($data, $ncap);
+    if ($nd == 0) { return -12; }
+    unsafe {
+        u64_set($sb, 1, $ncap);
+        u64_set($sb, 2, $nd);
+    }
+    return 0;
+}
+
+fn rt_sb_put_byte(int $sb, int $b): int {
+    $rc = rt_sb_reserve($sb, 1);
+    if ($rc != 0) { return $rc; }
+    unsafe {
+        $len = u64_at($sb, 0);
+        $data = u64_at($sb, 2);
+        u8_set($data, $len, $b & 255);
+        u64_set($sb, 0, $len + 1);
+    }
+    return 0;
+}
+
+fn rt_sb_put_raw(int $sb, int $ptr, int $len): int {
+    if ($len < 0) { return -22; }
+    if ($len == 0) { return 0; }
+    $rc = rt_sb_reserve($sb, $len);
+    if ($rc != 0) { return $rc; }
+    unsafe {
+        $cur = u64_at($sb, 0);
+        $data = u64_at($sb, 2);
+        rt_memcpy($data + $cur, $ptr, $len);
+        u64_set($sb, 0, $cur + $len);
+    }
+    return 0;
+}
+
+fn rt_sb_put_lit(int $sb, string $lit): int {
+    return rt_sb_put_raw($sb, rt_lit_cstr($lit), strlen($lit));
+}
+
+fn rt_sb_put_str(int $sb, int $s): int {
+    if ($s == 0) { return 0; }
+    return rt_sb_put_raw($sb, rt_str_data($s), rt_str_len($s));
+}
+
+fn rt_sb_put_int(int $sb, int $n): int {
+    $tmp = rt_str_from_int($n);
+    if ($tmp == 0) { return -12; }
+    $rc = rt_sb_put_str($sb, $tmp);
+    rt_str_free($tmp);
+    return $rc;
+}
+
+// Allocate and return a NUL-terminated HolyPHP-ABI rt_str copy of the builder contents.
+fn rt_sb_finish(int $sb): int {
+    if ($sb == 0) { return 0; }
+    $len = 0;
+    $data = 0;
+    unsafe {
+        $len = u64_at($sb, 0);
+        $data = u64_at($sb, 2);
+    }
+    return rt_str_from_raw($data, $len);
+}

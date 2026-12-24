@@ -1,0 +1,420 @@
+// src/runtime/map.hphp — pure-HolyPHP open-addressing hash maps (zero libc).
+//
+// Two handle types (raw heap address as `int`, 0 on failure):
+//   - rt_imap_*: int64 key -> int64 value
+//   - rt_smap_*: rt_str handle key -> int64 value (FNV-1a-64 + byte equality)
+//
+// Map header (32 bytes = 4 u64s):
+//   +0  len    (live occupied entries)
+//   +8  used   (occupied + tombstone entries, drives rehash at 70% load)
+//   +16 cap    (power of 2, always >= 8)
+//   +24 slots  (pointer to array of 24-byte slots)
+//
+// Slot layout (24 bytes = 3 u64s):
+//   +0  tag    (0 = empty, 1 = occupied, 2 = tombstone)
+//   +8  key    (int64 for imap, rt_str handle for smap)
+//   +16 val    (int64 value)
+//
+// For smap, the map stores the key handle directly; caller owns key lifetime
+// while the key remains live in the map.
+//
+// Include graph: map.hphp -> str.hphp -> alloc.hphp -> linux_x86_64.hphp
+
+import "./str.hphp";
+
+class RtMap {
+    public const int HDR     = 32;
+    public const int SLOT    = 24;
+    public const int EMPTY   = 0;
+    public const int USED    = 1;
+    public const int TOMB    = 2;
+    public const int MIN_CAP = 8;
+}
+
+fn rt_map_next_pow2(int $n): int {
+    $c = RtMap::MIN_CAP;
+    while ($c < $n) {
+        $c = $c << 1;
+    }
+    return $c;
+}
+
+// SplitMix64 finalizer for well-distributed int64 hashes.
+fn rt_hash_i64(int $k): int {
+    $x = $k;
+    $x = ($x ^ (($x >> 30) & 0x3FFFFFFFF)) * -4658895280553007687; // 0xBF58476D1CE4E5B9
+    $x = ($x ^ (($x >> 27) & 0x1FFFFFFFFF)) * -7723592293110705685; // 0x94D049BB133111EB
+    $x = $x ^ (($x >> 31) & 0x1FFFFFFFF);
+    return $x;
+}
+
+// 64-bit FNV-1a over an rt_str handle's payload bytes.
+fn rt_hash_str(int $s): int {
+    $h = -3750763034362895579; // 0xCBF29CE484222325
+    $len = rt_str_len($s);
+    $i = 0;
+    unsafe {
+        while ($i < $len) {
+            $b = u8_at($s, 24 + $i);
+            $h = ($h ^ $b) * 1099511628211; // 0x100000001B3
+            $i = $i + 1;
+        }
+    }
+    return $h;
+}
+
+fn rt_map_alloc_raw(int $init_cap): int {
+    $cap = rt_map_next_pow2($init_cap);
+    $m = rt_alloc(RtMap::HDR);
+    if ($m == 0) { return 0; }
+    $slots = rt_calloc($cap * RtMap::SLOT);
+    if ($slots == 0) {
+        rt_free($m);
+        return 0;
+    }
+    unsafe {
+        u64_set($m, 0, 0);
+        u64_set($m, 1, 0);
+        u64_set($m, 2, $cap);
+        u64_set($m, 3, $slots);
+    }
+    return $m;
+}
+
+fn rt_map_len_raw(int $m): int {
+    if ($m == 0) { return 0; }
+    $n = 0;
+    unsafe { $n = u64_at($m, 0); }
+    return $n;
+}
+
+fn rt_map_free_raw(int $m): void {
+    if ($m == 0) { return; }
+    $slots = 0;
+    unsafe { $slots = u64_at($m, 3); }
+    if ($slots != 0) { rt_free($slots); }
+    rt_free($m);
+}
+
+// ---------- Int-keyed map (i64 -> i64) ----------
+
+fn rt_imap_new(int $init_cap): int {
+    return rt_map_alloc_raw($init_cap);
+}
+
+fn rt_imap_len(int $m): int {
+    return rt_map_len_raw($m);
+}
+
+fn rt_imap_free(int $m): void {
+    rt_map_free_raw($m);
+}
+
+fn rt_imap_rehash(int $m, int $new_cap): int {
+    $old_cap = 0;
+    $old_slots = 0;
+    unsafe {
+        $old_cap = u64_at($m, 2);
+        $old_slots = u64_at($m, 3);
+    }
+    $new_slots = rt_calloc($new_cap * RtMap::SLOT);
+    if ($new_slots == 0) { return -12; }
+    $mask = $new_cap - 1;
+    $len = 0;
+    $i = 0;
+    unsafe {
+        while ($i < $old_cap) {
+            $base = $i * 3;
+            $tag = u64_at($old_slots, $base);
+            if ($tag == RtMap::USED) {
+                $k = u64_at($old_slots, $base + 1);
+                $v = u64_at($old_slots, $base + 2);
+                $idx = rt_hash_i64($k) & $mask;
+                while (u64_at($new_slots, $idx * 3) == RtMap::USED) {
+                    $idx = ($idx + 1) & $mask;
+                }
+                $nb = $idx * 3;
+                u64_set($new_slots, $nb, RtMap::USED);
+                u64_set($new_slots, $nb + 1, $k);
+                u64_set($new_slots, $nb + 2, $v);
+                $len = $len + 1;
+            }
+            $i = $i + 1;
+        }
+        u64_set($m, 0, $len);
+        u64_set($m, 1, $len);
+        u64_set($m, 2, $new_cap);
+        u64_set($m, 3, $new_slots);
+    }
+    rt_free($old_slots);
+    return 0;
+}
+
+fn rt_imap_set(int $m, int $k, int $v): int {
+    if ($m == 0) { return -22; }
+    $used = 0;
+    $cap = 0;
+    unsafe {
+        $used = u64_at($m, 1);
+        $cap = u64_at($m, 2);
+    }
+    // Rehash at ~70% load (used * 10 >= cap * 7).
+    if ($used * 10 >= $cap * 7) {
+        $len = rt_map_len_raw($m);
+        $target = ($len * 2 >= $cap) ? ($cap << 1) : $cap;
+        $rc = rt_imap_rehash($m, $target);
+        if ($rc != 0) { return $rc; }
+        unsafe { $cap = u64_at($m, 2); }
+    }
+    $slots = 0;
+    $len = 0;
+    unsafe {
+        $len = u64_at($m, 0);
+        $used = u64_at($m, 1);
+        $slots = u64_at($m, 3);
+    }
+    $mask = $cap - 1;
+    $idx = rt_hash_i64($k) & $mask;
+    $first_tomb = -1;
+    unsafe {
+        while (true) {
+            $b = $idx * 3;
+            $tag = u64_at($slots, $b);
+            if ($tag == RtMap::EMPTY) {
+                $dst = ($first_tomb >= 0) ? $first_tomb : $idx;
+                $db = $dst * 3;
+                u64_set($slots, $db, RtMap::USED);
+                u64_set($slots, $db + 1, $k);
+                u64_set($slots, $db + 2, $v);
+                u64_set($m, 0, $len + 1);
+                if ($first_tomb < 0) {
+                    u64_set($m, 1, $used + 1);
+                }
+                return 0;
+            }
+            if ($tag == RtMap::USED && u64_at($slots, $b + 1) == $k) {
+                u64_set($slots, $b + 2, $v);
+                return 0;
+            }
+            if ($tag == RtMap::TOMB && $first_tomb < 0) {
+                $first_tomb = $idx;
+            }
+            $idx = ($idx + 1) & $mask;
+        }
+    }
+    return 0;
+}
+
+fn rt_imap_find(int $m, int $k): int {
+    if ($m == 0) { return -1; }
+    $cap = 0;
+    $slots = 0;
+    unsafe {
+        $cap = u64_at($m, 2);
+        $slots = u64_at($m, 3);
+    }
+    $mask = $cap - 1;
+    $idx = rt_hash_i64($k) & $mask;
+    $probes = 0;
+    unsafe {
+        while ($probes < $cap) {
+            $b = $idx * 3;
+            $tag = u64_at($slots, $b);
+            if ($tag == RtMap::EMPTY) { return -1; }
+            if ($tag == RtMap::USED && u64_at($slots, $b + 1) == $k) {
+                return $idx;
+            }
+            $idx = ($idx + 1) & $mask;
+            $probes = $probes + 1;
+        }
+    }
+    return -1;
+}
+
+fn rt_imap_has(int $m, int $k): bool {
+    return rt_imap_find($m, $k) >= 0;
+}
+
+fn rt_imap_get(int $m, int $k, int $dflt): int {
+    $idx = rt_imap_find($m, $k);
+    if ($idx < 0) { return $dflt; }
+    $val = $dflt;
+    unsafe {
+        $slots = u64_at($m, 3);
+        $val = u64_at($slots, $idx * 3 + 2);
+    }
+    return $val;
+}
+
+fn rt_imap_del(int $m, int $k): bool {
+    $idx = rt_imap_find($m, $k);
+    if ($idx < 0) { return false; }
+    unsafe {
+        $slots = u64_at($m, 3);
+        $len = u64_at($m, 0);
+        u64_set($slots, $idx * 3, RtMap::TOMB);
+        u64_set($m, 0, $len - 1);
+    }
+    return true;
+}
+
+// ---------- String-keyed map (rt_str handle -> i64) ----------
+
+fn rt_smap_new(int $init_cap): int {
+    return rt_map_alloc_raw($init_cap);
+}
+
+fn rt_smap_len(int $m): int {
+    return rt_map_len_raw($m);
+}
+
+fn rt_smap_free(int $m): void {
+    rt_map_free_raw($m);
+}
+
+fn rt_smap_rehash(int $m, int $new_cap): int {
+    $old_cap = 0;
+    $old_slots = 0;
+    unsafe {
+        $old_cap = u64_at($m, 2);
+        $old_slots = u64_at($m, 3);
+    }
+    $new_slots = rt_calloc($new_cap * RtMap::SLOT);
+    if ($new_slots == 0) { return -12; }
+    $mask = $new_cap - 1;
+    $len = 0;
+    $i = 0;
+    unsafe {
+        while ($i < $old_cap) {
+            $base = $i * 3;
+            $tag = u64_at($old_slots, $base);
+            if ($tag == RtMap::USED) {
+                $k = u64_at($old_slots, $base + 1);
+                $v = u64_at($old_slots, $base + 2);
+                $idx = rt_hash_str($k) & $mask;
+                while (u64_at($new_slots, $idx * 3) == RtMap::USED) {
+                    $idx = ($idx + 1) & $mask;
+                }
+                $nb = $idx * 3;
+                u64_set($new_slots, $nb, RtMap::USED);
+                u64_set($new_slots, $nb + 1, $k);
+                u64_set($new_slots, $nb + 2, $v);
+                $len = $len + 1;
+            }
+            $i = $i + 1;
+        }
+        u64_set($m, 0, $len);
+        u64_set($m, 1, $len);
+        u64_set($m, 2, $new_cap);
+        u64_set($m, 3, $new_slots);
+    }
+    rt_free($old_slots);
+    return 0;
+}
+
+fn rt_smap_set(int $m, int $kstr, int $v): int {
+    if ($m == 0 || $kstr == 0) { return -22; }
+    $used = 0;
+    $cap = 0;
+    unsafe {
+        $used = u64_at($m, 1);
+        $cap = u64_at($m, 2);
+    }
+    if ($used * 10 >= $cap * 7) {
+        $len = rt_map_len_raw($m);
+        $target = ($len * 2 >= $cap) ? ($cap << 1) : $cap;
+        $rc = rt_smap_rehash($m, $target);
+        if ($rc != 0) { return $rc; }
+        unsafe { $cap = u64_at($m, 2); }
+    }
+    $slots = 0;
+    $len = 0;
+    unsafe {
+        $len = u64_at($m, 0);
+        $used = u64_at($m, 1);
+        $slots = u64_at($m, 3);
+    }
+    $mask = $cap - 1;
+    $idx = rt_hash_str($kstr) & $mask;
+    $first_tomb = -1;
+    unsafe {
+        while (true) {
+            $b = $idx * 3;
+            $tag = u64_at($slots, $b);
+            if ($tag == RtMap::EMPTY) {
+                $dst = ($first_tomb >= 0) ? $first_tomb : $idx;
+                $db = $dst * 3;
+                u64_set($slots, $db, RtMap::USED);
+                u64_set($slots, $db + 1, $kstr);
+                u64_set($slots, $db + 2, $v);
+                u64_set($m, 0, $len + 1);
+                if ($first_tomb < 0) {
+                    u64_set($m, 1, $used + 1);
+                }
+                return 0;
+            }
+            if ($tag == RtMap::USED && rt_str_eq(u64_at($slots, $b + 1), $kstr) == 1) {
+                u64_set($slots, $b + 2, $v);
+                return 0;
+            }
+            if ($tag == RtMap::TOMB && $first_tomb < 0) {
+                $first_tomb = $idx;
+            }
+            $idx = ($idx + 1) & $mask;
+        }
+    }
+    return 0;
+}
+
+fn rt_smap_find(int $m, int $kstr): int {
+    if ($m == 0 || $kstr == 0) { return -1; }
+    $cap = 0;
+    $slots = 0;
+    unsafe {
+        $cap = u64_at($m, 2);
+        $slots = u64_at($m, 3);
+    }
+    $mask = $cap - 1;
+    $idx = rt_hash_str($kstr) & $mask;
+    $probes = 0;
+    unsafe {
+        while ($probes < $cap) {
+            $b = $idx * 3;
+            $tag = u64_at($slots, $b);
+            if ($tag == RtMap::EMPTY) { return -1; }
+            if ($tag == RtMap::USED && rt_str_eq(u64_at($slots, $b + 1), $kstr) == 1) {
+                return $idx;
+            }
+            $idx = ($idx + 1) & $mask;
+            $probes = $probes + 1;
+        }
+    }
+    return -1;
+}
+
+fn rt_smap_has(int $m, int $kstr): bool {
+    return rt_smap_find($m, $kstr) >= 0;
+}
+
+fn rt_smap_get(int $m, int $kstr, int $dflt): int {
+    $idx = rt_smap_find($m, $kstr);
+    if ($idx < 0) { return $dflt; }
+    $val = $dflt;
+    unsafe {
+        $slots = u64_at($m, 3);
+        $val = u64_at($slots, $idx * 3 + 2);
+    }
+    return $val;
+}
+
+fn rt_smap_del(int $m, int $kstr): bool {
+    $idx = rt_smap_find($m, $kstr);
+    if ($idx < 0) { return false; }
+    unsafe {
+        $slots = u64_at($m, 3);
+        $len = u64_at($m, 0);
+        u64_set($slots, $idx * 3, RtMap::TOMB);
+        u64_set($m, 0, $len - 1);
+    }
+    return true;
+}

@@ -316,6 +316,27 @@ fn load_find_project_root(string $start_dir): string {
     return proj_find_root($start_dir);
 }
 
+fn load_is_const_global_stmt(AstStmt $st): bool {
+    if ($st == null) { return false; }
+    $rhs: AstExpr = null;
+    if ($st->kind == ST_EXPR() && $st->expr != null && $st->expr->kind == EX_ASSIGN() &&
+        $st->expr->op != null && $st->expr->op->kind == TOK_ASSIGN() &&
+        $st->expr->left != null && $st->expr->left->kind == EX_VAR()) {
+        $rhs = $st->expr->right;
+    } elseif ($st->kind == ST_LET()) {
+        $rhs = $st->expr;
+    } else {
+        return false;
+    }
+    if ($rhs == null) { return false; }
+    if ($rhs->kind == EX_INT() || $rhs->kind == EX_BOOL()) { return true; }
+    if ($rhs->kind == EX_UN() && $rhs->op != null && $rhs->op->kind == TOK_MINUS() &&
+        $rhs->operand != null && $rhs->operand->kind == EX_INT()) {
+        return true;
+    }
+    return false;
+}
+
 // Load entry_path and all transitive imports, merging into a single flat AstProgram.
 fn load_program(string $entry_path): AstProgram {
     global $g_load_last_files;
@@ -333,16 +354,29 @@ fn load_program(string $entry_path): AstProgram {
     }
 
     $whole = ast_program_new($entry_path);
+    $whole->stmts = [];
     for ($i = 0; $i < $np; $i++) {
         $p = $ctx->programs[$i];
         $nd = count($p->decls);
         for ($k = 0; $k < $nd; $k++) {
             array_push($whole->decls, $p->decls[$k]);
         }
+        if ($i < $np - 1) {
+            $ns = count($p->stmts);
+            for ($si = 0; $si < $ns; $si++) {
+                $st = $p->stmts[$si];
+                if (load_is_const_global_stmt($st)) {
+                    array_push($whole->stmts, $st);
+                }
+            }
+        }
     }
     // Root file is the last program pushed (dependencies come first).
     $root = $ctx->programs[$np - 1];
-    $whole->stmts = $root->stmts;
+    $nrs = count($root->stmts);
+    for ($si = 0; $si < $nrs; $si++) {
+        array_push($whole->stmts, $root->stmts[$si]);
+    }
     $whole->enforce_memory_safety = $root->enforce_memory_safety;
     return $whole;
 }

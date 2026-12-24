@@ -8,6 +8,8 @@
 
 import "./io.hphp";
 import "./vec.hphp";
+import "./map.hphp";
+import "./sb.hphp";
 
 fn kernel_main(): int {
     if (rt_init() != 0) { return 1; }
@@ -133,5 +135,87 @@ fn kernel_main(): int {
     if (rt_file_write_all(rt_lit_cstr("/tmp/hphp_rt_selftest_big.txt"), rt_str_data($big), 20000) != 0) { return 25; }
     $bb = rt_file_read_all(rt_lit_cstr("/tmp/hphp_rt_selftest_big.txt"));
     if (rt_str_len($bb) != 20000 || rt_str_eq($bb, $big) != 1) { return 26; }
+    rt_str_free($big); rt_str_free($bb);
+
+    // Int-keyed HashMap (resize across 200 entries, overwrite, delete, tombstones)
+    $im = rt_imap_new(8);
+    if ($im == 0 || rt_imap_len($im) != 0) { return 27; }
+    $i = 0;
+    while ($i < 200) {
+        if (rt_imap_set($im, $i * 7 - 50, $i * 11) != 0) { return 28; }
+        $i = $i + 1;
+    }
+    if (rt_imap_len($im) != 200) { return 29; }
+    $i = 0;
+    while ($i < 200) {
+        $k = $i * 7 - 50;
+        if (!rt_imap_has($im, $k) || rt_imap_get($im, $k, -1) != $i * 11) { return 30; }
+        $i = $i + 1;
+    }
+    if (rt_imap_set($im, 7 - 50, 9999) != 0 || rt_imap_get($im, 7 - 50, -1) != 9999 || rt_imap_len($im) != 200) { return 31; }
+    $i = 0;
+    while ($i < 100) {
+        if (!rt_imap_del($im, $i * 7 - 50)) { return 32; }
+        $i = $i + 1;
+    }
+    if (rt_imap_len($im) != 100) { return 33; }
+    if (rt_imap_has($im, 7 - 50) || rt_imap_get($im, 7 - 50, -7) != -7) { return 34; }
+    if (rt_imap_del($im, 7 - 50)) { return 35; }
+    // Re-insert over tombstones
+    $i = 0;
+    while ($i < 100) {
+        if (rt_imap_set($im, $i * 7 - 50, $i + 500) != 0) { return 36; }
+        $i = $i + 1;
+    }
+    if (rt_imap_len($im) != 200 || rt_imap_get($im, 7 - 50, -1) != 501) { return 37; }
+    rt_imap_free($im);
+
+    // String-keyed HashMap (40 keys across resizes, overwrite, delete)
+    $sm = rt_smap_new(8);
+    if ($sm == 0 || rt_smap_len($sm) != 0) { return 38; }
+    $k_prefix = rt_str_from_lit("key_");
+    $i = 0;
+    while ($i < 40) {
+        $kn = rt_str_from_int($i);
+        $ks = rt_str_concat($k_prefix, $kn);
+        rt_str_free($kn);
+        if (rt_smap_set($sm, $ks, $i * 10 - 15) != 0) { return 39; }
+        $i = $i + 1;
+    }
+    if (rt_smap_len($sm) != 40) { return 40; }
+    $probe = rt_str_from_lit("key_17");
+    if (!rt_smap_has($sm, $probe) || rt_smap_get($sm, $probe, -999) != 155) { return 41; }
+    if (rt_smap_set($sm, $probe, -123) != 0 || rt_smap_get($sm, $probe, 0) != -123 || rt_smap_len($sm) != 40) { return 43; }
+    if (!rt_smap_del($sm, $probe) || rt_smap_has($sm, $probe) || rt_smap_len($sm) != 39) { return 44; }
+    rt_str_free($probe);
+    rt_str_free($k_prefix);
+    rt_smap_free($sm);
+
+    // StringBuilder (put_lit, put_byte, put_int incl. INT64_MIN, put_str, >8KB growth, finish, reset)
+    $sb = rt_sb_new(0);
+    if ($sb == 0 || rt_sb_len($sb) != 0) { return 45; }
+    if (rt_sb_put_lit($sb, "val=") != 0) { return 46; }
+    if (rt_sb_put_int($sb, 0) != 0 || rt_sb_put_byte($sb, 44) != 0) { return 47; }
+    if (rt_sb_put_int($sb, -42) != 0 || rt_sb_put_byte($sb, 44) != 0) { return 48; }
+    if (rt_sb_put_int($sb, 123) != 0 || rt_sb_put_byte($sb, 44) != 0) { return 49; }
+    if (rt_sb_put_int($sb, -9223372036854775807 - 1) != 0) { return 50; }
+    $s_exp = rt_str_from_lit("val=0,-42,123,-9223372036854775808");
+    $s_got = rt_sb_finish($sb);
+    if (rt_str_eq($s_got, $s_exp) != 1 || rt_str_len($s_got) != rt_str_len($s_exp)) { return 51; }
+    rt_str_free($s_exp);
+    rt_sb_reset($sb);
+    if (rt_sb_len($sb) != 0) { return 52; }
+    if (rt_sb_put_str($sb, $s_got) != 0) { return 53; }
+    $i = 0;
+    while ($i < 9000) {
+        if (rt_sb_put_byte($sb, 65 + ($i % 26)) != 0) { return 54; }
+        $i = $i + 1;
+    }
+    $s_big = rt_sb_finish($sb);
+    if (rt_str_len($s_big) != rt_str_len($s_got) + 9000) { return 55; }
+    rt_str_free($s_got);
+    rt_str_free($s_big);
+    rt_sb_free($sb);
+
     return 42;
 }

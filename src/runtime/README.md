@@ -11,8 +11,9 @@ linux_x86_64.hphp   syscall numbers, flags, errno, sys_* wrappers        (leaf)
 alloc.hphp          rt_init/alloc/realloc/calloc/free + memcpy/memset/memcmp
       ^
 str.hphp            HolyPHP-ABI strings            vec.hphp   growable i64 vector
-      ^
-io.hphp             console + whole-file I/O
+      ^                                                  ^
+io.hphp             console + whole-file I/O       map.hphp   i64 / rt_str hash maps
+                                                   sb.hphp    growable StringBuilder
 selftest.hphp       end-to-end check (exit code 42 = pass)
 ```
 
@@ -34,7 +35,7 @@ Verify: `hphp build --freestanding src/runtime/selftest.hphp -o /tmp/st && /tmp/
 
 | Constraint | Consequence |
 |---|---|
-| Loader keeps only the **root** file's top-level statements (`load_program`: `$whole->stmts = $root->stmts`) | Imported modules cannot declare globals; constants are `const` classes, allocator state lives in a control page at fixed address `RtHeap::STATE_ADDR` (`rt_init()` maps it, idempotent). `rt_g_get/rt_g_set` are the only accessors. |
+| Constant globals in imported files are merged into the root program (`load_program()` preserves `load_is_const_global_stmt()` entries) | `alloc.hphp` still keeps its state page at `RtHeap::STATE_ADDR` for now; future cleanup can move it to real `.bss` globals. |
 | `int / int` lowers to **f64 division** (`hpbi_intdiv` is unsupported too) | No integer `/` anywhere; `rt_str_from_int` uses `%` + multiply-by-inverse-of-5. Use shifts and `%`. |
 | Parameters are immutable | Copy to a local before mutating. |
 | `u8_at`… are *unsafe functions* | Wrapped in `unsafe { }` blocks. |
@@ -66,13 +67,14 @@ tails are split into free blocks. No coalescing (documented non-goal for now).
 * `alloc.hphp`: `rt_init rt_alloc rt_calloc rt_realloc rt_free rt_usable rt_memcpy rt_memmove rt_memset rt_memcmp rt_heap_mapped rt_heap_live` (+ internals `rt_g_*`, `rt_class_*`, `rt_carve`, ...).
 * `str.hphp`: `rt_str_alloc rt_str_from_raw rt_str_from_lit rt_str_from_cstr rt_str_from_int rt_str_len rt_str_cap rt_str_data rt_str_set_len rt_str_concat rt_str_eq rt_str_cmp rt_str_substr rt_str_indexof rt_str_free rt_cstr_len rt_lit_cstr`.
 * `vec.hphp`: `rt_vec_new rt_vec_len rt_vec_cap rt_vec_data rt_vec_reserve rt_vec_push rt_vec_pop rt_vec_get rt_vec_set rt_vec_free`.
+* `map.hphp`: `rt_imap_{new,len,set,get,has,del,free}` (`i64 -> i64`) and `rt_smap_{new,len,set,get,has,del,free}` (`rt_str handle -> i64`, open-addressing, power-of-2 capacity, 70% load rehash, tombstones).
+* `sb.hphp`: `rt_sb_{new,len,cap,reset,reserve,put_byte,put_raw,put_lit,put_str,put_int,finish,free}` (growable byte buffer producing NUL-terminated HolyPHP-ABI `rt_str` handles).
 * `io.hphp`: `rt_write_fd rt_print_raw rt_eprint_raw rt_print_lit rt_println_lit rt_eprint_lit rt_eprintln_lit rt_print_str rt_println_str rt_print_int rt_println_int rt_file_write_all rt_file_read_all rt_exit`.
 
 ## Roadmap — replacing `libhphp_rt.a`
 
-1. **Done**: syscalls, allocator, ABI strings, i64 vectors, console/file I/O.
-2. Loader: merge constant top-level globals from imported files (then drop the control
-   page in favour of real `.bss` globals) and add integer `/` (`idiv`) to freestanding lowering.
+1. **Done**: syscalls, allocator, ABI strings, i64 vectors, open-addressing hash maps (`map.hphp`), StringBuilder (`sb.hphp`), console/file I/O, imported const globals in `loader.hphp`.
+2. Drop the allocator control page in favour of real `.bss` globals now that imported const globals work.
 3. Compiler-emitted runtime calls (`hp_str_*`, `hp_arr_*`, `hp_alloc`) re-pointed at
    `rt_*`: string concat/compare/hash (FNV-1a lazy hash at +16), typed arrays, maps.
 4. Refcounting + cycle collector in HolyPHP (rc field at +20 is already honoured).

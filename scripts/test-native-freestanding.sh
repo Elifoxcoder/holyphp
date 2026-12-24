@@ -583,4 +583,39 @@ if [ -f "$root/src/runtime/selftest.hphp" ]; then
     rm -f /tmp/hphp_rt_selftest_*.txt
 fi
 
+# Imported constant-initialized globals preserved by load_program().
+cat > "$tmp/imp_globals_lib.hphp" <<'PHP'
+$g_imp_base: int = 40;
+$g_imp_acc: int = 0;
+
+fn imp_add(int $n): void {
+    global $g_imp_acc;
+    $g_imp_acc = $g_imp_acc + $n;
+}
+
+fn imp_total(): int {
+    global $g_imp_base, $g_imp_acc;
+    return $g_imp_base + $g_imp_acc;
+}
+PHP
+cat > "$tmp/imported_global_test.hphp" <<'PHP'
+import "./imp_globals_lib.hphp";
+
+fn kernel_main(): int {
+    imp_add(2);
+    return imp_total();
+}
+PHP
+"$compiler" build "$tmp/imported_global_test.hphp" --freestanding -o "$tmp/imported_global_test"
+if readelf -lW "$tmp/imported_global_test" | grep -Eq 'INTERP|DYNAMIC'; then
+    echo "unexpected dynamic runtime in imported_global_test" >&2
+    exit 1
+fi
+test -z "$(nm -u "$tmp/imported_global_test")"
+set +e
+"$tmp/imported_global_test"
+rc_imp=$?
+set -e
+test "$rc_imp" -eq 42
+
 echo "native freestanding tests passed"
