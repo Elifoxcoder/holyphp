@@ -141,6 +141,7 @@ class HtmlLayout {
 
     /** Lay out a whole document against a viewport. */
     pub function run(HNode $root): Box {
+        if ($this->th == null) { $this->th = html_theme_dark(); }
         $st = style_root($this->th);
         $st->font = $this->fonts->get($st->family, $st->fontPx, $st->bold, $st->italic);
         $st->display = "block";

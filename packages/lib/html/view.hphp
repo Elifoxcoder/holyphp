@@ -78,7 +78,7 @@ class HtmlView {
         $this->cv = $cv;
         $this->w = $w;
         $this->h = $h;
-        $this->th = $th;
+        $this->th = ($th != null) ? $th : html_theme_dark();
         $this->fonts = new FontCache();
         $this->hs = new HState();
         $this->hs->vw = $w;
@@ -91,6 +91,7 @@ class HtmlView {
     pub function load(string $html, string $css) {
         $this->doc = html_parse($html);
         $this->sheet = new CssSheet();
+        if ($this->th == null) { $this->th = html_theme_dark(); }
         css_add($this->sheet, style_default_css($this->th), $this->w);
         css_add($this->sheet, $css, $this->w);
         array_splice($this->sheets, 0, count($this->sheets));

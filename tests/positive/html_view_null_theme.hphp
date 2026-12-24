@@ -1,0 +1,12 @@
+<?php
+declare(enforce_memory_safety=1);
+import "html";
+
+let $v = new HtmlView(0, 60, 40, null);
+$v->load("<b>Hi</b>", "");
+$v->paint();
+if ($v->th == null) { exit(1); }
+if ($v->paints != 1 || $v->relayouts != 1) { exit(2); }
+let $css = style_default_css(null);
+if (strlen($css) == 0) { exit(3); }
+println("html_view_null_theme ok");

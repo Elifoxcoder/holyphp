@@ -396,11 +396,12 @@ function style_reset_dims(Style $s) {
 
 /** The style of the root: the theme, not the initial values. */
 function style_root(HtmlTheme $th): Style {
+    $theme = ($th != null) ? $th : html_theme_dark();
     $s = style_new();
     $s->bg = -1;
-    $s->fg = $th->text;
-    $s->family = $th->family;
-    $s->fontPx = $th->fontPx;
+    $s->fg = $theme->text;
+    $s->family = $theme->family;
+    $s->fontPx = $theme->fontPx;
     $s->radius = 0;
     return $s;
 }
@@ -546,6 +547,7 @@ function side_num(string $name): int {
  *  place that knows what `border` means and one place that knows what
  *  `border-top-width` means. */
 function style_apply(Style $st, string $p, string $v, HtmlTheme $th) {
+    $theme = ($th != null) ? $th : html_theme_dark();
     $val = trim($v);
     if ($val == "inherit" || $val == "initial" || $val == "unset") { return; }
     $em = $st->fontPx;
@@ -705,9 +707,9 @@ function style_apply(Style $st, string $p, string $v, HtmlTheme $th) {
 
     /* ---- text ---- */
     if ($p == "font-family") {
-        $f = token_at(tokens($val), 0, $th->family);
-        if (strtolower($f) == "monospace") { $f = $th->mono; }
-        if (strtolower($f) == "sans-serif" || strtolower($f) == "system-ui") { $f = $th->family; }
+        $f = token_at(tokens($val), 0, $theme->family);
+        if (strtolower($f) == "monospace") { $f = $theme->mono; }
+        if (strtolower($f) == "sans-serif" || strtolower($f) == "system-ui") { $f = $theme->family; }
         $st->family = $f;
         return;
     }
@@ -760,8 +762,8 @@ function style_apply(Style $st, string $p, string $v, HtmlTheme $th) {
             }
             /* the size first: the shorthand's line-height is a multiple
              * OF THAT SIZE, so resolving it earlier would use the old one */
-            style_apply($st, "font-size", $size, $th);
-            if ($lh != "") { style_apply($st, "line-height", $lh, $th); }
+            style_apply($st, "font-size", $size, $theme);
+            if ($lh != "") { style_apply($st, "line-height", $lh, $theme); }
             $i = $i + 1;
         }
         while ($i < count($t)) {
@@ -772,7 +774,7 @@ function style_apply(Style $st, string $p, string $v, HtmlTheme $th) {
             $i = $i + 1;
         }
         if ($family != "") {
-            if (strtolower($family) == "monospace") { $family = $th->mono; }
+            if (strtolower($family) == "monospace") { $family = $theme->mono; }
             $st->family = $family;
         }
         return;
@@ -976,6 +978,7 @@ function style_compute(HNode $n, [CssSheet] $sheets, HState $hs, Style $parent,
 //  one less thing to keep in sync: what it says is what the cascade does.
 
 function style_default_css(HtmlTheme $th): string {
+    $theme = ($th != null) ? $th : html_theme_dark();
     return "
 * { box-sizing: border-box; }
 /* A window is not a document: the root fills the viewport and clips, the
@@ -999,19 +1002,19 @@ a { color: #4daafc; cursor: pointer; }
 a:hover { text-decoration: underline; }
 b, strong, th { font-weight: bold; }
 i, em, cite { font-style: italic; }
-code, kbd, samp, pre { font-family: " . $th->mono . ", monospace; }
+code, kbd, samp, pre { font-family: " . $theme->mono . ", monospace; }
 pre { white-space: pre; margin: 0; }
-hr { height: 1px; border-top: 1px solid " . color_hex($th->border) . "; margin: 8px 0; }
-button { padding: 3px 10px; border: 1px solid " . color_hex($th->border) . ";
-         background-color: " . color_hex($th->elevated) . "; color: " . color_hex($th->text) . ";
-         cursor: pointer; font-family: \"" . $th->family . "\"; }
-button:hover { background-color: " . color_hex($th->surface) . "; }
-button.primary { background-color: " . color_hex($th->accent) . "; color: " . color_hex($th->onAccent) . ";
-                 border-color: " . color_hex($th->accent) . "; }
-input, select, textarea { padding: 2px 6px; border: 1px solid " . color_hex($th->border) . ";
-                          background-color: " . color_hex($th->bg) . ";
-                          color: " . color_hex($th->text) . "; cursor: text; }
-input:focus, textarea:focus { border-color: " . color_hex($th->accent) . "; }
+hr { height: 1px; border-top: 1px solid " . color_hex($theme->border) . "; margin: 8px 0; }
+button { padding: 3px 10px; border: 1px solid " . color_hex($theme->border) . ";
+         background-color: " . color_hex($theme->elevated) . "; color: " . color_hex($theme->text) . ";
+         cursor: pointer; font-family: \"" . $theme->family . "\"; }
+button:hover { background-color: " . color_hex($theme->surface) . "; }
+button.primary { background-color: " . color_hex($theme->accent) . "; color: " . color_hex($theme->onAccent) . ";
+                 border-color: " . color_hex($theme->accent) . "; }
+input, select, textarea { padding: 2px 6px; border: 1px solid " . color_hex($theme->border) . ";
+                          background-color: " . color_hex($theme->bg) . ";
+                          color: " . color_hex($theme->text) . "; cursor: text; }
+input:focus, textarea:focus { border-color: " . color_hex($theme->accent) . "; }
 table { margin: 0; }
 th { text-align: left; }
 ";
