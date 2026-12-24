@@ -115,3 +115,78 @@ fn backend_link_exe(IrModule $mod, string $obj_path, string $exe_path, string $r
     }
     return file_exists($exe_path);
 }
+
+// Linux x86-64 entry point. The kernel enters with a 16-byte aligned stack.
+// kernel_main returns an exit status using the normal integer calling convention.
+fn backend_add_linux_start(EncTextOut $out): void {
+    $out->code->align_to(16);
+    $start = $out->code->len();
+    $out->code->put_u8(232); // call rel32
+    enc_add_reloc($out->relocs, $out->code->len(), "hpu_kernel_main", x86_rel_plt32(), -4);
+    $out->code->put_u32_le(0);
+    $out->code->put_u8(72); $out->code->put_u8(137); $out->code->put_u8(199); // mov rdi, rax
+    $out->code->put_u8(184); $out->code->put_u32_le(60); // Linux exit
+    $out->code->put_u8(15); $out->code->put_u8(5); // syscall
+    $out->code->put_u8(15); $out->code->put_u8(11); // ud2 if exit returns
+    $sym = new EncFuncSym();
+    $sym->name = "_start";
+    $sym->offset = $start;
+    $sym->size = $out->code->len() - $start;
+    $sym->is_exported = true;
+    array_push($out->func_syms, $sym);
+}
+
+// Refuse to link an object that still needs the hosted runtime or libc.
+fn backend_bare_symbols_ok(X86Module $xmod, EncTextOut $out): bool {
+    $defined = [];
+    $found_entry = false;
+    for ($i = 0; $i < count($out->func_syms); $i++) {
+        $sym = $out->func_syms[$i];
+        $defined["s:" . $sym->name] = true;
+        if ($sym->name === "hpu_kernel_main") { $found_entry = true; }
+    }
+    for ($i = 0; $i < count($xmod->data_items); $i++) {
+        $defined["s:" . $xmod->data_items[$i]->sym] = true;
+    }
+    if (!$found_entry) {
+        util_eprintln("hphp: freestanding build requires kernel_main");
+        return false;
+    }
+    for ($i = 0; $i < count($out->relocs); $i++) {
+        $sym = $out->relocs[$i]->sym;
+        if (!array_key_exists("s:" . $sym, $defined)) {
+            util_eprintln("hphp: freestanding build requires unsupported runtime symbol " . $sym);
+            return false;
+        }
+    }
+    for ($i = 0; $i < count($xmod->data_relocs); $i++) {
+        $sym = $xmod->data_relocs[$i]->sym;
+        if (!array_key_exists("s:" . $sym, $defined)) {
+            util_eprintln("hphp: freestanding build requires unsupported data symbol " . $sym);
+            return false;
+        }
+    }
+    return true;
+}
+
+fn backend_link_linux_bare(string $obj_path, string $exe_path): bool {
+    $cmd = util_shell_quote(backend_find_ld()) . " -m elf_x86_64 -static --no-undefined -e _start -o "
+        . util_shell_quote($exe_path) . " " . util_shell_quote($obj_path);
+    $res = util_exec_capture($cmd, ".");
+    if (intval($res["code"]) != 0) {
+        util_eprint(strval($res["stderr"]));
+        return false;
+    }
+    return file_exists($exe_path);
+}
+
+fn backend_compile_linux_bare(IrModule $mod, string $obj_path, int $opt_level): bool {
+    $xmod = isel_module($mod, $opt_level);
+    ra_allocate_module($xmod, $opt_level);
+    $out = enc_module($xmod);
+    backend_add_linux_start($out);
+    $ok = backend_bare_symbols_ok($xmod, $out);
+    if ($ok) { $ok = elf_write_object($xmod, $out, $obj_path); }
+    $out->code->dispose();
+    return $ok;
+}

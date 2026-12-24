@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- The self-hosted compiler can build restricted Linux x86-64 programs with `build --freestanding` without linking the C runtime or libc.
+
 - The C freestanding backend checks supported integer `//@ in` and `//@ out` contracts and rejects unproved obligations.
 
 ## 2.4.0 — 2026-12-20

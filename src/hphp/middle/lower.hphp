@@ -73,6 +73,7 @@ class LowerClassInfo {
 }
 
 class LowerCtx {
+    public bool $bare;
     public bool $terminated;
     public bool $in_closure;
     public bool $in_try_helper;
@@ -101,6 +102,7 @@ class LowerCtx {
     public int $dep_bits;
 
     public function __construct() {
+        $this->bare = false;
         $this->terminated = false;
         $this->in_closure = false;
         $this->in_try_helper = false;
@@ -703,6 +705,7 @@ fn lower_emit_call_flags(LowerCtx $c, int $ret_ty, string $sym, array $args, arr
 }
 
 fn lower_emit_cleanup_mark(LowerCtx $c): int {
+    if ($c->bare) { return -1; }
     global $g_lower_cur_fn;
     $dst = ir_func_new_vreg($g_lower_cur_fn, ir_ty_ptr());
     $ins = ir_inst_new(ir_op_cleanup_mark(), ir_ty_ptr(), $dst);
@@ -6154,9 +6157,14 @@ fn lower_emit_entry_main(LowerCtx $c): void {
 }
 
 fn lower_program(AstProgram $prog): IrModule {
+    return lower_program_mode($prog, false);
+}
+
+fn lower_program_mode(AstProgram $prog, bool $bare): IrModule {
     $mod = ir_module_new();
     lower_globals_init($prog, $mod);
     $c = new LowerCtx();
+    $c->bare = $bare;
     $c->enforce_memory_safety = $prog->enforce_memory_safety;
 
     // 0. Detach all AstFn->body arrays so AstExpr->target_fn / AstClass->methods edges
@@ -6239,8 +6247,10 @@ fn lower_program(AstProgram $prog): IrModule {
     lower_emit_all_closures($c);
 
     // 6. Emit hp_main and exported main(argc, argv)
-    lower_emit_hp_main($c);
-    lower_emit_entry_main($c);
+    if (!$bare) {
+        lower_emit_hp_main($c);
+        lower_emit_entry_main($c);
+    }
 
     // 7. Flush buffered IR tables onto $mod, restore detached AST bodies, compute CFG & deps
     lower_flush_module_buffers($mod);

@@ -30,6 +30,7 @@ class CliArgs {
     public string $cmd;
     public string $file;
     public string $outname;
+    public bool $freestanding;
     public bool $gui;
     public bool $emit_asm;
     public int $opt_override;    // -1 = unset, 0..3 = explicit
@@ -46,6 +47,7 @@ class CliArgs {
         $this->cmd = "";
         $this->file = "";
         $this->outname = "";
+        $this->freestanding = false;
         $this->gui = false;
         $this->emit_asm = false;
         $this->opt_override = -1;
@@ -224,6 +226,7 @@ fn cli_help_topics(string $topic): string {
             . "  -O1                                 Basic IR optimizations\n"
             . "  -O2, --release                      Full optimizations (default)\n"
             . "  -o <path>                           Output executable path\n"
+            . "  --freestanding                      Build a Linux x86-64 executable without libc (build)\n"
             . "  --no-cache                          Bypass content-hash build cache\n"
             . "  --verbose                           Print cache hits/misses and linker command\n"
             . "  --time                              Print per-phase compilation timings to stderr\n"
@@ -1145,6 +1148,7 @@ fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string]
         $ca->outname = $arg_list[$idx + 1];
         return 2;
     }
+    if ($a === "--freestanding" && $ca->cmd === "build") { $ca->freestanding = true; return 1; }
     if ($a === "--gui") { $ca->gui = true; return 1; }
     if ($a === "-O0" || $a === "--debug") { $ca->opt_override = 0; return 1; }
     if ($a === "-O1") { $ca->opt_override = 1; return 1; }
@@ -1341,6 +1345,7 @@ fn cli_dispatch_project_cmd(string $cmd, [string] $rest, string $compiler_exe, i
 }
 
 fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTimings $tm): int {
+    if ($ca->freestanding) { return cli_build_freestanding($ca, $prog); }
     $dev = ($ca->cmd === "dev");
     $opt_level = cli_opt_level($dev, $ca->opt_override);
     $verbose = $ca->verbose || strlen(getenv("HPHP_VERBOSE")) > 0;
@@ -1619,4 +1624,51 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     }
 
     return cli_finish(cli_run_build_or_exec($ca, $prog, $compiler_exe, $tm));
+}
+
+fn cli_build_freestanding(CliArgs $ca, AstProgram $prog): int {
+    if ($ca->gui || count($prog->stmts) != 0) {
+        util_eprintln("hphp: freestanding build requires function declarations only");
+        return 1;
+    }
+    $found = false;
+    for ($i = 0; $i < count($prog->decls); $i++) {
+        $d: AstDecl = $prog->decls[$i];
+        if ($d->kind != DK_FN() || $d->fn_decl == null) {
+            util_eprintln("hphp: freestanding build supports free functions only");
+            return 1;
+        }
+        $fn: AstFn = $d->fn_decl;
+        if ($fn->name === "kernel_main") {
+            $found = true;
+            if (count($fn->params) != 0 || $fn->ret == null || $fn->ret->kind != TY_INT()) {
+                util_eprintln("hphp: kernel_main must have signature fn kernel_main(): int");
+                return 1;
+            }
+        }
+    }
+    if (!$found) {
+        util_eprintln("hphp: freestanding build requires fn kernel_main(): int");
+        return 1;
+    }
+    $mod = lower_program_mode($prog, true);
+    $opt_level = cli_opt_level(false, $ca->opt_override);
+    opt_module($mod, $opt_level);
+    $exepath = cli_resolve_exepath($ca->file, $ca->outname);
+    $dir = util_path_join(cli_work_dir(), "bare_" . cli_build_tag());
+    if (!util_mkdir_p($dir)) {
+        util_eprintln("hphp: cannot create freestanding build directory");
+        return 1;
+    }
+    $obj = util_path_join($dir, "prog.o");
+    $tmp = util_path_join($dir, "prog.out");
+    $ok = backend_compile_linux_bare($mod, $obj, $opt_level);
+    if ($ok) { $ok = backend_link_linux_bare($obj, $tmp); }
+    if ($ok) { $ok = cache_move_exe($tmp, $exepath); }
+    if (file_exists($obj)) { unlink($obj); }
+    if (file_exists($tmp)) { unlink($tmp); }
+    if (is_dir($dir)) { rmdir($dir); }
+    if (!$ok) { util_eprintln("hphp: freestanding build failed"); return 1; }
+    util_eprintln("hphp: built " . $exepath);
+    return 0;
 }
