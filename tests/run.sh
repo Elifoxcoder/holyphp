@@ -69,9 +69,17 @@ EOF
     asan_findings=0
 fi
 
-HPHP=${HPHP:-./hphp.exe}
+if [ -z "${HPHP:-}" ]; then
+    for cand in ./build/hphp-native-v3 ./build/hphp-native-v2 ./build/hphp-selfhost ./build/hphp ./hphp.exe ./hphp; do
+        if [ -x "$cand" ]; then
+            HPHP="$cand"
+            break
+        fi
+    done
+    HPHP=${HPHP:-./build/hphp-native-v3}
+fi
 [ -x "$HPHP" ] || [ -x "${HPHP%.exe}" ] || {
-    echo "run.sh: no compiler at $HPHP (build it with scripts/build.sh)"
+    echo "run.sh: no compiler at $HPHP (build it with scripts/build-selfhost.sh or scripts/build.sh)"
     exit 1
 }
 

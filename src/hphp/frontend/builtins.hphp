@@ -933,6 +933,7 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add_syscall($r, "linux_syscall5", 5);
     bi_add_syscall($r, "linux_syscall6", 6);
     bi_add($r, "str_data_ptr", BI_SHAPE_STR1(), $t_int, true, false, "core");
+    bi_add($r, "hval_pack", BI_SHAPE_MISC(), $t_mix, true, false, "core");
     bi_add($r, "wrmsr", BI_SHAPE_MISC(), $t_void, true, false, "core");
     bi_add($r, "asm", BI_SHAPE_MISC(), $t_void, true, false, "core");
     bi_add($r, "Ok", BI_SHAPE_MISC(), $t_mix, false, false, "core");

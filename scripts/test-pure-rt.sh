@@ -49,6 +49,23 @@ check_match() {
 
 check_match "hello" "$root/tests/positive/hello.hphp"
 check_match "concat_many" "$root/tests/positive/concat_many.hphp"
+check_match "if_else_scalar_locals" "$root/tests/positive/if_else_scalar_locals.hphp"
+check_match "string_index_compare" "$root/tests/positive/string_index_compare.hphp"
+
+# Pure-rt dynamic mixed ops + core builtins (hval_pack 16-byte returns).
+cat > "$tmp/pure_dyn.hphp" <<'PHP'
+<?php
+$g_dyn = 10;
+$g_dyn = $g_dyn + 32;
+println($g_dyn);
+$msg = "hello world";
+println(strlen($msg));
+println(intdiv(84, 2));
+if ($g_dyn > 40 && $g_dyn === 42) {
+    println("dyn ok");
+}
+PHP
+check_match "pure_dyn" "$tmp/pure_dyn.hphp"
 
 # Pure-rt comprehensive scalar/string/loop/global/exit test.
 cat > "$tmp/pure_smoke.hphp" <<'PHP'

@@ -2334,6 +2334,15 @@ fn isel_lower_block(IrFunc $fn, IrBlock $ib, X86Func $xf, IselCtx $c, X86Block $
             else { isel_emit_cmp_or_conv_fast($c, $xb, $ins); }
         } else if ($op == 87) {
             isel_emit_cmp_or_conv_fast($c, $xb, $ins);
+        } else if ($op == 116) {
+            $dst_lo = iarr_get($c->lo_map, $ins->dst);
+            $dst_hi = iarr_get($c->hi_map, $ins->dst);
+            $va = iarr_get($c->lo_map, $ins->a);
+            $vb = iarr_get($c->lo_map, $ins->b);
+            x86_emit_rr($xb, 1, 10, $va);
+            x86_emit_rr($xb, 1, 11, $vb);
+            x86_emit_rr($xb, 1, $dst_lo, 10);
+            x86_emit_rr($xb, 1, $dst_hi, 11);
         } else if ($op == 81) {
             if (iarr_get($c->blk_has_phi, $ins->target) != 0) {
                 isel_emit_phi_copies($fn, $xf, $c, $xb, $bi, $ins->target);

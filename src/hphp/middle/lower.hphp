@@ -3194,6 +3194,12 @@ fn lower_builtin_syscall(LowerCtx $c, string $name, array $args, AstType $ret): 
         $iv = lower_emit_un($c, ir_op_copy(), ir_ty_i64(), $g);
         return lower_coerce_val($c, lower_val($iv, ir_ty_i64()), ast_ty_int(), $ret);
     }
+    if ($name === "hval_pack" && $na == 2) {
+        $tv = lower_expr($c, $args[0]);
+        $vv = lower_expr($c, $args[1]);
+        $dst = lower_emit_bin($c, ir_op_hval_pack(), ir_ty_hval(), $tv->vreg, $vv->vreg);
+        return lower_val($dst, ir_ty_hval());
+    }
     $nsys = -1;
     for ($k = 0; $k <= 6; $k++) {
         if ($name === "linux_syscall" . $k) { $nsys = $k; }

@@ -449,3 +449,120 @@ export fn hp_str_char_at(int $s, int $idx): int {
     if ($pos < 0 || $pos >= $len) { return rt_str_alloc(0); }
     return rt_str_from_raw(rt_str_data($s) + $pos, 1);
 }
+
+// ---------------------------------------------------------------- dynamic hval ops (16-byte {tag, val} return)
+
+fn hp_pack_hv(int $tag, int $val): mixed {
+    $r: mixed = null;
+    unsafe { $r = hval_pack($tag, $val); }
+    return $r;
+}
+
+export fn hp_assign_hval(int $slot_ptr, int $ntag, int $nval, int $keep): mixed {
+    if ($keep != 0) {
+        hp_val_rc_inc($ntag, $nval);
+    }
+    $otag = 0;
+    $oval = 0;
+    unsafe {
+        $otag = u64_at($slot_ptr, 0);
+        $oval = u64_at($slot_ptr, 1);
+        u64_set($slot_ptr, 0, $ntag);
+        u64_set($slot_ptr, 1, $nval);
+    }
+    hp_val_rc_dec($otag, $oval);
+    return hp_pack_hv($ntag, $nval);
+}
+
+export fn hp_arg_keep_hval(int $tag, int $val, int $keep): mixed {
+    if ($keep != 0) {
+        hp_val_rc_inc($tag, $val);
+    }
+    return hp_pack_hv($tag, $val);
+}
+
+export fn hp_add(int $lt, int $lv, int $rt, int $rv): mixed {
+    $a = hp_val_to_int_rt($lt, $lv);
+    $b = hp_val_to_int_rt($rt, $rv);
+    return hp_pack_hv(HpTag::INT_T, $a + $b);
+}
+
+export fn hp_gt(int $lt, int $lv, int $rt, int $rv): int {
+    if ($lt == HpTag::STR_T && $rt == HpTag::STR_T) {
+        return (rt_str_cmp($lv, $rv) > 0) ? 1 : 0;
+    }
+    return (hp_val_to_int_rt($lt, $lv) > hp_val_to_int_rt($rt, $rv)) ? 1 : 0;
+}
+
+export fn hp_lt(int $lt, int $lv, int $rt, int $rv): int {
+    if ($lt == HpTag::STR_T && $rt == HpTag::STR_T) {
+        return (rt_str_cmp($lv, $rv) < 0) ? 1 : 0;
+    }
+    return (hp_val_to_int_rt($lt, $lv) < hp_val_to_int_rt($rt, $rv)) ? 1 : 0;
+}
+
+export fn hp_ge(int $lt, int $lv, int $rt, int $rv): int {
+    if ($lt == HpTag::STR_T && $rt == HpTag::STR_T) {
+        return (rt_str_cmp($lv, $rv) >= 0) ? 1 : 0;
+    }
+    return (hp_val_to_int_rt($lt, $lv) >= hp_val_to_int_rt($rt, $rv)) ? 1 : 0;
+}
+
+export fn hp_ident_eq(int $lt, int $lv, int $rt, int $rv): int {
+    if ($lt != $rt) { return 0; }
+    if ($lt == HpTag::NULL_T) { return 1; }
+    if ($lt == HpTag::STR_T) { return hp_str_eq($lv, $rv); }
+    return ($lv == $rv) ? 1 : 0;
+}
+
+// ---------------------------------------------------------------- core hpbi_* builtins
+
+export fn hpbi_print_color(int $tag, int $val, int $ct, int $cv): mixed {
+    hp_echo($tag, $val);
+    return hp_pack_hv(HpTag::NULL_T, 0);
+}
+
+export fn hpbi_println_color(int $tag, int $val, int $ct, int $cv): mixed {
+    global $g_hp_last_nl;
+    hp_echo($tag, $val);
+    $g_hp_last_nl = 0;
+    hp_echo_newline();
+    return hp_pack_hv(HpTag::NULL_T, 0);
+}
+
+export fn hpbi_strlen(int $tag, int $val): mixed {
+    $s = hp_val_to_str($tag, $val);
+    $n = rt_str_len($s);
+    hp_val_rc_dec(HpTag::STR_T, $s);
+    return hp_pack_hv(HpTag::INT_T, $n);
+}
+
+export fn hpbi_intdiv(int $lt, int $lv, int $rt, int $rv): mixed {
+    $a = hp_val_to_int_rt($lt, $lv);
+    $b = hp_val_to_int_rt($rt, $rv);
+    if ($b == 0) {
+        hp_throw_str(rt_lit_cstr("Division by zero"));
+    }
+    $q = $a / $b;
+    return hp_pack_hv(HpTag::INT_T, $q);
+}
+
+export fn hpbi_live_bytes(): mixed {
+    return hp_pack_hv(HpTag::INT_T, rt_heap_live());
+}
+
+export fn hpbi_hrtime(int $tag, int $val): mixed {
+    $ts = rt_alloc(16);
+    if ($ts == 0) {
+        return hp_pack_hv(HpTag::INT_T, 0);
+    }
+    sys_clock_gettime(1, $ts); // CLOCK_MONOTONIC
+    $sec = 0;
+    $nsec = 0;
+    unsafe {
+        $sec = u64_at($ts, 0);
+        $nsec = u64_at($ts, 1);
+    }
+    rt_free($ts);
+    return hp_pack_hv(HpTag::INT_T, $sec * 1000000000 + $nsec);
+}

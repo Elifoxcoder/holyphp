@@ -192,6 +192,7 @@ fn ir_op_pause(): int       { return 112; }
 fn ir_op_nop(): int         { return 113; }
 fn ir_op_wbinvd(): int      { return 114; }
 fn ir_op_syscall(): int     { return 115; } /* args = [nr, a1..aN] (N<=6), dst = i64 result */
+fn ir_op_hval_pack(): int   { return 116; } /* (a=tag:i64, b=val:i64) -> hval */
 
 /* Call / instruction flag bits */
 fn ir_flag_none(): int        { return 0; }
@@ -337,6 +338,7 @@ fn ir_op_name(int $op): string {
     if ($op == 113) { return "nop"; }
     if ($op == 114) { return "wbinvd"; }
     if ($op == 115) { return "syscall"; }
+    if ($op == 116) { return "hval.pack"; }
     return "op?" . $op;
 }
 
