@@ -21,6 +21,9 @@ static void hp_sock_graceful_close(hp_sock s);
 #include <pthread.h>
 #include <sys/mman.h>
 #include <sched.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -158,11 +161,13 @@ static hval hp_stream_socket_server_impl(hval addr, int reuseport) {
         setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&yes, sizeof yes);
         {
             const char *re = getenv("HPHP_RCVBUF");
+            if (!re || !*re) re = getenv("HPHP_SOCKET_RCVBUF");
             int rcvbuf = (re && *re) ? atoi(re) : 16384;
             if (rcvbuf > 0)
                 setsockopt(s, SOL_SOCKET, SO_RCVBUF,
                            (const char *)&rcvbuf, sizeof rcvbuf);
             const char *se = getenv("HPHP_SNDBUF");
+            if (!se || !*se) se = getenv("HPHP_SOCKET_SNDBUF");
             int sndbuf = (se && *se) ? atoi(se) : 0;
             if (sndbuf > 0)
                 setsockopt(s, SOL_SOCKET, SO_SNDBUF,
@@ -512,8 +517,11 @@ static _Thread_local int g_epfd = -1;
 #define HP_UR_KIND_READ   6
 #define HP_UR_KIND_WAKE   7
 #define HP_UR_KIND_CANCEL 8
+#define HP_UR_KIND_CMD    9
 #define HP_UR_WAKE_UD(r)  (((uint64_t)(r) << 8) | HP_UR_KIND_WAKE)
 #define HP_UR_OP_POLL_ADD 6
+#define HP_UR_OP_URING_CMD 46
+#define HP_UR_SOCKET_OP_SETSOCKOPT 3
 #define HP_UR_POLL_ADD_MULTI 1
 #define HP_UR_POLLRDHUP 0x2000U
 /* Bound app dispatch per poll round by default (tunable via HPHP_ANSWER_BUDGET). */
@@ -550,7 +558,7 @@ static _Thread_local int g_epfd = -1;
 
 /* io_uring ABI bits used by the direct-descriptor path. */
 #define HP_UR_IOSQE_FIXED_FILE    (1U << 0)
-#define HP_UR_IOSQE_IO_HARDLINK  (1U << 4)
+#define HP_UR_IOSQE_IO_HARDLINK   (1U << 3)
 #define HP_UR_IOSQE_BUFFER_SELECT (1U << 5)
 #define HP_UR_IOSQE_CQE_SKIP_SUCCESS (1U << 6)
 #define HP_UR_ACCEPT_MULTISHOT    (1U << 0)
@@ -709,8 +717,17 @@ static struct hp_urchunk *hp_ur_chunk_alloc(void) {
     return (struct hp_urchunk *)malloc(sizeof *c +
         (hp_diag_enabled() ? sizeof(uint64_t) : 0));
 }
+#define HP_UR_CAP_ARENA_BASE (SIZE_MAX - 64u)
+static inline void hp_ur_release_chunk_buf(char *data, size_t cap) {
+    if (cap == SIZE_MAX) return;
+    if (__builtin_expect(cap >= HP_UR_CAP_ARENA_BASE, 1)) {
+        hp_resp_buf_release_arena(data, 0, (int8_t)(cap - HP_UR_CAP_ARENA_BASE));
+    } else {
+        hp_resp_buf_release_arena(data, cap, -1);
+    }
+}
 static void hp_ur_chunk_release(struct hp_urchunk *c) {
-    hp_resp_buf_release(c->data, c->cap);
+    hp_ur_release_chunk_buf(c->data, c->cap);
     if (g_chunk_spare_n < 4096) {
         c->next = g_chunk_spare;
         g_chunk_spare = c;
@@ -757,6 +774,8 @@ struct hp_urfds {
     unsigned int rdispatch:1;             /* already added to this poll's app-ready list */
     unsigned int rdispatch_valid:1;       /* distinguishes a fresh connection from pass bit 0 */
     unsigned int rpoll:1;                 /* direct socket uses poll + one-shot receive */
+    unsigned int need_qa:1;               /* delayed >=40ms: self-heal TCP_QUICKACK=0 on next send */
+    unsigned int qa_healed:1;             /* already self-healed TCP_QUICKACK=0 on this connection */
 };
 _Static_assert(sizeof(struct hp_urfds) <= 48,
                "per-connection runtime state must stay <= 48 bytes");
@@ -783,7 +802,11 @@ static _Thread_local int hp_ur_ready_dedupe = 0;
 static _Thread_local int hp_ur_defer_all = 1;
 static _Thread_local int hp_ur_force_enter = 0;
 static _Thread_local int hp_ur_epoll_batch_us = 0;
-static _Thread_local uint32_t hp_ur_cq_budget = 0;
+static _Thread_local int hp_ur_self_heal_qa = -1;
+static _Thread_local int hp_ur_uring_cmd_ok = 1;
+static _Thread_local uint32_t hp_ur_qa_pass_budget = 0;
+static const int hp_ur_zero_opt = 0;
+static _Thread_local uint32_t hp_ur_cq_budget = 4096U;
 static _Thread_local int hp_ur_ring0_wait = 1;
 static _Thread_local int hp_ur_ring0_busy_aware = 1;
 static _Thread_local int hp_ur_sq_flush_getevents = 0;
@@ -845,6 +868,7 @@ struct hp_uring_ring {
     volatile uint32_t *sq_head, *sq_tail, *cq_head, *cq_tail;
     volatile uint32_t *sq_flags;
     uint32_t sqtail, sq_pushed, sq_head_cached, cqhead, sqmask, cqmask, cq_entries;
+    uint32_t sync_sub;    /* SEND/CLOSE SQEs queued since last enter (deducted from CQ ready) */
     struct hp_urfds *dirs;
     uint32_t dircap;
     struct hp_uring_buf_ring *pbuf;
@@ -1398,11 +1422,11 @@ static void hp_ur_answerq_skip_dead_head(void) {
 }
 
 /* Adaptive FIFO->LIFO SLO salvage head quota under overload:
- *   - Sub-overload shallow queue (<35ms & len<=1024): 50% FIFO head drain
- *   - Genuine overload (>=35ms or len>1024):
- *       [0..399ms]:    0 head (100% LIFO DelACK shield for fresh <35ms reads)
- *       [400..950ms]:  25% FIFO head (salvage below 500ms p95 / 1000ms p99)
- *       (950ms..8s):   min(8, max(1, budget/16)) trickle (uncork oldest)
+ *   - Sub-overload shallow queue (<35ms && len<=1024): 50% FIFO head drain
+ *   - Overload (>=35ms || len>1024):
+ *       [0..349ms]:    0 head (100% LIFO DelACK shield for fresh <35ms reads)
+ *       [350..950ms]:  50% FIFO head (salvage before 500ms p95 / 1000ms p99)
+ *       (950ms..8s):   clamp(budget/8, 4, 24) uncork (prevents multi-sec tail)
  *       [8s..24s):     50% FIFO head (deep-age protection)
  *       >=24s:         100% FIFO head (hard anti-timeout guarantee, err < 1%) */
 static uint32_t hp_ur_slo_head_quota(uint32_t now_ms, uint32_t budget) {
@@ -1426,6 +1450,7 @@ static uint32_t hp_ur_slo_head_quota(uint32_t now_ms, uint32_t budget) {
         uint32_t trickle = budget >> 4;
         if (trickle < 1U) trickle = 1U;
         if (trickle > 8U) trickle = 8U;
+        if (trickle > budget) trickle = budget;
         return trickle;
     }
     if (oldest_age >= 400U) {
@@ -1459,6 +1484,12 @@ static bool hp_ur_dispatch_one_answer(HpFdList *in, struct hp_ur_answer_ent ent)
         }
     }
     if (!st->rready || st->closeafter) return false;
+    /* Self-heal TCP_QUICKACK=0 at most once per connection for isolated
+     * delayed-ACK stalls (40..199ms while not in sustained overload). */
+    uint32_t age = hp_ur_pass_ms - ent.queued_ms;
+    if (age >= 40U && age < 200U && st->direct && !st->qa_healed &&
+        hp_ur_answerq_len() <= 2048U)
+        st->need_qa = 1;
     if (hp_ur_ready_dedupe) {
         st->rdispatch = hp_ur_ready_bit;
         st->rdispatch_valid = 1;
@@ -1498,14 +1529,19 @@ static uint32_t hp_ur_dispatch_answerq_oldest(HpFdList *in, uint32_t limit) {
     return dispatched;
 }
 
-static uint32_t hp_ur_dispatch_answerq(HpFdList *in, bool allow_lifo) {
+static uint32_t hp_ur_dispatch_answerq(HpFdList *in, bool allow_lifo,
+                                       bool head_salvaged) {
     if (!hp_fdlist_has(in) || !hp_ur_answer_budget ||
         hp_ur_answerq_head == hp_ur_answerq_tail)
         return 0;
     if (!hp_ur_slo_salvage || !allow_lifo)
         return hp_ur_dispatch_answerq_oldest(in, hp_ur_answer_budget);
+    hp_ur_answerq_skip_dead_head();
+    uint32_t qlen = hp_ur_answerq_len();
+    if (!qlen) return 0;
     uint32_t dispatched = 0;
-    uint32_t hq = hp_ur_slo_head_quota(hp_ur_pass_ms, hp_ur_answer_budget);
+    uint32_t hq = head_salvaged
+        ? 0U : hp_ur_slo_head_quota(hp_ur_pass_ms, hp_ur_answer_budget);
     /* (A) DelACK shield: serve fresh <35ms tail arrivals up to budget - hq */
     uint32_t tail_budget = hp_ur_answer_budget > hq ? hp_ur_answer_budget - hq : 0;
     while (hp_ur_answerq_head != hp_ur_answerq_tail &&
@@ -1518,6 +1554,16 @@ static uint32_t hp_ur_dispatch_answerq(HpFdList *in, bool allow_lifo) {
         if (hp_ur_dispatch_one_answer(in, ent)) {
             dispatched++;
             tail_budget--;
+        }
+    }
+    /* Sub-overload shallow queue (<35ms && qlen<=1024): drain remainder FIFO. */
+    if (hp_ur_answer_budget && hp_ur_answerq_head != hp_ur_answerq_tail &&
+        qlen <= 1024U) {
+        struct hp_ur_answer_ent *h =
+            &hp_ur_answerq[hp_ur_answerq_head & (hp_ur_answerq_cap - 1)];
+        if (hp_ur_pass_ms - h->queued_ms < 35U) {
+            dispatched += hp_ur_dispatch_answerq_oldest(in, hp_ur_answer_budget);
+            return dispatched;
         }
     }
     /* (B) Guaranteed head salvage / uncork / deep-age quota */
@@ -1562,11 +1608,11 @@ static int hp_ur_close_slot(uint32_t idx, uint64_t ud) {
     s.fd = 0;
     s.file_index = idx + 1;
     s.user_data = ud;
-    if (hp_ur_sq_push(&s)) return 1;
+    if (hp_ur_sq_push(&s)) { hp_ur_cur->sync_sub++; return 1; }
     hp_st[HP_ST_ARM_FAIL]++;
     long pend = (long)(hp_ur_sqtail - hp_ur_cur->sq_pushed);
     hp_ur_enter(pend, 0, 0);
-    if (hp_ur_sq_push(&s)) return 1;
+    if (hp_ur_sq_push(&s)) { hp_ur_cur->sync_sub++; return 1; }
     /* Last resort: clear the registered slot synchronously. */
     int nfd = -1;
     struct hp_uring_files_update up;
@@ -1628,6 +1674,7 @@ static int hp_ur_close_poll_slot(hp_sock fd, struct hp_urfds *st) {
     s.file_index = (uint32_t)st->diridx + 1;
     s.user_data = hp_ur_ud(st, fd, HP_UR_KIND_CLOSE);
     if (!hp_ur_sq_push(&s)) return -1;
+    hp_ur_cur->sync_sub++;
     return 1;
 }
 
@@ -2260,10 +2307,35 @@ static inline void hp_ur_pbuf_return_lazy(uint32_t bid) {
     hp_ur_buf_add_lazy(hp_ur_pbuf_data(bid), hp_ur_pbuf_blen, (uint16_t)bid);
 }
 
-static void hp_ur_pbuf_return(uint32_t bid) {
-    if (!hp_ur_pbuf || bid >= hp_ur_pbuf_n) return;
-    hp_ur_buf_add_lazy(hp_ur_pbuf_data(bid), hp_ur_pbuf_blen, (uint16_t)bid);
-    hp_ur_pbuf_publish(hp_ur_cur);
+static void *hp_ur_mmap_thp(size_t bytes, bool collapse) {
+#if defined(__linux__) && defined(MAP_ANONYMOUS)
+    const size_t align = (size_t)2u << 20;
+    size_t sz = (bytes + (align - 1u)) & ~(align - 1u);
+    char *raw = (char *)mmap(NULL, sz + align, PROT_READ | PROT_WRITE,
+                             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (raw == MAP_FAILED) return NULL;
+    uintptr_t p = (uintptr_t)raw;
+    uintptr_t aligned = (p + (align - 1u)) & ~(uintptr_t)(align - 1u);
+    size_t head = (size_t)(aligned - p);
+    size_t tail = align - head;
+    if (head) munmap(raw, head);
+    if (tail) munmap((char *)(aligned + sz), tail);
+    char *res = (char *)aligned;
+#ifdef MADV_HUGEPAGE
+    (void)madvise(res, sz, MADV_HUGEPAGE);
+#endif
+    if (collapse) {
+        for (size_t off = 0; off < sz; off += 4096u) res[off] = 0;
+#ifndef HP_UR_MADV_COLLAPSE
+#define HP_UR_MADV_COLLAPSE 25
+#endif
+        (void)madvise(res, sz, HP_UR_MADV_COLLAPSE);
+    }
+    return res;
+#else
+    (void)bytes; (void)collapse;
+    return NULL;
+#endif
 }
 
 static bool hp_uring_pbuf_setup(void) {
@@ -2279,7 +2351,7 @@ static bool hp_uring_pbuf_setup(void) {
     size_t ring_sz = (size_t)n * sizeof(struct hp_uring_buf);
     ring_sz = (ring_sz + 4095) & ~(size_t)4095;
     size_t blen = hp_ur_rlen();
-    size_t stride = (offsetof(hstr, data) + blen + 1 + 15) & ~(size_t)15;
+    size_t stride = (offsetof(hstr, data) + blen + 1 + 63) & ~(size_t)63;
     const char *compat = getenv("HPHP_PBUF_COMPAT");
     const char *mmap_env = getenv("HPHP_PBUF_MMAP");
     int allow_mmap = !(mmap_env && mmap_env[0] == '0');
@@ -2349,7 +2421,13 @@ static bool hp_uring_pbuf_setup(void) {
         ring = um;
     }
 
-    char *mem = (char *)malloc((size_t)n * stride);
+    size_t pbuf_mem_sz = (size_t)n * stride;
+    int pbuf_ri = (int)(hp_ur_cur - &hp_ur_rings[0]);
+    bool pbuf_precollapse = (pbuf_ri >= 0 && pbuf_ri < 5);
+    char *mem = (pbuf_mem_sz >= ((size_t)2u << 20))
+        ? (char *)hp_ur_mmap_thp(pbuf_mem_sz, pbuf_precollapse)
+        : NULL;
+    if (!mem) mem = (char *)malloc(pbuf_mem_sz);
     if (!mem) {
         munmap(ring, ring_sz);
         return false;
@@ -2421,7 +2499,11 @@ static bool hp_uring_direct_setup(void) {
                     ri, errno, strerror(errno));
             break;
         }
-        hp_ur_dirs = (struct hp_urfds *)calloc(n, sizeof *hp_ur_dirs);
+        size_t dirs_sz = (size_t)n * sizeof *hp_ur_dirs;
+        hp_ur_dirs = (dirs_sz >= ((size_t)2u << 20))
+            ? (struct hp_urfds *)hp_ur_mmap_thp(dirs_sz, ri < 5)
+            : NULL;
+        if (!hp_ur_dirs) hp_ur_dirs = (struct hp_urfds *)calloc(n, sizeof *hp_ur_dirs);
         if (!hp_ur_dirs) break;
         hp_ur_dircap = n;
         if (hp_diag_enabled()) {
@@ -2522,15 +2604,17 @@ static int hp_uring_maybe_setup(void) {
     return hp_ur_st == 1;
 }
 
-/* Queue one SQE. As in Rust's push helper, flush a full SQ before giving up;
- * only a kernel that still cannot consume it parks the fd for a later retry. */
-static bool hp_ur_sq_push(struct hp_uring_sqe *fill) {
-    struct hp_uring_ring *rg = hp_ur_cur;
+/* Reserve the next SQE slot directly inside rg->sqes without a 64B stack copy.
+ * Caller fills the returned SQE and commits via hp_ur_sq_commit(rg, idx). */
+static inline struct hp_uring_sqe *hp_ur_sq_slot(struct hp_uring_ring *rg, uint32_t *out_idx) {
     uint32_t tail = rg->sqtail;
     uint32_t cap = rg->sqmask + 1U;
-    if (tail - rg->sq_head_cached >= cap) {
+    if (__builtin_expect(tail - rg->sq_head_cached >= cap, 0)) {
         rg->sq_head_cached = __atomic_load_n(rg->sq_head, __ATOMIC_ACQUIRE);
         if (tail - rg->sq_head_cached >= cap) {
+            struct hp_uring_ring *saved = hp_ur_cur;
+            hp_ur_cur = rg;
+            hp_ur_pbuf_publish(rg);
             for (int tries = 0; tries < 1000 &&
                  tail - rg->sq_head_cached >= cap; tries++) {
                 long pending = (long)(tail - rg->sq_pushed);
@@ -2545,21 +2629,35 @@ static bool hp_ur_sq_push(struct hp_uring_sqe *fill) {
                 tail = rg->sqtail;
                 rg->sq_head_cached = __atomic_load_n(rg->sq_head, __ATOMIC_ACQUIRE);
             }
+            hp_ur_cur = saved;
+            if (tail - rg->sq_head_cached >= cap) {
+                hp_st[HP_ST_SQE_PARK]++;
+                return NULL;
+            }
         }
     }
-    if (tail - rg->sq_head_cached >= cap) {
-        hp_st[HP_ST_SQE_PARK]++;
-        return false;   /* no slot: the fd is parked in the retry ring */
-    }
     uint32_t idx = tail & rg->sqmask;
-    struct hp_uring_sqe *slot = (struct hp_uring_sqe *)
-        (rg->sqes + (size_t)idx * sizeof(struct hp_uring_sqe));
-    *slot = *fill;
-    if (!rg->no_sqarray && rg->sqarr) rg->sqarr[idx] = idx;
-    rg->sqtail = tail + 1U;
-    if (rg->sqpoll)
+    *out_idx = idx;
+    return (struct hp_uring_sqe *)(rg->sqes + (size_t)idx * sizeof(struct hp_uring_sqe));
+}
+
+static inline void hp_ur_sq_commit(struct hp_uring_ring *rg, uint32_t idx) {
+    if (__builtin_expect(!rg->no_sqarray && rg->sqarr, 0)) rg->sqarr[idx] = idx;
+    rg->sqtail++;
+    if (__builtin_expect(rg->sqpoll != 0, 0))
         __atomic_store_n(rg->sq_tail, rg->sqtail, __ATOMIC_RELEASE);
     hp_st[HP_ST_SQE_PUSH]++;
+}
+
+/* Queue one SQE. As in Rust's push helper, flush a full SQ before giving up;
+ * only a kernel that still cannot consume it parks the fd for a later retry. */
+static bool hp_ur_sq_push(struct hp_uring_sqe *fill) {
+    struct hp_uring_ring *rg = hp_ur_cur;
+    uint32_t idx = 0;
+    struct hp_uring_sqe *slot = hp_ur_sq_slot(rg, &idx);
+    if (__builtin_expect(!slot, 0)) return false;
+    *slot = *fill;
+    hp_ur_sq_commit(rg, idx);
     return true;
 }
 
@@ -3002,28 +3100,82 @@ static void hp_ur_arm_all_accepts(void) {
     hp_ur_cur = &hp_ur_rings[0];
 }
 
-static bool hp_ur_arm_send_head(hp_sock fd) {
-    hp_ur_use_ring(fd);
-    struct hp_urfds *st = hp_ur_st_of(fd);
-    if (!st || st->sarmed || !st->shead) return false;
-    struct hp_urchunk *c = st->shead;
-    struct hp_uring_sqe s;
-    memset(&s, 0, sizeof s);
-    s.opcode = HP_UR_OP_SEND;
-    hp_st[HP_ST_ARM_SEND]++;
-    if (st->direct) {
-        s.flags = HP_UR_IOSQE_FIXED_FILE;
-        s.fd = st->diridx;
-    } else {
-        s.fd = (int)fd;
+/* Self-healing TCP_QUICKACK=0 on direct descriptors via Linux 6.7+
+ * IORING_OP_URING_CMD (SOCKET_URING_OP_SETSOCKOPT) with CQE_SKIP_SUCCESS.
+ * Re-arms delayed-ACK suppression after >=35ms response stalls without
+ * needing a real fd or generating CQEs on success. */
+static void hp_ur_queue_quickack_off(struct hp_uring_ring *rg,
+                                     struct hp_urfds *st, hp_sock fd) {
+#if defined(TCP_QUICKACK) && defined(IPPROTO_TCP)
+    if (hp_ur_self_heal_qa < 0) {
+        const char *e = getenv("HPHP_SELF_HEAL_QA");
+        hp_ur_self_heal_qa = !(e && e[0] == '0');
     }
-    s.addr = (uint64_t)(uintptr_t)(c->data + c->off);
-    s.len = (uint32_t)(c->len - c->off);
-    s.rw_flags = MSG_NOSIGNAL;
-    s.user_data = hp_ur_ud(st, fd, HP_UR_KIND_SEND);
-    if (!hp_ur_sq_push(&s)) { hp_st[HP_ST_ARM_FAIL]++; hp_ur_retfd(fd); return false; }
+    if (!hp_ur_self_heal_qa || !hp_ur_uring_cmd_ok || !st->direct ||
+        st->qa_healed || !hp_ur_qa_pass_budget)
+        return;
+    uint32_t idx = 0;
+    struct hp_uring_sqe *s = hp_ur_sq_slot(rg, &idx);
+    if (!s) return;
+    memset(s, 0, sizeof *s);
+    s->opcode = HP_UR_OP_URING_CMD;
+    s->flags = HP_UR_IOSQE_FIXED_FILE | HP_UR_IOSQE_CQE_SKIP_SUCCESS;
+    s->fd = st->diridx;
+    /* uapi io_uring_sqe offsets: cmd_op@8, level@16, optname@20, optlen@44, optval@48 */
+    s->off = (uint64_t)HP_UR_SOCKET_OP_SETSOCKOPT;
+    s->addr = (uint64_t)(uint32_t)IPPROTO_TCP |
+              ((uint64_t)(uint32_t)TCP_QUICKACK << 32);
+    s->user_data = hp_ur_ud(st, fd, HP_UR_KIND_CMD);
+    s->file_index = (uint32_t)sizeof(hp_ur_zero_opt);
+    s->pad[0] = (uint64_t)(uintptr_t)&hp_ur_zero_opt;
+    hp_ur_sq_commit(rg, idx);
+    st->qa_healed = 1;
+    hp_ur_qa_pass_budget--;
+#else
+    (void)rg; (void)st; (void)fd;
+#endif
+}
+
+static inline bool hp_ur_arm_send_head_st(struct hp_uring_ring *rg,
+                                          struct hp_urfds *st, hp_sock fd) {
+    if (__builtin_expect(!st || st->sarmed || !st->shead, 0)) return false;
+    struct hp_urchunk *c = st->shead;
+    hp_st[HP_ST_ARM_SEND]++;
+    uint32_t idx = 0;
+    struct hp_uring_sqe *s = hp_ur_sq_slot(rg, &idx);
+    if (__builtin_expect(!s, 0)) {
+        hp_st[HP_ST_ARM_FAIL]++;
+        hp_ur_retfd(fd);
+        return false;
+    }
+    memset(s, 0, sizeof *s);
+    s->opcode = HP_UR_OP_SEND;
+    if (__builtin_expect(st->direct != 0, 1)) {
+        s->flags = HP_UR_IOSQE_FIXED_FILE;
+        s->fd = st->diridx;
+    } else {
+        s->fd = (int)fd;
+    }
+    s->addr = (uint64_t)(uintptr_t)(c->data + c->off);
+    s->len = (uint32_t)(c->len - c->off);
+    s->rw_flags = MSG_NOSIGNAL;
+    s->user_data = hp_ur_ud(st, fd, HP_UR_KIND_SEND);
+    hp_ur_sq_commit(rg, idx);
+    rg->sync_sub++;
     st->sarmed = 1;
+    if (__builtin_expect(st->need_qa != 0, 0)) {
+        st->need_qa = 0;
+        hp_ur_queue_quickack_off(rg, st, fd);
+    }
     return true;
+}
+
+static bool hp_ur_arm_send_head(hp_sock fd) {
+    int r = hp_ur_ring_of(fd);
+    struct hp_uring_ring *rg = &hp_ur_rings[r < 0 ? 0 : r];
+    hp_ur_cur = rg;
+    struct hp_urfds *st = hp_ur_st_of(fd);
+    return hp_ur_arm_send_head_st(rg, st, fd);
 }
 
 /* Track a fresh connection: arm a ring recv. When the SQ ring is full the fd
@@ -3062,46 +3214,80 @@ static bool hp_uring_add_conn(hp_sock fd) {
     return hp_uring_arm_recv(fd, hp_ur_rlen());
 }
 
+/* Fused direct-descriptor lookup: resolves both ring and hp_urfds in one
+ * bounds check without separate hp_ur_ring_of() + hp_ur_st_of() calls. */
+static inline struct hp_urfds *hp_ur_lookup_ring_st(hp_sock fd,
+                                                    struct hp_uring_ring **out_rg) {
+    if (__builtin_expect(hp_ur_direct == 1 && fd >= (hp_sock)HP_UR_HANDLE_BASE, 1)) {
+        uint32_t off = (uint32_t)(fd - (hp_sock)HP_UR_HANDLE_BASE);
+        uint32_t r = off >> 16;
+        uint32_t slot = off & (HP_UR_SLOTS_PER_RING - 1U);
+        if (__builtin_expect(r < (uint32_t)hp_ur_nrings, 1)) {
+            struct hp_uring_ring *rg = &hp_ur_rings[r];
+            *out_rg = rg;
+            return __builtin_expect(rg->dirs && slot < rg->dircap, 1)
+                ? &rg->dirs[slot] : NULL;
+        }
+    }
+    *out_rg = &hp_ur_rings[0];
+    return hp_ur_st_of(fd);
+}
+
 /* Queue a response whose buffer the runtime already owns (stream_send_sb):
  * like hp_uring_send2, but there is nothing to copy -- the malloc'd builder
  * buffer becomes the chunk. -2 on a fatal path, buffer freed. */
 static int64_t hp_uring_send_owned(hp_sock fd, char *buf, size_t off, size_t len, size_t cap) {
-    struct hp_urfds *st = hp_ur_st_of(fd);
-    if (!st || st->reof) { hp_resp_buf_release(buf, cap); return -2; }
-    if (st->squeued >= 64) {                       /* a stalled peer */
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
+    if (__builtin_expect(!st || st->reof, 0)) { hp_ur_release_chunk_buf(buf, cap); return -2; }
+    if (__builtin_expect(st->squeued >= 64, 0)) {   /* a stalled peer */
         st->reof = 1;
-        hp_resp_buf_release(buf, cap);
+        hp_ur_release_chunk_buf(buf, cap);
         return -2;
     }
     struct hp_urchunk *c = hp_ur_chunk_alloc();
-    if (!c) { hp_resp_buf_release(buf, cap); st->reof = 1; hp_ur_drop_send_chain(st); return -2; }
+    if (__builtin_expect(!c, 0)) { hp_ur_release_chunk_buf(buf, cap); st->reof = 1; hp_ur_drop_send_chain(st); return -2; }
     c->data = buf; c->off = off; c->len = len; c->cap = cap; c->next = NULL;
-    uint64_t *queued_ns = hp_ur_chunk_diag_ns(c);
-    if (queued_ns) *queued_ns = hp_diag_now_ns();
+    if (__builtin_expect(hp_diag_enabled(), 0)) {
+        uint64_t *queued_ns = hp_ur_chunk_diag_ns(c);
+        if (queued_ns) *queued_ns = hp_diag_now_ns();
+    }
     if (st->stail) st->stail->next = c; else st->shead = c;
     st->stail = c;
     st->squeued++;
-    if (!st->sarmed) hp_ur_arm_send_head(fd);
+    if (__builtin_expect(!st->sarmed, 1)) hp_ur_arm_send_head_st(rg, st, fd);
     return (int64_t)(len - off);
 }
 
 /* Queue a response for the ring: the bytes are copied into the chunk so the
- * caller's hstr can be freed while the send is still in flight. The full
- * length is claimed as sent (so write_response's bookkeeping matches the
- * sync contract) and the flush happens on the next poll cycle's enter.
- * -2 on a fatal path (no ring slot, OOM, stalled peer) so the caller's close
- * path cleans up, exactly like the synchronous contract. */
+ * caller's hstr can be freed while the send is still in flight. Immortal
+ * single-string literals (b->len == 0 && a->rc == UINT32_MAX) are sent
+ * zero-copy straight from a->data with cap = SIZE_MAX sentinel. */
 static int64_t hp_uring_send2(hp_sock fd, hstr *a, hstr *b) {
-    struct hp_urfds *st = hp_ur_st_of(fd);
-    if (!st || st->reof) return -2;
-    if (st->squeued >= 64) {                       /* a stalled peer */
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
+    if (__builtin_expect(!st || st->reof, 0)) return -2;
+    if (__builtin_expect(st->squeued >= 64, 0)) {   /* a stalled peer */
         st->reof = 1;
-        /* keep the chain: the head may still be in flight, so freeing it
-         * here would let the kernel read freed memory. The completion (or
-         * the deferred close) drops it. */
         return -2;
     }
     size_t n = a->len + b->len;
+    /* Zero-copy fast path for immortal static responses (e.g. POST /like 200, 404, 401). */
+    if (__builtin_expect(b->len == 0 && a->len > 0 && a->rc == UINT32_MAX && a->cap == 0, 1)) {
+        struct hp_urchunk *c = hp_ur_chunk_alloc();
+        if (__builtin_expect(!c, 0)) { st->reof = 1; hp_ur_drop_send_chain(st); return -2; }
+        c->data = a->data; c->off = 0; c->len = a->len; c->cap = SIZE_MAX; c->next = NULL;
+        if (__builtin_expect(hp_diag_enabled(), 0)) {
+            uint64_t *queued_ns = hp_ur_chunk_diag_ns(c);
+            if (queued_ns) *queued_ns = hp_diag_now_ns();
+        }
+        hp_st[HP_ST_SEND_CHUNK]++;
+        if (st->stail) st->stail->next = c; else st->shead = c;
+        st->stail = c;
+        st->squeued++;
+        if (__builtin_expect(!st->sarmed, 1)) hp_ur_arm_send_head_st(rg, st, fd);
+        return (int64_t)a->len;
+    }
     size_t cap = 0;
     size_t need = n ? n : 1;
     char *buf = hp_resp_buf_acquire_min(need, &cap);
@@ -3126,13 +3312,15 @@ static int64_t hp_uring_send2(hp_sock fd, hstr *a, hstr *b) {
     struct hp_urchunk *c = hp_ur_chunk_alloc();
     if (!c) { hp_resp_buf_release(buf, cap); st->reof = 1; hp_ur_drop_send_chain(st); return -2; }
     c->data = buf; c->off = 0; c->len = n; c->cap = cap; c->next = NULL;
-    uint64_t *queued_ns = hp_ur_chunk_diag_ns(c);
-    if (queued_ns) *queued_ns = hp_diag_now_ns();
+    if (__builtin_expect(hp_diag_enabled(), 0)) {
+        uint64_t *queued_ns = hp_ur_chunk_diag_ns(c);
+        if (queued_ns) *queued_ns = hp_diag_now_ns();
+    }
     hp_st[HP_ST_SEND_CHUNK]++;
     if (st->stail) st->stail->next = c; else st->shead = c;
     st->stail = c;
     st->squeued++;
-    if (!st->sarmed) hp_ur_arm_send_head(fd);
+    if (__builtin_expect(!st->sarmed, 1)) hp_ur_arm_send_head_st(rg, st, fd);
     return (int64_t)n;
 }
 
@@ -3146,8 +3334,10 @@ static int64_t hp_uring_send2(hp_sock fd, hstr *a, hstr *b) {
  * which copy because the block carries HP_F_SCOPED). The hash is reset
  * each handout since the bytes mutate. */
 static hstr *hp_uring_take_recv(hp_sock fd, size_t maxall) {
-    struct hp_urfds *st = hp_ur_st_of(fd);
-    if (!st) return hp_str_lit("");
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st(fd, &rg);
+    (void)rg;
+    if (__builtin_expect(!st, 0)) return hp_str_lit("");
     if (st->epolled) {
         /* overflow connection: epoll reported readable, read it now */
         if (!st->rh) return hp_str_lit("");
@@ -3384,7 +3574,7 @@ static void hp_ur_detach(struct hp_urfds *st) {
     st->epoch = e;
     if (borrowed) {
         if (hp_ur_cur->pbuf_borrowed) hp_ur_cur->pbuf_borrowed--;
-        hp_ur_pbuf_return(bid);
+        hp_ur_pbuf_return_lazy(bid);
     } else if (pooled && hp_ur_recvpool_on()) {
         hp_ur_recvbuf_put(rh, rcap);
     } else {
@@ -3424,28 +3614,160 @@ static int hp_ur_drain_ring(HpFdList *in, uint32_t *out_cqes) {
     struct hp_uring_ring *self = hp_ur_cur;
     bool diag = hp_diag_enabled();
     uint64_t diag_t0 = diag ? hp_diag_now_ns() : 0;
-    uint32_t head = hp_ur_cqhead;
+    uint32_t head = self->cqhead;
     uint32_t start_head = head;
+    uint32_t tail = __atomic_load_n(self->cq_tail, __ATOMIC_ACQUIRE);
     uint32_t since_pub = 0;
     int drained = 0;
     int accept_woken = 0;
+    int self_ring = (int)(self - hp_ur_rings);
+    hp_sock self_base = (hp_sock)HP_UR_HANDLE_BASE +
+                        (hp_sock)self_ring * (hp_sock)HP_UR_SLOTS_PER_RING;
+    uint32_t self_dircap = self->dircap;
+    struct hp_urfds *self_dirs = self->dirs;
     for (;;) {
-        if (hp_ur_cq_budget && head - start_head >= hp_ur_cq_budget) break;
+        if (__builtin_expect(hp_ur_cq_budget && head - start_head >= hp_ur_cq_budget, 0)) break;
+        if (head == tail) {
+            tail = __atomic_load_n(self->cq_tail, __ATOMIC_ACQUIRE);
+            if (head == tail) break;
+        }
         hp_ur_cur = self;
-        uint32_t tail = __atomic_load_n(hp_ur_cq_tail, __ATOMIC_ACQUIRE);
-        if (head == tail) break;
-        struct hp_uring_cqe *c = hp_ur_cqes + (head & hp_ur_cqmask);
+        struct hp_uring_cqe *c = self->cqes + (head & self->cqmask);
         head++;
         since_pub++;
         drained = 1;
         hp_st[HP_ST_CQE]++;
-        if (since_pub >= 128U) {
-            __atomic_store_n(hp_ur_cq_head, head, __ATOMIC_RELEASE);
+        if (__builtin_expect(since_pub >= 128U, 0)) {
+            __atomic_store_n(self->cq_head, head, __ATOMIC_RELEASE);
             hp_ur_pbuf_publish(self);
             since_pub = 0;
         }
         uint64_t ud = c->user_data;
         int kind = (int)(ud & HP_UR_KIND);
+        /* Fast path for 99.9% of CQEs: direct-descriptor RECV and SEND! */
+        if (__builtin_expect(kind == HP_UR_KIND_RECV || kind == HP_UR_KIND_SEND, 1)) {
+            hp_sock fd = hp_ur_ud_handle(ud);
+            uint32_t epoch = (uint32_t)(ud >> 40);
+            struct hp_urfds *st;
+            if (__builtin_expect(hp_ur_direct == 1 && fd >= self_base &&
+                                 (uint32_t)(fd - self_base) < self_dircap && self_dirs, 1)) {
+                st = &self_dirs[(uint32_t)(fd - self_base)];
+            } else {
+                st = hp_ur_st_of(fd);
+            }
+            if (__builtin_expect(!st || st->epoch != epoch, 0)) {
+                if (kind == HP_UR_KIND_RECV && (c->flags & HP_UR_CQE_F_BUFFER))
+                    hp_ur_pbuf_return_lazy(c->flags >> HP_UR_CQE_BUFFER_SHIFT);
+                continue;
+            }
+            if (kind == HP_UR_KIND_SEND) {
+                if (__builtin_expect(diag, 0)) self->diag_send_cqes++;
+                hp_st[HP_ST_CQE_SEND]++;
+                st->sarmed = 0;
+                struct hp_urchunk *c2 = st->shead;
+                if (__builtin_expect(c2 != NULL, 1)) {
+                    if (__builtin_expect(c->res >= 0, 1)) {
+                        c2->off += (size_t)c->res;
+                        if (__builtin_expect(c2->off >= c2->len, 1)) {
+                            if (__builtin_expect(diag, 0)) {
+                                uint64_t *queued_ns = hp_ur_chunk_diag_ns(c2);
+                                if (queued_ns && *queued_ns) {
+                                    uint64_t now = hp_diag_now_ns();
+                                    uint64_t age = now >= *queued_ns ? now - *queued_ns : 0;
+                                    self->diag_send_complete_ns += age;
+                                    self->diag_send_complete_count++;
+                                    if (age > self->diag_send_complete_max_ns)
+                                        self->diag_send_complete_max_ns = age;
+                                }
+                            }
+                            st->shead = c2->next;
+                            if (__builtin_expect(!st->shead, 1)) st->stail = NULL;
+                            st->squeued--;
+                            hp_ur_chunk_release(c2);
+                        }
+                    } else if (c->res != -ECANCELED && c->res != -EBADF &&
+                               c->res != -EAGAIN && c->res != -EINTR) {
+                        st->reof = 1;
+                        hp_fdlist_push(in, fd);
+                        hp_ur_drop_send_chain(st);
+                    }
+                    if (__builtin_expect(st->shead != NULL && !st->reof, 0))
+                        hp_ur_arm_send_head_st(self, st, fd);
+                }
+                if (__builtin_expect(st->closeafter != 0, 0)) {
+                    if (!st->shead) hp_ur_finish_close(fd);
+                    continue;
+                }
+                if (__builtin_expect(!st->reof && !st->listener && !st->rready &&
+                                     !st->rarmed && !st->rreadq && !st->rreading, 0)) {
+                    hp_uring_arm_recv(fd, hp_ur_rlen());
+                }
+                continue;
+            }
+            /* HP_UR_KIND_RECV hot path */
+            if (__builtin_expect(diag, 0)) self->diag_recv_cqes++;
+            hp_st[HP_ST_CQE_RECV]++;
+            int more = (c->flags & HP_UR_CQE_F_MORE) ? 1 : 0;
+            if (__builtin_expect(!st->direct || !more, 0)) st->rarmed = 0;
+            if (__builtin_expect(hp_ur_dbg != 0, 0))
+                fprintf(stderr, "[ur] recv-cqe fd=%d res=%d\n", (int)fd, c->res);
+            if (__builtin_expect(st->direct && (c->flags & HP_UR_CQE_F_BUFFER), 1)) {
+                uint32_t bid = c->flags >> HP_UR_CQE_BUFFER_SHIFT;
+                if (__builtin_expect(bid < self->pbuf_n, 1)) {
+                    bool borrowed = false;
+                    if (__builtin_expect(c->res > 0, 1))
+                        borrowed = hp_ur_recv_append(st,
+                            hp_ur_pbuf_data(bid), (size_t)c->res, bid,
+                            hp_ur_answer_budget > 0 && !st->closeafter);
+                    if (!borrowed) hp_ur_pbuf_return_lazy(bid);
+                } else if (c->res > 0) {
+                    st->reof = 1;
+                }
+            }
+            if (__builtin_expect(st->closeafter != 0, 0)) continue;
+            if (__builtin_expect(st->direct && st->rmshot && !more, 0))
+                hp_ur_recovery_mode = 1;
+            if (__builtin_expect(c->res > 0, 1)) {
+                if (__builtin_expect(diag, 0)) hp_ur_diag_recv_ready(fd);
+                if (__builtin_expect(!st->direct || !st->rmshot, 0)) {
+                    st->rlen = (size_t)c->res;
+                    st->rready = 1;
+                    if (st->rh) {
+                        st->rh->len = (size_t)c->res;
+                        st->rh->hash = 0;
+                        st->rh->data[c->res] = 0;
+                    }
+                }
+                hp_ur_recovery_ready(fd, st, in);
+                if (__builtin_expect(st->direct && st->rmshot && !more, 0)) {
+                    if (!hp_ur_readq_push(fd, st, 3)) hp_ur_retfd(fd);
+                }
+            } else if (c->res == -ENOBUFS) {
+                if (!more) st->rarmed = 0;
+                if (!more && st->direct && st->rmshot && hp_ur_pbuf) {
+                    if (!hp_ur_readq_push(fd, st, 4)) hp_ur_retfd(fd);
+                } else if (!more) {
+                    hp_ur_retfd(fd);
+                }
+            } else if (c->res == -EAGAIN || c->res == -EINTR) {
+                hp_uring_arm_recv(fd, hp_ur_rlen());
+            } else {
+                st->reof = 1;
+                hp_sockrec *sr = sockrec((intptr_t)fd, false);
+                if (sr) sr->eof = true;
+                hp_ur_recovery_ready(fd, st, in);
+            }
+            if (__builtin_expect(!st->reof && !st->closeafter && !st->listener &&
+                                 !st->rready && !st->rarmed && !st->rreadq && !st->rreading, 0)) {
+                hp_uring_arm_recv(fd, hp_ur_rlen());
+            }
+            continue;
+        }
+        if (kind == HP_UR_KIND_CMD) {
+            if (c->res == -EOPNOTSUPP || c->res == -EINVAL || c->res == -ENOSYS)
+                hp_ur_uring_cmd_ok = 0;
+            continue;
+        }
         if (kind == HP_UR_KIND_WAKE) {
             uint32_t ri = (uint32_t)((ud >> 8) & 0xffU);
             if (ri > 0 && ri < (uint32_t)hp_ur_nrings) {
@@ -3831,8 +4153,12 @@ static int hp_ur_run_readq(HpFdList *in, uint32_t *out_cqes) {
             }
             if (issued) {
                 total_issued += issued;
+                hp_ur_pbuf_publish(rg);
                 long to_submit = (long)(rg->sqtail - rg->sq_pushed);
-                hp_ur_enter(to_submit > 0 ? to_submit : 0, 0, -1);
+                uint32_t mc = hp_ur_cq_ready_cnt(rg) + issued;
+                uint32_t mc_cap = rg->cq_entries ? (rg->cq_entries >> 1) : 8192U;
+                if (mc > mc_cap) mc = mc_cap;
+                hp_ur_enter(to_submit > 0 ? to_submit : 0, (long)mc, 0);
                 any_drained |= hp_ur_drain_ring(in, out_cqes);
             }
         }
@@ -3849,7 +4175,39 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     unsigned char cq_ready[HP_UR_RINGS_MAX] = {0};
     if (hp_ur_dbg) fprintf(stderr, "[ur] wait to=%d\n", timeout_ms);
     hp_ur_recv_drain_defer_free();
+    for (int r = 0; r < hp_ur_nrings; r++)
+        hp_ur_pbuf_publish(&hp_ur_rings[r]);
     hp_ur_pass_ms = hp_ur_now_ms();
+    {
+        static _Thread_local uint32_t hp_ur_start_ms = 0;
+        static _Thread_local uint8_t  hp_ur_libc_repin_mask = 0;
+        if (__builtin_expect(hp_ur_libc_repin_mask != 3u, 0)) {
+            if (hp_ur_start_ms == 0) hp_ur_start_ms = hp_ur_pass_ms ? hp_ur_pass_ms : 1u;
+            uint32_t up = hp_ur_pass_ms - hp_ur_start_ms;
+            if (!(hp_ur_libc_repin_mask & 1u) && up >= 15000u) {
+                hp_ur_libc_repin_mask |= 1u;
+                hp_mlock_libc_repin();
+            } else if (!(hp_ur_libc_repin_mask & 2u) && up >= 45000u) {
+                hp_ur_libc_repin_mask |= 2u;
+                hp_mlock_libc_repin();
+            }
+        }
+#if defined(__GLIBC__)
+        static _Thread_local uint32_t hp_ur_last_trim_ms = 0;
+        static _Thread_local uint8_t  hp_ur_had_backlog = 0;
+        if (hp_ur_answerq_head != hp_ur_answerq_tail) {
+            hp_ur_had_backlog = 1;
+        } else if (hp_ur_had_backlog) {
+            if (hp_ur_last_trim_ms == 0) hp_ur_last_trim_ms = hp_ur_pass_ms;
+            if ((uint32_t)(hp_ur_pass_ms - hp_ur_last_trim_ms) >= 5000u) {
+                hp_ur_last_trim_ms = hp_ur_pass_ms;
+                hp_ur_had_backlog = 0;
+                (void)malloc_trim(0);
+            }
+        }
+#endif
+    }
+    hp_ur_qa_pass_budget = 16U;
     hp_ur_ready_bit ^= 1U;
     hp_ur_answer_budget = hp_ur_answer_budget_limit;
     hp_ur_recovery_mode =
@@ -3857,12 +4215,16 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
          hp_ur_readq_total != 0);
     /* Pre-reap SLO head salvage / FIFO dispatch if answers are already queued. */
     uint32_t recovery_dispatched = 0;
+    bool head_salvaged = false;
     if (hp_ur_answerq_head != hp_ur_answerq_tail) {
         if (hp_ur_slo_salvage) {
             uint32_t hq = hp_ur_slo_head_quota(hp_ur_pass_ms, hp_ur_answer_budget);
-            if (hq) recovery_dispatched = hp_ur_dispatch_answerq_oldest(in, hq);
+            if (hq) {
+                recovery_dispatched = hp_ur_dispatch_answerq_oldest(in, hq);
+                head_salvaged = true;
+            }
         } else {
-            recovery_dispatched = hp_ur_dispatch_answerq(in, false);
+            recovery_dispatched = hp_ur_dispatch_answerq(in, false, false);
         }
     }
     hp_ur_arm_all_accepts();
@@ -3889,85 +4251,114 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     bool ring0_wait = hp_ur_ring0_wait && hp_ur_direct == 1 &&
                       hp_ur_nrings > 1 && hp_ur_ep_conns == 0;
     if (ring0_wait) {
-        /* Scan secondary rings first (zero syscalls) to decide whether we are
-         * flushing immediately (more_work) or sleeping on r0 to batch CQEs. */
-        uint32_t other_cq = 0;
-        bool other_taskrun = false;
-        uint32_t active_rings = 1U;
-        bool sec_active = false;
-        for (int r = 1; r < hp_ur_nrings; r++) {
-            struct hp_uring_ring *rg = &hp_ur_rings[r];
-            uint32_t r_pend = rg->sqtail - rg->sq_pushed;
-            uint32_t fl = rg->sq_flags ?
-                __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
-            bool r_tr = (fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW)) != 0;
-            if (rg->live > 0 || rg->accepting || rg->accept_armed > 0 ||
-                r_pend > 0 || r_tr) {
-                sec_active = true;
-                if (rg->live > 0 || rg->accepting) active_rings++;
-                other_cq += hp_ur_cq_ready_cnt(rg);
-                if (r_tr) other_taskrun = true;
-            }
-        }
-        struct hp_uring_ring *r0 = &hp_ur_rings[0];
-        uint32_t r0_cq_now = hp_ur_cq_ready_cnt(r0);
         bool active_load = (hp_ur_quiet_streak < 2U);
-        uint32_t pending_real = other_cq + r0_cq_now;
-        bool cq_wake = (!active_load && (pending_real > 0 || other_taskrun)) ||
-                       pending_real >= hp_ur_mr_wait ||
-                       (r0->live == 0 && (other_cq > 0 || other_taskrun));
-        bool more_work = !hp_ur_ring0_busy_aware ? false :
+        bool pre_busy = hp_ur_ring0_busy_aware &&
             (timeout_ms == 0 || recovery_dispatched > 0 ||
              hp_ur_readq_total != 0 ||
-             hp_ur_answerq_head != hp_ur_answerq_tail || cq_wake);
-        if (more_work) {
-            /* No sleep: combine TX submit + RX taskrun flush into at most ONE
-             * syscall per ring (0 syscalls for rings with no SQEs and no
-             * TASKRUN/CQ_OVERFLOW flags). */
+             hp_ur_answerq_head != hp_ur_answerq_tail ||
+             have >= hp_ur_mr_wait ||
+             (!active_load && have > 0));
+        if (pre_busy) {
+            /* Busy pass (no r0 sleep): one combined submit_and_flush per active
+             * ring (0 syscalls for idle rings), avoiding 2 syscalls/ring. */
             for (int r = 1; r < hp_ur_nrings; r++) {
                 struct hp_uring_ring *rg = &hp_ur_rings[r];
-                hp_ur_cur = rg;
-                hp_ur_submit_and_flush(rg);
+                rg->sync_sub = 0;
+                uint32_t r_pend = rg->sqtail - rg->sq_pushed;
+                uint32_t fl = rg->sq_flags ?
+                    __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
+                if (r_pend > 0 || (fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW))) {
+                    hp_ur_cur = rg;
+                    hp_ur_submit_and_flush(rg);
+                }
             }
+            struct hp_uring_ring *r0 = &hp_ur_rings[0];
+            r0->sync_sub = 0;
             hp_ur_cur = r0;
             hp_ur_submit_and_flush(r0);
             hp_ur_prev_waited = 0;
         } else {
-            /* Step 1 (Split-Phase Pure TX Burst): flush queued TX SQEs on
-             * r1..rN WITHOUT GETEVENTS before sleeping on r0. */
+            /* Split-Phase TX-Burst -> r0 Batched Wait -> RX-Harvest Flush:
+             * Step 1 (Pure TX Burst on r1..rN): submit queued TX sends/accepts on
+             * r1..rN WITHOUT GETEVENTS so KVM vhost_net coalesces TX kicks into
+             * one contiguous burst. Deduct synchronous SEND/CLOSE submits from
+             * other_real_cq so TX completions never trigger false zero-wait spins. */
+            uint32_t other_real_cq = 0;
+            bool other_taskrun = false;
+            uint32_t active_rings = 1U;
+            bool sec_active = false;
             for (int r = 1; r < hp_ur_nrings; r++) {
                 struct hp_uring_ring *rg = &hp_ur_rings[r];
                 uint32_t r_pend = rg->sqtail - rg->sq_pushed;
-                if (r_pend > 0) {
-                    hp_ur_cur = rg;
-                    hp_ur_submit_only((long)r_pend);
+                uint32_t fl = rg->sq_flags ?
+                    __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
+                bool r_tr = (fl & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW)) != 0;
+                if (rg->live > 0 || rg->accepting || rg->accept_armed > 0 ||
+                    r_pend > 0 || r_tr) {
+                    sec_active = true;
+                    if (rg->live > 0 || rg->accepting) active_rings++;
+                    uint32_t r_sync = rg->sync_sub;
+                    if (r_sync > r_pend) r_sync = r_pend;
+                    if (r_pend > 0) {
+                        hp_ur_cur = rg;
+                        hp_ur_submit_only((long)r_pend);
+                    } else {
+                        r_sync = 0;
+                    }
+                    rg->sync_sub = 0;
+                    uint32_t rdy = hp_ur_cq_ready_cnt(rg);
+                    if (rdy > r_sync) other_real_cq += rdy - r_sync;
+                    uint32_t fl2 = rg->sq_flags ?
+                        __atomic_load_n(rg->sq_flags, __ATOMIC_ACQUIRE) : 0;
+                    if (r_tr || (fl2 & (HP_UR_SQ_TASKRUN | HP_UR_SQ_CQ_OVERFLOW)))
+                        other_taskrun = true;
+                } else {
+                    rg->sync_sub = 0;
                 }
             }
-            /* Step 2: Batched wait on ring 0. */
+            /* Step 2: Enter r0: flush immediately when more work awaits, else
+             * scaled batched wait accounting for r0_sync (synchronous SEND/CLOSE
+             * submits on r0 must not satisfy min_complete in 0 us!). */
+            struct hp_uring_ring *r0 = &hp_ur_rings[0];
             hp_ur_cur = r0;
-            long to_submit = (long)(r0->sqtail - r0->sq_pushed);
-            long cap_us = timeout_ms > 0 ? (long)timeout_ms * 1000L : 1000L;
-            long wait_us;
-            long min_complete;
-            if (active_load) {
-                uint32_t scaled_min = (uint32_t)hp_ur_batch / active_rings;
-                if (scaled_min < 24U) scaled_min = 24U;
-                if (r0->live > 0 && scaled_min > r0->live) scaled_min = r0->live;
-                uint32_t mc = r0_cq_now + scaled_min;
-                uint32_t mc_cap = r0->cq_entries ? (r0->cq_entries >> 2) : 8192U;
-                if (mc > mc_cap) mc = mc_cap;
-                min_complete = (long)mc;
-                wait_us = hp_ur_batch_us > 0 ? hp_ur_batch_us : 1000L;
-                if (wait_us > cap_us) wait_us = cap_us;
+            uint32_t r0_cq_now = hp_ur_cq_ready_cnt(r0);
+            uint32_t r0_pend = r0->sqtail - r0->sq_pushed;
+            uint32_t r0_sync = r0->sync_sub;
+            if (r0_sync > r0_pend) r0_sync = r0_pend;
+            r0->sync_sub = 0;
+            uint32_t pending_real = other_real_cq + r0_cq_now;
+            bool cq_wake = (!active_load && (pending_real > 0 || other_taskrun)) ||
+                           pending_real >= hp_ur_mr_wait ||
+                           (r0->live == 0 && (pending_real > 0 || other_taskrun));
+            bool more_work = hp_ur_ring0_busy_aware && cq_wake;
+            if (more_work) {
+                hp_ur_submit_and_flush(r0);
+                hp_ur_prev_waited = 0;
             } else {
-                min_complete = (long)(r0_cq_now + 1U);
-                wait_us = sec_active ? 1000L : cap_us;
-                if (wait_us > cap_us) wait_us = cap_us;
+                long to_submit = (long)r0_pend;
+                long cap_us = timeout_ms > 0 ? (long)timeout_ms * 1000L : 1000L;
+                long wait_us;
+                long min_complete;
+                if (active_load) {
+                    uint32_t scaled_min = (uint32_t)hp_ur_batch / active_rings;
+                    if (scaled_min < 24U) scaled_min = 24U;
+                    if (r0->live > 0 && scaled_min > r0->live) scaled_min = r0->live;
+                    uint32_t mc = r0_cq_now + r0_sync + scaled_min;
+                    uint32_t mc_cap = r0->cq_entries ? (r0->cq_entries >> 2) : 8192U;
+                    if (mc > mc_cap) mc = mc_cap;
+                    min_complete = (long)mc;
+                    wait_us = hp_ur_batch_us > 0 ? hp_ur_batch_us : 1000L;
+                    if (wait_us > cap_us) wait_us = cap_us;
+                } else {
+                    min_complete = (long)(r0_cq_now + 1U);
+                    wait_us = sec_active ? 1000L : cap_us;
+                    if (wait_us > cap_us) wait_us = cap_us;
+                }
+                hp_ur_enter(to_submit, min_complete, (int)wait_us);
+                hp_ur_prev_waited = 1;
             }
-            hp_ur_enter(to_submit, min_complete, (int)wait_us);
-            hp_ur_prev_waited = 1;
-            /* Step 3 (Pure RX-Harvest Flush): single-shot taskrun flush on
-             * r1..rN gated strictly on SQ_TASKRUN | SQ_CQ_OVERFLOW. */
+            /* Step 3 (Pure RX-Harvest Flush): flush deferred TASKRUN/CQ_OVERFLOW
+             * on r1..rN after r0 submit/wait (0 syscalls when neither flag is set). */
             for (int r = 1; r < hp_ur_nrings; r++) {
                 hp_ur_flush_taskrun(&hp_ur_rings[r]);
             }
@@ -4040,7 +4431,11 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
         /* One ring, no epoll: one enter submits and waits. */
         struct hp_uring_ring *r0 = &hp_ur_rings[0];
         hp_ur_cur = r0;
-        long to_submit = (long)(r0->sqtail - r0->sq_pushed);
+        uint32_t r0_pend = r0->sqtail - r0->sq_pushed;
+        uint32_t r0_sync = r0->sync_sub;
+        if (r0_sync > r0_pend) r0_sync = r0_pend;
+        r0->sync_sub = 0;
+        long to_submit = (long)r0_pend;
         uint32_t r0_cq_now = hp_ur_cq_ready_cnt(r0);
         bool active_load = (hp_ur_quiet_streak < 2U);
         bool single_wake = (!active_load && have > 0) ||
@@ -4052,7 +4447,7 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
             hp_ur_submit_and_flush(r0);
             hp_ur_prev_waited = 0;
         } else {
-            long min_c = active_load ? (long)(r0_cq_now + (uint32_t)hp_ur_batch)
+            long min_c = active_load ? (long)(r0_cq_now + r0_sync + (uint32_t)hp_ur_batch)
                                      : (long)(r0_cq_now + 1U);
             long wait_us = (long)timeout_ms * 1000L;
             if (active_load && hp_ur_batch_us < wait_us) wait_us = hp_ur_batch_us;
@@ -4062,19 +4457,58 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     }
     }
 
+    /* Fair per-ring answer-budget slicing: when multiple rings have more ready
+     * CQEs than the remaining answer budget, reserve a fair slice per active
+     * ring (unused budget rolls forward) so late rings never starve into answerq. */
+    uint32_t active_cq_rings = 0;
+    uint32_t tot_cq_rdy = 0;
+    for (unsigned int i = 0; i < nrings; i++) {
+        int r = (int)((drain_start + i) % nrings);
+        uint32_t rdy = hp_ur_cq_ready_cnt(&hp_ur_rings[r]);
+        if (rdy > 0) cq_ready[r] = 1;
+        if (cq_ready[r]) {
+            active_cq_rings++;
+            tot_cq_rdy += rdy ? rdy : 1U;
+        }
+    }
+    bool fair_slice = (active_cq_rings > 1U &&
+                       hp_ur_answer_budget > 0 &&
+                       tot_cq_rdy > hp_ur_answer_budget);
+    uint32_t rem_cq_rings = active_cq_rings;
+    uint32_t total_answer_rem = hp_ur_answer_budget;
+
     for (unsigned int i = 0; i < nrings; i++) {
         int r = (int)((drain_start + i) % nrings);
         hp_ur_cur = &hp_ur_rings[r];
         if (!cq_ready[r] &&
-            __atomic_load_n(hp_ur_cq_tail, __ATOMIC_ACQUIRE) != hp_ur_cqhead)
+            __atomic_load_n(hp_ur_cq_tail, __ATOMIC_ACQUIRE) != hp_ur_cqhead) {
             cq_ready[r] = 1;
-        if (cq_ready[r]) drained |= hp_ur_drain_ring(in, &tot_cqes);
+            rem_cq_rings++;
+        }
+        if (cq_ready[r]) {
+            if (fair_slice && rem_cq_rings > 1U && total_answer_rem > 0) {
+                uint32_t slice = total_answer_rem / rem_cq_rings;
+                if (slice < 16U) slice = 16U;
+                if (slice > total_answer_rem) slice = total_answer_rem;
+                uint32_t held = total_answer_rem - slice;
+                hp_ur_answer_budget = slice;
+                drained |= hp_ur_drain_ring(in, &tot_cqes);
+                total_answer_rem = held + hp_ur_answer_budget;
+                hp_ur_answer_budget = total_answer_rem;
+            } else {
+                hp_ur_answer_budget = total_answer_rem;
+                drained |= hp_ur_drain_ring(in, &tot_cqes);
+                total_answer_rem = hp_ur_answer_budget;
+            }
+            if (rem_cq_rings > 0) rem_cq_rings--;
+        }
         if ((ring0_wait || (hp_ur_ring_wake && r > 0)) &&
             cq_ready[r] && hp_ur_rings[r].efd >= 0) {
             uint64_t v;
             if (read(hp_ur_rings[r].efd, &v, sizeof v) < 0) { /* EAGAIN: already clear */ }
         }
     }
+    hp_ur_answer_budget = total_answer_rem;
     if (hp_ur_drain_rr && nrings > 1)
         hp_ur_drain_start = (drain_start + 1U) % nrings;
     hp_ur_arm_all_accepts();
@@ -4135,7 +4569,7 @@ static void hp_uring_wait(HpFdList *in, HpFdList *out, int timeout_ms) {
     hp_ur_busy |= read_drained;
     /* Post-reap adaptive FIFO->LIFO SLO salvage on remaining answer budget. */
     if (hp_ur_answer_budget && hp_ur_answerq_head != hp_ur_answerq_tail)
-        hp_ur_dispatch_answerq(in, true);
+        hp_ur_dispatch_answerq(in, true, head_salvaged);
     if (hp_ur_answerq_head != hp_ur_answerq_tail) hp_ur_busy = 1;
     /* deferred closes: the send chain drained (or the peer is gone for
      * good) -> close the fd for real. Entries live until then, bounded by
@@ -4405,21 +4839,22 @@ hval hpbi_epoll_wait_into(hval outv, hval timeout_ms) {
  *   -2     : fatal (peer gone, no room, OOM); buffer freed; close the fd. */
 static int64_t hp_send_sb_impl(hp_sock fd, HpSb *sb) {
     if (!sb) return -2;
-    char *buf = sb->b.data;
-    size_t len = sb->b.len;
-    size_t cap = sb->b.cap;
-    size_t head = buf ? sb->head : 0;
-    sb->b.data = NULL;
-    sb->b.len = sb->b.cap = 0;
-    sb->head = 0;
-    hp_sb_free_struct(sb); /* return wrapper to thread-local freelist */
-    if (!buf) {                                   /* empty builder: send "" */
+    char *buf = NULL;
+    size_t head = 0, len = 0, cap = 0;
+    int8_t aidx = hp_sb_detach_for_send(sb, &buf, &head, &len, &cap);
+    if (__builtin_expect(!buf, 0)) {              /* empty builder: send "" */
         buf = (char *)malloc(1);
         if (!buf) return -2;
         cap = 0;
+        aidx = -1;
     }
 #ifdef HP_UR_CAN
-    if (hp_uring_active()) return hp_uring_send_owned(fd, buf, head, len, cap);
+    if (__builtin_expect(hp_uring_active(), 1)) {
+        size_t send_cap = (aidx >= 0)
+            ? (HP_UR_CAP_ARENA_BASE + (size_t)(unsigned char)aidx)
+            : cap;
+        return hp_uring_send_owned(fd, buf, head, len, send_cap);
+    }
 #endif
     size_t off = head;
     int waited_ms = 0;
@@ -4432,10 +4867,10 @@ static int64_t hp_send_sb_impl(hp_sock fd, HpSb *sb) {
             continue;
         }
         if (r < 0) sockrec((intptr_t)fd, true)->eof = true;
-        hp_resp_buf_release(buf, cap);
+        hp_resp_buf_release_arena(buf, cap, aidx);
         return -2;
     }
-    hp_resp_buf_release(buf, cap);
+    hp_resp_buf_release_arena(buf, cap, aidx);
     return (int64_t)(len - head);
 }
 hval hpbi_stream_send_sb(hval s, hval h) {
@@ -4771,15 +5206,20 @@ hstr *hp_substr_t(hstr *x, int64_t st, int64_t l) {
     return hp_str_slice(x, st, st + l);
 }
 hstr *hp_stream_recv_t(int64_t fd, int64_t want) {
+#ifdef HP_UR_CAN
+    if (__builtin_expect(hp_ur_st == 1 && (hp_sock)fd != HP_SOCK_BAD, 1)) {
+        hstr *r = hp_uring_take_recv((hp_sock)fd,
+                                     (size_t)(want > 0 ? want : 4096));
+        if (__builtin_expect(hp_ur_recv_zerocopy_on(), 1)) return r;
+        return hp_str_copy(r);
+    }
+#endif
     hp_net_init();
     if ((hp_sock)fd == HP_SOCK_BAD) return hp_str_lit("");
 #ifdef HP_UR_CAN
     if (hp_uring_active()) {
         hstr *r = hp_uring_take_recv((hp_sock)fd,
                                      (size_t)(want > 0 ? want : 4096));
-        /* With HPHP_RECV_ZEROCOPY=1, hand back the borrowed immortal hstr
-         * directly (zero malloc/memcpy); the caller releases via
-         * stream_recv_release($fd) and persists any partial tail. */
         if (hp_ur_recv_zerocopy_on()) return r;
         return hp_str_copy(r);
     }
@@ -4805,20 +5245,21 @@ hstr *hp_stream_recv_t(int64_t fd, int64_t want) {
 }
 int64_t hp_stream_recv_release_t(int64_t fd) {
 #ifdef HP_UR_CAN
-    if (!hp_uring_active()) return 0;
-    hp_ur_use_ring((hp_sock)fd);
-    struct hp_urfds *st = hp_ur_st_of((hp_sock)fd);
-    if (!st || !st->direct || !st->rmshot || !hp_ur_cur->pbuf ||
-        st->rready || st->rlen != 0 || !st->rh)
+    if (__builtin_expect(!hp_uring_active(), 0)) return 0;
+    struct hp_uring_ring *rg;
+    struct hp_urfds *st = hp_ur_lookup_ring_st((hp_sock)fd, &rg);
+    if (__builtin_expect(!st || !st->direct || !st->rmshot || !rg->pbuf ||
+                         st->rready || st->rlen != 0 || !st->rh, 0))
         return 0;
-    if (st->rborrowed) {
+    if (__builtin_expect(st->rborrowed != 0, 1)) {
         uint32_t bid = st->rborrow_bid;
         st->rh = NULL;
         st->rcap = 0;
         st->rborrowed = 0;
         st->rborrow_bid = 0;
-        if (hp_ur_cur->pbuf_borrowed) hp_ur_cur->pbuf_borrowed--;
-        hp_ur_pbuf_return(bid);
+        if (rg->pbuf_borrowed) rg->pbuf_borrowed--;
+        hp_ur_cur = rg;
+        hp_ur_pbuf_return_lazy(bid);
         return 1;
     }
     if (!hp_ur_recvpool_on()) return 0;

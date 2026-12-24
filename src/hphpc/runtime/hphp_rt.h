@@ -38,18 +38,24 @@ static inline void hbuf_copy(char *d, const char *s, size_t n) {
         uint64_t a, z;
         memcpy(&a, s, 8); memcpy(&z, s + n - 8, 8);
         memcpy(d, &a, 8); memcpy(d + n - 8, &z, 8);
+    } else if (n > 16 && n <= 32) {
+        uint64_t a0, a1, z0, z1;
+        memcpy(&a0, s, 8); memcpy(&a1, s + 8, 8);
+        memcpy(&z0, s + n - 16, 8); memcpy(&z1, s + n - 8, 8);
+        memcpy(d, &a0, 8); memcpy(d + 8, &a1, 8);
+        memcpy(d + n - 16, &z0, 8); memcpy(d + n - 8, &z1, 8);
     } else if (n >= 4 && n < 8) {
         uint32_t a, z;
         memcpy(&a, s, 4); memcpy(&z, s + n - 4, 4);
         memcpy(d, &a, 4); memcpy(d + n - 4, &z, 4);
     } else if (n > 0 && n < 4) {
         d[0] = s[0]; d[n / 2] = s[n / 2]; d[n - 1] = s[n - 1];
-    } else if (n > 16) {
+    } else if (n > 32) {
         memcpy(d, s, n);
     }
 }
 static inline void hbuf_write(Buf *b, const char *s, size_t n) {
-    if (b->len + n + 1 > b->cap) hbuf_grow_slow(b, n);
+    if (__builtin_expect(b->len + n + 1 > b->cap, 0)) hbuf_grow_slow(b, n);
     hbuf_copy(b->data + b->len, s, n);
     b->len += n;
     b->data[b->len] = 0;
@@ -1204,8 +1210,29 @@ hval hpbi_holy_challenge_start(hval port, hval db_path);
 
 /* ---------- v2 high-performance HTTP / JWT / JSON / UTC / mlock runtime helpers ---------- */
 void hp_sb_free_struct(void *s);
+void hp_resp_buf_trim(char *data, size_t used_len);
+int8_t hp_sb_detach_for_send(void *sb, char **out_buf, size_t *out_head,
+                             size_t *out_len, size_t *out_cap);
+void hp_resp_buf_release_arena(char *data, size_t cap, int8_t arena_idx);
+int64_t hp_raw_cmp_t(int64_t p1, int64_t l1, int64_t p2, int64_t l2);
+hval hpbi_raw_cmp(hval p1, hval l1, hval p2, hval l2);
+bool hp_iarr_sort3_t(int64_t keys, int64_t v1, int64_t v2, int64_t n);
+hval hpbi_iarr_sort3(hval keys, hval v1, hval v2, hval n);
+int64_t hp_sb_new_reserve_t(int64_t cap);
+hval hpbi_sb_new_reserve(hval cap);
+bool hp_sb_kv_int_t(int64_t h, hstr *pfx, int64_t val);
+hval hpbi_sb_kv_int(hval h, hval pfx, hval val);
+bool hp_sb_kv_bytes_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len);
+hval hpbi_sb_kv_bytes(hval h, hval pfx, hval ptr, hval len);
+bool hp_sb_kv_json_t(int64_t h, hstr *pfx, int64_t ptr, int64_t len);
+hval hpbi_sb_kv_json(hval h, hval pfx, hval ptr, hval len);
+bool hp_sb_kv_int_json_t(int64_t h, hstr *pfx1, int64_t val1, hstr *pfx2, int64_t ptr2, int64_t len2);
+hval hpbi_sb_kv_int_json(hval h, hval pfx1, hval val1, hval pfx2, hval ptr2, hval len2);
+bool hp_sb_kv_json_int_t(int64_t h, hstr *pfx1, int64_t ptr1, int64_t len1, hstr *pfx2, int64_t val2);
+hval hpbi_sb_kv_json_int(hval h, hval pfx1, hval ptr1, hval len1, hval pfx2, hval val2);
 int64_t hp_mlock_hot_text(void);
 int64_t hp_mlock_hot_text_t(void);
+void hp_mlock_libc_repin(void);
 hval hpbi_mlock_hot_text(void);
 int64_t hp_http_parse_req_t(hstr *x, int64_t out_h);
 hval hpbi_http_parse_req(hval buf, hval out_iarr);
@@ -1225,6 +1252,9 @@ bool hp_sb_reset_t(int64_t h);
 hval hpbi_sb_reset(hval h);
 bool hp_sb_http_header_t(int64_t h, int64_t status, int64_t keep_alive);
 hval hpbi_sb_http_header(hval h, hval status, hval keep_alive);
+int64_t hp_bt_records_check_mono_t(int64_t hits, int64_t cols, int64_t count,
+                                   int64_t col_idx, int64_t stride);
+hval hpbi_bt_records_check_mono(hval hits, hval cols, hval count, hval col_idx, hval stride);
 
 #ifdef __cplusplus
 }

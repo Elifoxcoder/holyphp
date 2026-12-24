@@ -976,7 +976,7 @@ fn lower_zero_init_val(LowerCtx $c, AstType $t, bool $fresh_arr): LowerVal {
         return lower_val(lower_emit_const_bool($c, false), ir_ty_bool());
     }
     if ($k == TY_STRING()) {
-        $v = lower_emit_call($c, ir_ty_ptr(), "hp_null_str", [], []);
+        $v = lower_emit_const_str($c, "");
         return lower_val($v, ir_ty_ptr());
     }
     if (lower_type_is_arr_kind($k)) {
@@ -1181,6 +1181,32 @@ fn lower_emit_cond(LowerCtx $c, AstExpr $cond): int {
         lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$hv], [ir_ty_hval()]);
     }
     return $b;
+}
+
+fn lower_emit_cond_br(LowerCtx $c, AstExpr $cond, int $true_bb, int $false_bb): void {
+    if ($cond->kind == EX_BIN() && $cond->op != null) {
+        $op = $cond->op->kind;
+        if ($op == TOK_ANDAND()) {
+            $rhs_bb = lower_new_blk($c, "and_rhs");
+            lower_emit_cond_br($c, $cond->left, $rhs_bb->id, $false_bb);
+            lower_set_blk($c, $rhs_bb);
+            lower_emit_cond_br($c, $cond->right, $true_bb, $false_bb);
+            return;
+        }
+        if ($op == TOK_OROR()) {
+            $rhs_bb = lower_new_blk($c, "or_rhs");
+            lower_emit_cond_br($c, $cond->left, $true_bb, $rhs_bb->id);
+            lower_set_blk($c, $rhs_bb);
+            lower_emit_cond_br($c, $cond->right, $true_bb, $false_bb);
+            return;
+        }
+    }
+    if ($cond->kind == EX_UN() && $cond->op != null && $cond->op->kind == TOK_NOT()) {
+        lower_emit_cond_br($c, $cond->operand, $false_bb, $true_bb);
+        return;
+    }
+    $b = lower_emit_cond($c, $cond);
+    lower_emit_br_cond($c, $b, $true_bb, $false_bb);
 }
 
 fn lower_emit_to_type(LowerCtx $c, AstExpr $val, AstType $want): LowerVal {
@@ -2033,7 +2059,7 @@ fn lower_emit_class_new_fields(LowerCtx $c, LowerClassInfo $info, int $self, boo
         }
         if ($ft != null && !lower_type_is_hval_slot($ft)) {
             if ($ft->kind == TY_STRING()) {
-                $sv = lower_emit_call($c, ir_ty_ptr(), "hp_null_str", [], []);
+                $sv = lower_emit_const_str($c, "");
                 lower_emit_store_field($c, ir_ty_ptr(), $self, $off, $sv, $f->name);
             } elseif (lower_type_is_arr_kind($ft->kind)) {
                 $av = lower_emit_call($c, ir_ty_ptr(), "hp_arr_new", [], []);
@@ -2648,9 +2674,11 @@ fn lower_typed_twin_sig(string $name): string {
         case "iarr_get_fast": return "ii:i";
         case "iarr_set_fast": return "iii:b";
         case "iarr_data_ptr": return "i:i";
+        case "iarr_sort3": return "iiii:b";
         case "epoll_wait_iarr2": return "iii:b";
         case "epoll_mod": return "ii:b";
         case "sb_new": return ":i";
+        case "sb_new_reserve": return "i:i";
         case "sb_reserve": return "ii:b";
         case "sb_len": return "i:i";
         case "sb_data_ptr": return "i:i";
@@ -2661,6 +2689,11 @@ fn lower_typed_twin_sig(string $name): string {
         case "sb_int": return "ii:b";
         case "sb_json": return "iii:b";
         case "sb_json_str": return "is:b";
+        case "sb_kv_int": return "isi:b";
+        case "sb_kv_int_json": return "isisii:b";
+        case "sb_kv_bytes": return "isii:b";
+        case "sb_kv_json": return "isii:b";
+        case "sb_kv_json_int": return "isiisi:b";
         case "sb_reset": return "i:b";
         case "sb_utc_now": return "i:b";
         case "sb_http_header": return "iii:b";
@@ -2668,6 +2701,7 @@ fn lower_typed_twin_sig(string $name): string {
         case "jwt_auth_range": return "siisii:i";
         case "json_parse_post_body": return "siii:i";
         case "mlock_hot_text": return ":i";
+        case "raw_cmp": return "iiii:i";
         case "stream_send_sb": return "ii:i";
         case "stream_send_nb": return "is:i";
         case "stream_send2_nb": return "iss:i";
@@ -2679,8 +2713,11 @@ fn lower_typed_twin_sig(string $name): string {
         case "bt_prev": return "i:i";
         case "bt_next": return "i:i";
         case "bt_seek": return "ii:i";
+        case "bt_close": return "i:b";
         case "bt_multi_seek": return "iii:i";
+        case "bt_multi_seek_slots": return "iiiii:b";
         case "bt_tail": return "ii:i";
+        case "bt_tail_into": return "iiii:i";
         case "bt_multi_payloads": return "ii:b";
         case "bt_multi_keys": return "ii:i";
         case "bt_multi_release": return "i:b";
@@ -2699,6 +2736,10 @@ fn lower_typed_twin_sig(string $name): string {
         case "bt_count_range": return "iiii:i";
         case "bt_seek_slot": return "iii:i";
         case "bt_fetch_slot": return "iiii:i";
+        case "bt_fetch_sorted": return "iii:i";
+        case "bt_record_parse": return "iiii:i";
+        case "bt_records_check_mono": return "iiiii:i";
+        case "bt_records_parse_batch": return "iiii:i";
         case "str_at_eq": return "siis:b";
         case "str_to_int": return "s:i";
         case "str_to_int_range": return "sii:i";
@@ -2715,6 +2756,10 @@ fn lower_typed_twin_sig(string $name): string {
         case "sqlite_clear_bindings": return "i:b";
         case "sqlite_column_int": return "ii:i";
         case "sqlite_changes": return "i:i";
+        case "sqlite_is_lock_error": return "i:b";
+        case "sqlite_bg_checkpoint_active": return "i:b";
+        case "sqlite_bg_checkpoint_hold": return "i:b";
+        case "sqlite_bg_checkpoint_tick": return "i:b";
         default: return "";
     }
 }
@@ -4184,11 +4229,21 @@ fn lower_expr_bin(LowerCtx $c, AstExpr $e): LowerVal {
         $br = lower_box_val($c, $rv, $rt);
         $res = lower_binop_dynamic($c, $op, $bl, $br, $e->type);
     } elseif ($is_str_pair && ($op == TOK_EQ() || $op == TOK_EQ2() || $op == TOK_NEQ() || $op == TOK_NEQ2())) {
-        $eq = lower_emit_call($c, ir_ty_bool(), "hp_str_eq", [$lv->vreg, $rv->vreg], [ir_ty_ptr(), ir_ty_ptr()]);
-        if ($op == TOK_NEQ() || $op == TOK_NEQ2()) {
-            $eq = lower_emit_un($c, ir_op_not_b(), ir_ty_bool(), $eq);
+        $is_empty_r = ($e->right->kind == EX_STR() && strlen($e->right->sval) == 0);
+        $is_empty_l = ($e->left->kind == EX_STR() && strlen($e->left->sval) == 0);
+        if ($is_empty_r || $is_empty_l) {
+            $sv = $is_empty_r ? $lv->vreg : $rv->vreg;
+            $slen = lower_emit_un($c, ir_op_str_len(), ir_ty_i64(), $sv);
+            $cmp_op = ($op == TOK_NEQ() || $op == TOK_NEQ2()) ? ir_op_ne_i() : ir_op_eq_i();
+            $eq = lower_emit_bin($c, $cmp_op, ir_ty_bool(), $slen, lower_emit_const_i64($c, 0));
+            $res = lower_val($eq, ir_ty_bool());
+        } else {
+            $eq = lower_emit_call($c, ir_ty_bool(), "hp_str_eq", [$lv->vreg, $rv->vreg], [ir_ty_ptr(), ir_ty_ptr()]);
+            if ($op == TOK_NEQ() || $op == TOK_NEQ2()) {
+                $eq = lower_emit_un($c, ir_op_not_b(), ir_ty_bool(), $eq);
+            }
+            $res = lower_val($eq, ir_ty_bool());
         }
-        $res = lower_val($eq, ir_ty_bool());
     } elseif (($lv->ty == ir_ty_i128() || $rv->ty == ir_ty_i128()) &&
               ($lv->ty == ir_ty_i128() || $lv->ty == ir_ty_i64()) &&
               ($rv->ty == ir_ty_i128() || $rv->ty == ir_ty_i64())) {
@@ -5247,14 +5302,13 @@ fn lower_stmt_return(LowerCtx $c, AstStmt $s): void {
 }
 
 fn lower_stmt_if(LowerCtx $c, AstStmt $s): void {
-    $cond = lower_emit_cond($c, $s->expr);
     $then_bb = lower_new_blk($c, "if_then");
     $has_else = count($s->els) > 0;
     $else_bb: IrBlock = null;
     if ($has_else) { $else_bb = lower_new_blk($c, "if_else"); }
     $end_bb = lower_new_blk($c, "if_end");
 
-    lower_emit_br_cond($c, $cond, $then_bb->id, $has_else ? $else_bb->id : $end_bb->id);
+    lower_emit_cond_br($c, $s->expr, $then_bb->id, $has_else ? $else_bb->id : $end_bb->id);
 
     lower_set_blk($c, $then_bb);
     lower_block($c, $s->body, null);
@@ -5285,8 +5339,7 @@ fn lower_stmt_while(LowerCtx $c, AstStmt $s): void {
     lower_emit_br($c, $cond_bb->id);
 
     lower_set_blk($c, $cond_bb);
-    $cond = lower_emit_cond($c, $s->expr);
-    lower_emit_br_cond($c, $cond, $body_bb->id, $end_bb->id);
+    lower_emit_cond_br($c, $s->expr, $body_bb->id, $end_bb->id);
 
     lower_set_blk($c, $body_bb);
     $lmark = lower_emit_cleanup_mark($c);
@@ -5334,8 +5387,7 @@ fn lower_stmt_do(LowerCtx $c, AstStmt $s): void {
     }
 
     lower_set_blk($c, $cond_bb);
-    $cond = lower_emit_cond($c, $s->expr);
-    lower_emit_br_cond($c, $cond, $body_bb->id, $end_bb->id);
+    lower_emit_cond_br($c, $s->expr, $body_bb->id, $end_bb->id);
 
     lower_set_blk($c, $end_bb);
     if ($reg_mark >= 0) { lower_emit_cleanup_pop($c, $reg_mark); }
@@ -5354,8 +5406,7 @@ fn lower_stmt_for(LowerCtx $c, AstStmt $s): void {
 
     lower_set_blk($c, $cond_bb);
     if ($s->expr != null) {
-        $cond = lower_emit_cond($c, $s->expr);
-        lower_emit_br_cond($c, $cond, $body_bb->id, $end_bb->id);
+        lower_emit_cond_br($c, $s->expr, $body_bb->id, $end_bb->id);
     } else {
         lower_emit_br($c, $body_bb->id);
     }

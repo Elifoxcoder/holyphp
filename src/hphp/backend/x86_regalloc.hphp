@@ -151,9 +151,10 @@ fn ra_pool_init(): void {
 fn ra_pool_ensure_fixed(): void {
     global $g_ra_fixed_init;
     if ($g_ra_fixed_init != 0) { return; }
-    global $g_ra_active; global $g_ra_last_pdef; global $g_ra_gp_pool; global $g_ra_xmm_pool;
+    global $g_ra_active; global $g_ra_last_pdef; global $g_ra_gp_pool; global $g_ra_xmm_pool; global $g_ra_rbp_slots;
     $g_ra_active = iarr_new(32);
     $g_ra_last_pdef = iarr_new(32);
+    $g_ra_rbp_slots = iarr_new(16);
     $g_ra_gp_pool = iarr_new(12);
     iarr_set($g_ra_gp_pool, 0, 0);   iarr_set($g_ra_gp_pool, 1, 7);
     iarr_set($g_ra_gp_pool, 2, 6);   iarr_set($g_ra_gp_pool, 3, 2);
@@ -1564,11 +1565,152 @@ fn ra_peephole_block(X86Block $blk, int $next_lbl): void {
     }
 }
 
+fn ra_peephole_rbp_clear(int $slots): void {
+    $k = 0;
+    while ($k < 16) {
+        iarr_set($slots, $k, 0);
+        $k = $k + 1;
+    }
+}
+
+fn ra_peephole_rbp_inval_disp(int $slots, int $disp): void {
+    $k = 0;
+    while ($k < 16) {
+        $sd = iarr_get($slots, $k);
+        if ($sd != 0 && $sd >= $disp - 7 && $sd <= $disp + 7) {
+            iarr_set($slots, $k, 0);
+        }
+        $k = $k + 1;
+    }
+}
+
+/* Intra-block [rbp+disp] 64-bit spill-reload elimination (100% alias-safe). */
+fn ra_peephole_rbp_cse(X86Block $blk): void {
+    $ni = count($blk->insts);
+    if ($ni < 2) { return; }
+    global $g_ra_rbp_slots;
+    if ($g_ra_rbp_slots == 0) {
+        $g_ra_rbp_slots = iarr_new(16);
+    }
+    $slots = $g_ra_rbp_slots;
+    ra_peephole_rbp_clear($slots);
+    $insts = $blk->insts;
+    $out = x86_inst_list_new();
+    $dropped = false;
+    $ii = 0;
+    while ($ii < $ni) {
+        $ins = $insts[$ii];
+        $op = $ins->op;
+        if ($op == 83 || $op == 84) {
+            ra_peephole_rbp_clear($slots);
+            array_push($out, $ins);
+            $ii = $ii + 1;
+            continue;
+        }
+        if ($op == 3 && $ins->base == 5 && $ins->index == -1 && $ins->disp < 0 &&
+            $ins->r1 >= 0 && $ins->r1 <= 15 && $ins->r1 != 4 && $ins->r1 != 5) {
+            $dst = $ins->r1;
+            $disp = $ins->disp;
+            if (iarr_get($slots, $dst) == $disp) {
+                $dropped = true;
+                $ii = $ii + 1;
+                continue;
+            }
+            $hit = -1;
+            $k = 0;
+            while ($k < 16) {
+                if ($k != 4 && $k != 5 && iarr_get($slots, $k) == $disp) {
+                    $hit = $k;
+                    break;
+                }
+                $k = $k + 1;
+            }
+            if ($hit >= 0) {
+                $ins->op = 1;
+                $ins->r2 = $hit;
+                $ins->base = -1;
+                $ins->disp = 0;
+                iarr_set($slots, $dst, $disp);
+                $dropped = true;
+                array_push($out, $ins);
+                $ii = $ii + 1;
+                continue;
+            }
+            iarr_set($slots, $dst, $disp);
+            array_push($out, $ins);
+            $ii = $ii + 1;
+            continue;
+        }
+        if ($op == 4) {
+            if ($ins->base == 5 && $ins->index == -1 && $ins->disp < 0) {
+                ra_peephole_rbp_inval_disp($slots, $ins->disp);
+                if ($ins->r1 >= 0 && $ins->r1 <= 15 && $ins->r1 != 4 && $ins->r1 != 5) {
+                    iarr_set($slots, $ins->r1, $ins->disp);
+                }
+            } else {
+                ra_peephole_rbp_clear($slots);
+            }
+            array_push($out, $ins);
+            $ii = $ii + 1;
+            continue;
+        }
+        if ($op == 6 || $op == 8 || $op == 62) {
+            if ($ins->base == 5 && $ins->index == -1 && $ins->disp < 0) {
+                ra_peephole_rbp_inval_disp($slots, $ins->disp);
+            } else {
+                ra_peephole_rbp_clear($slots);
+            }
+            array_push($out, $ins);
+            $ii = $ii + 1;
+            continue;
+        }
+        if ($op == 1 && $ins->r1 >= 0 && $ins->r1 <= 15 && $ins->r2 >= 0 && $ins->r2 <= 15) {
+            if ($ins->r1 == 5) {
+                ra_peephole_rbp_clear($slots);
+            } else {
+                iarr_set($slots, $ins->r1, iarr_get($slots, $ins->r2));
+            }
+            array_push($out, $ins);
+            $ii = $ii + 1;
+            continue;
+        }
+        if ($op == 26 || $op == 31) {
+            iarr_set($slots, 0, 0);
+            iarr_set($slots, 2, 0);
+        } else if ($op == 30) {
+            iarr_set($slots, 2, 0);
+        } else if ($op == 17) {
+            ra_peephole_rbp_clear($slots);
+        } else if ($op == 15) {
+            iarr_set($slots, 4, 0);
+        } else if ($op == 16) {
+            iarr_set($slots, 4, 0);
+            if ($ins->r1 == 5) {
+                ra_peephole_rbp_clear($slots);
+            } else if ($ins->r1 >= 0 && $ins->r1 <= 15) {
+                iarr_set($slots, $ins->r1, 0);
+            }
+        } else if (ra_op_writes_r1($op) && $ins->r1 >= 0 && $ins->r1 <= 15) {
+            if ($ins->r1 == 5) {
+                ra_peephole_rbp_clear($slots);
+            } else {
+                iarr_set($slots, $ins->r1, 0);
+            }
+        }
+        array_push($out, $ins);
+        $ii = $ii + 1;
+    }
+    if ($dropped) {
+        $blk->insts = $out;
+    }
+}
+
 fn ra_peephole(X86Func $f): void {
     $nb = count($f->blocks);
     $bi = 0;
     while ($bi < $nb) {
         $next_lbl = ($bi + 1 < $nb) ? $f->blocks[$bi + 1]->label_id : -999;
+        ra_peephole_rbp_cse($f->blocks[$bi]);
         ra_peephole_block($f->blocks[$bi], $next_lbl);
         $bi = $bi + 1;
     }

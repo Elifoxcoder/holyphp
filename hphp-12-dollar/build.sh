@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the HolyPHP v2 challenge server into bin/server.
 # Supports Rule-10 compliant on-box PGO training on a synthetic scratch database
-# (HPHP_PGO=auto|1|0) and compiles src/main.hphp with -O3 via hphp-standalone.
+# (HPHP_PGO=auto|1|0), unified cross-archive HPHP_LTO_BUNDLE=1, 2 MiB THP
+# .text.hot layout (scripts/hot.lds), and -O3 via hphp-standalone.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -24,8 +25,11 @@ else
   exit 1
 fi
 
-# Use -O3 by default (override via HPHP_OPT_LEVEL=-O2 if needed)
 OPT_FLAG="${HPHP_OPT_LEVEL:--O3}"
+LD_EXTRA="${HPHP_LD_EXTRA:-}"
+if [[ -z "$LD_EXTRA" && -f "$ROOT_DIR/scripts/hot.lds" ]]; then
+  LD_EXTRA="-T $ROOT_DIR/scripts/hot.lds"
+fi
 
 # Check whether ../scripts/build-runtime.sh supports on-box PGO
 RUNTIME_SCRIPT="$ROOT_DIR/scripts/build-runtime.sh"
@@ -119,12 +123,25 @@ PY
   HPHP_RINGS="${HPHP_RINGS:-2}" \
   HPHP_LISTENERS="${HPHP_LISTENERS:-2}" \
   HPHP_RECV_ZEROCOPY=1 \
+  HPHP_PBUF_N=2048 \
+  HPHP_RESP_ARENA=1 \
+  HPHP_DEFER_ALL=1 \
+  HPHP_SLO_SALVAGE=0 \
+  HPHP_SELF_HEAL_QA=0 \
+  HPHP_IDLE_SWEEP=0 \
+  HPHP_ANSWER_BUDGET=192 \
+  HPHP_BATCH_N=128 \
+  HPHP_CUSTOM_PCACHE2=1 \
   HPHP_BG_CHECKPOINT=1 \
+  HPHP_CKPT_HOLD_FRAMES=2097152 \
+  HPHP_CKPT_FORCE_FRAMES=0 \
   HPHP_SQLITE_VFS="${HPHP_SQLITE_VFS-unix-excl}" \
   HPHP_SQLITE_WAL_COALESCE=1 \
   HPHP_SQLITE_PCACHE_SLOTS=4096 \
+  HPHP_DBDROP_MS=0 \
   HPHP_SQLITE_WARM=1 \
-  HPHP_WRITE_GROUP_MS=5 \
+  HPHP_WRITE_GROUP_MS=12 \
+  HPHP_WRITE_BATCH_CAP=192 \
   ./build/server_pgo > "$scratch/pgo_server.log" 2>&1 &
   local spid=$!
 
@@ -143,7 +160,7 @@ PY
     return 1
   fi
 
-  # Drive exact bench/load.js mix: 46% feed, 45.7% post, 6.9% like, 0.9% create, 0.5% errors/health
+  # Drive exact bench/load.js mix: 46% feed, 45.7% post, 6.9% like, 0.9% create, 0.5% health/404
   python3 - "$train_port" "$train_secs" <<'PY'
 import base64, hashlib, hmac, http.client, json, random, sys, time
 
@@ -199,11 +216,12 @@ PY
     return 1
   fi
 
-  echo "== PGO step 3/3: rebuilding runtime with collected profiles + LTO"
+  echo "== PGO step 3/3: rebuilding unified cross-archive LTO+PGO runtime (HPHP_LTO_BUNDLE=1)"
   (
     cd "$ROOT_DIR"
     HPHP_RUNTIME_LIB_DIR="$rt_use" \
     HPHP_PGO_USE="$pgo_dir" \
+    HPHP_LTO_BUNDLE="${HPHP_LTO_BUNDLE:-1}" \
     HPHP_SQLITE_OMIT_JSON=1 \
     bash scripts/build-runtime.sh
   )
@@ -221,12 +239,12 @@ if [[ "$PGO_MODE" == "1" || ( "$PGO_MODE" == "auto" && "$CAN_PGO" -eq 1 ) ]]; th
   rm -rf "$PGO_DIR" "$RT_GEN" build/server_pgo
 fi
 
-echo "== compiling src/main.hphp ($OPT_FLAG) via $HPHP${RT_OVERRIDE:+ (PGO runtime: $RT_OVERRIDE)}"
+echo "== compiling src/main.hphp ($OPT_FLAG) via $HPHP${RT_OVERRIDE:+ (LTO-bundle+PGO)}${LD_EXTRA:+ (LD_EXTRA: $LD_EXTRA)}"
 if [[ -n "$RT_OVERRIDE" ]]; then
-  HPHP_RT_DIR="$RT_OVERRIDE" "$HPHP" build "$OPT_FLAG" src/main.hphp -o bin/server --no-cache
+  HPHP_RT_DIR="$RT_OVERRIDE" HPHP_LD_EXTRA="$LD_EXTRA" "$HPHP" build "$OPT_FLAG" src/main.hphp -o bin/server --no-cache
   rm -rf "$RT_OVERRIDE"
 else
-  "$HPHP" build "$OPT_FLAG" src/main.hphp -o bin/server --no-cache
+  HPHP_LD_EXTRA="$LD_EXTRA" "$HPHP" build "$OPT_FLAG" src/main.hphp -o bin/server --no-cache
 fi
 chmod +x bin/server
-echo "built: $PWD/bin/server"
+echo "built: $PWD/bin/server ($(stat -c %s bin/server) bytes)"
