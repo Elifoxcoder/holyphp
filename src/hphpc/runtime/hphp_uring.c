@@ -1411,7 +1411,8 @@ static void hp_ur_answerq_skip_dead_head(void) {
         struct hp_ur_answer_ent *e =
             &hp_ur_answerq[hp_ur_answerq_head & (hp_ur_answerq_cap - 1)];
         struct hp_urfds *st = hp_ur_st_of((hp_sock)e->fd);
-        if (st && st->epoch == e->epoch && st->ranswerq && st->rready && !st->closeafter)
+        if (st && st->epoch == e->epoch && st->ranswerq &&
+            (st->rready || st->reof) && !st->closeafter)
             return;
         if (st && st->epoch == e->epoch) st->ranswerq = 0;
         hp_ur_answerq_head++;
@@ -1480,7 +1481,7 @@ static bool hp_ur_dispatch_one_answer(HpFdList *in, struct hp_ur_answer_ent ent)
             }
         }
     }
-    if (!st->rready || st->closeafter) return false;
+    if ((!st->rready && !st->reof) || st->closeafter) return false;
     /* Self-heal TCP_QUICKACK=0 at most once per connection for isolated
      * delayed-ACK stalls (40..199ms while not in sustained overload). */
     uint32_t age = hp_ur_pass_ms - ent.queued_ms;

@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- Fix io_uring connections remaining open when orderly peer disconnects are queued behind a burst of requests.
+
 ## 2.4.0 — 2026-12-20
 
 - **HolyUI 1.2.0 — Cursors, Themes, and Cross-Platform CSS:**
