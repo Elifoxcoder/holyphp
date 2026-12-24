@@ -1,0 +1,234 @@
+// src/runtime/str.hphp — pure-HolyPHP string module (zero libc).
+//
+// Strings use the exact object layout the HolyPHP compiler emits for string
+// literals and the hosted runtime allocates (see isel_emit_rodata_strings):
+//
+//     +0   u64  len              (bytes, excluding the NUL)
+//     +8   u64  cap              (bytes, excluding the NUL; 0 for rodata literals)
+//     +16  u32  hash             (lazy FNV-1a-32, 0 = not computed yet)
+//     +20  u32  rc               (1 = owned heap string, 0xFFFFFFFF = immortal literal)
+//     +24  u8[] bytes, always followed by a NUL byte
+//
+// (The brief described the data at +16; the compiler layout has hash+rc in
+// between, so bytes start at +24. `str_data_ptr($s)` == object + 24.)
+//
+// A "string handle" in this module is the object address as an `int`; 0 means
+// "no string / allocation failed". Compiler `string` values can be turned into
+// a handle by copying them with rt_str_from_lit().
+//
+// Include graph: str.hphp -> alloc.hphp -> linux_x86_64.hphp
+
+import "./alloc.hphp";
+
+class RtStr {
+    public const int HDR       = 24;
+    public const int IMMORTAL  = 0xFFFFFFFF;
+}
+
+// Allocate an empty string with room for `cap` bytes (+ NUL). 0 on failure.
+fn rt_str_alloc(int $cap): int {
+    if ($cap < 0) { return 0; }
+    $s = rt_alloc(RtStr::HDR + $cap + 1);
+    if ($s == 0) { return 0; }
+    unsafe {
+        u64_set($s, 0, 0);
+        u64_set($s, 1, $cap);
+        u64_set($s, 2, 0x100000000);   // hash = 0, rc = 1
+        u8_set($s + 24, 0, 0);
+    }
+    return $s;
+}
+
+fn rt_str_len(int $s): int {
+    if ($s == 0) { return 0; }
+    $n = 0;
+    unsafe { $n = u64_at($s, 0); }
+    return $n;
+}
+
+fn rt_str_cap(int $s): int {
+    if ($s == 0) { return 0; }
+    $n = 0;
+    unsafe { $n = u64_at($s, 1); }
+    return $n;
+}
+
+// Address of the NUL-terminated bytes (valid C string).
+fn rt_str_data(int $s): int {
+    return $s + RtStr::HDR;
+}
+
+// Set the length of a string being filled in place (writes the NUL, drops the hash).
+// Caller guarantees `len <= cap`.
+fn rt_str_set_len(int $s, int $len): int {
+    unsafe {
+        u64_set($s, 0, $len);
+        u32_set($s + 16, 0, 0);
+        u8_set($s + 24, $len, 0);
+    }
+    return $len;
+}
+
+// Copy `len` raw bytes from `ptr` into a new string. 0 on failure.
+fn rt_str_from_raw(int $ptr, int $len): int {
+    if ($len < 0) { return 0; }
+    $s = rt_str_alloc($len);
+    if ($s == 0) { return 0; }
+    if ($len > 0) {
+        rt_memcpy($s + RtStr::HDR, $ptr, $len);
+    }
+    rt_str_set_len($s, $len);
+    return $s;
+}
+
+// Number of bytes before the first NUL at a C string address.
+fn rt_cstr_len(int $p): int {
+    $n = 0;
+    unsafe {
+        while (u8_at($p, $n) != 0) { $n = $n + 1; }
+    }
+    return $n;
+}
+
+// New heap string from a NUL-terminated C string address.
+fn rt_str_from_cstr(int $p): int {
+    return rt_str_from_raw($p, rt_cstr_len($p));
+}
+
+// Address of a compiler string's NUL-terminated bytes (a valid C path / C string).
+fn rt_lit_cstr(string $lit): int {
+    $p = 0;
+    unsafe { $p = str_data_ptr($lit); }
+    return $p;
+}
+
+// Copy a compiler string (literal or ABI string) into a new heap string.
+fn rt_str_from_lit(string $lit): int {
+    return rt_str_from_raw(rt_lit_cstr($lit), strlen($lit));
+}
+
+// a . b  (new string; operands untouched). 0 on failure.
+fn rt_str_concat(int $a, int $b): int {
+    $la = rt_str_len($a);
+    $lb = rt_str_len($b);
+    $s = rt_str_alloc($la + $lb);
+    if ($s == 0) { return 0; }
+    if ($la > 0) { rt_memcpy($s + RtStr::HDR, $a + RtStr::HDR, $la); }
+    if ($lb > 0) { rt_memcpy($s + RtStr::HDR + $la, $b + RtStr::HDR, $lb); }
+    rt_str_set_len($s, $la + $lb);
+    return $s;
+}
+
+// Byte equality: 1 when equal, 0 otherwise.
+fn rt_str_eq(int $a, int $b): int {
+    if ($a == $b) { return 1; }
+    $la = rt_str_len($a);
+    if ($la != rt_str_len($b)) { return 0; }
+    if ($la == 0) { return 1; }
+    if (rt_memcmp($a + RtStr::HDR, $b + RtStr::HDR, $la) == 0) { return 1; }
+    return 0;
+}
+
+// Lexicographic byte comparison: -1, 0 or 1.
+fn rt_str_cmp(int $a, int $b): int {
+    $la = rt_str_len($a);
+    $lb = rt_str_len($b);
+    $m = $la;
+    if ($lb < $m) { $m = $lb; }
+    if ($m > 0) {
+        $d = rt_memcmp($a + RtStr::HDR, $b + RtStr::HDR, $m);
+        if ($d < 0) { return -1; }
+        if ($d > 0) { return 1; }
+    }
+    if ($la < $lb) { return -1; }
+    if ($la > $lb) { return 1; }
+    return 0;
+}
+
+// PHP-style substr: negative `start` counts from the end, negative `len` stops
+// that many bytes before the end. Out-of-range values clamp. New string.
+fn rt_str_substr(int $s, int $start_in, int $len_in): int {
+    $n = rt_str_len($s);
+    $start = $start_in;
+    $len = $len_in;
+    if ($start < 0) {
+        $start = $n + $start;
+        if ($start < 0) { $start = 0; }
+    }
+    if ($start > $n) { $start = $n; }
+    if ($len < 0) {
+        $len = $n - $start + $len;
+        if ($len < 0) { $len = 0; }
+    }
+    if ($start + $len > $n) { $len = $n - $start; }
+    return rt_str_from_raw($s + RtStr::HDR + $start, $len);
+}
+
+// Index of the first occurrence of `needle` at or after `from`, or -1.
+// An empty needle matches at `from` (clamped to the length).
+fn rt_str_indexof(int $hay, int $needle, int $from_in): int {
+    $n = rt_str_len($hay);
+    $m = rt_str_len($needle);
+    $from = $from_in;
+    if ($from < 0) { $from = 0; }
+    if ($from > $n) { return -1; }
+    if ($m == 0) { return $from; }
+    $first = 0;
+    unsafe { $first = u8_at($needle, 24); }
+    $i = $from;
+    $last = $n - $m;
+    while ($i <= $last) {
+        $c = 0;
+        unsafe { $c = u8_at($hay, 24 + $i); }
+        if ($c == $first) {
+            if (rt_memcmp($hay + RtStr::HDR + $i, $needle + RtStr::HDR, $m) == 0) {
+                return $i;
+            }
+        }
+        $i = $i + 1;
+    }
+    return -1;
+}
+
+// Decimal text of a signed 64-bit integer (handles INT64_MIN). New string.
+fn rt_str_from_int(int $n): int {
+    // 20 digits + sign fit in 21 bytes; fill from the end of a 21-byte window.
+    $s = rt_str_alloc(21);
+    if ($s == 0) { return 0; }
+    $pos = 21;
+    $v = $n;
+    if ($v == 0) {
+        $pos = $pos - 1;
+        unsafe { u8_set($s + 24, $pos, 48); }
+    }
+    while ($v != 0) {
+        // No integer `/` in freestanding mode (it lowers to f64 division), so split
+        // off the last digit with `%` (idiv remainder, sign follows $v) and divide the
+        // now-exact multiple of 10 by multiplying with the inverse of 5 mod 2^64.
+        $d = $v % 10;
+        $q = (($v - $d) >> 1) * -3689348814741910323;   // 0xCCCCCCCCCCCCCCCD
+        if ($d < 0) { $d = 0 - $d; }
+        $pos = $pos - 1;
+        unsafe { u8_set($s + 24, $pos, 48 + $d); }
+        $v = $q;
+    }
+    if ($n < 0) {
+        $pos = $pos - 1;
+        unsafe { u8_set($s + 24, $pos, 45); }
+    }
+    $len = 21 - $pos;
+    if ($pos > 0) {
+        rt_memcpy($s + 24, $s + 24 + $pos, $len);
+    }
+    rt_str_set_len($s, $len);
+    return $s;
+}
+
+// Free a heap string. Immortal literals (rc = 0xFFFFFFFF) and 0 are ignored.
+fn rt_str_free(int $s): int {
+    if ($s == 0) { return 0; }
+    $rc = 0;
+    unsafe { $rc = u32_at($s, 5); }
+    if ($rc == RtStr::IMMORTAL) { return 0; }
+    return rt_free($s);
+}

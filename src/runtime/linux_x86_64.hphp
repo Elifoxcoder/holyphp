@@ -1,0 +1,166 @@
+// src/runtime/linux_x86_64.hphp — Linux x86-64 syscall numbers and typed wrappers.
+//
+// Zero-libc layer 0 of the pure-HolyPHP runtime. Everything here sits directly on
+// the compiler builtins `linux_syscall0 .. linux_syscall6` (one `syscall`
+// instruction, no libc, no errno global).
+//
+// Conventions
+//   * Every wrapper returns the raw kernel result: >= 0 on success, or `-errno`
+//     (a value in -4095 .. -1) on failure. There is no errno variable.
+//   * Pointers are plain `int` addresses (see src/runtime/README.md).
+//   * Constants live in `const` classes because top-level globals declared in
+//     imported files are not merged by the loader (only the root file's
+//     top-level statements are kept); class declarations always are.
+//
+// Include graph: this file imports nothing (leaf).
+
+class LinuxSys {
+    public const int READ          = 0;
+    public const int WRITE         = 1;
+    public const int CLOSE         = 3;
+    public const int FSTAT         = 5;
+    public const int LSEEK         = 8;
+    public const int MMAP          = 9;
+    public const int MPROTECT      = 10;
+    public const int MUNMAP        = 11;
+    public const int MREMAP        = 25;
+    public const int GETPID        = 39;
+    public const int EXIT          = 60;
+    public const int CLOCK_GETTIME = 228;
+    public const int EXIT_GROUP    = 231;
+    public const int OPENAT        = 257;
+    public const int GETRANDOM     = 318;
+}
+
+class LinuxFlags {
+    // mmap prot / flags
+    public const int PROT_NONE            = 0;
+    public const int PROT_READ            = 1;
+    public const int PROT_WRITE           = 2;
+    public const int PROT_RW              = 3;
+    public const int MAP_PRIVATE          = 2;
+    public const int MAP_ANONYMOUS        = 32;       // 0x20
+    public const int MAP_ANON_PRIVATE     = 34;       // MAP_PRIVATE | MAP_ANONYMOUS
+    public const int MAP_FIXED_NOREPLACE  = 1048576;  // 0x100000 (Linux >= 4.17)
+    // openat
+    public const int AT_FDCWD             = -100;
+    public const int O_RDONLY             = 0;
+    public const int O_WRONLY             = 1;
+    public const int O_RDWR               = 2;
+    public const int O_CREAT              = 64;       // 0x40
+    public const int O_TRUNC              = 512;      // 0x200
+    public const int O_APPEND             = 1024;     // 0x400
+    public const int O_CLOEXEC            = 524288;   // 0x80000
+    // lseek whence
+    public const int SEEK_SET             = 0;
+    public const int SEEK_CUR             = 1;
+    public const int SEEK_END             = 2;
+    // standard fds
+    public const int STDIN                = 0;
+    public const int STDOUT               = 1;
+    public const int STDERR               = 2;
+}
+
+class LinuxErr {
+    public const int EPERM  = 1;
+    public const int ENOENT = 2;
+    public const int EINTR  = 4;
+    public const int EIO    = 5;
+    public const int EBADF  = 9;
+    public const int EAGAIN = 11;
+    public const int ENOMEM = 12;
+    public const int EACCES = 13;
+    public const int EEXIST = 17;
+    public const int EINVAL = 22;
+}
+
+// True when a raw syscall result encodes an error (-4095 .. -1).
+fn sys_is_err(int $r): bool {
+    return $r < 0 && $r > -4096;
+}
+
+// -errno as a positive errno value (0 when $r is not an error).
+fn sys_errno(int $r): int {
+    if ($r < 0 && $r > -4096) {
+        return 0 - $r;
+    }
+    return 0;
+}
+
+// read(fd, buf, count) -> bytes read | -errno
+fn sys_read(int $fd, int $buf, int $count): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::READ, $fd, $buf, $count); }
+    return $r;
+}
+
+// write(fd, buf, count) -> bytes written | -errno
+fn sys_write(int $fd, int $buf, int $count): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::WRITE, $fd, $buf, $count); }
+    return $r;
+}
+
+// openat(dirfd, path, flags, mode) -> fd | -errno. `path` must be a NUL-terminated
+// C string address (e.g. `str_data_ptr($lit)` or `rt_str_data($rt_str)`).
+fn sys_openat(int $dirfd, int $path, int $flags, int $mode): int {
+    $r = 0;
+    unsafe { $r = linux_syscall4(LinuxSys::OPENAT, $dirfd, $path, $flags, $mode); }
+    return $r;
+}
+
+// close(fd) -> 0 | -errno
+fn sys_close(int $fd): int {
+    $r = 0;
+    unsafe { $r = linux_syscall1(LinuxSys::CLOSE, $fd); }
+    return $r;
+}
+
+// mmap(addr, len, prot, flags, fd, off) -> address | -errno
+fn sys_mmap(int $addr, int $len, int $prot, int $flags, int $fd, int $off): int {
+    $r = 0;
+    unsafe { $r = linux_syscall6(LinuxSys::MMAP, $addr, $len, $prot, $flags, $fd, $off); }
+    return $r;
+}
+
+// munmap(addr, len) -> 0 | -errno
+fn sys_munmap(int $addr, int $len): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::MUNMAP, $addr, $len); }
+    return $r;
+}
+
+// lseek(fd, offset, whence) -> new offset | -errno
+fn sys_lseek(int $fd, int $offset, int $whence): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::LSEEK, $fd, $offset, $whence); }
+    return $r;
+}
+
+// fstat(fd, statbuf) -> 0 | -errno. `statbuf` needs >= 144 bytes (struct stat on
+// x86-64); st_size is the u64 at byte offset 48, i.e. `u64_at($statbuf, 6)`.
+fn sys_fstat(int $fd, int $statbuf): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::FSTAT, $fd, $statbuf); }
+    return $r;
+}
+
+// getpid() -> pid
+fn sys_getpid(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::GETPID); }
+    return $r;
+}
+
+// clock_gettime(clk_id, timespec*) -> 0 | -errno (timespec = {i64 sec, i64 nsec})
+fn sys_clock_gettime(int $clk, int $ts): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::CLOCK_GETTIME, $clk, $ts); }
+    return $r;
+}
+
+// exit_group(code) — terminates the whole process; does not return.
+fn sys_exit_group(int $code): int {
+    unsafe { linux_syscall1(LinuxSys::EXIT_GROUP, $code); }
+    return 0;
+}

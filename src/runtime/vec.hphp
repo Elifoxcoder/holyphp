@@ -1,0 +1,124 @@
+// src/runtime/vec.hphp — pure-HolyPHP growable vector of 64-bit integers (zero libc).
+//
+// A vector handle is the address of a 24-byte header (stable for the vector's
+// lifetime; growth only moves the element buffer):
+//
+//     +0   u64  len
+//     +8   u64  cap     (elements)
+//     +16  u64  data    (address of cap * 8 bytes)
+//
+// Pointers, string handles and booleans can be stored as plain ints.
+// Failures return 0 (handles) or a negative errno (status codes).
+//
+// Include graph: vec.hphp -> alloc.hphp -> linux_x86_64.hphp
+
+import "./alloc.hphp";
+
+class RtVec {
+    public const int MIN_CAP = 4;
+    public const int MAX_CAP = 0x10000000000;    // 2^40 elements
+}
+
+// New empty vector with room for `cap` elements (minimum 4). 0 on failure.
+fn rt_vec_new(int $cap_in): int {
+    $cap = $cap_in;
+    if ($cap < RtVec::MIN_CAP) { $cap = RtVec::MIN_CAP; }
+    if ($cap > RtVec::MAX_CAP) { return 0; }
+    $v = rt_alloc(24);
+    if ($v == 0) { return 0; }
+    $d = rt_alloc($cap * 8);
+    if ($d == 0) {
+        rt_free($v);
+        return 0;
+    }
+    unsafe {
+        u64_set($v, 0, 0);
+        u64_set($v, 1, $cap);
+        u64_set($v, 2, $d);
+    }
+    return $v;
+}
+
+fn rt_vec_len(int $v): int {
+    $n = 0;
+    unsafe { $n = u64_at($v, 0); }
+    return $n;
+}
+
+fn rt_vec_cap(int $v): int {
+    $n = 0;
+    unsafe { $n = u64_at($v, 1); }
+    return $n;
+}
+
+// Address of the element buffer (elements are i64 at data + 8*i).
+fn rt_vec_data(int $v): int {
+    $d = 0;
+    unsafe { $d = u64_at($v, 2); }
+    return $d;
+}
+
+// Ensure capacity for at least `want` elements. 0 or -12 (ENOMEM).
+fn rt_vec_reserve(int $v, int $want): int {
+    $cap = rt_vec_cap($v);
+    if ($want <= $cap) { return 0; }
+    $ncap = $cap * 2;
+    if ($ncap < $want) { $ncap = $want; }
+    if ($ncap > RtVec::MAX_CAP) { return -12; }
+    $nd = rt_realloc(rt_vec_data($v), $ncap * 8);
+    if ($nd == 0) { return -12; }
+    unsafe {
+        u64_set($v, 1, $ncap);
+        u64_set($v, 2, $nd);
+    }
+    return 0;
+}
+
+// Append. 0 on success, -12 on out of memory.
+fn rt_vec_push(int $v, int $x): int {
+    $n = rt_vec_len($v);
+    if ($n >= rt_vec_cap($v)) {
+        $r = rt_vec_reserve($v, $n + 1);
+        if ($r != 0) { return $r; }
+    }
+    unsafe {
+        u64_set(u64_at($v, 2), $n, $x);
+        u64_set($v, 0, $n + 1);
+    }
+    return 0;
+}
+
+// Remove and return the last element (0 when empty — check rt_vec_len first).
+fn rt_vec_pop(int $v): int {
+    $n = rt_vec_len($v);
+    if ($n == 0) { return 0; }
+    $x = 0;
+    unsafe {
+        $x = u64_at(u64_at($v, 2), $n - 1);
+        u64_set($v, 0, $n - 1);
+    }
+    return $x;
+}
+
+// Element at `i` (0 when out of range).
+fn rt_vec_get(int $v, int $i): int {
+    if ($i < 0 || $i >= rt_vec_len($v)) { return 0; }
+    $x = 0;
+    unsafe { $x = u64_at(u64_at($v, 2), $i); }
+    return $x;
+}
+
+// Overwrite element `i`. 0 on success, -22 (EINVAL) when out of range.
+fn rt_vec_set(int $v, int $i, int $x): int {
+    if ($i < 0 || $i >= rt_vec_len($v)) { return -22; }
+    unsafe { u64_set(u64_at($v, 2), $i, $x); }
+    return 0;
+}
+
+// Release the vector and its buffer. Returns 0.
+fn rt_vec_free(int $v): int {
+    if ($v == 0) { return 0; }
+    rt_free(rt_vec_data($v));
+    rt_free($v);
+    return 0;
+}
