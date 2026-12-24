@@ -18,20 +18,70 @@ export interface LessonWorkspaceProps {
 }
 
 function renderInline(text: string): React.ReactNode {
-  const parts = String(text).split(/(`[^`]+`)/g);
-  return parts.map((part, idx) =>
-    part.startsWith('`') && part.endsWith('`') && part.length >= 2 ? (
-      <code
-        key={idx}
-        className="font-code text-[0.88em] px-1.5 py-0.5 rounded border"
-        style={{ background: 'var(--raised)', borderColor: 'var(--border)', color: 'var(--cyan)' }}
-      >
-        {part.slice(1, -1)}
-      </code>
-    ) : (
-      <React.Fragment key={idx}>{part}</React.Fragment>
-    )
-  );
+  const s = String(text);
+  const out: React.ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+  let buf = '';
+
+  const flush = () => {
+    if (buf) {
+      out.push(<React.Fragment key={key++}>{buf}</React.Fragment>);
+      buf = '';
+    }
+  };
+
+  while (i < s.length) {
+    // 1. Inline code span `...` (preserves literal * inside code)
+    if (s[i] === '`') {
+      const end = s.indexOf('`', i + 1);
+      if (end > i + 1) {
+        flush();
+        out.push(
+          <code
+            key={key++}
+            className="font-code text-[0.88em] px-1.5 py-0.5 rounded border"
+            style={{ background: 'var(--raised)', borderColor: 'var(--border)', color: 'var(--cyan)' }}
+          >
+            {s.slice(i + 1, end)}
+          </code>
+        );
+        i = end + 1;
+        continue;
+      }
+    }
+
+    // 2. Bold span **...** (recursively renders nested `code` or *italic*)
+    if (s[i] === '*' && s[i + 1] === '*') {
+      const end = s.indexOf('**', i + 2);
+      if (end > i + 2 && s[i + 2] !== ' ') {
+        flush();
+        out.push(
+          <strong key={key++} style={{ color: 'var(--text)', fontWeight: 600 }}>
+            {renderInline(s.slice(i + 2, end))}
+          </strong>
+        );
+        i = end + 2;
+        continue;
+      }
+    }
+
+    // 3. Italic span *...* (non-space inner edges so math `*` stays literal)
+    if (s[i] === '*' && s[i + 1] !== '*' && s[i + 1] !== ' ' && s[i + 1] !== undefined) {
+      const end = s.indexOf('*', i + 1);
+      if (end > i + 1 && s[end - 1] !== ' ') {
+        flush();
+        out.push(<em key={key++}>{renderInline(s.slice(i + 1, end))}</em>);
+        i = end + 1;
+        continue;
+      }
+    }
+
+    buf += s[i++];
+  }
+
+  flush();
+  return out;
 }
 
 export default function LessonWorkspace({
@@ -180,7 +230,7 @@ export default function LessonWorkspace({
             )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight m-0">{lesson.title}</h1>
-          <p className="text-sm mt-2 mb-4" style={{ color: 'var(--secondary)' }}>{lesson.summary}</p>
+          <p className="text-sm mt-2 mb-4" style={{ color: 'var(--secondary)' }}>{renderInline(lesson.summary)}</p>
 
           {/* Why this matters */}
           <div
@@ -353,7 +403,7 @@ export default function LessonWorkspace({
                         color: 'var(--text)',
                       }}
                     >
-                      {opt}
+                      {renderInline(opt)}
                     </button>
                   );
                 })}
