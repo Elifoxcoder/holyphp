@@ -10,6 +10,7 @@ User=hphpplay
 Group=hphpplay
 Environment=HOME=/tmp/hphp-home
 Environment=PHP_CLI_SERVER_WORKERS=4
+EnvironmentFile=-/etc/hphp-playground/oauth.env
 ExecStart=/usr/bin/php -S 127.0.0.1:8091 -t /opt/hphp-playground/api /opt/hphp-playground/api/index.php
 ExecStartPre=/usr/bin/install -d -m 0700 /var/lib/hphp-playground/jobs/api
 Restart=always
@@ -28,7 +29,7 @@ UMask=0077
 
 ProtectSystem=strict
 ReadWritePaths=
-ReadWritePaths=/run/hphp-playground /var/lib/hphp-playground/jobs
+ReadWritePaths=/run/hphp-playground /var/lib/hphp-playground/jobs /var/lib/hphp-playground/accounts
 ProtectHome=yes
 InaccessiblePaths=/var/www /root
 ProtectKernelTunables=yes
@@ -43,8 +44,7 @@ LockPersonality=yes
 SystemCallArchitectures=native
 ProtectProc=invisible
 
-IPAddressDeny=any
-IPAddressAllow=localhost
+# Outbound HTTPS is needed for GitHub OAuth; user code still runs in --network=none Docker containers.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 MemoryMax=768M

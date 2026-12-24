@@ -67,6 +67,7 @@ tar czf - -C docs . | "$SSH_BIN" "$HOST" "tar xzf - -C $SITE"
 
 step "4/5 Playground-API + Live-Runner"
 "$SCP_BIN" -q tools/playground-api/index.php "$HOST:$API/index.php"
+"$SCP_BIN" -q tools/playground-api/account.php "$HOST:$API/account.php"
 "$SCP_BIN" -q tools/playground-api/live.py "$HOST:$API/live.py"
 "$SCP_BIN" -q tools/playground-api/hphp-playground-container.py "$HOST:/tmp/hphp-playground-container"
 "$SCP_BIN" -q tools/playground-api/hphp-playground-jobs.mount "$HOST:/tmp/hphp-playground-jobs.mount"

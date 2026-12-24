@@ -1,0 +1,111 @@
+{
+  "challenge": {
+    "title": "$12 Server Challenge",
+    "subtitle": "5-minute sustained hold · 1 vCPU, 2 GB RAM, no swap, SQLite WAL (synchronous=NORMAL)",
+    "date": "2026-12",
+    "sourceUrl": "https://github.com/arjaythedev/twelve-dollar-server-challenge/pull/640",
+    "rows": [
+      {
+        "lang": "Rust",
+        "vus": 310000,
+        "cpuPerReq": null,
+        "note": "Top official leaderboard entry",
+        "highlight": false
+      },
+      {
+        "lang": "HolyPHP 2.4.0",
+        "vus": 304000,
+        "cpuPerReq": 25,
+        "note": "PR #640 · direct io_uring + SQLite WAL (42/42 checks)",
+        "highlight": true
+      },
+      {
+        "lang": "C",
+        "vus": 290000,
+        "cpuPerReq": null,
+        "note": "Official leaderboard entry",
+        "highlight": false
+      },
+      {
+        "lang": "C#",
+        "vus": 280000,
+        "cpuPerReq": null,
+        "note": "Official leaderboard entry",
+        "highlight": false
+      },
+      {
+        "lang": "Swift",
+        "vus": 280000,
+        "cpuPerReq": null,
+        "note": "Official leaderboard entry",
+        "highlight": false
+      },
+      {
+        "lang": "PHP",
+        "vus": null,
+        "cpuPerReq": null,
+        "note": "Not compared under identical submission rules here",
+        "highlight": false
+      },
+      {
+        "lang": "Python",
+        "vus": null,
+        "cpuPerReq": null,
+        "note": "Not compared under identical submission rules here",
+        "highlight": false
+      }
+    ],
+    "methodology": "Official run on a DigitalOcean Basic droplet (Ubuntu 24.04 x86-64, 1 vCPU, 2 GB RAM, no swap) with fixed schema (50k users, 500k posts, 2M likes). Acceptance criteria: 5-minute hold with p95 < 500 ms, p99 < 1000 ms, < 1% HTTP errors, and 42/42 conformance checks. Unavailable figures are marked with an em dash."
+  },
+  "sqlite": {
+    "title": "SQLite Microbenchmarks",
+    "subtitle": "Paired A/B median of 15 rounds · unix-excl locking · tmpfs · WSL2 Ubuntu 24.04",
+    "date": "2026-11-19",
+    "sourceUrl": "https://github.com/Elifoxcoder/holyphp/blob/main/benchmarks/RESULTS.md",
+    "rows": [
+      {
+        "workload": "B-tree cursor scan (20 rows)",
+        "baselineNs": 546,
+        "finalNs": 544,
+        "mallocs": "0.00",
+        "bytes": "0 B"
+      },
+      {
+        "workload": "Point primary-key read",
+        "baselineNs": 983,
+        "finalNs": 902,
+        "mallocs": "1.00",
+        "bytes": "163 B"
+      },
+      {
+        "workload": "Index range scan (20 rows)",
+        "baselineNs": 2452,
+        "finalNs": 2336,
+        "mallocs": "0.00",
+        "bytes": "0 B"
+      },
+      {
+        "workload": "Statement prepare (point)",
+        "baselineNs": 2480,
+        "finalNs": 2384,
+        "mallocs": "0.00",
+        "bytes": "0 B"
+      },
+      {
+        "workload": "Indexed insert (100/commit)",
+        "baselineNs": 3301,
+        "finalNs": 3133,
+        "mallocs": "0.05",
+        "bytes": "215 B"
+      },
+      {
+        "workload": "Feed aggregate (20 rows JSON)",
+        "baselineNs": 35260,
+        "finalNs": 33160,
+        "mallocs": "28.00",
+        "bytes": "21,377 B"
+      }
+    ],
+    "methodology": "Recorded via benchmarks/sqlite/run.sh --iters 50000 --repeat 15 comparing baseline (-O2) vs final (-O3 with SQLITE_OMIT_DEPRECATED, SQLITE_OMIT_DECLTYPE, SQLITE_OMIT_COMPILEOPTION_DIAGS). Allocation counts measured with LD_PRELOAD over glibc malloc."
+  }
+}

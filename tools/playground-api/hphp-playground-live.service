@@ -30,7 +30,8 @@ TemporaryFileSystem=/dev/shm:rw,size=32M,nr_inodes=1024,mode=1777,nosuid,nodev
 UMask=0077
 ProtectSystem=strict
 ReadWritePaths=
-ReadWritePaths=/run/hphp-playground /var/lib/hphp-playground/jobs
+# SQLite WAL -shm locking needs directory write access even when live.py opens ?mode=ro.
+ReadWritePaths=/run/hphp-playground /var/lib/hphp-playground/jobs /var/lib/hphp-playground/accounts
 ProtectHome=yes
 InaccessiblePaths=/var/www /root
 ProtectKernelTunables=yes

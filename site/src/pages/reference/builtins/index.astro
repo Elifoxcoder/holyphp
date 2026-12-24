@@ -1,0 +1,19 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import BuiltinsCatalog from '@/islands/BuiltinsCatalog';
+import { LESSON_SEARCH_LINKS } from '@/content/lessons';
+import builtins from '@/generated/builtins.json';
+
+const rows = builtins.map((b) => ({
+  name: b.name,
+  sig: b.sig,
+  desc: b.desc,
+  returnType: b.returnType,
+  isConstant: b.isConstant,
+  category: b.category,
+  unsafe: b.unsafe,
+}));
+---
+<BaseLayout title={`Built-in Functions (${builtins.length}) — HolyPHP`} active="reference" lessonLinks={LESSON_SEARCH_LINKS}>
+  <BuiltinsCatalog client:load builtins={rows} />
+</BaseLayout>

@@ -1,0 +1,69 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import { LESSON_SEARCH_LINKS } from '@/content/lessons';
+import builtins from '@/generated/builtins.json';
+import packages from '@/generated/packages-summary.json';
+
+const sections = [
+  { id: 'overview', title: 'Language overview', body: 'HolyPHP compiles PHP-inspired syntax straight to native executables. Variables use $, blocks use braces, statements end with semicolons, and <?hphp / <?php opening tags are optional.' },
+  { id: 'types', title: 'Types & variables', body: 'Local variables infer their types automatically ($count = 0;). Optional postfix annotations ($count: int = 0;) and typed function signatures enforce contracts at compile time. Supported types include int, float, bool, string, array, mixed, void, nullable ?T, and own ClassName.' },
+  { id: 'control', title: 'Control flow', body: 'Use if/elseif/else (strict bool conditions), match expressions with _ fallback arms, for, while, and foreach ($arr as $k => $v).' },
+  { id: 'ownership', title: 'Ownership & borrowing', body: 'Ordinary heap values use reference counting with cycle detection. Opt into explicit single-owner moves with own ClassName, weak back-references with pub weak Node $owner;, and mutable borrowing via &$x references. Raw pointers and FFI require explicit unsafe { } blocks.' },
+  { id: 'cli', title: 'CLI commands', body: 'One binary handles checking, running, building, formatting, testing, docs, and LSP: hphp check, hphp run, hphp build -o app, hphp fmt, hphp test, hphp doc <name>, hphp doctor, hphp lsp, and hphp emit --emit=ir|asm.' },
+  { id: 'packages', title: 'Projects & packages', body: 'hphp create scaffolds a project with hphp.yaml and hphp.lock. Core libraries (http, async, testing, cli, thread, dotenv, websocket, html, ide) ship inside the compiler; official and community packages install with hphp install <name>.' },
+  { id: 'sqlite', title: 'Built-in SQLite', body: 'SQLite is linked directly into the runtime with WAL mode, prepared statements, and zero external driver installs.' },
+];
+---
+<BaseLayout title="Reference — HolyPHP 2.4.0" active="reference" lessonLinks={LESSON_SEARCH_LINKS}>
+  <div class="mx-auto max-w-[1440px] px-4 sm:px-6 py-8 grid lg:grid-cols-[240px_minmax(0,760px)_200px] gap-10 items-start">
+    <aside class="lg:sticky lg:top-20 rounded-[var(--radius-md)] border p-3 text-xs space-y-1" style="background:var(--surface);border-color:var(--border);">
+      <div class="px-2.5 pt-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider" style="color:var(--muted);">Manual</div>
+      {sections.map((s) => (
+        <a href={`#${s.id}`} class="block px-2.5 py-1.5 rounded no-underline hover:bg-[var(--hover)]" style="color:var(--secondary);">{s.title}</a>
+      ))}
+      <div class="px-2.5 pt-4 pb-1.5 text-[10px] font-semibold uppercase tracking-wider" style="color:var(--muted);">Indexes</div>
+      <a href="/reference/builtins/" class="flex justify-between px-2.5 py-1.5 rounded no-underline hover:bg-[var(--hover)]" style="color:var(--accent);">
+        <span>Built-in functions</span><span class="font-code text-[10px]">{builtins.length}</span>
+      </a>
+      <a href="/packages/" class="flex justify-between px-2.5 py-1.5 rounded no-underline hover:bg-[var(--hover)]" style="color:var(--cyan);">
+        <span>Packages</span><span class="font-code text-[10px]">{packages.length}</span>
+      </a>
+    </aside>
+
+    <main class="min-w-0">
+      <h1 class="text-4xl font-bold tracking-tight m-0">HolyPHP 2.4.0 Reference</h1>
+      <p class="text-base mt-3 mb-8" style="color:var(--secondary);">
+        Concise language specification, runtime library index, and toolchain manual. Use <kbd class="px-1.5 py-0.5 rounded border text-xs" style="background:var(--raised);border-color:var(--border);">⌘K</kbd> from any page to jump directly to a function or package.
+      </p>
+
+      <div class="grid sm:grid-cols-2 gap-3 mb-10">
+        <a href="/reference/builtins/" class="rounded-[var(--radius-md)] border p-4 no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);color:var(--text);">
+          <div class="font-semibold text-sm">Built-in Function Manual ({builtins.length}) →</div>
+          <p class="text-xs mt-1 mb-0" style="color:var(--muted);">php.net-style synopsis, parameter tables, return values, and runnable CodeMirror examples.</p>
+        </a>
+        <a href="/packages/" class="rounded-[var(--radius-md)] border p-4 no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);color:var(--text);">
+          <div class="font-semibold text-sm">Package Registry Explorer ({packages.length}) →</div>
+          <p class="text-xs mt-1 mb-0" style="color:var(--muted);">Auto-extracted classes, methods, functions, and source previews from real .hphp files.</p>
+        </a>
+      </div>
+
+      <div class="space-y-10">
+        {sections.map((s) => (
+          <section id={s.id} class="scroll-mt-24 pt-6 border-t" style="border-color:var(--border);">
+            <h2 class="text-2xl font-semibold m-0 mb-3">{s.title}</h2>
+            <p class="text-sm leading-relaxed m-0" style="color:var(--secondary);">{s.body}</p>
+          </section>
+        ))}
+      </div>
+    </main>
+
+    <aside class="hidden lg:block sticky top-20 text-xs">
+      <div class="text-[10px] font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">On this page</div>
+      <ul class="space-y-1.5 border-l pl-3" style="border-color:var(--border);">
+        {sections.map((s) => (
+          <li><a href={`#${s.id}`} class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">{s.title}</a></li>
+        ))}
+      </ul>
+    </aside>
+  </div>
+</BaseLayout>

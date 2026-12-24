@@ -1,0 +1,9 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import PackagesCatalog from '@/islands/PackagesCatalog';
+import { LESSON_SEARCH_LINKS } from '@/content/lessons';
+import packagesSummary from '@/generated/packages-summary.json';
+---
+<BaseLayout title={`Packages (${packagesSummary.length}) — HolyPHP Registry`} active="packages" lessonLinks={LESSON_SEARCH_LINKS}>
+  <PackagesCatalog client:load packages={packagesSummary as any} />
+</BaseLayout>

@@ -1,0 +1,120 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import HeroSandbox from '@/islands/HeroSandbox';
+import BenchmarksSection from '@/islands/BenchmarksSection';
+import InstallWidget from '@/islands/InstallWidget';
+import { LESSON_SEARCH_LINKS } from '@/content/lessons';
+import builtins from '@/generated/builtins.json';
+import packages from '@/generated/packages-summary.json';
+---
+<BaseLayout title="HolyPHP — A compiled language with PHP syntax" active="home" lessonLinks={LESSON_SEARCH_LINKS}>
+  <!-- Asymmetric Hero (46/54) -->
+  <section class="mx-auto max-w-[1240px] px-4 sm:px-6 pt-16 sm:pt-24 pb-16">
+    <div class="grid lg:grid-cols-[46fr_54fr] gap-10 lg:gap-12 items-center">
+      <div>
+        <h1 class="text-[44px] sm:text-[60px] lg:text-[64px] font-bold leading-[1.06] tracking-[-0.045em] m-0">
+          A compiled language with PHP syntax.
+        </h1>
+        <p class="text-base sm:text-lg mt-5 mb-8 max-w-[46ch] leading-relaxed" style="color:var(--secondary);">
+          Self-hosted native x86-64 binaries, gradual static typing, compile-time ownership checks, and 595 familiar built-ins.
+        </p>
+        <div class="flex flex-wrap items-center gap-3 mb-5">
+          <a
+            href="/learn/"
+            class="inline-flex items-center gap-2 h-11 px-5 rounded-[var(--radius-sm)] text-sm font-semibold no-underline transition-colors"
+            style="background:var(--accent);color:var(--on-accent);"
+          >
+            Get started →
+          </a>
+          <a
+            href="/playground/"
+            class="inline-flex items-center gap-2 h-11 px-5 rounded-[var(--radius-sm)] border text-sm font-medium no-underline transition-colors hover:border-[var(--border-high)]"
+            style="background:var(--surface);border-color:var(--border);color:var(--text);"
+          >
+            Playground
+          </a>
+        </div>
+        <div class="flex flex-wrap gap-5 text-xs">
+          <a href="#install" class="no-underline hover:underline" style="color:var(--muted);">Installation ↓</a>
+          <a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.4.0" target="_blank" rel="noopener" class="no-underline hover:underline" style="color:var(--muted);">Release notes ↗</a>
+        </div>
+      </div>
+
+      <div>
+        <HeroSandbox client:load />
+      </div>
+    </div>
+  </section>
+
+  <!-- 12-Column Architecture Bento Grid (7+5, 4+8) -->
+  <section class="mx-auto max-w-[1240px] px-4 sm:px-6 py-12">
+    <div class="mb-6">
+      <h2 class="text-[28px] font-semibold tracking-tight m-0">Built for predictable native execution</h2>
+    </div>
+    <div class="grid md:grid-cols-12 gap-4">
+      <a
+        href="/learn/01-fundamentals/01-hello-native/"
+        class="md:col-span-7 rounded-[var(--radius-lg)] border p-6 no-underline transition-colors hover:border-[var(--border-high)] dot-grid"
+        style="background:var(--surface);border-color:var(--border);color:var(--text);"
+      >
+        <h3 class="text-lg font-semibold m-0 mb-2">Source to ELF64 without GCC</h3>
+        <p class="text-sm m-0 mb-5 max-w-lg" style="color:var(--secondary);">
+          On Linux x86-64, the self-hosted compiler runs lexing, type checking, borrow checking, IR lowering, and native machine-code emission inside one binary.
+        </p>
+        <div class="flex flex-wrap items-center gap-2 font-code text-xs">
+          <span class="px-2.5 py-1 rounded border" style="background:var(--bg);border-color:var(--border);">main.hphp</span>
+          <span style="color:var(--muted);">→</span>
+          <span class="px-2.5 py-1 rounded border" style="background:var(--bg);border-color:var(--border-high);color:var(--cyan);">check</span>
+          <span style="color:var(--muted);">→</span>
+          <span class="px-2.5 py-1 rounded border" style="background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent);">ELF64 binary</span>
+        </div>
+      </a>
+
+      <a
+        href="/learn/04-ownership/01-single-ownership/"
+        class="md:col-span-5 rounded-[var(--radius-lg)] border p-6 no-underline transition-colors hover:border-[var(--border-high)]"
+        style="background:var(--surface);border-color:var(--border);color:var(--text);"
+      >
+        <h3 class="text-lg font-semibold m-0 mb-2">Compile-time borrow checks</h3>
+        <p class="text-sm m-0 mb-5" style="color:var(--secondary);">
+          Use <code>own ClassName</code> moves and <code>&amp;$x</code> mutable borrows to prevent aliasing and double-free bugs before runtime.
+        </p>
+        <div class="font-code text-xs rounded border px-3 py-2.5" style="background:var(--editor);border-color:var(--border);">
+          <span style="color:var(--muted);">$x</span> <span style="color:var(--accent);">─── move ───→</span> <span style="color:var(--cyan);">$y</span>
+        </div>
+      </a>
+
+      <a
+        href="/reference/"
+        class="md:col-span-4 rounded-[var(--radius-lg)] border p-6 no-underline transition-colors hover:border-[var(--border-high)]"
+        style="background:var(--surface);border-color:var(--border);color:var(--text);"
+      >
+        <h3 class="text-lg font-semibold m-0 mb-2">Gradual static types</h3>
+        <p class="text-sm m-0" style="color:var(--secondary);">
+          Infer types locally for quick scripts, annotate function signatures across modules, and catch mismatches via <code>hphp check</code>.
+        </p>
+      </a>
+
+      <a
+        href="/packages/"
+        class="md:col-span-8 rounded-[var(--radius-lg)] border p-6 no-underline transition-colors hover:border-[var(--border-high)] flex flex-col justify-between"
+        style="background:var(--surface);border-color:var(--border);color:var(--text);"
+      >
+        <div>
+          <h3 class="text-lg font-semibold m-0 mb-2">Familiar APIs built in, 60 packages ready to import</h3>
+          <p class="text-sm m-0 max-w-xl" style="color:var(--secondary);">
+            Strings, arrays, regex, JSON, hashing, and SQLite ship inside the runtime. Core libraries like <code>http</code>, <code>async</code>, <code>thread</code>, and <code>websocket</code> work offline.
+          </p>
+        </div>
+        <div class="mt-5 flex flex-wrap gap-6 font-code text-sm tabular-nums">
+          <div><span style="color:var(--accent);" class="font-bold">{builtins.length}</span> <span style="color:var(--muted);" class="text-xs">built-ins</span></div>
+          <div><span style="color:var(--cyan);" class="font-bold">{packages.length}</span> <span style="color:var(--muted);" class="text-xs">packages</span></div>
+          <div><span style="color:var(--text);" class="font-bold">14 ms</span> <span style="color:var(--muted);" class="text-xs">typical build</span></div>
+        </div>
+      </a>
+    </div>
+  </section>
+
+  <BenchmarksSection client:visible />
+  <InstallWidget client:visible />
+</BaseLayout>

@@ -1,0 +1,381 @@
+---
+import BaseLayout from '@/layouts/BaseLayout.astro';
+import SandboxSnippet from '@/islands/SandboxSnippet';
+import HphpCodeBlock from '@/editor/HphpCodeBlock';
+import { LESSON_SEARCH_LINKS } from '@/content/lessons';
+import builtinsFull from '@/generated/builtins-full.json';
+
+export function getStaticPaths() {
+  const byName = new Map(builtinsFull.map((b) => [b.name, b]));
+  const categories = [...new Set(builtinsFull.map((x) => x.category))].sort();
+  const byCategory = new Map<string, typeof builtinsFull>();
+  for (const b of builtinsFull) {
+    if (!byCategory.has(b.category)) byCategory.set(b.category, []);
+    byCategory.get(b.category)!.push(b);
+  }
+
+  return builtinsFull.map((b, i) => {
+    const catList = byCategory.get(b.category) || [];
+    const catIdx = catList.findIndex((x) => x.name === b.name);
+    const start = Math.max(0, Math.min(catIdx - 6, Math.max(0, catList.length - 14)));
+    const neighbors = catList.slice(start, start + 14).map((x) => ({
+      name: x.name,
+      isConstant: x.isConstant,
+    }));
+
+    return {
+      params: { name: b.name },
+      props: {
+        fn: b,
+        prev: builtinsFull[(i - 1 + builtinsFull.length) % builtinsFull.length],
+        next: builtinsFull[(i + 1) % builtinsFull.length],
+        seeAlso: (b.seeAlso || [])
+          .map((n: string) => byName.get(n))
+          .filter(Boolean)
+          .slice(0, 6)
+          .map((s) => ({
+            name: s!.name,
+            returnType: s!.returnType,
+            isConstant: s!.isConstant,
+            desc: (s!.summary || s!.desc || '').split(/(?<=[.!?])\s/)[0],
+          })),
+        categories,
+        neighbors,
+      },
+    };
+  });
+}
+
+const { fn, prev, next, seeAlso, categories, neighbors } = Astro.props;
+const examples = Array.isArray(fn.examples) && fn.examples.length > 0
+  ? fn.examples
+  : fn.example
+    ? [{ title: `Using ${fn.name}`, code: fn.example, output: fn.exampleOutput || '', note: '', runnable: fn.runnable }]
+    : [];
+const primaryExample = examples[0] || null;
+const extraExamples = examples.slice(1);
+const hasNotesSection =
+  (fn.notes?.length || 0) > 0 || (fn.errors?.length || 0) > 0 || fn.unsafe || !fn.runnable;
+---
+<BaseLayout
+  title={`${fn.name}${fn.isConstant ? '' : '()'} — HolyPHP Built-in Reference`}
+  description={fn.summary || fn.desc || fn.sig}
+  active="reference"
+  lessonLinks={LESSON_SEARCH_LINKS}
+>
+  <div class="mx-auto max-w-[1440px] px-4 sm:px-6 py-8 grid lg:grid-cols-[248px_minmax(0,780px)_200px] gap-10 items-start">
+    <aside class="hidden lg:block sticky top-20 space-y-4 max-h-[calc(100vh-6rem)] overflow-y-auto pr-1">
+      <div class="rounded-[var(--radius-md)] border p-3 text-xs space-y-0.5" style="background:var(--surface);border-color:var(--border);">
+        <a href="/reference/builtins/" class="block px-2.5 py-1.5 mb-1 no-underline font-medium" style="color:var(--cyan);">
+          ← All {builtinsFull.length} built-ins
+        </a>
+        <div class="px-2.5 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider" style="color:var(--muted);">
+          Categories
+        </div>
+        {categories.map((c: string) => (
+          <a
+            href={`/reference/builtins/?category=${encodeURIComponent(c)}`}
+            class="block px-2.5 py-1.5 rounded no-underline hover:bg-[var(--hover)]"
+            style={c === fn.category ? 'background:var(--accent-soft);color:var(--accent);font-weight:500;' : 'color:var(--secondary);'}
+          >
+            {c}
+          </a>
+        ))}
+      </div>
+
+      {neighbors.length > 1 && (
+        <div class="rounded-[var(--radius-md)] border p-3 text-xs space-y-0.5" style="background:var(--surface);border-color:var(--border);">
+          <div class="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider" style="color:var(--muted);">
+            In {fn.category}
+          </div>
+          {neighbors.map((n: any) => (
+            <a
+              href={`/reference/builtins/${n.name}/`}
+              class="block px-2.5 py-1 rounded font-code text-[11px] no-underline truncate hover:bg-[var(--hover)]"
+              style={n.name === fn.name ? 'background:var(--accent-soft);color:var(--accent);font-weight:600;' : 'color:var(--secondary);'}
+            >
+              {n.name}{n.isConstant ? '' : '()'}
+            </a>
+          ))}
+        </div>
+      )}
+    </aside>
+
+    <main class="min-w-0">
+      <nav class="text-xs font-code mb-3 flex flex-wrap items-center gap-1.5" style="color:var(--muted);" aria-label="Breadcrumb">
+        <a href="/reference/" class="no-underline hover:underline" style="color:var(--muted);">Reference</a>
+        <span>/</span>
+        <a href="/reference/builtins/" class="no-underline hover:underline" style="color:var(--muted);">Built-ins</a>
+        <span>/</span>
+        <a href={`/reference/builtins/?category=${encodeURIComponent(fn.category)}`} class="no-underline hover:underline" style="color:var(--cyan);">
+          {fn.category}
+        </a>
+      </nav>
+
+      <div class="flex items-center gap-2.5 flex-wrap mb-3">
+        <h1 class="text-3xl font-bold font-code m-0" style="color:var(--text);">
+          {fn.name}{fn.isConstant ? '' : '()'}
+        </h1>
+        <span class="text-[11px] font-code px-2 py-0.5 rounded border" style="background:var(--raised);border-color:var(--border);color:var(--cyan);">
+          → {fn.returnType}
+        </span>
+        {fn.isConstant && (
+          <span class="text-[11px] font-code px-2 py-0.5 rounded border" style="background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 40%,transparent);color:var(--accent);">
+            constant
+          </span>
+        )}
+        {fn.unsafe ? (
+          <span class="text-[11px] font-code px-2 py-0.5 rounded border" style="border-color:color-mix(in srgb,var(--error) 45%,transparent);color:var(--error);">
+            unsafe
+          </span>
+        ) : (
+          <span class="text-[11px] font-code px-2 py-0.5 rounded border" style="background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 40%,transparent);color:var(--accent);">
+            {fn.category}
+          </span>
+        )}
+        {!fn.runnable && (
+          <span class="text-[11px] font-code px-2 py-0.5 rounded border" style="border-color:var(--border);color:var(--muted);">
+            local CLI
+          </span>
+        )}
+      </div>
+
+      <section id="synopsis" class="mb-7 scroll-mt-24">
+        <h2 class="text-xs font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">Synopsis</h2>
+        <HphpCodeBlock
+          client:load
+          code={fn.isConstant ? fn.sig : `function ${fn.sig}`}
+          caption="Signature"
+          showLineNumbers={false}
+          compact
+        />
+        <div class="grid sm:grid-cols-3 gap-2.5 mt-2.5 text-xs">
+          <div class="rounded-[var(--radius-sm)] border px-3 py-2" style="background:var(--surface);border-color:var(--border);">
+            <div class="text-[10px] uppercase tracking-wider" style="color:var(--muted);">Category</div>
+            <a href={`/reference/builtins/?category=${encodeURIComponent(fn.category)}`} class="font-medium no-underline hover:underline" style="color:var(--cyan);">
+              {fn.category}
+            </a>
+          </div>
+          <div class="rounded-[var(--radius-sm)] border px-3 py-2" style="background:var(--surface);border-color:var(--border);">
+            <div class="text-[10px] uppercase tracking-wider" style="color:var(--muted);">Safety</div>
+            <div class="font-medium" style={fn.unsafe ? 'color:var(--error);' : 'color:var(--accent);'}>
+              {fn.unsafe ? 'Requires unsafe { }' : 'Safe'}
+            </div>
+          </div>
+          <div class="rounded-[var(--radius-sm)] border px-3 py-2" style="background:var(--surface);border-color:var(--border);">
+            <div class="text-[10px] uppercase tracking-wider" style="color:var(--muted);">Runtime</div>
+            <div class="font-medium" style="color:var(--text);">
+              {fn.runnable ? 'Playground & Local CLI' : 'Local CLI only'}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="description" class="mb-7 scroll-mt-24">
+        <h2 class="text-xs font-semibold uppercase tracking-wider mb-2.5" style="color:var(--muted);">Description</h2>
+        <p class="text-[15px] leading-relaxed m-0 mb-3" style="color:var(--text);">
+          {fn.summary || fn.desc}
+        </p>
+        {(fn.behavior || []).map((para: string) => (
+          <p class="text-sm leading-relaxed m-0 mb-2.5" style="color:var(--secondary);">
+            {para}
+          </p>
+        ))}
+      </section>
+
+      <section id="parameters" class="mb-7 scroll-mt-24">
+        <h2 class="text-xs font-semibold uppercase tracking-wider mb-2.5" style="color:var(--muted);">
+          {fn.isConstant ? 'Usage' : 'Parameters'}
+        </h2>
+        {fn.isConstant ? (
+          <div class="rounded-[var(--radius-md)] border p-4 text-sm" style="background:var(--surface);border-color:var(--border);color:var(--secondary);">
+            <code>{fn.name}</code> is a built-in runtime constant — pass it directly by name without parentheses or a leading <code>$</code>.
+          </div>
+        ) : fn.params.length === 0 ? (
+          <div class="rounded-[var(--radius-md)] border p-4 text-sm" style="background:var(--surface);border-color:var(--border);color:var(--muted);">
+            Takes no parameters.
+          </div>
+        ) : (
+          <div class="rounded-[var(--radius-md)] border overflow-x-auto" style="background:var(--surface);border-color:var(--border);">
+            <table class="w-full text-sm border-collapse">
+              <thead>
+                <tr class="text-[11px] uppercase tracking-wider border-b" style="background:var(--raised);border-color:var(--border);color:var(--muted);">
+                  <th class="text-left px-4 py-2.5 font-medium">Parameter</th>
+                  <th class="text-left px-4 py-2.5 font-medium">Type</th>
+                  <th class="text-left px-4 py-2.5 font-medium">Default</th>
+                  <th class="text-left px-4 py-2.5 font-medium">Description</th>
+                </tr>
+              </thead>
+              <tbody>
+                {fn.params.map((p: any) => (
+                  <tr class="border-b last:border-b-0 align-top" style="border-color:var(--border);">
+                    <td class="px-4 py-3 font-code text-xs whitespace-nowrap" style="color:var(--syntax-var);">
+                      {p.byRef ? '&' : ''}{p.variadic ? '...' : ''}{p.name}
+                      <div class="mt-1 flex flex-wrap gap-1 font-ui">
+                        <span
+                          class="text-[10px] px-1.5 py-0.5 rounded border"
+                          style={p.optional
+                            ? 'border-color:var(--border);color:var(--muted);'
+                            : 'border-color:color-mix(in srgb,var(--accent) 35%,transparent);color:var(--accent);'}
+                        >
+                          {p.optional ? 'optional' : 'required'}
+                        </span>
+                        {p.byRef && (
+                          <span class="text-[10px] px-1.5 py-0.5 rounded border" style="border-color:color-mix(in srgb,var(--cyan) 40%,transparent);color:var(--cyan);">
+                            by-ref
+                          </span>
+                        )}
+                        {p.variadic && (
+                          <span class="text-[10px] px-1.5 py-0.5 rounded border" style="border-color:var(--border);color:var(--muted);">
+                            variadic
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td class="px-4 py-3 font-code text-xs whitespace-nowrap" style="color:var(--syntax-type);">
+                      {p.type}
+                    </td>
+                    <td class="px-4 py-3 font-code text-xs whitespace-nowrap" style="color:var(--muted);">
+                      {p.defaultVal ? p.defaultVal : '—'}
+                    </td>
+                    <td class="px-4 py-3 text-xs leading-relaxed" style="color:var(--secondary);">
+                      {p.description}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section id="returns" class="mb-7 scroll-mt-24">
+        <h2 class="text-xs font-semibold uppercase tracking-wider mb-2.5" style="color:var(--muted);">Return value</h2>
+        <div class="rounded-[var(--radius-md)] border p-4 flex flex-wrap sm:flex-nowrap items-start gap-3" style="background:var(--surface);border-color:var(--border);">
+          <span class="font-code text-xs px-2 py-0.5 rounded border shrink-0" style="background:var(--raised);border-color:var(--border);color:var(--syntax-type);">
+            {fn.returnType}
+          </span>
+          <p class="text-sm leading-relaxed m-0" style="color:var(--secondary);">{fn.returns}</p>
+        </div>
+      </section>
+
+      {hasNotesSection && (
+        <section id="notes" class="mb-7 scroll-mt-24 space-y-3">
+          <h2 class="text-xs font-semibold uppercase tracking-wider m-0" style="color:var(--muted);">Notes &amp; edge cases</h2>
+
+          {fn.notes?.length > 0 && (
+            <div class="rounded-[var(--radius-md)] border p-4" style="background:var(--surface);border-color:var(--border);">
+              <ul class="m-0 pl-4 space-y-1.5 text-sm" style="color:var(--secondary);">
+                {fn.notes.map((note: string) => (
+                  <li>{note}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {fn.errors?.length > 0 && (
+            <div class="rounded-[var(--radius-md)] border border-l-[3px] p-4" style="background:var(--surface);border-color:var(--border);border-left-color:var(--error);">
+              <div class="text-[11px] font-semibold uppercase tracking-wider mb-1.5" style="color:var(--error);">
+                Errors &amp; failure modes
+              </div>
+              <ul class="m-0 pl-4 space-y-1 text-sm" style="color:var(--secondary);">
+                {fn.errors.map((err: string) => (
+                  <li>{err}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      )}
+
+      {primaryExample && (
+        <section id="examples" class="mb-8 scroll-mt-24">
+          <h2 class="text-xs font-semibold uppercase tracking-wider mb-3" style="color:var(--muted);">
+            {examples.length > 1 ? `Examples (${examples.length})` : 'Example'}
+          </h2>
+
+          <div class="mb-5">
+            {primaryExample.title && (
+              <h3 class="text-sm font-semibold m-0 mb-1" style="color:var(--text);">{primaryExample.title}</h3>
+            )}
+            {primaryExample.note && (
+              <p class="text-xs m-0 mb-2" style="color:var(--muted);">{primaryExample.note}</p>
+            )}
+            <SandboxSnippet
+              client:visible
+              filename={`${fn.name}.hphp`}
+              initialCode={primaryExample.code}
+              sampleOutput={primaryExample.output || ''}
+              readOnly={!primaryExample.runnable}
+            />
+          </div>
+
+          {extraExamples.map((ex: any) => (
+            <div class="mb-5">
+              {ex.title && <h3 class="text-sm font-semibold m-0 mb-1" style="color:var(--text);">{ex.title}</h3>}
+              {ex.note && <p class="text-xs m-0 mb-2" style="color:var(--muted);">{ex.note}</p>}
+              <HphpCodeBlock
+                client:visible
+                code={ex.code}
+                caption={ex.title || `${fn.name}.hphp`}
+                output={ex.output || undefined}
+                showLineNumbers
+              />
+            </div>
+          ))}
+        </section>
+      )}
+
+      {seeAlso.length > 0 && (
+        <section id="see-also" class="mb-8 scroll-mt-24">
+          <h2 class="text-xs font-semibold uppercase tracking-wider mb-3" style="color:var(--muted);">See also</h2>
+          <div class="grid sm:grid-cols-2 gap-2.5">
+            {seeAlso.map((s: any) => (
+              <a
+                href={`/reference/builtins/${s.name}/`}
+                class="rounded-[var(--radius-sm)] border px-3.5 py-2.5 no-underline transition-colors hover:border-[var(--border-high)]"
+                style="background:var(--surface);border-color:var(--border);"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-code text-xs font-semibold" style="color:var(--syntax-function);">
+                    {s.name}{s.isConstant ? '' : '()'}
+                  </span>
+                  <span class="font-code text-[10px]" style="color:var(--syntax-type);">{s.returnType}</span>
+                </div>
+                <div class="text-[11px] mt-1 line-clamp-2" style="color:var(--muted);">{s.desc}</div>
+              </a>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <nav class="grid grid-cols-2 gap-3 pt-6 border-t" style="border-color:var(--border);">
+        <a href={`/reference/builtins/${prev.name}/`} class="rounded-[var(--radius-md)] border p-3 no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);">
+          <div class="text-[10px]" style="color:var(--muted);">← Previous</div>
+          <div class="font-code text-xs font-semibold mt-0.5" style="color:var(--cyan);">
+            {prev.name}{prev.isConstant ? '' : '()'}
+          </div>
+        </a>
+        <a href={`/reference/builtins/${next.name}/`} class="rounded-[var(--radius-md)] border p-3 text-right no-underline hover:border-[var(--border-high)]" style="background:var(--surface);border-color:var(--border);">
+          <div class="text-[10px]" style="color:var(--muted);">Next →</div>
+          <div class="font-code text-xs font-semibold mt-0.5" style="color:var(--cyan);">
+            {next.name}{next.isConstant ? '' : '()'}
+          </div>
+        </a>
+      </nav>
+    </main>
+
+    <aside class="hidden lg:block sticky top-20 text-xs">
+      <div class="text-[10px] font-semibold uppercase tracking-wider mb-2" style="color:var(--muted);">On this page</div>
+      <ul class="space-y-1.5 border-l pl-3" style="border-color:var(--border);">
+        <li><a href="#synopsis" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Synopsis</a></li>
+        <li><a href="#description" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Description</a></li>
+        <li><a href="#parameters" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">{fn.isConstant ? 'Usage' : 'Parameters'}</a></li>
+        <li><a href="#returns" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Return value</a></li>
+        {hasNotesSection && <li><a href="#notes" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Notes &amp; edge cases</a></li>}
+        {primaryExample && <li><a href="#examples" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">Examples</a></li>}
+        {seeAlso.length > 0 && <li><a href="#see-also" class="no-underline hover:text-[var(--accent)]" style="color:var(--muted);">See also</a></li>}
+      </ul>
+    </aside>
+  </div>
+</BaseLayout>

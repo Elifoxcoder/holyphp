@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+ini_set('display_errors', '0');
 
 /**
  * HolyPHP playground API.
@@ -19,9 +20,10 @@ const MAX_STDIN  = 8192;    // 8 KiB of program input (input() lines)
 const RATE_LIMIT = 5;       // requests per IP per minute; nginx adds edge limits
 const CHECK_RATE_LIMIT = 20; // debounced editor diagnostics; checks never execute code
 
+require_once __DIR__ . '/account.php';
+
 header('Content-Type: application/json; charset=utf-8');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: POST, OPTIONS');
+header('Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS');
 header('Access-Control-Allow-Headers: Content-Type');
 header('X-Content-Type-Options: nosniff');
 
@@ -32,6 +34,32 @@ if ($method === 'OPTIONS') {
     http_response_code(204);
     exit;
 }
+
+if ($method === 'POST' || $method === 'DELETE') {
+    $origin = trim((string) ($_SERVER['HTTP_ORIGIN'] ?? ''));
+    if ($origin !== '') {
+        $origHost = (string) (parse_url($origin, PHP_URL_HOST) ?? '');
+        $origPort = parse_url($origin, PHP_URL_PORT);
+        $origNetloc = strtolower($origHost . ($origPort ? ':' . $origPort : ''));
+        $reqHost = strtolower(trim((string) ($_SERVER['HTTP_X_FORWARDED_HOST'] ?? $_SERVER['HTTP_HOST'] ?? '')));
+        if ($reqHost !== '' && $origNetloc !== $reqHost) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'error' => 'Cross-origin request blocked']);
+            exit;
+        }
+    }
+}
+
+// nginx is the only client of this socket, so REMOTE_ADDR would always be
+// 127.0.0.1 and every visitor would share one bucket. The real address arrives
+// in X-Real-IP, which nginx sets from the connection it accepted.
+$ip = $_SERVER['HTTP_X_REAL_IP'] ?? $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+$ip = preg_replace('/[^0-9a-fA-F.:%-]/', '', $ip) ?: 'unknown';
+
+if (hphp_handle_account_routes($path, $method, $ip)) {
+    exit;
+}
+
 if ($path !== '/api/run' && $path !== '/api/check') {
     http_response_code(404);
     fail('Not found');
@@ -40,11 +68,18 @@ if ($method !== 'POST') {
     http_response_code(405);
     fail('This endpoint only accepts POST');
 }
-// nginx is the only client of this socket, so REMOTE_ADDR would always be
-// 127.0.0.1 and every visitor would share one bucket. The real address arrives
-// in X-Real-IP, which nginx sets from the connection it accepted.
-$ip = $_SERVER['HTTP_X_REAL_IP'] ?? $_SERVER['REMOTE_ADDR'] ?? 'unknown';
-$ip = preg_replace('/[^0-9a-fA-F.:%-]/', '', $ip) ?: 'unknown';
+
+$allowAnon = getenv('HPHP_ALLOW_ANON_API') === '1';
+if (!$allowAnon && hphp_current_user() === null) {
+    http_response_code(401);
+    echo json_encode([
+        'success' => false,
+        'authRequired' => true,
+        'error' => 'Please sign in to compile and run HolyPHP code.',
+    ]);
+    exit;
+}
+
 $rateKey = $ip . '|' . $path;
 $rateLimit = $path === '/api/check' ? CHECK_RATE_LIMIT : RATE_LIMIT;
 if (!rate_ok($rateKey, $rateLimit)) {
@@ -58,36 +93,71 @@ if (!is_array($payload)) {
     fail('Invalid JSON body');
 }
 
-$code = isset($payload['code']) && is_string($payload['code']) ? $payload['code'] : '';
-if ($code === '') {
-    fail('No code provided');
-}
-if (strlen($code) > MAX_CODE) {
-    fail('Code is too long (limit: 64 KiB)');
-}
-if (($blocked = blocked_playground_feature($code)) !== null) {
-    http_response_code(403);
-    fail(playground_policy_message($blocked));
+$filesMap = [];
+if (isset($payload['files']) && is_array($payload['files'])) {
+    foreach ($payload['files'] as $fn => $src) {
+        if (!is_string($fn) || !is_string($src)) {
+            continue;
+        }
+        $safe = basename($fn);
+        if (!preg_match('/^[A-Za-z0-9_.-]{1,64}\.hphp$/', $safe)) {
+            continue;
+        }
+        $filesMap[$safe] = $src;
+    }
 }
 
-$name = isset($payload['filename']) && is_string($payload['filename']) ? basename($payload['filename']) : 'main.hphp';
+$code = isset($payload['code']) && is_string($payload['code']) ? $payload['code'] : '';
+$name = isset($payload['entry']) && is_string($payload['entry'])
+    ? basename($payload['entry'])
+    : (isset($payload['filename']) && is_string($payload['filename']) ? basename($payload['filename']) : 'main.hphp');
 if (!preg_match('/^[A-Za-z0-9_.-]{1,64}\.hphp$/', $name)) {
     $name = 'main.hphp';
 }
 
-$dir = '/var/lib/hphp-playground/jobs/api/hphp_' . bin2hex(random_bytes(8));
+if (empty($filesMap)) {
+    if ($code === '') {
+        fail('No code provided');
+    }
+    $filesMap[$name] = $code;
+} elseif (!isset($filesMap[$name])) {
+    $name = (string) array_key_first($filesMap);
+}
+
+$totalBytes = 0;
+foreach ($filesMap as $fn => $src) {
+    $totalBytes += strlen($src);
+    if ($totalBytes > MAX_CODE * 2) {
+        fail('Submitted code is too long (limit: 128 KiB total)');
+    }
+    if (($blocked = blocked_playground_feature($src)) !== null) {
+        http_response_code(403);
+        fail(playground_policy_message($blocked) . ' (' . $fn . ')');
+    }
+}
+
+$localCompiler = getenv('HPHP_LOCAL_COMPILER');
+$useLocal = is_string($localCompiler) && $localCompiler !== '' && is_executable($localCompiler);
+$jobRoot = $useLocal ? (sys_get_temp_dir() . '/hphp_local_jobs') : '/var/lib/hphp-playground/jobs/api';
+if ($useLocal && !is_dir($jobRoot)) {
+    @mkdir($jobRoot, 0700, true);
+}
+$dir = $jobRoot . '/hphp_' . bin2hex(random_bytes(8));
 if (!@mkdir($dir, 0700)) {
     fail('Could not create a workspace — please retry.');
 }
-$file = $dir . '/' . $name;
-if (@file_put_contents($file, $code) === false) {
-    cleanup($dir);
-    fail('Could not write the source file');
+foreach ($filesMap as $fn => $src) {
+    if (@file_put_contents($dir . '/' . $fn, $src) === false) {
+        cleanup($dir);
+        fail('Could not write the source file');
+    }
 }
 
 $mode = $path === '/api/run' ? 'run' : 'check';
-$cmd = ['/usr/bin/sudo', '-n', '/usr/local/sbin/hphp-playground-container',
-        'api', $mode, $dir, $name];
+$cmd = $useLocal
+    ? ['timeout', '12', $localCompiler, $mode, $dir . '/' . $name]
+    : ['/usr/bin/sudo', '-n', '/usr/local/sbin/hphp-playground-container',
+       'api', $mode, $dir, $name];
 $stdinFile = '/dev/null';
 if ($mode === 'run') {
     // input() reads stdin. Hand the program the submitted lines, or an empty
@@ -237,8 +307,14 @@ function playground_policy_message(string $feature): string
 /** Allow at most two compiler/program jobs across both API services. */
 function acquire_compile_slot()
 {
+    $lockDir = (getenv('HPHP_LOCAL_COMPILER') !== false && getenv('HPHP_LOCAL_COMPILER') !== '')
+        ? sys_get_temp_dir() . '/hphp_local_locks'
+        : '/run/hphp-playground';
+    if (!is_dir($lockDir)) {
+        @mkdir($lockDir, 0700, true);
+    }
     for ($i = 0; $i < 2; $i++) {
-        $handle = @fopen('/run/hphp-playground/compile-slot-' . $i . '.lock', 'c');
+        $handle = @fopen($lockDir . '/compile-slot-' . $i . '.lock', 'c');
         if ($handle !== false && flock($handle, LOCK_EX | LOCK_NB)) {
             return $handle;
         }
