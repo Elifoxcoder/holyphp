@@ -39,6 +39,7 @@ class CliArgs {
     public string $diag_mode;    // "" | "rich" | "compact" | "quiet" | "json"
     public bool $strict;
     public bool $watch;
+    public string $target;       // "" | "linux" | "windows"
     public string $parse_err;
     public [string] $prog_args;
 
@@ -55,6 +56,7 @@ class CliArgs {
         $this->diag_mode = "";
         $this->strict = false;
         $this->watch = false;
+        $this->target = "";
         $this->parse_err = "";
         $this->prog_args = [];
     }
@@ -804,7 +806,8 @@ fn cli_cache_mode(bool $dev, int $opt_level, bool $gui, string $rt_dir): string 
     $ld_env = getenv("HPHP_LD");
     $rt_hash = cache_rt_hash($rt_dir);
     $kind = $dev ? "dev" : "opt";
-    return $kind . "|O=" . $opt_level . "|gui=" . ($gui ? "1" : "0") . "|optenv=" . $opt_env . "|ld=" . $ld_env . "|rt=" . $rt_hash;
+    $tgt = x86_target_is_win64() ? "win64" : "linux";
+    return $kind . "|tgt=" . $tgt . "|O=" . $opt_level . "|gui=" . ($gui ? "1" : "0") . "|optenv=" . $opt_env . "|ld=" . $ld_env . "|rt=" . $rt_hash;
 }
 
 fn cli_resolve_exepath(string $file, string $outname): string {
@@ -1155,6 +1158,24 @@ fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string]
     if ($a === "--time") { $ca->show_time = true; return 1; }
     if ($a === "--strict") { $ca->strict = true; return 1; }
     if ($a === "--watch") { $ca->watch = true; return 1; }
+    if (str_starts_with($a, "--target=")) {
+        $val = substr($a, 9, strlen($a) - 9);
+        if ($val === "windows" || $val === "win64" || $val === "linux") {
+            $ca->target = $val;
+        } else {
+            $ca->parse_err = "unknown --target value '" . $val . "' (expected linux or windows)";
+        }
+        return 1;
+    }
+    if ($a === "--target" && $idx + 1 < $arg_count) {
+        $val = $arg_list[$idx + 1];
+        if ($val === "windows" || $val === "win64" || $val === "linux") {
+            $ca->target = $val;
+        } else {
+            $ca->parse_err = "unknown --target value '" . $val . "' (expected linux or windows)";
+        }
+        return 2;
+    }
     if ($a === "--asm" && $ca->cmd === "emit") { $ca->emit_asm = true; return 1; }
     if (str_starts_with($a, "--emit=")) {
         $val = substr($a, 7, strlen($a) - 7);
@@ -1518,6 +1539,15 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     if (strlen($ca->parse_err) > 0) {
         util_eprintln("hphp: " . $ca->parse_err);
         return 1;
+    }
+    $eff_tgt = $ca->target;
+    if (strlen($eff_tgt) == 0) {
+        $eff_tgt = getenv("HPHP_TARGET");
+    }
+    if ($eff_tgt === "windows" || $eff_tgt === "win64") {
+        x86_set_target_win64(true);
+    } else if ($eff_tgt === "linux") {
+        x86_set_target_win64(false);
     }
     if (strlen($ca->file) == 0) {
         $def_entry = proj_default_entry();

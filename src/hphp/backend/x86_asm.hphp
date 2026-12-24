@@ -117,6 +117,8 @@ fn xasm_emit_inst(int $sb, string $fn_name, X86Inst $ins): void {
     else if ($op == 73) { sb_put($sb, "    cvttsd2siq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
     else if ($op == 74) { sb_put($sb, "    sqrtsd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
     else if ($op == 75) { sb_put($sb, "    andpd " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 76) { sb_put($sb, "    movups " . xasm_fmt_mem($ins) . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 77) { sb_put($sb, "    movups " . x86_reg_name64($r1) . ", " . xasm_fmt_mem($ins) . "\n"); }
     else if ($op == 80) { sb_put($sb, xasm_lbl_name($fn_name, $ins->label) . ":\n"); }
     else if ($op == 81) { sb_put($sb, "    jmp " . xasm_lbl_name($fn_name, $ins->label) . "\n"); }
     else if ($op == 82) { sb_put($sb, "    j" . x86_cc_name($ins->cc) . " " . xasm_lbl_name($fn_name, $ins->label) . "\n"); }

@@ -67,6 +67,30 @@ fn cache_file_is_elf(string $path): bool {
     return $b0 == 127 && $b1 == 69 && $b2 == 76 && $b3 == 70;
 }
 
+fn cache_file_is_exe(string $path): bool {
+    if (!file_exists($path) || is_dir($path)) {
+        return false;
+    }
+    $fh = fopen($path, "rb");
+    if ($fh === false) {
+        return false;
+    }
+    $hdr = fread($fh, 4);
+    fclose($fh);
+    if (strlen($hdr) < 2) {
+        return false;
+    }
+    $b0 = str_u8_at($hdr, 0);
+    $b1 = str_u8_at($hdr, 1);
+    if ($b0 == 77 && $b1 == 90) { // PE/COFF "MZ"
+        return true;
+    }
+    if (strlen($hdr) < 4) {
+        return false;
+    }
+    return $b0 == 127 && $b1 == 69 && str_u8_at($hdr, 2) == 76 && str_u8_at($hdr, 3) == 70;
+}
+
 fn cache_chmod_exec(string $path): void {
     $q = util_shell_quote($path);
     $bin = "/bin/chmod";
@@ -141,7 +165,7 @@ fn cache_get_exe(string $key): string {
         return "";
     }
     $path = cache_exe_path($key);
-    if (cache_file_is_elf($path)) {
+    if (cache_file_is_exe($path)) {
         return $path;
     }
     return "";
@@ -152,7 +176,7 @@ fn cache_put_exe(string $key, string $exe_path): void {
     if (cache_is_disabled() || strlen($key) == 0) {
         return;
     }
-    if (!cache_file_is_elf($exe_path)) {
+    if (!cache_file_is_exe($exe_path)) {
         return;
     }
     $dir = cache_dir();
@@ -193,7 +217,7 @@ fn cache_copy_exe(string $src, string $dst): bool {
         return false;
     }
     cache_chmod_exec($dst);
-    return cache_file_is_elf($dst);
+    return cache_file_is_exe($dst);
 }
 
 // Move an executable file onto dst (rename with cross-device copy fallback).
@@ -207,7 +231,7 @@ fn cache_move_exe(string $src, string $dst): bool {
     }
     if (rename($src, $dst)) {
         cache_chmod_exec($dst);
-        return cache_file_is_elf($dst);
+        return cache_file_is_exe($dst);
     }
     if (!cache_copy_exe($src, $dst)) {
         return false;

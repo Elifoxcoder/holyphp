@@ -1,0 +1,313 @@
+<?php
+/* backend/coff64.hphp — Direct PE/COFF x86-64 relocatable object (.obj) writer.
+ *
+ * Prefix: coff_
+ * Produces deterministic x86-64 COFF object files compatible with GNU
+ * x86_64-w64-mingw32-ld -m i386pep --gc-sections (zero external assembler).
+ */
+
+class CoffSymEntry {
+    public string $name;
+    public int $section;       /* 0=UNDEF, 1=.text, 2=.rdata, 3=.data, 4=.bss */
+    public int $value;
+    public int $type;          /* 0=data/undef, 32=function (0x20) */
+    public int $storage_class; /* 2=EXTERNAL, 3=STATIC */
+}
+
+class CoffRelocEntry {
+    public int $offset;
+    public int $sym_idx;
+    public int $rtype;
+}
+
+class CoffSymLists {
+    public [CoffSymEntry] $syms;
+    public [CoffRelocEntry] $text_relocs;
+    public [CoffRelocEntry] $data_relocs;
+}
+
+fn coff_make_sym(string $name, int $section, int $value, int $type, int $sclass): CoffSymEntry {
+    $s = new CoffSymEntry();
+    $s->name = $name;
+    $s->section = $section;
+    $s->value = $value;
+    $s->type = $type;
+    $s->storage_class = $sclass;
+    return $s;
+}
+
+fn coff_add_str(ByteBuf $strtab, string $s): int {
+    $off = $strtab->len();
+    $strtab->put_cstr($s);
+    return $off;
+}
+
+fn coff_put_sec_name(ByteBuf $out, string $name): void {
+    $n = strlen($name);
+    if ($n > 8) { $n = 8; }
+    $i = 0;
+    while ($i < $n) {
+        $out->put_u8(ord($name[$i]));
+        $i = $i + 1;
+    }
+    if ($n < 8) { $out->put_zeros(8 - $n); }
+}
+
+fn coff_put_shdr(ByteBuf $out, string $name, int $raw_sz, int $raw_ptr, int $rel_ptr, int $nrel, int $chars): void {
+    coff_put_sec_name($out, $name);
+    $out->put_u32_le(0);       /* VirtualSize */
+    $out->put_u32_le(0);       /* VirtualAddress */
+    $out->put_u32_le($raw_sz); /* SizeOfRawData */
+    $out->put_u32_le($raw_ptr);
+    $out->put_u32_le($rel_ptr);
+    $out->put_u32_le(0);       /* PointerToLinenumbers */
+    $ch = $chars;
+    if ($nrel >= 65535) {
+        $out->put_u16_le(65535);
+        $ch = $ch | 16777216; /* IMAGE_SCN_LNK_NRELOC_OVFL (0x01000000) */
+    } else {
+        $out->put_u16_le($nrel);
+    }
+    $out->put_u16_le(0);       /* NumberOfLinenumbers */
+    $out->put_u32_le($ch);
+}
+
+fn coff_write_relocs(ByteBuf $out, [CoffRelocEntry] $relocs): void {
+    $n = count($relocs);
+    if ($n >= 65535) {
+        /* Extended relocation count record (count includes itself) */
+        $out->put_u32_le($n + 1);
+        $out->put_u32_le(0);
+        $out->put_u16_le(0);
+    }
+    $i = 0;
+    while ($i < $n) {
+        $r = $relocs[$i];
+        $out->put_u32_le($r->offset);
+        $out->put_u32_le($r->sym_idx);
+        $out->put_u16_le($r->rtype);
+        $i = $i + 1;
+    }
+}
+
+fn coff_write_symtab(ByteBuf $symtab, ByteBuf $strtab, [CoffSymEntry] $syms): void {
+    $n = count($syms);
+    $i = 0;
+    while ($i < $n) {
+        $s = $syms[$i];
+        $nl = strlen($s->name);
+        if ($nl <= 8) {
+            coff_put_sec_name($symtab, $s->name);
+        } else {
+            $soff = coff_add_str($strtab, $s->name);
+            $symtab->put_u32_le(0);
+            $symtab->put_u32_le($soff);
+        }
+        $symtab->put_u32_le($s->value);
+        $symtab->put_u16_le($s->section & 65535);
+        $symtab->put_u16_le($s->type);
+        $symtab->put_u8($s->storage_class);
+        $symtab->put_u8(0); /* NumberOfAuxSymbols */
+        $i = $i + 1;
+    }
+}
+
+fn coff_convert_text_reloc(ByteBuf $code, EncReloc $r, int $sym_idx): CoffRelocEntry {
+    $ce = new CoffRelocEntry();
+    $ce->offset = $r->offset;
+    $ce->sym_idx = $sym_idx;
+    if ($r->rel_type == x86_rel_abs64()) {
+        $ce->rtype = 1; /* IMAGE_REL_AMD64_ADDR64 */
+        $code->patch_u64_le($r->offset, $r->addend);
+    } else {
+        $diff = -($r->addend + 4);
+        if ($diff >= 0 && $diff <= 5) {
+            $ce->rtype = 4 + $diff; /* IMAGE_REL_AMD64_REL32 .. REL32_5 */
+            $code->patch_u32_le($r->offset, 0);
+        } else {
+            $ce->rtype = 4; /* IMAGE_REL_AMD64_REL32 */
+            $code->patch_u32_le($r->offset, $r->addend + 4);
+        }
+    }
+    return $ce;
+}
+
+fn coff_write_object(X86Module $xmod, EncTextOut $text_out, string $obj_path): bool {
+    /* 1. Lay out .rdata (2), .data (3), .bss (4) and collect defined symbols */
+    $rodata = util_bytebuf_new(2048);
+    $data   = util_bytebuf_new(512);
+    $bss_sz = 0;
+
+    $lists = new CoffSymLists();
+    $lists->syms = [];
+    $lists->text_relocs = [];
+    $lists->data_relocs = [];
+    $syms = $lists->syms;
+    $sym_idx_map = [];
+
+    $nd = count($xmod->data_items);
+    $di = 0;
+    while ($di < $nd) {
+        $it = $xmod->data_items[$di];
+        $sec = 2;
+        $off = 0;
+        if ($it->section == 0) {
+            $rodata->align_to($it->align);
+            $off = $rodata->len();
+            $rodata->put_bytes($it->bytes);
+            $sec = 2;
+        } else if ($it->section == 1) {
+            $data->align_to($it->align);
+            $off = $data->len();
+            $data->put_bytes($it->bytes);
+            $sec = 3;
+        } else {
+            $al = $it->align > 1 ? $it->align : 8;
+            $rem = $bss_sz % $al;
+            if ($rem != 0) { $bss_sz = $bss_sz + ($al - $rem); }
+            $off = $bss_sz;
+            $bss_sz = $bss_sz + $it->bss_size;
+            $sec = 4;
+        }
+        $sc = $it->is_local ? 3 : 2;
+        $sym_idx_map["s:" . $it->sym] = count($syms);
+        array_push($syms, coff_make_sym($it->sym, $sec, $off, 0, $sc));
+        $di = $di + 1;
+    }
+
+    /* Function symbols -> .text (1) */
+    $nf = count($text_out->func_syms);
+    $fi = 0;
+    while ($fi < $nf) {
+        $fs = $text_out->func_syms[$fi];
+        $sc = $fs->is_exported ? 2 : 3;
+        $sym_idx_map["s:" . $fs->name] = count($syms);
+        array_push($syms, coff_make_sym($fs->name, 1, $fs->offset, 32, $sc));
+        $fi = $fi + 1;
+    }
+
+    /* 2. Collect undefined external symbols & build COFF reloc arrays */
+    $text_relocs = $lists->text_relocs;
+    $nr = count($text_out->relocs);
+    $ri = 0;
+    while ($ri < $nr) {
+        $r = $text_out->relocs[$ri];
+        $k = "s:" . $r->sym;
+        if (!array_key_exists($k, $sym_idx_map)) {
+            $sym_idx_map[$k] = count($syms);
+            array_push($syms, coff_make_sym($r->sym, 0, 0, 0, 2));
+        }
+        $sidx = intval($sym_idx_map[$k]);
+        array_push($text_relocs, coff_convert_text_reloc($text_out->code, $r, $sidx));
+        $ri = $ri + 1;
+    }
+
+    $data_relocs = $lists->data_relocs;
+    $ndr = count($xmod->data_relocs);
+    $dri = 0;
+    while ($dri < $ndr) {
+        $dr = $xmod->data_relocs[$dri];
+        if ($dr->section == 1) {
+            $k = "s:" . $dr->sym;
+            if (!array_key_exists($k, $sym_idx_map)) {
+                $sym_idx_map[$k] = count($syms);
+                array_push($syms, coff_make_sym($dr->sym, 0, 0, 0, 2));
+            }
+            $sidx = intval($sym_idx_map[$k]);
+            $ce = new CoffRelocEntry();
+            $ce->offset = $dr->offset;
+            $ce->sym_idx = $sidx;
+            $ce->rtype = 1; /* IMAGE_REL_AMD64_ADDR64 */
+            $data->patch_u64_le($dr->offset, $dr->addend);
+            array_push($data_relocs, $ce);
+        }
+        $dri = $dri + 1;
+    }
+
+    /* 3. Build symbol table & string table */
+    $strtab = util_bytebuf_new(1024);
+    $strtab->put_u32_le(0); /* patched with final total string table size */
+    $symtab = util_bytebuf_new(count($syms) * 18 + 32);
+    coff_write_symtab($symtab, $strtab, $syms);
+    $strtab->patch_u32_le(0, $strtab->len());
+
+    /* 4. Assemble COFF file (header=20, 4 shdrs=160 -> raw data starts at 180) */
+    $out = util_bytebuf_new(4096 + $text_out->code->len() + $rodata->len() + $data->len());
+    $out->put_u16_le(34404);         /* IMAGE_FILE_MACHINE_AMD64 (0x8664) */
+    $out->put_u16_le(4);             /* NumberOfSections */
+    $out->put_u32_le(0);             /* TimeDateStamp (deterministic) */
+    $out->put_u32_le(0);             /* PointerToSymbolTable (patched at +8) */
+    $out->put_u32_le(count($syms));  /* NumberOfSymbols */
+    $out->put_u16_le(0);             /* SizeOfOptionalHeader */
+    $out->put_u16_le(0);             /* Characteristics */
+    /* Reserve 4 * 40 = 160 bytes for section headers (offset 20..180) */
+    $out->put_zeros(160);
+
+    $text_sz = $text_out->code->len();
+    $text_ptr = 0;
+    if ($text_sz > 0) {
+        $text_ptr = $out->len();
+        $out->put_bytes($text_out->code->to_string());
+    }
+
+    $rdata_sz = $rodata->len();
+    $rdata_ptr = 0;
+    if ($rdata_sz > 0) {
+        $out->align_to(16);
+        $rdata_ptr = $out->len();
+        $out->put_bytes($rodata->to_string());
+    }
+
+    $data_sz = $data->len();
+    $data_ptr = 0;
+    if ($data_sz > 0) {
+        $out->align_to(8);
+        $data_ptr = $out->len();
+        $out->put_bytes($data->to_string());
+    }
+
+    $text_rel_cnt = count($text_relocs);
+    $text_rel_ptr = 0;
+    if ($text_rel_cnt > 0) {
+        $text_rel_ptr = $out->len();
+        coff_write_relocs($out, $text_relocs);
+    }
+
+    $data_rel_cnt = count($data_relocs);
+    $data_rel_ptr = 0;
+    if ($data_rel_cnt > 0) {
+        $data_rel_ptr = $out->len();
+        coff_write_relocs($out, $data_relocs);
+    }
+
+    $symtab_ptr = $out->len();
+    $out->patch_u32_le(8, $symtab_ptr);
+    $out->put_bytes($symtab->to_string());
+    $out->put_bytes($strtab->to_string());
+
+    /* Patch section headers at offset 20 */
+    $shdrs = util_bytebuf_new(160);
+    /* .text:  CNT_CODE | ALIGN_16 | MEM_EXECUTE | MEM_READ = 0x60500020 (1615855648) */
+    coff_put_shdr($shdrs, ".text",  $text_sz,  $text_ptr,  $text_rel_ptr, $text_rel_cnt, 1615855648);
+    /* .rdata: CNT_INIT | ALIGN_16 | MEM_READ              = 0x40500040 (1078984768) */
+    coff_put_shdr($shdrs, ".rdata", $rdata_sz, $rdata_ptr, 0,             0,             1078984768);
+    /* .data:  CNT_INIT | ALIGN_8  | MEM_READ | MEM_WRITE  = 0xC0400040 (3225419840) */
+    coff_put_shdr($shdrs, ".data",  $data_sz,  $data_ptr,  $data_rel_ptr, $data_rel_cnt, 3225419840);
+    /* .bss:   CNT_UNINIT | ALIGN_8 | MEM_READ | MEM_WRITE = 0xC0400080 (3225419904) */
+    coff_put_shdr($shdrs, ".bss",   $bss_sz,   0,          0,             0,             3225419904);
+    $sb = $shdrs->to_string();
+    $si = 0;
+    while ($si < 160) {
+        $out->patch_u8(20 + $si, ord($sb[$si]));
+        $si = $si + 1;
+    }
+
+    $ok = $out->write_file($obj_path);
+    $rodata->dispose();
+    $data->dispose();
+    $symtab->dispose();
+    $strtab->dispose();
+    $shdrs->dispose();
+    $out->dispose();
+    return $ok;
+}

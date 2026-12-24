@@ -10,6 +10,30 @@
  */
 
 fn backend_find_rt_dir(string $argv0): string {
+    if (x86_target_is_win64()) {
+        $wenv = getenv("HPHP_WIN64_RT_DIR");
+        if (strlen($wenv) > 0 && file_exists(util_path_join($wenv, "libhphp_std.a"))) {
+            return $wenv;
+        }
+        $wexe = util_path_dirname($argv0);
+        $wcands = [
+            util_path_join($wexe, "runtime-lib-win64"),
+            util_path_join($wexe, "build/runtime-lib-win64"),
+            util_path_join(util_path_dirname($wexe), "runtime-lib-win64"),
+            util_path_join(util_path_dirname($wexe), "build/runtime-lib-win64"),
+            "build/runtime-lib-win64",
+        ];
+        $wn = count($wcands);
+        $wi = 0;
+        while ($wi < $wn) {
+            $wd = strval($wcands[$wi]);
+            if (file_exists(util_path_join($wd, "libhphp_std.a"))) {
+                return $wd;
+            }
+            $wi = $wi + 1;
+        }
+        return "build/runtime-lib-win64";
+    }
     $env_dir = getenv("HPHP_RT_DIR");
     if (strlen($env_dir) > 0 && file_exists(util_path_join($env_dir, "libhphp_std.a"))) {
         return $env_dir;
@@ -48,7 +72,9 @@ fn backend_compile_to_obj(IrModule $mod, string $obj_path, int $opt_level): bool
     $xmod = isel_module($mod, $opt_level);
     ra_allocate_module($xmod, $opt_level);
     $text_out = enc_module($xmod);
-    $ok = elf_write_object($xmod, $text_out, $obj_path);
+    $ok = x86_target_is_win64()
+        ? coff_write_object($xmod, $text_out, $obj_path)
+        : elf_write_object($xmod, $text_out, $obj_path);
     $text_out->code->dispose();
     return $ok;
 }
@@ -70,18 +96,89 @@ fn backend_find_ld(): string {
     return "ld";
 }
 
+fn backend_find_win_ld(): string {
+    $env_ld = getenv("HPHP_WIN_LD");
+    if (strlen($env_ld) > 0) { return $env_ld; }
+    if (file_exists("/usr/bin/x86_64-w64-mingw32-ld")) {
+        return "/usr/bin/x86_64-w64-mingw32-ld";
+    }
+    return "x86_64-w64-mingw32-ld";
+}
+
+fn backend_find_win_crt_dirs(): [string] {
+    $gccdir = "/usr/lib/gcc/x86_64-w64-mingw32/13-win32";
+    $crtdir = "/usr/x86_64-w64-mingw32/lib";
+    $e1 = getenv("HPHP_MINGW_GCC_DIR");
+    if (strlen($e1) > 0) { $gccdir = $e1; }
+    $e2 = getenv("HPHP_MINGW_CRT_DIR");
+    if (strlen($e2) > 0) { $crtdir = $e2; }
+    return [$gccdir, $crtdir];
+}
+
+fn backend_link_win64_exe(IrModule $mod, string $obj_path, string $exe_path, string $rt_dir): bool {
+    $ld = backend_find_win_ld();
+    $dirs = backend_find_win_crt_dirs();
+    $gccdir = $dirs[0];
+    $crtdir = $dirs[1];
+    $rt_core = $mod->needs_threads
+        ? util_path_join($rt_dir, "libhphp_rt_mt.a")
+        : util_path_join($rt_dir, "libhphp_rt_st.a");
+    $rt_std = util_path_join($rt_dir, "libhphp_std.a");
+    $rt_sqlite = util_path_join($rt_dir, "libhphp_sqlite.a");
+    $rt_uring = util_path_join($rt_dir, "libhphp_uring.a");
+
+    $sb = sb_new();
+    sb_put($sb, util_shell_quote($ld));
+    sb_put($sb, " -m i386pep -Bdynamic --gc-sections");
+    sb_put($sb, " -o " . util_shell_quote($exe_path));
+    sb_put($sb, " " . util_shell_quote(util_path_join($crtdir, "crt2.o")));
+    sb_put($sb, " " . util_shell_quote(util_path_join($gccdir, "crtbegin.o")));
+    sb_put($sb, " -L" . util_shell_quote($gccdir) . " -L" . util_shell_quote($crtdir));
+    sb_put($sb, " " . util_shell_quote($obj_path));
+    sb_put($sb, " --start-group ");
+    sb_put($sb, util_shell_quote($rt_std) . " " . util_shell_quote($rt_core));
+    if ($mod->needs_uring && file_exists($rt_uring)) {
+        sb_put($sb, " " . util_shell_quote($rt_uring));
+    }
+    if ($mod->needs_sqlite && file_exists($rt_sqlite)) {
+        sb_put($sb, " " . util_shell_quote($rt_sqlite));
+    }
+    sb_put($sb, " -lmingw32 -lgcc -lgcc_eh -lmingwex -lmsvcrt -lkernel32 -lpthread -ladvapi32 -lshell32 -luser32 -lws2_32 -lwinhttp");
+    sb_put($sb, " -lgdi32 -lgdiplus -lcomctl32 -lcomdlg32 -lole32 -loleaut32 -luuid -lversion -lshlwapi -lwinmm");
+    sb_put($sb, " --end-group");
+    $man = util_path_join($crtdir, "default-manifest.o");
+    if (file_exists($man)) {
+        sb_put($sb, " " . util_shell_quote($man));
+    }
+    sb_put($sb, " " . util_shell_quote(util_path_join($gccdir, "crtend.o")));
+
+    $cmd = sb_take_safe($sb);
+    if (strlen(getenv("HPHP_VERBOSE")) > 0) {
+        util_eprintln("[hphp win-ld] " . $cmd);
+    }
+    $res = util_exec_capture($cmd, ".");
+    if (intval($res["code"]) != 0) {
+        $err = strval($res["stderr"]);
+        if (strlen($err) > 0) { util_eprint($err); }
+        return false;
+    }
+    return file_exists($exe_path);
+}
+
 fn backend_link_exe(IrModule $mod, string $obj_path, string $exe_path, string $rt_dir): bool {
     ir_scan_runtime_deps($mod);
+    $out_dir = util_path_dirname($exe_path);
+    if (strlen($out_dir) > 0 && $out_dir != ".") {
+        util_mkdir_p($out_dir);
+    }
+    if (x86_target_is_win64()) {
+        return backend_link_win64_exe($mod, $obj_path, $exe_path, $rt_dir);
+    }
     $ld = backend_find_ld();
     $rt_core = $mod->needs_threads
         ? util_path_join($rt_dir, "libhphp_rt_mt.a")
         : util_path_join($rt_dir, "libhphp_rt_st.a");
     $rt_std = util_path_join($rt_dir, "libhphp_std.a");
-
-    $out_dir = util_path_dirname($exe_path);
-    if (strlen($out_dir) > 0 && $out_dir != ".") {
-        util_mkdir_p($out_dir);
-    }
 
     $sb = sb_new();
     sb_put($sb, util_shell_quote($ld));

@@ -338,6 +338,16 @@ fn enc_cmp_and_sse(ByteBuf $b, [EncReloc] $relocs, X86Inst $ins): void {
         $x1 = $r1 - 16; $x2 = $r2 - 16;
         $b->put_u8(102); enc_rex($b, false, $x1, -1, $x2, false);
         $b->put_u8(15); $b->put_u8(84); enc_modrm($b, 3, $x1, $x2);
+    } else if ($op == 76) { /* movups_xm: [REX] 0F 10 ModRM/mem */
+        $x1 = $r1 - 16;
+        enc_rex($b, false, $x1, $ins->index, $ins->base, false);
+        $b->put_u8(15); $b->put_u8(16);
+        enc_mem($b, $x1, $ins->base, $ins->index, $ins->scale, $ins->disp);
+    } else if ($op == 77) { /* movups_mx: [REX] 0F 11 ModRM/mem */
+        $x1 = $r1 - 16;
+        enc_rex($b, false, $x1, $ins->index, $ins->base, false);
+        $b->put_u8(15); $b->put_u8(17);
+        enc_mem($b, $x1, $ins->base, $ins->index, $ins->scale, $ins->disp);
     }
 }
 
@@ -518,7 +528,7 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
                 enc_mov_data($b, $fn_relocs, $ins);
             } else if ($op >= 20 && $op <= 47) {
                 enc_alu($b, $ins);
-            } else if ($op >= 50 && $op <= 75) {
+            } else if ($op >= 50 && $op <= 77) {
                 enc_cmp_and_sse($b, $fn_relocs, $ins);
             } else if ($op == 80) { /* local label */
                 iarr_set($lbl_off, $ins->label, $b->len());
