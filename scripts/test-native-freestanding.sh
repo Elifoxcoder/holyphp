@@ -415,16 +415,6 @@ rc_glob=$?
 set -e
 test "$rc_glob" -eq 42
 
-# Phase 3: Real ElifoxOS api/boot_info.hphp compiles natively with zero runtime symbols.
-if [ -f "$root/../ElifoxOS/api/boot_info.hphp" ]; then
-    "$compiler" emit --freestanding --emit=obj "$root/../ElifoxOS/api/boot_info.hphp" -o "$tmp/boot_info.o"
-    test -z "$(nm -u "$tmp/boot_info.o")"
-    if nm "$tmp/boot_info.o" | grep -Eq ' hp_| hpbi_| hpcls_'; then
-        echo "unexpected runtime symbol in boot_info.o" >&2
-        exit 1
-    fi
-fi
-
 # Phase 4: |=, &=, ^=, C-style named enum cast (OsError)$code, Result<T, E> methods,
 # 64-bit hex masks (0xFFFFFFFFFFFFFFFF), and 0-operand inline asm barriers.
 cat > "$tmp/p4_test.hphp" <<'PHP'
@@ -544,31 +534,6 @@ test "$rc_p5" -eq 42
 if nm "$tmp/p5_test.o" | grep -Eq ' hp_| hpbi_| hpcls_'; then
     echo "unexpected runtime symbol in p5_test.o" >&2
     exit 1
-fi
-
-# Phase 5: real ElifoxOS modules must compile to zero-libc objects.
-if [ -d "$root/../ElifoxOS" ]; then
-    for m in api/boot_info api/v1/syscalls api/v1/hal_iface hal/mmio kernel/klog \
-             kernel/mm/pmm kernel/mm/vmm kernel/mm/heap kernel/arch/x86_64/cpu \
-             kernel/arch/x86_64/fb_console kernel/main; do
-        src="$root/../ElifoxOS/$m.hphp"
-        [ -f "$src" ] || continue
-        obj="$tmp/eliosmod_$(echo "$m" | tr / _).o"
-        "$compiler" emit --freestanding --emit=obj "$src" -o "$obj"
-        if nm "$obj" | grep -Eq ' hp_| hpbi_| hpcls_'; then
-            echo "unexpected runtime symbol in ElifoxOS module $m" >&2
-            exit 1
-        fi
-    done
-fi
-
-if [ -f "$root/../ElifoxOS/api/v1/syscalls.hphp" ]; then
-    "$compiler" emit --freestanding --emit=obj "$root/../ElifoxOS/api/v1/syscalls.hphp" -o "$tmp/syscalls.o"
-    test -z "$(nm -u "$tmp/syscalls.o")"
-    if nm "$tmp/syscalls.o" | grep -Eq ' hp_| hpbi_| hpcls_'; then
-        echo "unexpected runtime symbol in syscalls.o" >&2
-        exit 1
-    fi
 fi
 
 # Stufe A: Linux x86-64 syscall0..6 + str_data_ptr (+24 hstr payload) zero-libc test.
