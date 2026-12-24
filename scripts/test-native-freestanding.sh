@@ -154,4 +154,156 @@ rc2=$?
 set -e
 test "$rc2" -eq 42
 
+# Phase 2: Disassembly check for u16/u32 MMIO, port I/O, CPU control ops, MSR/CR/invlpg.
+cat > "$tmp/hwops.hphp" <<'PHP'
+export fn fs_hw_all(u64 $addr, u64 $val, u16 $port): u64 {
+    unsafe {
+        u16_set($addr, 1, $val);
+        $a = u16_at($addr, 1);
+        u32_set($addr, 1, $val);
+        $b = u32_at($addr, 1);
+        volatile_write_u16($addr, $val);
+        $c = volatile_read_u16($addr);
+        volatile_write_u32($addr, $val);
+        $d = volatile_read_u32($addr);
+        outb($port, $val);
+        outw($port, $val);
+        outl($port, $val);
+        io_wait();
+        $p1 = inb($port);
+        $p2 = inw($port);
+        $p3 = inl($port);
+        cli();
+        sti();
+        hlt();
+        $t = rdtsc();
+        $c0 = read_cr0();
+        $c2 = read_cr2();
+        $c3 = read_cr3();
+        write_cr3($c3);
+        invlpg($addr);
+        $m = rdmsr(0x1B);
+        wrmsr(0x1B, $m);
+        return $a + $b + $c + $d + $p1 + $p2 + $p3 + $t + $c0 + $c2 + $c3 + $m;
+    }
+}
+PHP
+"$compiler" emit --freestanding --emit=obj "$tmp/hwops.hphp" -o "$tmp/hwops.o"
+test -z "$(nm -u "$tmp/hwops.o")"
+if nm "$tmp/hwops.o" | grep -Eq ' hp_| hpbi_'; then
+    echo "unexpected runtime symbol in hwops.o" >&2
+    exit 1
+fi
+objdump -d "$tmp/hwops.o" > "$tmp/hwops.dis"
+for pat in 'movzwq' 'mov +%si,' 'mov +%esi,' 'in +\(%dx\),%al' 'in +\(%dx\),%ax' 'in +\(%dx\),%eax' \
+           'out +%al,\(%dx\)' 'out +%ax,\(%dx\)' 'out +%eax,\(%dx\)' \
+           'cli' 'sti' 'hlt' 'rdtsc' '%cr0' '%cr2' '%cr3' 'invlpg' 'rdmsr' 'wrmsr'; do
+    if ! grep -Eq "$pat" "$tmp/hwops.dis"; then
+        echo "missing expected instruction pattern '$pat' in hwops.dis" >&2
+        cat "$tmp/hwops.dis" >&2
+        exit 1
+    fi
+done
+
+# Phase 2: Live execution check for rdtsc() in a zero-libc executable.
+cat > "$tmp/tsc_test.hphp" <<'PHP'
+fn kernel_main(): int {
+    unsafe {
+        $t1 = rdtsc();
+        $t2 = rdtsc();
+        if ($t1 != 0 && $t2 >= $t1) {
+            return 42;
+        }
+        return 1;
+    }
+}
+PHP
+"$compiler" build "$tmp/tsc_test.hphp" --freestanding -o "$tmp/tsc_test"
+set +e
+"$tmp/tsc_test"
+rc_tsc=$?
+set -e
+test "$rc_tsc" -eq 42
+
+# Phase 2: Live execution check for unboxed Result<u64, u32> across functions.
+cat > "$tmp/result_test.hphp" <<'PHP'
+fn make_res(bool $ok, u64 $v): Result<u64, u32> {
+    if ($ok) {
+        return Ok($v);
+    }
+    return Err(7);
+}
+
+fn kernel_main(): int {
+    $a = make_res(true, 35);
+    $b = make_res(false, 99);
+    if (!result_is_ok($a) || result_is_err($a)) { return 1; }
+    if (result_is_ok($b) || !result_is_err($b)) { return 2; }
+    $v1 = result_unwrap($a);
+    $v2 = result_unwrap_err($b);
+    $v3 = result_unwrap_or($b, 10);
+    $v4 = result_unwrap_or($a, 100);
+    if ($v1 == 35 && $v2 == 7 && $v3 == 10 && $v4 == 35) {
+        return 42;
+    }
+    return 3;
+}
+PHP
+"$compiler" build "$tmp/result_test.hphp" --freestanding -o "$tmp/result_test"
+if readelf -lW "$tmp/result_test" | grep -Eq 'INTERP|DYNAMIC'; then
+    echo "unexpected dynamic runtime in result_test" >&2
+    exit 1
+fi
+test -z "$(nm -u "$tmp/result_test")"
+set +e
+"$tmp/result_test"
+rc_res=$?
+set -e
+test "$rc_res" -eq 42
+
+# Phase 2: Live execution check for u16/u32 memory round-trip against .bss buffer.
+cat > "$tmp/mem_test.hphp" <<'PHP'
+extern fn get_buf(): u64;
+
+export fn kernel_main(): int {
+    unsafe {
+        $p = get_buf();
+        u16_set($p, 1, 0x12345);
+        $v16 = u16_at($p, 1);
+        if ($v16 != 0x2345) { return 1; }
+        u32_set($p, 1, 0x1ABCDEF02);
+        $v32 = u32_at($p, 1);
+        if ($v32 != 0xABCDEF02) { return 2; }
+        return 42;
+    }
+}
+PHP
+"$compiler" emit --freestanding --emit=obj "$tmp/mem_test.hphp" -o "$tmp/mem_test.o"
+cat > "$tmp/mem_entry.s" <<'ASM'
+.global _start
+.global get_buf
+.extern kernel_main
+.bss
+.align 16
+buf:
+    .skip 64
+.text
+get_buf:
+    lea buf(%rip), %rax
+    ret
+_start:
+    call kernel_main
+    mov %rax, %rdi
+    mov $60, %eax
+    syscall
+    ud2
+ASM
+as -o "$tmp/mem_entry.o" "$tmp/mem_entry.s"
+ld -m elf_x86_64 -static --no-undefined -e _start -o "$tmp/mem_test" "$tmp/mem_entry.o" "$tmp/mem_test.o"
+set +e
+"$tmp/mem_test"
+rc_mem=$?
+set -e
+test "$rc_mem" -eq 42
+
 echo "native freestanding tests passed"

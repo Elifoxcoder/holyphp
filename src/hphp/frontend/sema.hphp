@@ -3836,6 +3836,48 @@ fn sema_check_builtin_shape(SemaCtx $ctx, SemaScope $sc, AstExpr $e, BuiltinDef 
         if ($b->name === "compact") {
             return sema_check_builtin_compact($ctx, $sc, $e);
         }
+        if ($b->name === "Ok" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            $rt = ast_type_new(TY_RESULT());
+            $rt->ok = $a0->type != null ? $a0->type : ast_ty_mixed();
+            $rt->err = ast_ty_mixed();
+            $e->type = $rt;
+            return $e->type;
+        }
+        if ($b->name === "Err" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            $rt = ast_type_new(TY_RESULT());
+            $rt->ok = ast_ty_mixed();
+            $rt->err = $a0->type != null ? $a0->type : ast_ty_mixed();
+            $e->type = $rt;
+            return $e->type;
+        }
+        if ($b->name === "result_unwrap" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            if ($a0->type != null && $a0->type->kind == TY_RESULT() && $a0->type->ok != null) {
+                $e->type = $a0->type->ok;
+                return $e->type;
+            }
+        }
+        if ($b->name === "result_unwrap_err" && $na == 1) {
+            $a0: AstExpr = $e->args[0];
+            if ($a0->type != null && $a0->type->kind == TY_RESULT() && $a0->type->err != null) {
+                $e->type = $a0->type->err;
+                return $e->type;
+            }
+        }
+        if ($b->name === "result_unwrap_or" && $na == 2) {
+            $a0: AstExpr = $e->args[0];
+            $a1: AstExpr = $e->args[1];
+            if ($a0->type != null && $a0->type->kind == TY_RESULT() && $a0->type->ok != null) {
+                $e->type = $a0->type->ok;
+                return $e->type;
+            }
+            if ($a1->type != null) {
+                $e->type = $a1->type;
+                return $e->type;
+            }
+        }
         if ($b->name === "array_pop" && $na > 0) {
             $a0: AstExpr = $e->args[0];
             $ct = $a0->type;

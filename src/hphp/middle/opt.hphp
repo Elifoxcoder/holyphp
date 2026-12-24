@@ -2534,7 +2534,8 @@ fn opt_licm_loop_has_calls(IrFunc $fn, [int] $in_loop): bool {
         $ni = count($insts);
         for ($ii = 0; $ii < $ni; $ii++) {
             $op = $insts[$ii]->op;
-            if ($op == 79 || $op == 80 || $op == 72 || $op == 67 || $op == 69) {
+            if ($op == 79 || $op == 80 || $op == 72 || $op == 67 || $op == 69 ||
+                $op == 89 || $op == 91 || ($op >= 92 && $op <= 108)) {
                 return true;
             }
         }
@@ -3114,7 +3115,8 @@ fn opt_unroll_body_is_pure(IrBlock $bblk): bool {
     for ($i = 0; $i < $ni - 1; $i++) {
         $ins = $bblk->insts[$i];
         $op = $ins->op;
-        if ($op == 11 || $op == 64 || $op == 66 || $op == 68 || $op == 71 || $op == 74 || $op == 75) {
+        if ($op == 11 || $op == 64 || $op == 66 || $op == 68 || $op == 71 || $op == 74 || $op == 75 ||
+            $op == 88 || $op == 90) {
             return false;
         }
         if (ir_op_has_side_effects($op)) { return false; }

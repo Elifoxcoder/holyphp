@@ -1206,7 +1206,7 @@ fn lower_to_bool(LowerCtx $c, LowerVal $v, AstType $t): int {
 fn lower_emit_cond(LowerCtx $c, AstExpr $cond): int {
     $v = lower_expr($c, $cond);
     $b = lower_to_bool($c, $v, $cond->type);
-    if (lower_expr_is_fresh_owned($cond)) {
+    if (!$c->bare && lower_expr_is_fresh_owned($cond)) {
         $hv = lower_box_val($c, $v, $cond->type);
         lower_emit_call($c, ir_ty_void(), "hp_val_rc_dec", [$hv], [ir_ty_hval()]);
     }
@@ -1315,6 +1315,7 @@ fn lower_get_var_slot_ty(LowerCtx $c, AstVarSym $v): int {
 }
 
 fn lower_register_owner(LowerCtx $c, int $slot_ptr, AstType $t, bool $is_box, bool $hval_slot): void {
+    if ($c->bare) { return; }
     $cfn = lower_cur_fn();
     if ($is_box) {
         $cfn->has_cleanups = true;
@@ -1346,6 +1347,10 @@ fn lower_managed_store(LowerCtx $c, int $slot_ptr, AstType $tt, AstExpr $value, 
         }
         $rhs_v = lower_emit_to_type($c, $value, $want_t);
         $hv = lower_box_val($c, $rhs_v, $value->type);
+        if ($c->bare) {
+            lower_emit_store($c, ir_ty_hval(), $slot_ptr, 0, $hv);
+            return lower_val($hv, ir_ty_hval());
+        }
         $kv = lower_emit_const_bool($c, $keep);
         $r = lower_emit_call($c, ir_ty_hval(), "hp_assign_hval", [$slot_ptr, $hv, $kv], [ir_ty_ptr(), ir_ty_hval(), ir_ty_bool()]);
         return lower_val($r, ir_ty_hval());
@@ -1363,13 +1368,16 @@ fn lower_managed_store(LowerCtx $c, int $slot_ptr, AstType $tt, AstExpr $value, 
 }
 
 fn lower_keep_hval(LowerCtx $c, int $hv, AstExpr $expr): int {
-    if (!lower_expr_is_borrowed_heap($expr)) {
+    if ($c->bare || !lower_expr_is_borrowed_heap($expr)) {
         return $hv;
     }
     return lower_emit_call($c, ir_ty_hval(), "hp_arg_keep_hval", [$hv, lower_emit_const_bool($c, true)], [ir_ty_hval(), ir_ty_bool()]);
 }
 
 fn lower_owned_call_arg(LowerCtx $c, AstExpr $arg, AstType $pt): LowerVal {
+    if ($c->bare) {
+        return lower_emit_to_type($c, $arg, $pt);
+    }
     $keep = lower_expr_is_borrowed_heap($arg);
     $tag = lower_managed_hv_tag($pt);
     if (lower_type_can_own_heap($pt) && ($pt == null || lower_type_is_hval_slot($pt))) {
@@ -2941,51 +2949,173 @@ fn lower_builtin_unset(LowerCtx $c, array $args, AstType $ret): LowerVal {
 fn lower_builtin_raw_mem(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
     $na = count($args);
     $p0 = lower_expr($c, $args[0]);
-    if ($name === "volatile_read_u8" || $name === "mmio_read8") {
+    if ($name === "volatile_read_u8" || $name === "mmio_read8" ||
+        $name === "volatile_read_u16" || $name === "mmio_read16" ||
+        $name === "volatile_read_u32" || $name === "mmio_read32" ||
+        $name === "volatile_read_u64" || $name === "mmio_read64") {
         $z = lower_emit_const_i64($c, 0);
-        $dst = lower_emit_bin($c, ir_op_load_u8(), ir_ty_i64(), $p0->vreg, $z);
-        return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
-    }
-    if ($name === "volatile_read_u64" || $name === "mmio_read64") {
-        $z = lower_emit_const_i64($c, 0);
-        $dst = lower_emit_bin($c, ir_op_load_i64_idx(), ir_ty_i64(), $p0->vreg, $z);
+        $rop = ($name === "volatile_read_u8" || $name === "mmio_read8") ? ir_op_load_u8() :
+               (($name === "volatile_read_u16" || $name === "mmio_read16") ? ir_op_load_u16() :
+               (($name === "volatile_read_u32" || $name === "mmio_read32") ? ir_op_load_u32() : ir_op_load_i64_idx()));
+        $dst = lower_emit_bin($c, $rop, ir_ty_i64(), $p0->vreg, $z);
         return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
     }
     $p1 = lower_expr($c, $args[1]);
-    if ($name === "volatile_write_u8" || $name === "mmio_write8") {
+    if ($name === "volatile_write_u8" || $name === "mmio_write8" ||
+        $name === "volatile_write_u16" || $name === "mmio_write16" ||
+        $name === "volatile_write_u32" || $name === "mmio_write32" ||
+        $name === "volatile_write_u64" || $name === "mmio_write64") {
         $z = lower_emit_const_i64($c, 0);
-        $ins = ir_inst_new(ir_op_store_u8(), ir_ty_void(), -1);
+        $wop = ($name === "volatile_write_u8" || $name === "mmio_write8") ? ir_op_store_u8() :
+               (($name === "volatile_write_u16" || $name === "mmio_write16") ? ir_op_store_u16() :
+               (($name === "volatile_write_u32" || $name === "mmio_write32") ? ir_op_store_u32() : ir_op_store_i64_idx()));
+        $ins = ir_inst_new($wop, ir_ty_void(), -1);
         $ins->a = $p0->vreg;
         $ins->b = $z;
         $ins->c = $p1->vreg;
         lower_emit($c, $ins);
         return lower_val(-1, ir_ty_void());
     }
-    if ($name === "volatile_write_u64" || $name === "mmio_write64") {
-        $z = lower_emit_const_i64($c, 0);
-        $ins = ir_inst_new(ir_op_store_i64_idx(), ir_ty_void(), -1);
-        $ins->a = $p0->vreg;
-        $ins->b = $z;
-        $ins->c = $p1->vreg;
-        lower_emit($c, $ins);
-        return lower_val(-1, ir_ty_void());
-    }
-    if ($name === "u8_at") {
-        $dst = lower_emit_bin($c, ir_op_load_u8(), ir_ty_i64(), $p0->vreg, $p1->vreg);
-        return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
-    }
-    if ($name === "i64_at" || $name === "u64_at") {
-        $dst = lower_emit_bin($c, ir_op_load_i64_idx(), ir_ty_i64(), $p0->vreg, $p1->vreg);
+    if ($name === "u8_at" || $name === "u16_at" || $name === "u32_at" || $name === "i64_at" || $name === "u64_at") {
+        $rop = ($name === "u8_at") ? ir_op_load_u8() :
+               (($name === "u16_at") ? ir_op_load_u16() :
+               (($name === "u32_at") ? ir_op_load_u32() : ir_op_load_i64_idx()));
+        $dst = lower_emit_bin($c, $rop, ir_ty_i64(), $p0->vreg, $p1->vreg);
         return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
     }
     $p2 = lower_expr($c, $args[2]);
-    $op = ($name === "u8_set") ? ir_op_store_u8() : ir_op_store_i64_idx();
+    $op = ($name === "u8_set") ? ir_op_store_u8() :
+          (($name === "u16_set") ? ir_op_store_u16() :
+          (($name === "u32_set") ? ir_op_store_u32() : ir_op_store_i64_idx()));
     $ins = ir_inst_new($op, ir_ty_void(), -1);
     $ins->a = $p0->vreg;
     $ins->b = $p1->vreg;
     $ins->c = $p2->vreg;
     lower_emit($c, $ins);
     return lower_coerce_val($c, lower_val($p2->vreg, ir_ty_i64()), ast_ty_int(), $ret);
+}
+
+fn lower_builtin_hw_op(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
+    $na = count($args);
+    if (($name === "inb" || $name === "inw" || $name === "inl") && $na == 1) {
+        $p0 = lower_expr($c, $args[0]);
+        $op = ($name === "inb") ? ir_op_inb() : (($name === "inw") ? ir_op_inw() : ir_op_inl());
+        $dst = lower_emit_un($c, $op, ir_ty_i64(), $p0->vreg);
+        return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
+    }
+    if (($name === "outb" || $name === "outw" || $name === "outl") && $na == 2) {
+        $p0 = lower_expr($c, $args[0]);
+        $p1 = lower_expr($c, $args[1]);
+        $op = ($name === "outb") ? ir_op_outb() : (($name === "outw") ? ir_op_outw() : ir_op_outl());
+        $ins = ir_inst_new($op, ir_ty_void(), -1);
+        $ins->a = $p0->vreg;
+        $ins->b = $p1->vreg;
+        lower_emit($c, $ins);
+        return lower_void_val();
+    }
+    if ($name === "io_wait" && $na == 0) {
+        $p0 = lower_emit_const_i64($c, 128);
+        $p1 = lower_emit_const_i64($c, 0);
+        $ins = ir_inst_new(ir_op_outb(), ir_ty_void(), -1);
+        $ins->a = $p0;
+        $ins->b = $p1;
+        lower_emit($c, $ins);
+        return lower_void_val();
+    }
+    if (($name === "cli" || $name === "sti" || $name === "hlt") && $na == 0) {
+        $op = ($name === "cli") ? ir_op_cli() : (($name === "sti") ? ir_op_sti() : ir_op_hlt());
+        lower_emit($c, ir_inst_new($op, ir_ty_void(), -1));
+        return lower_void_val();
+    }
+    if (($name === "rdtsc" || $name === "read_cr0" || $name === "read_cr2" || $name === "read_cr3") && $na == 0) {
+        $op = ($name === "rdtsc") ? ir_op_rdtsc() :
+              (($name === "read_cr0") ? ir_op_read_cr0() :
+              (($name === "read_cr2") ? ir_op_read_cr2() : ir_op_read_cr3()));
+        $dst = ir_func_new_vreg(lower_cur_fn(), ir_ty_i64());
+        lower_emit($c, ir_inst_new($op, ir_ty_i64(), $dst));
+        return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
+    }
+    if (($name === "write_cr3" || $name === "invlpg") && $na == 1) {
+        $p0 = lower_expr($c, $args[0]);
+        $op = ($name === "write_cr3") ? ir_op_write_cr3() : ir_op_invlpg();
+        $ins = ir_inst_new($op, ir_ty_void(), -1);
+        $ins->a = $p0->vreg;
+        lower_emit($c, $ins);
+        return lower_void_val();
+    }
+    if ($name === "rdmsr" && $na == 1) {
+        $p0 = lower_expr($c, $args[0]);
+        $dst = lower_emit_un($c, ir_op_rdmsr(), ir_ty_i64(), $p0->vreg);
+        return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
+    }
+    if ($name === "wrmsr" && $na == 2) {
+        $p0 = lower_expr($c, $args[0]);
+        $p1 = lower_expr($c, $args[1]);
+        $ins = ir_inst_new(ir_op_wrmsr(), ir_ty_void(), -1);
+        $ins->a = $p0->vreg;
+        $ins->b = $p1->vreg;
+        lower_emit($c, $ins);
+        return lower_void_val();
+    }
+    return null;
+}
+
+fn lower_builtin_bare_result(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
+    $na = count($args);
+    if (($name === "Ok" || $name === "Err") && $na == 1) {
+        $val = lower_expr($c, $args[0]);
+        $tag = ($name === "Ok") ? 1 : 0;
+        $hv = lower_emit_box($c, $tag, $val->vreg);
+        return lower_val($hv, ir_ty_hval());
+    }
+    if (($name === "result_is_ok" || $name === "result_is_err") && $na == 1) {
+        $rv = lower_expr($c, $args[0]);
+        $tag = lower_emit_hval_tag($c, $rv->vreg);
+        $want = lower_emit_const_i64($c, ($name === "result_is_ok") ? 1 : 0);
+        $eq = lower_emit_bin($c, ir_op_eq_i(), ir_ty_bool(), $tag, $want);
+        return lower_val($eq, ir_ty_bool());
+    }
+    if (($name === "result_unwrap" || $name === "result_unwrap_err") && $na == 1) {
+        $rv = lower_expr($c, $args[0]);
+        $irty = lower_ast_to_ir_ty($ret);
+        if ($irty == ir_ty_void() || $irty == ir_ty_hval()) { $irty = ir_ty_i64(); }
+        $uv = lower_emit_unbox($c, $irty, $rv->vreg);
+        return lower_val($uv, $irty);
+    }
+    if ($name === "result_unwrap_or" && $na == 2) {
+        $rv = lower_expr($c, $args[0]);
+        $tag = lower_emit_hval_tag($c, $rv->vreg);
+        $one = lower_emit_const_i64($c, 1);
+        $is_ok = lower_emit_bin($c, ir_op_eq_i(), ir_ty_bool(), $tag, $one);
+        $irty = lower_ast_to_ir_ty($ret);
+        if ($irty == ir_ty_void() || $irty == ir_ty_hval()) { $irty = ir_ty_i64(); }
+        $ok_bb = lower_new_blk($c, "res_ok");
+        $err_bb = lower_new_blk($c, "res_err");
+        $done_bb = lower_new_blk($c, "res_done");
+        lower_emit_br_cond($c, $is_ok, $ok_bb->id, $err_bb->id);
+
+        lower_set_blk($c, $ok_bb);
+        $okv = lower_emit_unbox($c, $irty, $rv->vreg);
+        $ok_end = lower_cur_blk()->id;
+        lower_emit_br($c, $done_bb->id);
+
+        lower_set_blk($c, $err_bb);
+        $def = lower_expr($c, $args[1]);
+        $defv = $def->vreg;
+        $err_end = lower_cur_blk()->id;
+        lower_emit_br($c, $done_bb->id);
+
+        lower_set_blk($c, $done_bb);
+        $res = ir_func_new_vreg(lower_cur_fn(), $irty);
+        $phi = ir_inst_new(ir_op_phi(), $irty, $res);
+        array_push($phi->args, $okv);
+        array_push($phi->phi_blocks, $ok_end);
+        array_push($phi->args, $defv);
+        array_push($phi->phi_blocks, $err_end);
+        lower_emit($c, $phi);
+        return lower_val($res, $irty);
+    }
+    return null;
 }
 
 fn lower_builtin_try_twin(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
@@ -3218,13 +3348,19 @@ fn lower_builtin_special_fast(LowerCtx $c, string $name, array $args, AstType $r
             return lower_coerce_val($c, lower_val($ln, ir_ty_i64()), ast_ty_int(), $ret);
         }
     }
-    if (($name === "u8_at" && $na == 2) || ($name === "i64_at" && $na == 2) ||
+    if (($name === "u8_at" && $na == 2) || ($name === "u16_at" && $na == 2) ||
+        ($name === "u32_at" && $na == 2) || ($name === "i64_at" && $na == 2) ||
         ($name === "u64_at" && $na == 2) ||
-        ($name === "u8_set" && $na == 3) || ($name === "i64_set" && $na == 3) ||
+        ($name === "u8_set" && $na == 3) || ($name === "u16_set" && $na == 3) ||
+        ($name === "u32_set" && $na == 3) || ($name === "i64_set" && $na == 3) ||
         ($name === "u64_set" && $na == 3) ||
         ($name === "volatile_read_u8" && $na == 1) || ($name === "mmio_read8" && $na == 1) ||
+        ($name === "volatile_read_u16" && $na == 1) || ($name === "mmio_read16" && $na == 1) ||
+        ($name === "volatile_read_u32" && $na == 1) || ($name === "mmio_read32" && $na == 1) ||
         ($name === "volatile_read_u64" && $na == 1) || ($name === "mmio_read64" && $na == 1) ||
         ($name === "volatile_write_u8" && $na == 2) || ($name === "mmio_write8" && $na == 2) ||
+        ($name === "volatile_write_u16" && $na == 2) || ($name === "mmio_write16" && $na == 2) ||
+        ($name === "volatile_write_u32" && $na == 2) || ($name === "mmio_write32" && $na == 2) ||
         ($name === "volatile_write_u64" && $na == 2) || ($name === "mmio_write64" && $na == 2)) {
         $all_int = true;
         for ($i = 0; $i < $na; $i++) {
@@ -3233,6 +3369,16 @@ fn lower_builtin_special_fast(LowerCtx $c, string $name, array $args, AstType $r
         }
         if ($all_int) {
             return lower_builtin_raw_mem($c, $name, $args, $ret);
+        }
+    }
+    $hw = lower_builtin_hw_op($c, $name, $args, $ret);
+    if ($hw != null) {
+        return $hw;
+    }
+    if ($c->bare) {
+        $res = lower_builtin_bare_result($c, $name, $args, $ret);
+        if ($res != null) {
+            return $res;
         }
     }
     if ($name === "array_get" && $na == 2) {

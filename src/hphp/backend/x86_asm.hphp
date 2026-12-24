@@ -57,6 +57,7 @@ fn xasm_emit_inst_lo(int $sb, string $fn_name, X86Inst $ins): bool {
     if ($op == 16) { sb_put($sb, "    popq " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 17) { sb_put($sb, "    leave\n"); return true; }
     if ($op == 18) { sb_put($sb, "    movzbq " . x86_reg_name8($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
+    if ($op == 19) { sb_put($sb, "    movzwq " . xasm_fmt_mem($ins) . ", " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 20) { sb_put($sb, "    addq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 21) { sb_put($sb, "    addq $" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); return true; }
     if ($op == 22) { sb_put($sb, "    subq " . x86_reg_name64($r2) . ", " . x86_reg_name64($r1) . "\n"); return true; }
@@ -125,6 +126,22 @@ fn xasm_emit_inst(int $sb, string $fn_name, X86Inst $ins): void {
     else if ($op == 85) { sb_put($sb, "    ret\n"); }
     else if ($op == 86) { sb_put($sb, "    ud2\n"); }
     else if ($op == 90) { sb_put($sb, "    movq %fs:" . $ins->sym . "@tpoff, " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 91) { sb_put($sb, "    movw " . x86_reg_name16($r1) . ", " . xasm_fmt_mem($ins) . "\n"); }
+    else if ($op == 92) { sb_put($sb, "    inb %dx, %al\n"); }
+    else if ($op == 93) { sb_put($sb, "    inw %dx, %ax\n"); }
+    else if ($op == 94) { sb_put($sb, "    inl %dx, %eax\n"); }
+    else if ($op == 95) { sb_put($sb, "    outb %al, %dx\n"); }
+    else if ($op == 96) { sb_put($sb, "    outw %ax, %dx\n"); }
+    else if ($op == 97) { sb_put($sb, "    outl %eax, %dx\n"); }
+    else if ($op == 98) { sb_put($sb, "    cli\n"); }
+    else if ($op == 99) { sb_put($sb, "    sti\n"); }
+    else if ($op == 100) { sb_put($sb, "    hlt\n"); }
+    else if ($op == 101) { sb_put($sb, "    rdtsc\n"); }
+    else if ($op == 102) { sb_put($sb, "    movq %cr" . $ins->imm . ", " . x86_reg_name64($r1) . "\n"); }
+    else if ($op == 103) { sb_put($sb, "    movq " . x86_reg_name64($r1) . ", %cr" . $ins->imm . "\n"); }
+    else if ($op == 104) { sb_put($sb, "    invlpg " . xasm_fmt_mem($ins) . "\n"); }
+    else if ($op == 105) { sb_put($sb, "    rdmsr\n"); }
+    else if ($op == 106) { sb_put($sb, "    wrmsr\n"); }
 }
 
 fn xasm_emit_bytes(int $sb, string $bytes): void {

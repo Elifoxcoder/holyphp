@@ -163,6 +163,29 @@ fn ir_op_sqrt_f(): int      { return 85; }
 fn ir_op_abs_f(): int       { return 86; }
 fn ir_op_ult_i(): int       { return 87; }
 
+/* Bare-metal memory widths & x86-64 hardware ops (88..108) */
+fn ir_op_load_u16(): int    { return 88; }
+fn ir_op_store_u16(): int   { return 89; }
+fn ir_op_load_u32(): int    { return 90; }
+fn ir_op_store_u32(): int   { return 91; }
+fn ir_op_inb(): int         { return 92; }
+fn ir_op_inw(): int         { return 93; }
+fn ir_op_inl(): int         { return 94; }
+fn ir_op_outb(): int        { return 95; }
+fn ir_op_outw(): int        { return 96; }
+fn ir_op_outl(): int        { return 97; }
+fn ir_op_cli(): int         { return 98; }
+fn ir_op_sti(): int         { return 99; }
+fn ir_op_hlt(): int         { return 100; }
+fn ir_op_rdtsc(): int       { return 101; }
+fn ir_op_read_cr0(): int    { return 102; }
+fn ir_op_read_cr2(): int    { return 103; }
+fn ir_op_read_cr3(): int    { return 104; }
+fn ir_op_write_cr3(): int   { return 105; }
+fn ir_op_invlpg(): int      { return 106; }
+fn ir_op_rdmsr(): int       { return 107; }
+fn ir_op_wrmsr(): int       { return 108; }
+
 /* Call / instruction flag bits */
 fn ir_flag_none(): int        { return 0; }
 fn ir_flag_sret(): int        { return 1; } /* call args[0] is hidden sret ptr */
@@ -179,6 +202,7 @@ fn ir_op_has_side_effects(int $op): bool {
     if ($op == 33 || $op == 34) { return true; } /* i128 div/mod may throw */
     if ($op == 63 || $op == 65 || $op == 67 || $op == 69 || $op == 72) { return true; } /* alloca/stores */
     if ($op >= 76 && $op <= 84) { return true; } /* cleanup/loc/calls/terminators */
+    if ($op == 89 || $op == 91 || ($op >= 92 && $op <= 108)) { return true; } /* u16/u32 stores & hw ops */
     return false;
 }
 
@@ -278,6 +302,27 @@ fn ir_op_name(int $op): string {
     if ($op == 85) { return "sqrt.f"; }
     if ($op == 86) { return "abs.f"; }
     if ($op == 87) { return "ult.i"; }
+    if ($op == 88) { return "load.u16"; }
+    if ($op == 89) { return "store.u16"; }
+    if ($op == 90) { return "load.u32"; }
+    if ($op == 91) { return "store.u32"; }
+    if ($op == 92) { return "inb"; }
+    if ($op == 93) { return "inw"; }
+    if ($op == 94) { return "inl"; }
+    if ($op == 95) { return "outb"; }
+    if ($op == 96) { return "outw"; }
+    if ($op == 97) { return "outl"; }
+    if ($op == 98) { return "cli"; }
+    if ($op == 99) { return "sti"; }
+    if ($op == 100) { return "hlt"; }
+    if ($op == 101) { return "rdtsc"; }
+    if ($op == 102) { return "read.cr0"; }
+    if ($op == 103) { return "read.cr2"; }
+    if ($op == 104) { return "read.cr3"; }
+    if ($op == 105) { return "write.cr3"; }
+    if ($op == 106) { return "invlpg"; }
+    if ($op == 107) { return "rdmsr"; }
+    if ($op == 108) { return "wrmsr"; }
     return "op?" . $op;
 }
 
@@ -957,7 +1002,7 @@ fn ir_dump_inst_operands(IrInst $ins): string {
     if ($op == 63) { return "bytes=" . $ins->imm_i; }
     if ($op == 64 || $op == 71) { return "[%v" . $ins->a . " + " . $ins->imm_i . "]"; }
     if ($op == 65 || $op == 72) { return "[%v" . $ins->a . " + " . $ins->imm_i . "], %v" . $ins->b; }
-    if ($op == 67 || $op == 69) { return "%v" . $ins->a . ", %v" . $ins->b . ", %v" . $ins->c; }
+    if ($op == 67 || $op == 69 || $op == 89 || $op == 91) { return "%v" . $ins->a . ", %v" . $ins->b . ", %v" . $ins->c; }
     if ($op == 70) { return "%v" . $ins->a . " + %v" . $ins->b . "*" . $ins->imm_i . " + " . $ins->imm_i2; }
     if ($op == 78) { return "loc=" . $ins->imm_i; }
     if ($op == 79 || $op == 80) {
