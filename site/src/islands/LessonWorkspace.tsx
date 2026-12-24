@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Play, RotateCcw, ArrowUpRight, ArrowLeft, ArrowRight, Check, Lightbulb, ChevronDown, ChevronRight, Sparkles, Compass, AlertTriangle, Wrench } from 'lucide-react';
+import React, { useRef, useState } from 'react';
+import { Play, RotateCcw, ArrowUpRight, ArrowLeft, ArrowRight, Check, Lightbulb, ChevronDown, ChevronRight, Sparkles, Compass, AlertTriangle, Wrench, Target } from 'lucide-react';
 import type { Lesson } from '@/content/lessons/types';
 import CodeEditor from '@/editor/CodeEditor';
 import HphpCodeBlock from '@/editor/HphpCodeBlock';
@@ -93,6 +93,7 @@ export default function LessonWorkspace({
   totalLessons,
 }: LessonWorkspaceProps) {
   const state = useAppState();
+  const editorSectionRef = useRef<HTMLElement | null>(null);
   const [code, setCode] = useState(lesson.exercise.starterCode);
   const [outTab, setOutTab] = useState<'output' | 'hint'>('output');
   const [showSolution, setShowSolution] = useState(false);
@@ -322,26 +323,71 @@ export default function LessonWorkspace({
             ))}
           </div>
 
-          {/* Step-by-step Mini-App checklist */}
-          {lesson.isMiniApp && lesson.miniAppSteps && lesson.miniAppSteps.length > 0 && (
-            <section
-              className="mt-8 rounded-[var(--radius-md)] border p-4"
-              style={{ background: 'var(--surface)', borderColor: 'color-mix(in srgb, var(--cyan) 40%, var(--border))' }}
-            >
-              <div className="flex items-center gap-2 text-sm font-semibold mb-3" style={{ color: 'var(--cyan)' }}>
-                <Wrench size={14} /> Build it step by step
+          {/* Your Turn: Exercise / Mini-App card */}
+          <section
+            className="mt-8 rounded-[var(--radius-md)] border border-l-[3px] p-4"
+            style={{
+              background: 'var(--surface)',
+              borderColor: 'color-mix(in srgb, var(--cyan) 40%, var(--border))',
+              borderLeftColor: 'var(--cyan)',
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--cyan)' }}>
+                {lesson.isMiniApp ? <Wrench size={14} /> : <Target size={14} />}
+                <span>{lesson.isMiniApp ? 'Your Turn: Mini-App' : 'Your Turn: Exercise'}</span>
+                <code
+                  className="font-code text-[11px] font-normal px-1.5 py-0.5 rounded border"
+                  style={{ background: 'var(--raised)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                >
+                  {lesson.exercise.filename}
+                </code>
               </div>
-              <ol className="list-decimal pl-5 space-y-2 text-sm m-0" style={{ color: 'var(--secondary)' }}>
-                {lesson.miniAppSteps.map((step, idx) => (
-                  <li key={idx} className="leading-relaxed">{renderInline(step)}</li>
-                ))}
-              </ol>
-            </section>
-          )}
+              <button
+                type="button"
+                onClick={() => editorSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold cursor-pointer"
+                style={{ background: 'var(--accent)', color: 'var(--on-accent)' }}
+              >
+                <Play size={10} /> Jump to Editor
+              </button>
+            </div>
+
+            <p className="text-sm leading-relaxed m-0 mb-3" style={{ color: 'var(--text)' }}>
+              {renderInline(lesson.exercise.goal)}
+            </p>
+
+            {lesson.isMiniApp && lesson.miniAppSteps && lesson.miniAppSteps.length > 0 && (
+              <div className="mb-3 pt-3 border-t" style={{ borderColor: 'var(--border)' }}>
+                <div className="text-[11px] font-semibold uppercase tracking-wider mb-2" style={{ color: 'var(--muted)' }}>
+                  Build it step by step
+                </div>
+                <ol className="list-decimal pl-5 space-y-1.5 text-xs leading-relaxed m-0" style={{ color: 'var(--secondary)' }}>
+                  {lesson.miniAppSteps.map((step, idx) => (
+                    <li key={idx}>{renderInline(step)}</li>
+                  ))}
+                </ol>
+              </div>
+            )}
+
+            {lesson.exercise.expectedOutput && (
+              <div
+                className="rounded-[var(--radius-sm)] border px-3 py-2"
+                style={{ background: 'var(--editor)', borderColor: 'var(--border)' }}
+              >
+                <div className="text-[10px] font-code uppercase tracking-wider mb-1" style={{ color: 'var(--muted)' }}>
+                  Expected output
+                </div>
+                <pre className="m-0 font-code text-xs whitespace-pre-wrap break-words" style={{ color: 'var(--accent)' }}>
+                  {lesson.exercise.expectedOutput}
+                </pre>
+              </div>
+            )}
+          </section>
 
           {/* Collapsible Sample Solution & Walkthrough */}
           <section
-            className="mt-6 rounded-[var(--radius-md)] border overflow-hidden"
+            className="mt-3 rounded-[var(--radius-md)] border overflow-hidden"
             style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
           >
             <button
@@ -355,7 +401,7 @@ export default function LessonWorkspace({
                 Sample Solution &amp; Walkthrough
               </span>
               <span className="text-[11px] font-normal" style={{ color: 'var(--muted)' }}>
-                {showSolution ? 'Hide' : 'Show explanation'}
+                {showSolution ? 'Hide' : `Show solution for ${lesson.exercise.filename}`}
               </span>
             </button>
             {showSolution && (
@@ -424,7 +470,7 @@ export default function LessonWorkspace({
         </article>
 
         {/* Right CM6 Sandbox Pane */}
-        <section className="flex flex-col min-h-[420px] lg:min-h-0" style={{ background: 'var(--editor)' }}>
+        <section ref={editorSectionRef} className="flex flex-col min-h-[420px] lg:min-h-0" style={{ background: 'var(--editor)' }}>
           <div className="flex items-center justify-between gap-2 px-3 py-2 border-b shrink-0" style={{ background: 'var(--raised)', borderColor: 'var(--border)' }}>
             <span className="font-code text-xs" style={{ color: 'var(--text)' }}>{lesson.exercise.filename}</span>
             <div className="flex items-center gap-1.5">
