@@ -618,4 +618,20 @@ rc_imp=$?
 set -e
 test "$rc_imp" -eq 42
 
+# Stufe A: Pure-HolyPHP zero-libc mini-app (lazy ASLR-safe .bss init, no rt_init call).
+if [ -f "$root/src/runtime/mini_kv.hphp" ]; then
+    "$compiler" build "$root/src/runtime/mini_kv.hphp" --freestanding -o "$tmp/mini_kv"
+    if readelf -lW "$tmp/mini_kv" | grep -Eq 'INTERP|DYNAMIC'; then
+        echo "unexpected dynamic runtime in mini_kv" >&2
+        exit 1
+    fi
+    test -z "$(nm -u "$tmp/mini_kv")"
+    set +e
+    kv_out="$("$tmp/mini_kv")"
+    rc_kv=$?
+    set -e
+    test "$rc_kv" -eq 42
+    test "$kv_out" = "mini_kv ok entries=3 port=8080 workers=8"
+fi
+
 echo "native freestanding tests passed"

@@ -1040,11 +1040,12 @@ hval hpbi_sprintf(hval fmt, hval args) {
         }
         case 's': {
             hstr *s = hp_val_to_str(v);
-            if (sp > 0 && spec[sp - 1] == '.') {
-                char out[64]; snprintf(out, sizeof out, "%s.*s", spec);
-                long prec = 0;
-                sscanf(spec + 1, "%*[^.]%*c%ld", &prec);
-                long n = prec < 0 || prec > (long)s->len ? (long)s->len : prec;
+            const char *dot = strchr(spec, '.');
+            if (dot != NULL) {
+                char *endp = NULL;
+                long prec = strtol(dot + 1, &endp, 10);
+                if (endp == dot + 1 || prec < 0) prec = 0;
+                long n = prec > (long)s->len ? (long)s->len : prec;
                 buf_write(&b, s->data, (size_t)n);
             } else {
                 buf_write(&b, s->data, s->len);

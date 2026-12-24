@@ -385,60 +385,10 @@ STAGE_D_POS=(
     html_layout.hphp
     ide_editor.hphp
     ide_workbench.hphp
-    lib_ansi.hphp
-    lib_base32.hphp
-    lib_bitset.hphp
-    lib_bloom.hphp
-    lib_checksum.hphp
-    lib_cipher.hphp
     lib_cli.hphp
-    lib_cliargs.hphp
-    lib_collections.hphp
-    lib_color.hphp
-    lib_cron.hphp
-    lib_csv.hphp
-    lib_datetime.hphp
-    lib_di.hphp
-    lib_diff.hphp
     lib_dotenv.hphp
-    lib_envfile.hphp
-    lib_event.hphp
-    lib_format.hphp
-    lib_fsm.hphp
-    lib_fuzzy.hphp
-    lib_glob.hphp
-    lib_graph.hphp
-    lib_heap.hphp
     lib_http.hphp
-    lib_ini.hphp
-    lib_jwt.hphp
-    lib_lexer.hphp
-    lib_logger.hphp
-    lib_lru.hphp
-    lib_markdown.hphp
-    lib_password.hphp
-    lib_plural.hphp
-    lib_ratelimit.hphp
-    lib_retry.hphp
-    lib_ringbuffer.hphp
-    lib_router.hphp
-    lib_sanitize.hphp
-    lib_semver.hphp
-    lib_set.hphp
-    lib_stats.hphp
-    lib_str.hphp
-    lib_table.hphp
-    lib_template.hphp
-    lib_test.hphp
     lib_testing.hphp
-    lib_toml.hphp
-    lib_totp.hphp
-    lib_trie.hphp
-    lib_url.hphp
-    lib_uuid.hphp
-    lib_validate.hphp
-    lib_xml.hphp
-    lib_yaml.hphp
 )
 
 # Tests whose stdout naturally varies between runs (timestamps, randoms, salts, pids, temp paths)

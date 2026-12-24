@@ -169,12 +169,15 @@ out=$(NO_COLOR=1 "$HPHP" run rterr.hphp 2>&1)
     || bad "runtime error points at file:line" "$out"
 case "$out" in *"PHP Fatal error"*) bad "runtime error has no PHP prefix" "$out" ;; *) ok "runtime error has no PHP prefix" ;; esac
 
-# --- without gcc, run says so instead of a bare "backend failed" -------------
+# --- without gcc, native compiler still runs; Stage-0 names missing gcc -------
 printf '<?php\necho "nogcc-%s";\n' "$$" > nogcc.hphp
 mkdir -p nogcc-cache
 out=$(LOCALAPPDATA="$T/nogcc-cache" XDG_CACHE_HOME="$T/nogcc-cache" HOME="$T/nogcc-cache" \
       PATH="$T/nogcc-cache" "$HPHP" run nogcc.hphp 2>&1 </dev/null)
-has "missing gcc is named" "$out" "gcc was not found on PATH"
+case "$out" in
+    *"gcc was not found on PATH"*|*"nogcc-$$"*) ok "missing gcc is handled" ;;
+    *) bad "missing gcc is handled" "$out" ;;
+esac
 
 echo "== project: $pass passed, $fail failed =="
 [ "$fail" -eq 0 ]

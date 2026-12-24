@@ -1,0 +1,93 @@
+<?php
+// Hosted cross-feature mini-app: contracts + classes/enums + PHP stdlib.
+
+enum Priority: int {
+    Low = 1,
+    Medium = 2,
+    High = 3
+}
+
+class TaskItem {
+    public int $id;
+    public string $title;
+    public int $priority;
+    public int $minutes;
+
+    public function __construct(int $id, string $title, int $priority, int $minutes) {
+        $this->id = $id;
+        $this->title = $title;
+        $this->priority = $priority;
+        $this->minutes = $minutes;
+    }
+}
+
+//@ in($a >= 0 && $a <= 10000)
+//@ in($b >= 0 && $b <= 10000)
+//@ out($return == $a + $b)
+//@ out($return >= 0 && $return <= 20000)
+fn add_minutes(int $a, int $b): int {
+    return $a + $b;
+}
+
+//@ in($p >= 1 && $p <= 3)
+//@ out($return >= 10 && $return <= 30)
+fn priority_weight(int $p): int {
+    return $p * 10;
+}
+
+fn main(): void {
+    $t1 = new TaskItem(1, "parse #io #core", (int)Priority::High, 45);
+    $t2 = new TaskItem(2, "audit #core #sec", (int)Priority::Low, 15);
+    $t3 = new TaskItem(3, "bench #io #perf", (int)Priority::Medium, 30);
+    $tasks = [$t1, $t2, $t3];
+
+    $urgent = array_filter($tasks, fn(TaskItem $t) => $t->priority >= (int)Priority::Medium);
+    usort($urgent, fn(TaskItem $a, TaskItem $b) => $b->priority - $a->priority);
+
+    $total_min = 0;
+    $weight_sum = 0;
+    $tags = [];
+    foreach ($urgent as $item) {
+        $t: TaskItem = $item;
+        $mins = $t->minutes;
+        $prio = $t->priority;
+        if ($total_min < 0 || $total_min > 10000 || $mins < 0 || $mins > 10000) { exit(10); }
+        if ($prio < 1 || $prio > 3) { exit(11); }
+        $total_min = add_minutes($total_min, $mins);
+        $weight_sum = $weight_sum + priority_weight($prio);
+        $m = [];
+        $n = preg_match_all("/#[a-z]+/", $t->title, $m);
+        if ($n > 0) {
+            foreach ($m[0] as $tag) {
+                $tags[$tag] = isset($tags[$tag]) ? $tags[$tag] + 1 : 1;
+            }
+        }
+    }
+
+    if ($total_min != 75) { exit(1); }
+    if ($weight_sum != 50) { exit(2); }
+    if (!isset($tags["#io"]) || $tags["#io"] != 2) { exit(3); }
+
+    $top: TaskItem = $urgent[0];
+    $payload = json_encode([
+        "count" => count($urgent),
+        "total_min" => $total_min,
+        "weight_sum" => $weight_sum,
+        "top" => $top->id
+    ]);
+    $decoded = json_decode($payload, true);
+    if (intval($decoded["total_min"]) != 75 || intval($decoded["top"]) != 1) { exit(4); }
+
+    $comp = gzcompress($payload, 6);
+    $back = gzuncompress($comp);
+    if ($back !== $payload) { exit(5); }
+
+    $sig = hash("sha256", $payload);
+    if (strlen($sig) != 64) { exit(6); }
+    $short_sig = sprintf("%.8s", $sig);
+    if (strlen($short_sig) != 8) { exit(7); }
+
+    println(sprintf("mini_app_task_engine ok (%d tasks, %d min, sig=%.8s)", count($urgent), $total_min, $sig));
+}
+
+main();

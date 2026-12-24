@@ -1,0 +1,126 @@
+// src/runtime/mini_kv.hphp — standalone zero-libc key=value config mini-app.
+//
+// Proves the pure-HolyPHP runtime works end-to-end as a real static ELF64 app
+// WITHOUT calling rt_init() manually (relies on lazy ASLR-safe .bss init).
+//
+// Build & run:
+//   hphp build --freestanding src/runtime/mini_kv.hphp -o /tmp/mini_kv && /tmp/mini_kv; echo $?
+// Expected stdout:
+//   mini_kv ok entries=3 port=8080 workers=8
+// Expected exit code: 42
+
+import "./io.hphp";
+import "./map.hphp";
+import "./sb.hphp";
+import "./vec.hphp";
+
+fn kv_parse_uint(int $s): int {
+    $n = rt_str_len($s);
+    if ($n == 0) { return -1; }
+    $val = 0;
+    $i = 0;
+    unsafe {
+        while ($i < $n) {
+            $ch = u8_at($s, 24 + $i);
+            if ($ch < 48 || $ch > 57) { return -1; }
+            $val = $val * 10 + ($ch - 48);
+            $i = $i + 1;
+        }
+    }
+    return $val;
+}
+
+fn kernel_main(): int {
+    // Deliberately omit rt_init() to exercise lazy ASLR-safe .bss initialization.
+    $path = rt_lit_cstr("/tmp/hphp_mini_kv.txt");
+    $cfg = rt_str_from_lit("# server config\n\nport=8080\nworkers=4\nworkers=8\ntimeout=30\n");
+    if ($cfg == 0) { return 1; }
+    if (rt_file_write_all($path, rt_str_data($cfg), rt_str_len($cfg)) != 0) { return 2; }
+    rt_str_free($cfg);
+
+    $raw = rt_file_read_all($path);
+    if ($raw == 0) { return 3; }
+
+    $map = rt_smap_new(8);
+    $keys = rt_vec_new(8);
+    $vals = rt_vec_new(8);
+    if ($map == 0 || $keys == 0 || $vals == 0) { return 4; }
+
+    $n = rt_str_len($raw);
+    $start = 0;
+    while ($start < $n) {
+        $end = $start;
+        unsafe {
+            while ($end < $n && u8_at($raw, 24 + $end) != 10) {
+                $end = $end + 1;
+            }
+        }
+        $llen = $end - $start;
+        if ($llen > 0) {
+            $c0 = 0;
+            unsafe { $c0 = u8_at($raw, 24 + $start); }
+            if ($c0 != 35) { // skip '#' comments
+                $line = rt_str_substr($raw, $start, $llen);
+                $eq_lit = rt_str_from_lit("=");
+                $eq = rt_str_indexof($line, $eq_lit, 0);
+                rt_str_free($eq_lit);
+                if ($eq > 0) {
+                    $k = rt_str_substr($line, 0, $eq);
+                    $vs = rt_str_substr($line, $eq + 1, $llen - $eq - 1);
+                    $vi = kv_parse_uint($vs);
+                    rt_str_free($vs);
+                    if ($vi >= 0) {
+                        rt_smap_set($map, $k, $vi);
+                        rt_vec_push($keys, $k);
+                        rt_vec_push($vals, $vi);
+                    } else {
+                        rt_str_free($k);
+                    }
+                }
+                rt_str_free($line);
+            }
+        }
+        $start = $end + 1;
+    }
+
+    $kp = rt_str_from_lit("port");
+    $kw = rt_str_from_lit("workers");
+    $kt = rt_str_from_lit("timeout");
+    $entries = rt_smap_len($map);
+    $port = rt_smap_get($map, $kp, -1);
+    $workers = rt_smap_get($map, $kw, -1);
+    $timeout = rt_smap_get($map, $kt, -1);
+    rt_str_free($kp);
+    rt_str_free($kw);
+    rt_str_free($kt);
+
+    if ($entries != 3 || $port != 8080 || $workers != 8 || $timeout != 30) {
+        return 5;
+    }
+
+    $sb = rt_sb_new(64);
+    rt_sb_put_lit($sb, "mini_kv ok entries=");
+    rt_sb_put_int($sb, $entries);
+    rt_sb_put_lit($sb, " port=");
+    rt_sb_put_int($sb, $port);
+    rt_sb_put_lit($sb, " workers=");
+    rt_sb_put_int($sb, $workers);
+    $out = rt_sb_finish($sb);
+    rt_println_str($out);
+    rt_str_free($out);
+    rt_sb_free($sb);
+
+    // Cleanup allocations and temp file (Linux sys_unlink = 87).
+    $i = 0;
+    $nk = rt_vec_len($keys);
+    while ($i < $nk) {
+        rt_str_free(rt_vec_get($keys, $i));
+        $i = $i + 1;
+    }
+    rt_vec_free($keys);
+    rt_vec_free($vals);
+    rt_smap_free($map);
+    rt_str_free($raw);
+    unsafe { linux_syscall1(87, $path); }
+    return 42;
+}

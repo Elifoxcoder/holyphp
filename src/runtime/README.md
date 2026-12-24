@@ -15,6 +15,7 @@ str.hphp            HolyPHP-ABI strings            vec.hphp   growable i64 vecto
 io.hphp             console + whole-file I/O       map.hphp   i64 / rt_str hash maps
                                                    sb.hphp    growable StringBuilder
 selftest.hphp       end-to-end check (exit code 42 = pass)
+mini_kv.hphp        zero-libc key=value file parser & report mini-app (exit 42 = pass)
 ```
 
 Use it: `import "src/runtime/io.hphp";` (relative path from the importing file), call
@@ -35,7 +36,7 @@ Verify: `hphp build --freestanding src/runtime/selftest.hphp -o /tmp/st && /tmp/
 
 | Constraint | Consequence |
 |---|---|
-| Constant globals in imported files are merged into the root program (`load_program()` preserves `load_is_const_global_stmt()` entries) | `alloc.hphp` still keeps its state page at `RtHeap::STATE_ADDR` for now; future cleanup can move it to real `.bss` globals. |
+| Constant globals in imported files are merged into the root program (`load_program()` preserves `load_is_const_global_stmt()` entries) | `alloc.hphp` stores its ASLR-safe control-page pointer in the imported `.bss` global `$g_rt_heap_state` and initializes lazily via `sys_mmap(0, ...)`. |
 | `int / int` lowers to **f64 division** (`hpbi_intdiv` is unsupported too) | No integer `/` anywhere; `rt_str_from_int` uses `%` + multiply-by-inverse-of-5. Use shifts and `%`. |
 | Parameters are immutable | Copy to a local before mutating. |
 | `u8_at`… are *unsafe functions* | Wrapped in `unsafe { }` blocks. |
@@ -73,8 +74,8 @@ tails are split into free blocks. No coalescing (documented non-goal for now).
 
 ## Roadmap — replacing `libhphp_rt.a`
 
-1. **Done**: syscalls, allocator, ABI strings, i64 vectors, open-addressing hash maps (`map.hphp`), StringBuilder (`sb.hphp`), console/file I/O, imported const globals in `loader.hphp`.
-2. Drop the allocator control page in favour of real `.bss` globals now that imported const globals work.
+1. **Done**: syscalls, ASLR-safe allocator (`$g_rt_heap_state` `.bss` global + lazy `rt_init()`), ABI strings, i64 vectors, open-addressing hash maps (`map.hphp`), StringBuilder (`sb.hphp`), console/file I/O, imported const globals in `loader.hphp`, zero-libc mini-app (`mini_kv.hphp`).
+2. Compiler-emitted runtime calls (`hp_str_*`, `hp_arr_*`, `hp_alloc`) re-pointed at `rt_*`.
 3. Compiler-emitted runtime calls (`hp_str_*`, `hp_arr_*`, `hp_alloc`) re-pointed at
    `rt_*`: string concat/compare/hash (FNV-1a lazy hash at +16), typed arrays, maps.
 4. Refcounting + cycle collector in HolyPHP (rc field at +20 is already honoured).

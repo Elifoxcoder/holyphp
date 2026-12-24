@@ -16,12 +16,11 @@
 //     satisfy a request its tail is split into free blocks (no bytes are lost except
 //     < 32). Freed blocks are reused exactly (clean free-list reuse, no coalescing).
 //
-// State without top-level globals
-//   The loader only keeps the ROOT file's top-level statements, so an imported module
-//   cannot own a global. The allocator state therefore lives in one 4 KiB control page
-//   mapped at the fixed address RtHeap::STATE_ADDR (MAP_FIXED_NOREPLACE). Call
-//   `rt_init()` once at the start of kernel_main (idempotent). When the loader merges
-//   imported constant globals, only `rt_g_get` / `rt_g_set` need to change.
+// ASLR-safe state via imported .bss global
+//   The loader merges constant-initialized top-level globals from imported files,
+//   so allocator state lives in a single 4 KiB control page allocated with
+//   `sys_mmap(0, ...)` (kernel-chosen ASLR address) and stored in `$g_rt_heap_state`.
+//   `rt_init()` is idempotent and also runs lazily on the first `rt_alloc()`.
 //
 // Error convention: rt_alloc/rt_realloc return 0 on failure; mmap errors are detected
 // with `$p < 0 && $p > -4096`.
@@ -30,8 +29,9 @@
 
 import "./linux_x86_64.hphp";
 
+$g_rt_heap_state: int = 0;
+
 class RtHeap {
-    public const int STATE_ADDR   = 0x200000000000;      // 32 TiB, far from exe/stack/mmap base
     public const int STATE_SIZE   = 4096;
     public const int MAGIC        = 0x484F4C5952544D31;  // "HOLYRTM1"
     public const int COOKIE       = 0x484F4C4B;          // "HOLK"
@@ -53,41 +53,46 @@ class RtHeap {
 // ---------------------------------------------------------------- state access
 
 fn rt_g_get(int $slot): int {
+    global $g_rt_heap_state;
+    if ($g_rt_heap_state == 0) { return 0; }
     $v = 0;
-    unsafe { $v = u64_at(RtHeap::STATE_ADDR, $slot); }
+    unsafe { $v = u64_at($g_rt_heap_state, $slot); }
     return $v;
 }
 
 fn rt_g_set(int $slot, int $v): int {
-    unsafe { u64_set(RtHeap::STATE_ADDR, $slot, $v); }
+    global $g_rt_heap_state;
+    if ($g_rt_heap_state == 0) { return 0; }
+    unsafe { u64_set($g_rt_heap_state, $slot, $v); }
     return $v;
 }
 
-// Map the control page. Idempotent; returns 0 or -errno.
+// Map the ASLR-safe control page. Idempotent; returns 0 or -errno.
 fn rt_init(): int {
-    $flags = LinuxFlags::MAP_ANON_PRIVATE | LinuxFlags::MAP_FIXED_NOREPLACE;
-    $r = sys_mmap(RtHeap::STATE_ADDR, RtHeap::STATE_SIZE, LinuxFlags::PROT_RW, $flags, -1, 0);
-    if ($r == RtHeap::STATE_ADDR) {
-        rt_g_set(RtHeap::SLOT_MAGIC, RtHeap::MAGIC);
+    global $g_rt_heap_state;
+    if ($g_rt_heap_state != 0) {
         return 0;
     }
-    if ($r == -17) {
-        // EEXIST: already mapped by an earlier rt_init(); verify it is ours.
-        if (rt_g_get(RtHeap::SLOT_MAGIC) == RtHeap::MAGIC) {
-            return 0;
-        }
-        return -16;
-    }
+    $r = sys_mmap(0, RtHeap::STATE_SIZE, LinuxFlags::PROT_RW, LinuxFlags::MAP_ANON_PRIVATE, -1, 0);
     if (sys_is_err($r)) {
         return $r;
     }
-    // Kernel < 4.17 ignored MAP_FIXED_NOREPLACE and mapped elsewhere.
-    sys_munmap($r, RtHeap::STATE_SIZE);
-    return -12;
+    $g_rt_heap_state = $r;
+    rt_g_set(RtHeap::SLOT_MAGIC, RtHeap::MAGIC);
+    return 0;
 }
 
-fn rt_heap_mapped(): int { return rt_g_get(RtHeap::SLOT_MAPPED); }
-fn rt_heap_live(): int { return rt_g_get(RtHeap::SLOT_LIVE); }
+fn rt_heap_mapped(): int {
+    global $g_rt_heap_state;
+    if ($g_rt_heap_state == 0 && rt_init() != 0) { return 0; }
+    return rt_g_get(RtHeap::SLOT_MAPPED);
+}
+
+fn rt_heap_live(): int {
+    global $g_rt_heap_state;
+    if ($g_rt_heap_state == 0 && rt_init() != 0) { return 0; }
+    return rt_g_get(RtHeap::SLOT_LIVE);
+}
 
 // ---------------------------------------------------------------- size classes
 
@@ -187,6 +192,10 @@ fn rt_alloc_direct(int $n): int {
 
 // Allocate `n` bytes (16-byte aligned, uninitialised). Returns 0 on failure.
 fn rt_alloc(int $n): int {
+    global $g_rt_heap_state;
+    if ($g_rt_heap_state == 0 && rt_init() != 0) {
+        return 0;
+    }
     if ($n < 0 || $n > RtHeap::MAX_ALLOC) {
         return 0;
     }
