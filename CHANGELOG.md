@@ -9,6 +9,8 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+- The C freestanding backend checks supported integer `//@ in` and `//@ out` contracts and rejects unproved obligations.
+
 ## 2.4.0 — 2026-12-20
 
 - **HolyUI 1.2.0 — Cursors, Themes, and Cross-Platform CSS:**

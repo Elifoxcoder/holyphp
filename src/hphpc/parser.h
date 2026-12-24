@@ -7,6 +7,7 @@
 typedef struct Parser {
     TokenStream *ts;
     const char *file;
+    PtrVec pending_contracts;
     int loop_depth;
     bool enforce_memory_safety;
     bool in_ternary_then;

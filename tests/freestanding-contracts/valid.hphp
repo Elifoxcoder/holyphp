@@ -1,0 +1,22 @@
+//@ in $n <= 100
+//@ out $return <= 100
+function bounded(u32 $n): u32 { return $n; }
+
+//@ in $n <= 100
+function consume(u32 $n): u32 { return $n; }
+
+//@ out $return >= 10 && $return <= 20
+function label_size(u32 $n): u32 {
+    if ($n == 0) { return 10; }
+    return 20;
+}
+
+function guarded(u32 $n): u32 {
+    if ($n <= 100) { return consume($n); }
+    return 0;
+}
+
+function chained(): u32 {
+    $n: u32 = bounded(42);
+    return consume($n);
+}

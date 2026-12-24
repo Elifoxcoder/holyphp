@@ -5484,6 +5484,8 @@ static void infer_local_regions(Program *prog) {
     free(functions.items);
 }
 
+void contracts_check(Program *prog);
+
 void sema_run(Program *prog) {
     builtins_init();
     sema_ok = true;
@@ -5562,6 +5564,7 @@ void sema_run(Program *prog) {
         borrow_check_function(g_borrow_fns.items[i]);
     infer_borrow_only_params(prog);
     infer_local_regions(prog);
+    contracts_check(prog);
 }
 
 const FnSig *sema_fn_sig(AstFn *fn) { return fn_make_sig(fn); }
