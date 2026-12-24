@@ -571,4 +571,51 @@ if [ -f "$root/../ElifoxOS/api/v1/syscalls.hphp" ]; then
     fi
 fi
 
+# Stufe A: Linux x86-64 syscall0..6 + str_data_ptr (+24 hstr payload) zero-libc test.
+cat > "$tmp/syscall_test.hphp" <<'PHP'
+fn kernel_main(): int {
+    unsafe {
+        $msg = "hello syscall\n";
+        $w = linux_syscall3(1, 1, str_data_ptr($msg), strlen($msg));
+        if ($w != 14) { return 1; }
+        $p = linux_syscall6(9, 0, 4096, 3, 34, -1, 0);
+        if ($p < 4096 || ($p & 4095) != 0) { return 2; }
+        u64_set($p, 0, 0x1122334455667788);
+        if (u64_at($p, 0) != 0x1122334455667788) { return 3; }
+        if (linux_syscall2(11, $p, 4096) != 0) { return 4; }
+        if (linux_syscall6(9, 0, 4096, 3, 0, -1, 0) != -9) { return 5; }   // r10=0, r8=-1 -> EBADF
+        if (linux_syscall6(9, 0, 4096, 3, 34, -1, 1) != -22) { return 6; } // r9=1 -> EINVAL
+        return 42;
+    }
+}
+PHP
+"$compiler" build "$tmp/syscall_test.hphp" --freestanding -o "$tmp/syscall_test"
+if readelf -lW "$tmp/syscall_test" | grep -Eq 'INTERP|DYNAMIC'; then
+    echo "unexpected dynamic runtime in syscall_test" >&2
+    exit 1
+fi
+test -z "$(nm -u "$tmp/syscall_test")"
+set +e
+sys_out="$("$tmp/syscall_test")"
+rc_sys=$?
+set -e
+test "$rc_sys" -eq 42
+test "$sys_out" = "hello syscall"
+
+# Stufe A: Pure-HolyPHP zero-libc runtime (src/runtime/selftest.hphp).
+if [ -f "$root/src/runtime/selftest.hphp" ]; then
+    "$compiler" build "$root/src/runtime/selftest.hphp" --freestanding -o "$tmp/rt_selftest"
+    if readelf -lW "$tmp/rt_selftest" | grep -Eq 'INTERP|DYNAMIC'; then
+        echo "unexpected dynamic runtime in rt_selftest" >&2
+        exit 1
+    fi
+    test -z "$(nm -u "$tmp/rt_selftest")"
+    set +e
+    "$tmp/rt_selftest" > "$tmp/rt_selftest.out" 2> "$tmp/rt_selftest.err"
+    rc_rt=$?
+    set -e
+    test "$rc_rt" -eq 42
+    rm -f /tmp/hphp_rt_selftest_*.txt
+fi
+
 echo "native freestanding tests passed"
