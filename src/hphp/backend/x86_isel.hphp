@@ -1840,7 +1840,7 @@ fn isel_emit_intrinsic(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void
             if ($xf->max_out_bytes < 32) { $xf->max_out_bytes = 32; }
             x86_emit_call_sym($xb, "hp_cleanup_mark_rt");
             x86_emit_rr($xb, 1, $dst, 0);
-        } else if ($c->opt_level >= 1) {
+        } else if ($c->opt_level >= 1 && !x86_no_tls()) {
             $tl = x86_inst_new(90);
             $tl->r1 = $dst;
             $tl->sym = "hp_cleanup_len";
@@ -1855,7 +1855,7 @@ fn isel_emit_intrinsic(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void
             if ($xf->max_out_bytes < 32) { $xf->max_out_bytes = 32; }
             x86_emit_rr($xb, 1, 1, $mark);
             x86_emit_call_sym($xb, "hp_cleanup_pop_to_rt");
-        } else if ($c->opt_level >= 1) {
+        } else if ($c->opt_level >= 1 && !x86_no_tls()) {
             $cur = x86_func_new_vreg($xf, 0);
             $skip = x86_func_new_label($xf);
             $tl = x86_inst_new(90);
@@ -1872,10 +1872,12 @@ fn isel_emit_intrinsic(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void
             x86_emit_call_sym($xb, "hp_cleanup_pop_to_rt");
         }
     } else if ($op == 78) {
-        $si = x86_inst_new(14);
-        $si->sym = "hp_loc";
-        $si->imm = $ins->imm_i;
-        x86_emit($xb, $si);
+        if (!x86_no_tls()) {
+            $si = x86_inst_new(14);
+            $si->sym = "hp_loc";
+            $si->imm = $ins->imm_i;
+            x86_emit($xb, $si);
+        }
     }
 }
 
@@ -2295,10 +2297,12 @@ fn isel_lower_block(IrFunc $fn, IrBlock $ib, X86Func $xf, IselCtx $c, X86Block $
         } else if ($op == 65 || $op == 72) {
             isel_emit_mem_store($c, $xb, $ins, $bi);
         } else if ($op == 78) {
-            $si = x86_inst_new(14);
-            $si->sym = "hp_loc";
-            $si->imm = $ins->imm_i;
-            x86_emit($xb, $si);
+            if (!x86_no_tls()) {
+                $si = x86_inst_new(14);
+                $si->sym = "hp_loc";
+                $si->imm = $ins->imm_i;
+                x86_emit($xb, $si);
+            }
         } else if ($op == 79 || $op == 80) {
             isel_emit_call($xf, $c, $xb, $ins);
         } else if ($op == 63) {

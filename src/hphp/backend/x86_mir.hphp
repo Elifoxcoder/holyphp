@@ -15,6 +15,18 @@
  * XMM regs 16..31 match hardware encoding (id - 16).
  * Virtual regs are >= 32.
  */
+$g_x86_no_tls: int = 0;
+
+fn x86_set_no_tls(bool $v): void {
+    global $g_x86_no_tls;
+    $g_x86_no_tls = $v ? 1 : 0;
+}
+
+fn x86_no_tls(): bool {
+    global $g_x86_no_tls;
+    return $g_x86_no_tls != 0;
+}
+
 fn x86_rax(): int { return 0; }
 fn x86_rcx(): int { return 1; }
 fn x86_rdx(): int { return 2; }

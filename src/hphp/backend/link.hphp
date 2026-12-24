@@ -512,3 +512,78 @@ fn backend_emit_freestanding_asm(IrModule $mod, array $extern_syms, int $opt_lev
     }
     return xasm_emit_module($xmod);
 }
+
+fn backend_find_pure_rt_obj(string $argv0): string {
+    $env_obj = getenv("HPHP_PURE_RT_OBJ");
+    if (strlen($env_obj) > 0 && file_exists($env_obj)) {
+        return $env_obj;
+    }
+    $exe_dir = util_path_dirname($argv0);
+    $cands = [
+        util_path_join($exe_dir, "runtime-pure/hphp_rt_pure.o"),
+        util_path_join($exe_dir, "build/runtime-pure/hphp_rt_pure.o"),
+        util_path_join(util_path_dirname($exe_dir), "runtime-pure/hphp_rt_pure.o"),
+        util_path_join(util_path_dirname($exe_dir), "build/runtime-pure/hphp_rt_pure.o"),
+        "build/runtime-pure/hphp_rt_pure.o",
+    ];
+    for ($i = 0; $i < count($cands); $i++) {
+        $p = strval($cands[$i]);
+        if (file_exists($p)) {
+            return $p;
+        }
+    }
+    return "build/runtime-pure/hphp_rt_pure.o";
+}
+
+// Linux x86-64 hosted entry point for zero-libc --pure-rt builds.
+// Reads argc/argv from initial kernel stack, aligns rsp to 16 bytes, calls main(argc, argv).
+fn backend_add_linux_hosted_start(EncTextOut $out): void {
+    $out->code->align_to(16);
+    $start = $out->code->len();
+    $out->code->put_u8(72); $out->code->put_u8(139); $out->code->put_u8(60); $out->code->put_u8(36); // mov (%rsp), %rdi
+    $out->code->put_u8(72); $out->code->put_u8(141); $out->code->put_u8(116); $out->code->put_u8(36); $out->code->put_u8(8); // lea 8(%rsp), %rsi
+    $out->code->put_u8(72); $out->code->put_u8(131); $out->code->put_u8(228); $out->code->put_u8(240); // and $-16, %rsp
+    $out->code->put_u8(232); // call rel32 main
+    enc_add_reloc($out->relocs, $out->code->len(), "main", x86_rel_plt32(), -4);
+    $out->code->put_u32_le(0);
+    $out->code->put_u8(72); $out->code->put_u8(137); $out->code->put_u8(199); // mov %rax, %rdi
+    $out->code->put_u8(184); $out->code->put_u32_le(60); // mov $60, %eax (sys_exit)
+    $out->code->put_u8(15); $out->code->put_u8(5); // syscall
+    $out->code->put_u8(15); $out->code->put_u8(11); // ud2
+    $sym = new EncFuncSym();
+    $sym->name = "_start";
+    $sym->offset = $start;
+    $sym->size = $out->code->len() - $start;
+    $sym->is_exported = true;
+    array_push($out->func_syms, $sym);
+}
+
+fn backend_compile_to_obj_hosted_pure(IrModule $mod, string $obj_path, int $opt_level): bool {
+    x86_set_no_tls(true);
+    $xmod = isel_module($mod, $opt_level);
+    x86_set_no_tls(false);
+    ra_allocate_module($xmod, $opt_level);
+    $text_out = enc_module($xmod);
+    backend_add_linux_hosted_start($text_out);
+    $ok = elf_write_object($xmod, $text_out, $obj_path);
+    $text_out->code->dispose();
+    return $ok;
+}
+
+fn backend_link_pure_rt(string $obj_path, string $rt_obj_path, string $exe_path): bool {
+    $cmd = util_shell_quote(backend_find_ld()) . " -m elf_x86_64 -static --no-undefined -e _start -o "
+        . util_shell_quote($exe_path) . " " . util_shell_quote($obj_path) . " " . util_shell_quote($rt_obj_path);
+    $verbose = strlen(getenv("HPHP_VERBOSE")) > 0;
+    if ($verbose) {
+        util_eprintln("[hphp ld pure-rt] " . $cmd);
+    }
+    $res = util_exec_capture($cmd, ".");
+    if (intval($res["code"]) != 0) {
+        $err = strval($res["stderr"]);
+        if (strlen($err) > 0) {
+            util_eprint($err);
+        }
+        return false;
+    }
+    return file_exists($exe_path);
+}

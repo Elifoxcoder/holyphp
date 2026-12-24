@@ -1,0 +1,451 @@
+// src/runtime/hp_rt.hphp — pure-HolyPHP hosted ABI runtime (zero C11, zero libc).
+//
+// Compiled via:
+//   hphp emit --freestanding --emit=obj src/runtime/hp_rt.hphp -o build/runtime-pure/hphp_rt_pure.o
+//
+// Linked directly with normal HolyPHP programs via `hphp build --pure-rt` / `hphp run --pure-rt`
+// (or HPHP_PURE_RT=1) using `ld -m elf_x86_64 -static --no-undefined -e _start`.
+//
+// System V AMD64 hval ABI:
+//   16-byte struct passed as two i64 regs (tag, val):
+//     0 = null, 1 = int, 2 = float (f64 bits), 3 = bool, 4 = str, 5 = arr, 6 = obj, 7 = clo
+//
+// hstr object layout (matches compiler rodata literals & src/runtime/str.hphp):
+//   +0 u64 len, +8 u64 cap, +16 u32 hash, +20 u32 rc (0xFFFFFFFF = immortal), +24 bytes + NUL
+
+import "./io.hphp";
+import "./map.hphp";
+import "./sb.hphp";
+import "./vec.hphp";
+
+class HpTag {
+    public const int NULL_T  = 0;
+    public const int INT_T   = 1;
+    public const int FLOAT_T = 2;
+    public const int BOOL_T  = 3;
+    public const int STR_T   = 4;
+    public const int ARR_T   = 5;
+    public const int OBJ_T   = 6;
+    public const int CLO_T   = 7;
+}
+
+// Imported .bss globals (preserved by loader.hphp).
+$g_hp_argc: int = 0;
+$g_hp_argv: int = 0;
+$g_hp_locs: int = 0;
+$g_hp_nlocs: int = 0;
+$g_hp_cur_loc: int = 0;
+$g_hp_cln_buf: int = 0;
+$g_hp_cln_len: int = 0;
+$g_hp_cln_cap: int = 0;
+$g_hp_last_nl: int = 1;
+
+// ---------------------------------------------------------------- lifecycle
+
+export fn hp_init(): void {
+    global $g_hp_cln_buf, $g_hp_cln_len, $g_hp_cln_cap;
+    rt_init();
+    if ($g_hp_cln_buf == 0) {
+        $cap = 256;
+        $buf = rt_alloc($cap * 16);
+        if ($buf != 0) {
+            $g_hp_cln_buf = $buf;
+            $g_hp_cln_cap = $cap;
+            $g_hp_cln_len = 0;
+        }
+    }
+}
+
+export fn hp_shutdown(): void {
+    global $g_hp_cln_buf, $g_hp_cln_len, $g_hp_cln_cap;
+    if ($g_hp_cln_buf != 0) {
+        hp_cleanup_pop_to_slow(0);
+        rt_free($g_hp_cln_buf);
+        $g_hp_cln_buf = 0;
+        $g_hp_cln_len = 0;
+        $g_hp_cln_cap = 0;
+    }
+}
+
+export fn hp_native_init_args(int $argc_n, int $argv_ptr): void {
+    global $g_hp_argc, $g_hp_argv;
+    $g_hp_argc = $argc_n;
+    $g_hp_argv = $argv_ptr;
+}
+
+export fn hp_native_get_argc(): int {
+    global $g_hp_argc;
+    return $g_hp_argc;
+}
+
+export fn hp_native_get_argv(): int {
+    global $g_hp_argv;
+    return $g_hp_argv;
+}
+
+export fn hp_set_srcloc_table_rt(int $tbl, int $n): void {
+    global $g_hp_locs, $g_hp_nlocs;
+    $g_hp_locs = $tbl;
+    $g_hp_nlocs = $n;
+}
+
+export fn hp_loc(int $id): void {
+    global $g_hp_cur_loc;
+    $g_hp_cur_loc = $id;
+}
+
+export fn hpbi_exit(int $tag, int $val): void {
+    $code = 0;
+    if ($tag == HpTag::INT_T) {
+        $code = $val;
+    } elseif ($tag == HpTag::BOOL_T) {
+        $code = ($val != 0) ? 1 : 0;
+    }
+    sys_exit_group($code);
+}
+
+// ---------------------------------------------------------------- RC & memory
+
+export fn hp_val_rc_inc(int $tag, int $val): void {
+    if ($val == 0) { return; }
+    if ($tag == HpTag::STR_T) {
+        $rc = 0;
+        unsafe {
+            $rc = u32_at($val, 5);
+            if ($rc != RtStr::IMMORTAL && $rc > 0) {
+                u32_set($val, 5, $rc + 1);
+            }
+        }
+    }
+}
+
+export fn hp_val_rc_dec(int $tag, int $val): void {
+    if ($val == 0) { return; }
+    if ($tag == HpTag::STR_T) {
+        $rc = 0;
+        unsafe {
+            $rc = u32_at($val, 5);
+            if ($rc == RtStr::IMMORTAL || $rc == 0) {
+                return;
+            }
+            $nrc = $rc - 1;
+            if ($nrc == 0) {
+                u32_set($val, 5, 0);
+                rt_free($val);
+            } else {
+                u32_set($val, 5, $nrc);
+            }
+        }
+    }
+}
+
+export fn hp_free_rt(int $ptr): void {
+    if ($ptr != 0) {
+        rt_free($ptr);
+    }
+}
+
+// ---------------------------------------------------------------- cleanup stack
+
+fn hp_cleanup_ensure(): int {
+    global $g_hp_cln_buf, $g_hp_cln_len, $g_hp_cln_cap;
+    if ($g_hp_cln_buf == 0) {
+        hp_init();
+        if ($g_hp_cln_buf == 0) { return 0; }
+    }
+    if ($g_hp_cln_len < $g_hp_cln_cap) {
+        return 1;
+    }
+    $ncap = $g_hp_cln_cap << 1;
+    $nbuf = rt_realloc($g_hp_cln_buf, $ncap * 16);
+    if ($nbuf == 0) { return 0; }
+    $g_hp_cln_buf = $nbuf;
+    $g_hp_cln_cap = $ncap;
+    return 1;
+}
+
+export fn hp_cleanup_mark_rt(): int {
+    global $g_hp_cln_len;
+    return $g_hp_cln_len;
+}
+
+export fn hp_cleanup_register_ptr(int $slot_ptr, int $tag): void {
+    global $g_hp_cln_buf, $g_hp_cln_len;
+    if (hp_cleanup_ensure() == 0) { return; }
+    $idx = $g_hp_cln_len * 2;
+    unsafe {
+        u64_set($g_hp_cln_buf, $idx, $slot_ptr);
+        u64_set($g_hp_cln_buf, $idx + 1, $tag);
+    }
+    $g_hp_cln_len = $g_hp_cln_len + 1;
+}
+
+export fn hp_cleanup_register_hval(int $slot_ptr): void {
+    hp_cleanup_register_ptr($slot_ptr, -1);
+}
+
+export fn hp_cleanup_pop_to_rt(int $mark): void {
+    hp_cleanup_pop_to_slow($mark);
+}
+
+export fn hp_cleanup_pop_to_slow(int $mark): void {
+    global $g_hp_cln_buf, $g_hp_cln_len;
+    $m = $mark;
+    if ($m < 0) { $m = 0; }
+    while ($g_hp_cln_len > $m) {
+        $g_hp_cln_len = $g_hp_cln_len - 1;
+        $idx = $g_hp_cln_len * 2;
+        $slot = 0;
+        $tag = 0;
+        unsafe {
+            $slot = u64_at($g_hp_cln_buf, $idx);
+            $tag = u64_at($g_hp_cln_buf, $idx + 1);
+        }
+        if ($slot != 0) {
+            if ($tag == -1) {
+                $ot = 0;
+                $ov = 0;
+                unsafe {
+                    $ot = u64_at($slot, 0);
+                    $ov = u64_at($slot, 1);
+                    u64_set($slot, 0, 0);
+                    u64_set($slot, 1, 0);
+                }
+                hp_val_rc_dec($ot, $ov);
+            } else {
+                $op = 0;
+                unsafe {
+                    $op = u64_at($slot, 0);
+                    u64_set($slot, 0, 0);
+                }
+                hp_val_rc_dec($tag, $op);
+            }
+        }
+    }
+}
+
+export fn hp_assign_ptr(int $slot_ptr, int $new_ptr, int $tag, int $keep): int {
+    if ($keep != 0) {
+        hp_val_rc_inc($tag, $new_ptr);
+    }
+    $old_ptr = 0;
+    unsafe {
+        $old_ptr = u64_at($slot_ptr, 0);
+        u64_set($slot_ptr, 0, $new_ptr);
+    }
+    hp_val_rc_dec($tag, $old_ptr);
+    return $new_ptr;
+}
+
+export fn hp_arg_keep_ptr(int $ptr, int $tag, int $keep): int {
+    if ($keep != 0) {
+        hp_val_rc_inc($tag, $ptr);
+    }
+    return $ptr;
+}
+
+// ---------------------------------------------------------------- conversions
+
+fn hp_parse_int_raw(int $ptr, int $len): int {
+    $i = 0;
+    $neg = 0;
+    $val = 0;
+    unsafe {
+        while ($i < $len) {
+            $c = u8_at($ptr, $i);
+            if ($c == 32 || $c == 9 || $c == 10 || $c == 13) {
+                $i = $i + 1;
+            } else {
+                break;
+            }
+        }
+        if ($i < $len) {
+            $c0 = u8_at($ptr, $i);
+            if ($c0 == 45) { $neg = 1; $i = $i + 1; }
+            elseif ($c0 == 43) { $i = $i + 1; }
+        }
+        while ($i < $len) {
+            $d = u8_at($ptr, $i);
+            if ($d < 48 || $d > 57) { break; }
+            $val = $val * 10 + ($d - 48);
+            $i = $i + 1;
+        }
+    }
+    return ($neg != 0) ? (0 - $val) : $val;
+}
+
+export fn hp_val_to_int_rt(int $tag, int $val): int {
+    if ($tag == HpTag::INT_T) { return $val; }
+    if ($tag == HpTag::BOOL_T) { return ($val != 0) ? 1 : 0; }
+    if ($tag == HpTag::STR_T && $val != 0) {
+        return hp_parse_int_raw(rt_str_data($val), rt_str_len($val));
+    }
+    return 0;
+}
+
+export fn hp_val_to_bool(int $tag, int $val): int {
+    if ($tag == HpTag::NULL_T) { return 0; }
+    if ($tag == HpTag::INT_T) { return ($val != 0) ? 1 : 0; }
+    if ($tag == HpTag::BOOL_T) { return ($val != 0) ? 1 : 0; }
+    if ($tag == HpTag::STR_T) {
+        if ($val == 0) { return 0; }
+        $n = rt_str_len($val);
+        if ($n == 0) { return 0; }
+        if ($n == 1) {
+            $c0 = 0;
+            unsafe { $c0 = u8_at($val, 24); }
+            if ($c0 == 48) { return 0; }
+        }
+        return 1;
+    }
+    return ($val != 0) ? 1 : 0;
+}
+
+export fn hp_val_to_str(int $tag, int $val): int {
+    if ($tag == HpTag::STR_T && $val != 0) {
+        hp_val_rc_inc(HpTag::STR_T, $val);
+        return $val;
+    }
+    if ($tag == HpTag::INT_T) {
+        return rt_str_from_int($val);
+    }
+    if ($tag == HpTag::BOOL_T) {
+        if ($val != 0) {
+            return rt_str_from_lit("1");
+        }
+        return rt_str_alloc(0);
+    }
+    return rt_str_alloc(0);
+}
+
+// ---------------------------------------------------------------- I/O & errors
+
+export fn hp_echo(int $tag, int $val): void {
+    global $g_hp_last_nl;
+    if ($tag == HpTag::STR_T) {
+        if ($val != 0) {
+            $n = rt_str_len($val);
+            if ($n > 0) {
+                rt_print_str($val);
+                $last = 0;
+                unsafe { $last = u8_at($val, 24 + $n - 1); }
+                $g_hp_last_nl = ($last == 10) ? 1 : 0;
+            }
+        }
+        return;
+    }
+    if ($tag == HpTag::INT_T) {
+        rt_print_int($val);
+        $g_hp_last_nl = 0;
+        return;
+    }
+    if ($tag == HpTag::BOOL_T) {
+        if ($val != 0) {
+            rt_print_lit("1");
+            $g_hp_last_nl = 0;
+        }
+        return;
+    }
+}
+
+export fn hp_echo_newline(): void {
+    global $g_hp_last_nl;
+    if ($g_hp_last_nl == 0) {
+        rt_print_lit("\n");
+        $g_hp_last_nl = 1;
+    }
+}
+
+export fn hp_throw_str(int $cstr): void {
+    rt_eprint_lit("error: ");
+    if ($cstr != 0) {
+        rt_write_fd(LinuxFlags::STDERR, $cstr, rt_cstr_len($cstr));
+    }
+    rt_eprint_lit("\n");
+    sys_exit_group(255);
+}
+
+export fn hp_throw(int $tag, int $val): void {
+    rt_eprint_lit("error: Uncaught exception: ");
+    if ($tag == HpTag::STR_T && $val != 0) {
+        rt_write_fd(LinuxFlags::STDERR, rt_str_data($val), rt_str_len($val));
+    } elseif ($tag == HpTag::INT_T) {
+        $s = rt_str_from_int($val);
+        if ($s != 0) {
+            rt_write_fd(LinuxFlags::STDERR, rt_str_data($s), rt_str_len($s));
+            rt_str_free($s);
+        }
+    }
+    rt_eprint_lit("\n");
+    sys_exit_group(255);
+}
+
+// ---------------------------------------------------------------- strings
+
+fn hp_sb_append_hval(int $sb, int $tag, int $val): void {
+    if ($tag == HpTag::STR_T) {
+        if ($val != 0) { rt_sb_put_str($sb, $val); }
+        return;
+    }
+    if ($tag == HpTag::INT_T) {
+        rt_sb_put_int($sb, $val);
+        return;
+    }
+    if ($tag == HpTag::BOOL_T) {
+        if ($val != 0) { rt_sb_put_lit($sb, "1"); }
+        return;
+    }
+}
+
+export fn hp_str_concat_n(int $n, int $parts_ptr): int {
+    $sb = rt_sb_new(64);
+    if ($sb == 0) { return 0; }
+    $i = 0;
+    while ($i < $n) {
+        $tag = 0;
+        $val = 0;
+        unsafe {
+            $tag = u64_at($parts_ptr, $i * 2);
+            $val = u64_at($parts_ptr, $i * 2 + 1);
+        }
+        hp_sb_append_hval($sb, $tag, $val);
+        $i = $i + 1;
+    }
+    $res = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $res;
+}
+
+export fn hp_str_join_v(int $lt, int $lv, int $rt, int $rv): int {
+    $sb = rt_sb_new(64);
+    if ($sb == 0) { return 0; }
+    hp_sb_append_hval($sb, $lt, $lv);
+    hp_sb_append_hval($sb, $rt, $rv);
+    $res = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $res;
+}
+
+export fn hp_str_eq(int $a, int $b): int {
+    if ($a == $b) { return 1; }
+    if ($a == 0 || $b == 0) { return 0; }
+    return rt_str_eq($a, $b);
+}
+
+export fn hp_streq(int $lt, int $lv, int $rt, int $rv): int {
+    $sa = hp_val_to_str($lt, $lv);
+    $sb = hp_val_to_str($rt, $rv);
+    $eq = rt_str_eq($sa, $sb);
+    hp_val_rc_dec(HpTag::STR_T, $sa);
+    hp_val_rc_dec(HpTag::STR_T, $sb);
+    return $eq;
+}
+
+export fn hp_str_char_at(int $s, int $idx): int {
+    if ($s == 0) { return rt_str_alloc(0); }
+    $len = rt_str_len($s);
+    $pos = $idx;
+    if ($pos < 0) { $pos = $len + $pos; }
+    if ($pos < 0 || $pos >= $len) { return rt_str_alloc(0); }
+    return rt_str_from_raw(rt_str_data($s) + $pos, 1);
+}

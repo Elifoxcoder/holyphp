@@ -31,6 +31,7 @@ class CliArgs {
     public string $file;
     public string $outname;
     public bool $freestanding;
+    public bool $pure_rt;
     public bool $gui;
     public bool $emit_asm;
     public bool $emit_obj;
@@ -50,6 +51,7 @@ class CliArgs {
         $this->file = "";
         $this->outname = "";
         $this->freestanding = false;
+        $this->pure_rt = false;
         $this->gui = false;
         $this->emit_asm = false;
         $this->emit_obj = false;
@@ -1293,6 +1295,7 @@ fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string]
         return 2;
     }
     if ($a === "--freestanding" && ($ca->cmd === "build" || $ca->cmd === "emit" || $ca->cmd === "check")) { $ca->freestanding = true; return 1; }
+    if ($a === "--pure-rt" && ($ca->cmd === "build" || $ca->cmd === "run" || $ca->cmd === "dev")) { $ca->pure_rt = true; return 1; }
     if ($a === "--gui") { $ca->gui = true; return 1; }
     if ($a === "-O0" || $a === "--debug") { $ca->opt_override = 0; return 1; }
     if ($a === "-O1") { $ca->opt_override = 1; return 1; }
@@ -1511,6 +1514,7 @@ fn cli_dispatch_project_cmd(string $cmd, [string] $rest, string $compiler_exe, i
 
 fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTimings $tm): int {
     if ($ca->freestanding) { return cli_build_freestanding($ca, $prog); }
+    $pure_rt = $ca->pure_rt || getenv("HPHP_PURE_RT") === "1";
     $dev = ($ca->cmd === "dev");
     $opt_level = cli_opt_level($dev, $ca->opt_override);
     $verbose = $ca->verbose || strlen(getenv("HPHP_VERBOSE")) > 0;
@@ -1518,7 +1522,14 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTiming
     $use_cache = !$ca->no_cache && !cache_is_disabled();
 
     $rt_dir = backend_find_rt_dir($argv0);
-    $mode = cli_cache_mode($dev, $opt_level, $ca->gui, $rt_dir);
+    $pure_obj = $pure_rt ? backend_find_pure_rt_obj($argv0) : "";
+    if ($pure_rt && !file_exists($pure_obj)) {
+        util_eprintln("hphp: pure runtime object not found: " . $pure_obj);
+        util_eprintln("  run: bash scripts/build-pure-runtime.sh");
+        return 1;
+    }
+    $mode = cli_cache_mode($dev, $opt_level, $ca->gui, $pure_rt ? $pure_obj : $rt_dir);
+    if ($pure_rt) { $mode = $mode . "|pure=1"; }
     $ckey = cache_key(load_last_files(), $mode);
     $exepath = cli_resolve_exepath($ca->file, $ca->outname);
 
@@ -1577,7 +1588,10 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTiming
     $keep_obj = strlen(getenv("HPHP_KEEP_C")) > 0 || strlen(getenv("HPHP_KEEP_OBJ")) > 0;
 
     $t3 = hrtime(true);
-    if (!backend_compile_to_obj($mod, $obj_path, $opt_level)) {
+    $compiled_ok = $pure_rt
+        ? backend_compile_to_obj_hosted_pure($mod, $obj_path, $opt_level)
+        : backend_compile_to_obj($mod, $obj_path, $opt_level);
+    if (!$compiled_ok) {
         if (!$keep_obj) {
             if (file_exists($obj_path)) { unlink($obj_path); }
             if (is_dir($bdir)) { rmdir($bdir); }
@@ -1588,7 +1602,10 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTiming
     $t4 = hrtime(true);
     $tm->backend_ns = $t4 - $t3;
 
-    if (!backend_link_exe($mod, $obj_path, $tmp_exe, $rt_dir)) {
+    $linked_ok = $pure_rt
+        ? backend_link_pure_rt($obj_path, $pure_obj, $tmp_exe)
+        : backend_link_exe($mod, $obj_path, $tmp_exe, $rt_dir);
+    if (!$linked_ok) {
         if (!$keep_obj && file_exists($obj_path)) { unlink($obj_path); }
         if (file_exists($tmp_exe)) { unlink($tmp_exe); }
         if (!$keep_obj && is_dir($bdir)) { rmdir($bdir); }
