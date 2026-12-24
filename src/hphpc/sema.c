@@ -5484,6 +5484,322 @@ static void infer_local_regions(Program *prog) {
     free(functions.items);
 }
 
+static bool fs_builtin_allowed(const char *name) {
+    static const char *const allowed[] = {
+        "Ok", "Err", "result_is_ok", "result_is_err",
+        "result_unwrap", "result_unwrap_err", "result_unwrap_or",
+        "volatile_read_u8", "volatile_read_u16", "volatile_read_u32", "volatile_read_u64",
+        "mmio_read8", "mmio_read16", "mmio_read32", "mmio_read64",
+        "volatile_write_u8", "volatile_write_u16", "volatile_write_u32", "volatile_write_u64",
+        "mmio_write8", "mmio_write16", "mmio_write32", "mmio_write64",
+        "inb", "inw", "inl", "outb", "outw", "outl", "io_wait",
+        "cli", "sti", "hlt", "rdtsc",
+        "read_cr0", "read_cr2", "read_cr3", "write_cr3",
+        "invlpg", "rdmsr", "wrmsr",
+        "u8_at", "u8_set", "u16_at", "u16_set", "u32_at", "u32_set",
+        "u64_at", "u64_set", "i64_at", "i64_set",
+        "strlen", "ord",
+        NULL
+    };
+    if (!name) return false;
+    for (int i = 0; allowed[i]; i++) {
+        if (strcmp(name, allowed[i]) == 0) return true;
+    }
+    return false;
+}
+
+static void fs_check_type(const Token *tok, const Type *t, const char *ctx) {
+    if (!t) return;
+    switch (t->kind) {
+    case TY_ARRAY: case TY_VEC: case TY_MAP: case TY_SET:
+        sema_error(tok, "freestanding mode does not support dynamic array/collection type in %s", ctx);
+        return;
+    case TY_FN:
+        sema_error(tok, "freestanding mode does not support closure/function type in %s", ctx);
+        return;
+    case TY_NULLABLE: case TY_UNION:
+        sema_error(tok, "freestanding mode does not support nullable/union type in %s", ctx);
+        return;
+    case TY_REF: case TY_MUTREF: case TY_PTR: case TY_OWN: case TY_RC:
+        fs_check_type(tok, t->elem, ctx);
+        return;
+    case TY_RESULT:
+        fs_check_type(tok, t->ok, ctx);
+        fs_check_type(tok, t->err, ctx);
+        return;
+    default:
+        return;
+    }
+}
+
+static void fs_check_stmt(Stmt *s);
+static void fs_check_stmts(PtrVec stmts);
+
+static void fs_check_expr(Expr *e, bool allow_str_index) {
+    if (!e) return;
+    switch (e->kind) {
+    case EX_INT: case EX_FLOAT: case EX_STR: case EX_BOOL: case EX_NULL: case EX_VAR:
+        return;
+    case EX_ARRAY_LIT: case EX_MAP_LIT: case EX_TUPLE_LIT:
+        sema_error(&e->tok, "freestanding mode does not support dynamic array/map/tuple literals");
+        if (e->kind == EX_MAP_LIT) {
+            for (size_t i = 0; i < e->u.map.vals.len; i++) {
+                fs_check_expr(e->u.map.keys.items[i], false);
+                fs_check_expr(e->u.map.vals.items[i], false);
+            }
+        } else if (e->kind == EX_ARRAY_LIT) {
+            for (size_t i = 0; i < e->u.arr.elems.len; i++)
+                fs_check_expr(e->u.arr.elems.items[i], false);
+        } else {
+            for (size_t i = 0; i < e->u.tuple.elems.len; i++)
+                fs_check_expr(e->u.tuple.elems.items[i], false);
+        }
+        return;
+    case EX_CLOSURE:
+        sema_error(&e->tok, "freestanding mode does not support closures");
+        return;
+    case EX_TPL:
+        sema_error(&e->tok, "freestanding mode does not support interpolated strings");
+        for (size_t i = 0; i < e->u.tpl.exprs.len; i++)
+            fs_check_expr(e->u.tpl.exprs.items[i], false);
+        return;
+    case EX_BIN:
+        if (e->u.bin.op.kind == T_DOT)
+            sema_error(&e->tok, "freestanding mode does not support string concatenation '.'");
+        fs_check_expr(e->u.bin.l, false);
+        fs_check_expr(e->u.bin.r, false);
+        fs_check_expr(e->u.bin.slice_hi, false);
+        return;
+    case EX_UN:
+        fs_check_expr(e->u.un.operand, false);
+        return;
+    case EX_ASSIGN: {
+        if (e->u.assign.op.kind == T_DOTASSIGN)
+            sema_error(&e->tok, "freestanding mode does not support string append '.='");
+        Expr *tgt = e->u.assign.target;
+        bool is_push = (tgt && tgt->kind == EX_INDEX && !tgt->u.index.idx);
+        if (is_push) {
+            sema_error(&tgt->tok, "freestanding mode does not support dynamic array push '[]='");
+            fs_check_expr(tgt->u.index.obj, false);
+        } else {
+            if (tgt && tgt->kind == EX_VAR && tgt->u.var.sym)
+                fs_check_type(&e->tok, ((VarSym *)tgt->u.var.sym)->type, "variable");
+            else if (e->u.assign.ann)
+                fs_check_type(&e->tok, e->u.assign.ann, "variable");
+            fs_check_expr(tgt, false);
+        }
+        fs_check_expr(e->u.assign.value, false);
+        return;
+    }
+    case EX_INDEX: {
+        const Type *ot = e->u.index.obj ? e->u.index.obj->type : NULL;
+        if (ot && ot->kind == TY_STRING) {
+            if (!allow_str_index)
+                sema_error(&e->tok, "freestanding mode does not support string indexing as a string value; use ord($s[$i])");
+        } else if (ot && (ot->kind == TY_ARRAY || ot->kind == TY_VEC ||
+                          ot->kind == TY_MAP || ot->kind == TY_SET ||
+                          ot->kind == TY_MIXED)) {
+            sema_error(&e->tok, "freestanding mode does not support dynamic container indexing");
+        }
+        fs_check_expr(e->u.index.obj, false);
+        fs_check_expr(e->u.index.idx, false);
+        return;
+    }
+    case EX_CALL: {
+        Expr *callee = e->u.call.fn;
+        const char *bname = e->builtin;
+        if (!bname && callee && callee->kind == EX_VAR && !e->u.call.target &&
+            callee->u.var.bare_name && builtin_lookup(callee->u.var.name)) {
+            bname = callee->u.var.name;
+        }
+        if (bname && !fs_builtin_allowed(bname))
+            sema_error(&e->tok, "freestanding mode does not support hosted runtime builtin '%s()'", bname);
+        if (!callee || callee->kind != EX_VAR)
+            fs_check_expr(callee, false);
+        bool ord_call = (bname && strcmp(bname, "ord") == 0 && e->u.call.args.len == 1);
+        for (size_t i = 0; i < e->u.call.args.len; i++)
+            fs_check_expr(e->u.call.args.items[i], ord_call && i == 0);
+        return;
+    }
+    case EX_METHOD:
+        fs_check_expr(e->u.method.obj, false);
+        for (size_t i = 0; i < e->u.method.args.len; i++)
+            fs_check_expr(e->u.method.args.items[i], false);
+        return;
+    case EX_STATIC:
+        for (size_t i = 0; i < e->u.staticcall.args.len; i++)
+            fs_check_expr(e->u.staticcall.args.items[i], false);
+        return;
+    case EX_NEW:
+        for (size_t i = 0; i < e->u.newexpr.args.len; i++)
+            fs_check_expr(e->u.newexpr.args.items[i], false);
+        return;
+    case EX_FIELD:
+        fs_check_expr(e->u.field.obj, false);
+        return;
+    case EX_TERNARY:
+        fs_check_expr(e->u.tern.cond, false);
+        fs_check_expr(e->u.tern.then, false);
+        fs_check_expr(e->u.tern.els, false);
+        return;
+    case EX_MATCH:
+        fs_check_expr(e->u.matchexpr.subject, false);
+        for (size_t i = 0; i < e->u.matchexpr.cases.len; i++) {
+            MatchCase *mc = e->u.matchexpr.cases.items[i];
+            for (size_t j = 0; j < mc->patterns.len; j++)
+                fs_check_expr(mc->patterns.items[j], false);
+            fs_check_expr(mc->body, false);
+        }
+        fs_check_expr(e->u.matchexpr.dflt, false);
+        return;
+    case EX_CAST:
+        fs_check_type(&e->tok, e->u.cast.to, "cast");
+        fs_check_expr(e->u.cast.operand, false);
+        return;
+    case EX_IS:
+        fs_check_expr(e->u.ischeck.operand, false);
+        return;
+    case EX_BORROW:
+    case EX_MUTBORROW:
+        fs_check_expr(e->u.borrow.operand, false);
+        return;
+    case EX_DEREF:
+        fs_check_expr(e->u.deref.operand, false);
+        return;
+    case EX_ELLIPSIS:
+        fs_check_expr(e->u.ellipsis.inner, false);
+        return;
+    case EX_ASM:
+        for (size_t i = 0; i < e->u.asmx.out_e.len; i++)
+            fs_check_expr(e->u.asmx.out_e.items[i], false);
+        for (size_t i = 0; i < e->u.asmx.in_e.len; i++)
+            fs_check_expr(e->u.asmx.in_e.items[i], false);
+        return;
+    }
+}
+
+static void fs_check_stmt(Stmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+    case ST_ECHO:
+    case ST_PRINT:
+        sema_error(&s->tok, "freestanding mode does not support echo/print (requires hosted runtime)");
+        if (s->kind == ST_ECHO) {
+            for (size_t i = 0; i < s->u.echo.exprs.len; i++)
+                fs_check_expr(s->u.echo.exprs.items[i], false);
+        } else {
+            fs_check_expr(s->u.print.expr, false);
+        }
+        return;
+    case ST_FOREACH:
+        sema_error(&s->tok, "freestanding mode does not support foreach over dynamic collections");
+        fs_check_expr(s->u.foreach.iter, false);
+        fs_check_stmts(s->u.foreach.body);
+        return;
+    case ST_TRY:
+        sema_error(&s->tok, "freestanding mode does not support exceptions (try/throw)");
+        fs_check_stmts(s->u.try.body);
+        for (size_t i = 0; i < s->u.try.catches.len; i++) {
+            CatchClause *cc = s->u.try.catches.items[i];
+            fs_check_stmts(cc->body);
+        }
+        fs_check_stmts(s->u.try.fin);
+        return;
+    case ST_THROW:
+        sema_error(&s->tok, "freestanding mode does not support exceptions (try/throw)");
+        fs_check_expr(s->u.throw.expr, false);
+        return;
+    case ST_LET: {
+        const Type *lt = s->u.let.sym ? ((VarSym *)s->u.let.sym)->type : s->u.let.ann;
+        fs_check_type(&s->tok, lt, "variable");
+        fs_check_expr(s->u.let.init, false);
+        return;
+    }
+    case ST_EXPR:
+        fs_check_expr(s->u.expr.expr, false);
+        return;
+    case ST_RETURN:
+        fs_check_expr(s->u.ret.value, false);
+        return;
+    case ST_IF:
+        fs_check_expr(s->u.if_.cond, false);
+        fs_check_stmts(s->u.if_.then);
+        fs_check_stmts(s->u.if_.els);
+        return;
+    case ST_WHILE:
+        fs_check_expr(s->u.while_.cond, false);
+        fs_check_stmts(s->u.while_.body);
+        return;
+    case ST_DO:
+        fs_check_stmts(s->u.do_.body);
+        fs_check_expr(s->u.do_.cond, false);
+        return;
+    case ST_FOR:
+        fs_check_stmts(s->u.for_.init);
+        fs_check_expr(s->u.for_.cond, false);
+        fs_check_stmts(s->u.for_.step);
+        fs_check_stmts(s->u.for_.body);
+        return;
+    case ST_SWITCH:
+        fs_check_expr(s->u.switch_.cond, false);
+        for (size_t i = 0; i < s->u.switch_.cases.len; i++) {
+            SwitchCase *sc = s->u.switch_.cases.items[i];
+            for (size_t j = 0; j < sc->patterns.len; j++)
+                fs_check_expr(sc->patterns.items[j], false);
+            fs_check_stmts(sc->body);
+        }
+        return;
+    case ST_BLOCK:
+        fs_check_stmts(s->u.block.stmts);
+        return;
+    case ST_UNSAFE_BLOCK:
+        fs_check_stmts(s->u.unsafe.stmts);
+        return;
+    case ST_BREAK:
+    case ST_CONTINUE:
+    case ST_GLOBAL:
+        return;
+    }
+}
+
+static void fs_check_stmts(PtrVec stmts) {
+    for (size_t i = 0; i < stmts.len; i++)
+        fs_check_stmt(stmts.items[i]);
+}
+
+static void fs_check_fn(AstFn *fn) {
+    if (!fn) return;
+    for (size_t i = 0; i < fn->params.len; i++) {
+        Param *pm = fn->params.items[i];
+        const Type *pt = pm->resolved ? pm->resolved : pm->type;
+        fs_check_type(&pm->name_tok, pt, "parameter");
+    }
+    fs_check_type(&fn->name_tok, fn->ret, "return type");
+    if (!fn->is_extern)
+        fs_check_stmts(fn->body);
+}
+
+static void freestanding_validate_program(Program *prog) {
+    if (!prog) return;
+    for (size_t i = 0; i < prog->decls.len; i++) {
+        Decl *d = prog->decls.items[i];
+        if (d->kind == DK_FN) {
+            fs_check_fn(d->u.fn);
+        } else if (d->kind == DK_CLASS || d->kind == DK_STRUCT ||
+                   d->kind == DK_INTERFACE || d->kind == DK_TRAIT) {
+            AstClass *cls = d->u.cls;
+            if (!cls) continue;
+            for (size_t j = 0; j < cls->fields.len; j++) {
+                StructField *sf = cls->fields.items[j];
+                fs_check_type(&sf->name_tok, sf->type, "field");
+            }
+            for (size_t j = 0; j < cls->methods.len; j++)
+                fs_check_fn(cls->methods.items[j]);
+        }
+    }
+    fs_check_stmts(prog->stmts);
+}
+
 void contracts_check(Program *prog);
 
 void sema_run(Program *prog) {
@@ -5565,6 +5881,7 @@ void sema_run(Program *prog) {
     infer_borrow_only_params(prog);
     infer_local_regions(prog);
     contracts_check(prog);
+    if (g_sema_freestanding) freestanding_validate_program(prog);
 }
 
 const FnSig *sema_fn_sig(AstFn *fn) { return fn_make_sig(fn); }
