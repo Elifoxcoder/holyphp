@@ -249,6 +249,7 @@ fn enc_hw_op(ByteBuf $b, X86Inst $ins): void {
     else if ($op == 110) { $b->put_u8(243); $b->put_u8(144); } /* pause */
     else if ($op == 111) { $b->put_u8(144); } /* nop */
     else if ($op == 112) { $b->put_u8(15); $b->put_u8(9); } /* wbinvd */
+    else if ($op == 113) { $b->put_u8(15); $b->put_u8(5); } /* syscall */
 }
 
 fn enc_alu(ByteBuf $b, X86Inst $ins): void {
@@ -620,7 +621,7 @@ fn enc_encode_func(EncTextOut $out, X86Func $f): void {
                 $b->put_u8(37);  /* SIB 0x25: [disp32] */
                 enc_add_reloc($fn_relocs, $b->len(), $ins->sym, x86_rel_tpoff32(), 0);
                 $b->put_u32_le(0);
-            } else if ($op >= 91 && $op <= 112) {
+            } else if ($op >= 91 && $op <= 113) {
                 enc_hw_op($b, $ins);
             }
             $ii = $ii + 1;

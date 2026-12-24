@@ -275,6 +275,7 @@ fn x86_op_sfence(): int      { return 109; } /* sfence */
 fn x86_op_pause(): int       { return 110; } /* pause */
 fn x86_op_nop(): int         { return 111; } /* nop */
 fn x86_op_wbinvd(): int      { return 112; } /* wbinvd */
+fn x86_op_syscall(): int     { return 113; } /* syscall (imm = #regs staged: nr + args; clobbers rax/rcx/r11) */
 
 /* ---------------- Relocation Kinds (ELF64 x86-64) ---------------- */
 fn x86_rel_abs64(): int   { return 1; }  /* R_X86_64_64 */

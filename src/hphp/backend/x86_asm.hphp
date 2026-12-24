@@ -148,6 +148,7 @@ fn xasm_emit_inst(int $sb, string $fn_name, X86Inst $ins): void {
     else if ($op == 110) { sb_put($sb, "    pause\n"); }
     else if ($op == 111) { sb_put($sb, "    nop\n"); }
     else if ($op == 112) { sb_put($sb, "    wbinvd\n"); }
+    else if ($op == 113) { sb_put($sb, "    syscall\n"); }
 }
 
 fn xasm_emit_bytes(int $sb, string $bytes): void {

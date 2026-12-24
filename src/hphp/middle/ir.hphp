@@ -191,6 +191,7 @@ fn ir_op_sfence(): int      { return 111; }
 fn ir_op_pause(): int       { return 112; }
 fn ir_op_nop(): int         { return 113; }
 fn ir_op_wbinvd(): int      { return 114; }
+fn ir_op_syscall(): int     { return 115; } /* args = [nr, a1..aN] (N<=6), dst = i64 result */
 
 /* Call / instruction flag bits */
 fn ir_flag_none(): int        { return 0; }
@@ -208,7 +209,7 @@ fn ir_op_has_side_effects(int $op): bool {
     if ($op == 33 || $op == 34) { return true; } /* i128 div/mod may throw */
     if ($op == 63 || $op == 65 || $op == 67 || $op == 69 || $op == 72) { return true; } /* alloca/stores */
     if ($op >= 76 && $op <= 84) { return true; } /* cleanup/loc/calls/terminators */
-    if ($op == 89 || $op == 91 || ($op >= 92 && $op <= 114)) { return true; } /* u16/u32 stores & hw ops */
+    if ($op == 89 || $op == 91 || ($op >= 92 && $op <= 115)) { return true; } /* u16/u32 stores, hw ops & syscall */
     return false;
 }
 
@@ -335,6 +336,7 @@ fn ir_op_name(int $op): string {
     if ($op == 112) { return "pause"; }
     if ($op == 113) { return "nop"; }
     if ($op == 114) { return "wbinvd"; }
+    if ($op == 115) { return "syscall"; }
     return "op?" . $op;
 }
 
@@ -688,7 +690,7 @@ fn ir_inst_new(int $op, int $ty, int $dst): IrInst {
     $ins->imm_f = 0.0;
     $ins->sym = "";
     $ea = ir_empty_ints();
-    if ($op == 79 || $op == 80) {
+    if ($op == 79 || $op == 80 || $op == 115) {
         $ins->args = [];
         $ins->arg_types = [];
         $ins->phi_blocks = $ea;
@@ -1043,6 +1045,17 @@ fn ir_dump_inst_operands(IrInst $ins): string {
         }
         return $head . ")";
     }
+    if ($op == 115) {
+        $head = "(";
+        $n = count($ins->args);
+        $i = 0;
+        while ($i < $n) {
+            if ($i > 0) { $head = $head . ", "; }
+            $head = $head . "%v" . $ins->args[$i];
+            $i = $i + 1;
+        }
+        return $head . ")";
+    }
     if ($op == 81) { return "bb" . $ins->target; }
     if ($op == 82) { return "%v" . $ins->a . " ? bb" . $ins->target . " : bb" . $ins->target_else; }
     if ($op == 83) { return $ins->a >= 0 ? ("%v" . $ins->a) : "void"; }
@@ -1172,6 +1185,17 @@ fn ir_verify_inst(array $errs, IrModule $mod, IrFunc $fn, IrBlock $blk, int $ii,
         $ai = 0;
         while ($ai < $na) {
             ir_verify_vreg($errs, $ctx . ".arg" . $ai, $ins->args[$ai], $mv);
+            $ai = $ai + 1;
+        }
+    }
+    if ($ins->op == ir_op_syscall()) {
+        $na = count($ins->args);
+        if ($na < 1 || $na > 7) {
+            array_push($errs, $ctx . ": syscall needs 1..7 args (nr + up to 6), got " . $na);
+        }
+        $ai = 0;
+        while ($ai < $na) {
+            ir_verify_vreg($errs, $ctx . ".sysarg" . $ai, $ins->args[$ai], $mv);
             $ai = $ai + 1;
         }
     }

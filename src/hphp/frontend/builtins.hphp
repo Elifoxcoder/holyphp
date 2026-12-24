@@ -167,6 +167,20 @@ fn bi_add(BiRegistry $r, string $name, int $shape, AstType $ret, bool $is_unsafe
     $r->by_name["b:" . $name] = $idx;
 }
 
+/* Linux x86-64 syscall intrinsic: linux_syscallN(int $nr, N x int args): int */
+fn bi_add_syscall(BiRegistry $r, string $name, int $nargs): void {
+    bi_add($r, $name, BI_SHAPE_MISC(), ast_ty_int(), true, false, "core");
+    $d = $r->all[count($r->all) - 1];
+    $d->min_arity = $nargs + 1;
+    $d->max_arity = $nargs + 1;
+    $d->params = [];
+    $i = 0;
+    while ($i <= $nargs) {
+        array_push($d->params, ast_ty_int());
+        $i = $i + 1;
+    }
+}
+
 fn bi_set_twin(BiRegistry $r, string $name, string $fast_name, string $fast_params, string $fast_ret): void {
     $k = "b:" . $name;
     if (!array_key_exists($k, $r->by_name)) {
@@ -883,6 +897,14 @@ fn bi_init_chunk_6(BiRegistry $r): void {
     bi_add($r, "write_cr3", BI_SHAPE_MISC(), $t_void, true, false, "core");
     bi_add($r, "invlpg", BI_SHAPE_MISC(), $t_void, true, false, "core");
     bi_add($r, "rdmsr", BI_SHAPE_MISC(), $t_int, true, false, "core");
+    bi_add_syscall($r, "linux_syscall0", 0);
+    bi_add_syscall($r, "linux_syscall1", 1);
+    bi_add_syscall($r, "linux_syscall2", 2);
+    bi_add_syscall($r, "linux_syscall3", 3);
+    bi_add_syscall($r, "linux_syscall4", 4);
+    bi_add_syscall($r, "linux_syscall5", 5);
+    bi_add_syscall($r, "linux_syscall6", 6);
+    bi_add($r, "str_data_ptr", BI_SHAPE_STR1(), $t_int, true, false, "core");
     bi_add($r, "wrmsr", BI_SHAPE_MISC(), $t_void, true, false, "core");
     bi_add($r, "asm", BI_SHAPE_MISC(), $t_void, true, false, "core");
     bi_add($r, "Ok", BI_SHAPE_MISC(), $t_mix, false, false, "core");

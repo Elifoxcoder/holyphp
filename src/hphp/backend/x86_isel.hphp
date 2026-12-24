@@ -579,7 +579,7 @@ fn isel_prescan_func(IrFunc $fn, X86Func $xf, IselCtx $c): void {
             if ($ins->a >= 0) { iarr_set($ucnt, $ins->a, iarr_get($ucnt, $ins->a) + 1); }
             if ($ins->b >= 0) { iarr_set($ucnt, $ins->b, iarr_get($ucnt, $ins->b) + 1); }
             if ($ins->c >= 0) { iarr_set($ucnt, $ins->c, iarr_get($ucnt, $ins->c) + 1); }
-            if ($op == 11 || $op == 79 || $op == 80) {
+            if ($op == 11 || $op == 79 || $op == 80 || $op == 115) {
                 $na = count($ins->args);
                 $k = 0;
                 while ($k < $na) {
@@ -1421,8 +1421,33 @@ fn isel_emit_raw_mem(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
     }
 }
 
+/* linux x86-64 syscall: args[0]=nr -> rax, args[1..6] -> rdi,rsi,rdx,r10,r8,r9.
+ * Each staging mov writes a physical reg, so regalloc's phys-def interference
+ * (see ra_inst_phys_def_mask) keeps every still-live source vreg out of the
+ * already-loaded arg regs: no parallel-move cycles. nr goes last (rax). */
+fn isel_emit_syscall(IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $na = count($ins->args);
+    $k = 1;
+    while ($k < $na) {
+        $pr = ($k == 1) ? 7 : (($k == 2) ? 6 : (($k == 3) ? 2 : (($k == 4) ? 10 : (($k == 5) ? 8 : 9))));
+        x86_emit_rr($xb, 1, $pr, iarr_get($c->lo_map, $ins->args[$k]));
+        $k = $k + 1;
+    }
+    x86_emit_rr($xb, 1, 0, iarr_get($c->lo_map, $ins->args[0]));
+    $si = x86_inst_new(113);
+    $si->imm = $na;
+    x86_emit($xb, $si);
+    if ($ins->dst >= 0) {
+        x86_emit_rr($xb, 1, iarr_get($c->lo_map, $ins->dst), 0);
+    }
+}
+
 fn isel_emit_hw_op(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
     $op = $ins->op;
+    if ($op == 115) {
+        isel_emit_syscall($c, $xb, $ins);
+        return;
+    }
     if ($op == 92 || $op == 93 || $op == 94) { /* inb/inw/inl(port) */
         $port = iarr_get($c->lo_map, $ins->a);
         $dst = iarr_get($c->lo_map, $ins->dst);
@@ -2002,7 +2027,7 @@ fn isel_lower_block(IrFunc $fn, IrBlock $ib, X86Func $xf, IselCtx $c, X86Block $
             isel_emit_i128_op($xf, $c, $xb, $ins);
         } else if (($op >= 66 && $op <= 69) || ($op >= 88 && $op <= 91)) {
             isel_emit_raw_mem($xf, $c, $xb, $ins);
-        } else if ($op >= 92 && $op <= 114) {
+        } else if ($op >= 92 && $op <= 115) {
             isel_emit_hw_op($xf, $c, $xb, $ins);
         } else if ($op == 70) {
             isel_emit_gep($xf, $c, $xb, $ins);

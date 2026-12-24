@@ -3111,6 +3111,35 @@ fn lower_builtin_hw_op(LowerCtx $c, string $name, array $args, AstType $ret): Lo
     return null;
 }
 
+/* Linux x86-64 syscall intrinsics: linux_syscall0..6(nr, a1..aN): int and
+ * str_data_ptr(string): int (address of the UTF-8 payload at hstr +24, see ABI.md).
+ * Returns null when $name is not one of these builtins. */
+fn lower_builtin_syscall(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
+    $na = count($args);
+    if ($name === "str_data_ptr" && $na == 1) {
+        $sv = lower_expr($c, $args[0]);
+        $z = lower_emit_const_i64($c, 0);
+        $g = lower_emit_gep($c, $sv->vreg, $z, 1, 24);
+        $iv = lower_emit_un($c, ir_op_copy(), ir_ty_i64(), $g);
+        return lower_coerce_val($c, lower_val($iv, ir_ty_i64()), ast_ty_int(), $ret);
+    }
+    $nsys = -1;
+    for ($k = 0; $k <= 6; $k++) {
+        if ($name === "linux_syscall" . $k) { $nsys = $k; }
+    }
+    if ($nsys < 0 || $na != $nsys + 1) { return null; }
+    $ins = ir_inst_new(ir_op_syscall(), ir_ty_i64(), -1);
+    for ($i = 0; $i < $na; $i++) {
+        $pv = lower_expr($c, $args[$i]);
+        array_push($ins->args, $pv->vreg);
+        array_push($ins->arg_types, ir_ty_i64());
+    }
+    $dst = ir_func_new_vreg(lower_cur_fn(), ir_ty_i64());
+    $ins->dst = $dst;
+    lower_emit($c, $ins);
+    return lower_coerce_val($c, lower_val($dst, ir_ty_i64()), ast_ty_int(), $ret);
+}
+
 fn lower_builtin_bare_result(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {
     $na = count($args);
     if (($name === "Ok" || $name === "Err") && $na == 1) {
@@ -3484,7 +3513,7 @@ fn lower_builtin_special_fast(LowerCtx $c, string $name, array $args, AstType $r
         $hv = lower_emit_box($c, ir_hv_str(), $ms);
         return lower_project_hval($c, $hv, $ret);
     }
-    return null;
+    return lower_builtin_syscall($c, $name, $args, $ret);
 }
 
 fn lower_builtin_special_arr_preg(LowerCtx $c, string $name, array $args, AstType $ret): LowerVal {

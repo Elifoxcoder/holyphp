@@ -2535,7 +2535,7 @@ fn opt_licm_loop_has_calls(IrFunc $fn, [int] $in_loop): bool {
         for ($ii = 0; $ii < $ni; $ii++) {
             $op = $insts[$ii]->op;
             if ($op == 79 || $op == 80 || $op == 72 || $op == 67 || $op == 69 ||
-                $op == 89 || $op == 91 || ($op >= 92 && $op <= 114)) {
+                $op == 89 || $op == 91 || ($op >= 92 && $op <= 115)) {
                 return true;
             }
         }
