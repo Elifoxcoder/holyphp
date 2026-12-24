@@ -29,6 +29,7 @@ class LinuxSys {
     public const int CLOCK_GETTIME = 228;
     public const int EXIT_GROUP    = 231;
     public const int OPENAT        = 257;
+    public const int UNLINKAT      = 263;
     public const int GETRANDOM     = 318;
 }
 
@@ -156,6 +157,13 @@ fn sys_getpid(): int {
 fn sys_clock_gettime(int $clk, int $ts): int {
     $r = 0;
     unsafe { $r = linux_syscall2(LinuxSys::CLOCK_GETTIME, $clk, $ts); }
+    return $r;
+}
+
+// unlinkat(dirfd, path, flags) -> 0 | -errno
+fn sys_unlinkat(int $dirfd, int $path, int $flags): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::UNLINKAT, $dirfd, $path, $flags); }
     return $r;
 }
 

@@ -54,6 +54,68 @@ check_match "string_index_compare" "$root/tests/positive/string_index_compare.hp
 check_match "borrow_new_object" "$root/tests/positive/borrow_new_object.hphp"
 check_match "contracts_flow_and_methods" "$root/tests/positive/contracts_flow_and_methods.hphp"
 check_match "nullable" "$root/tests/positive/nullable.hphp"
+check_match "match_narrow" "$root/tests/positive/match_narrow.hphp"
+
+# Pure-rt foreach over arrays, maps, and strings (56-byte sret iterators).
+cat > "$tmp/pure_foreach.hphp" <<'PHP'
+<?php
+$nums = [10, 20, 30];
+$sum = 0;
+foreach ($nums as $n) {
+    $sum = $sum + $n;
+}
+println($sum);
+$m = ["x" => 2, "y" => 5];
+foreach ($m as $k => $v) {
+    println($k . "=" . $v);
+}
+$letters = "";
+foreach ("abc" as $ch) {
+    $letters .= $ch . "-";
+}
+println($letters);
+PHP
+check_match "pure_foreach" "$tmp/pure_foreach.hphp"
+
+# Pure-rt array/string/type builtins test.
+cat > "$tmp/pure_builtins.hphp" <<'PHP'
+<?php
+$parts = explode(",", "one,two,three");
+println(count($parts));
+println(implode("|", array_reverse($parts)));
+println(str_replace("world", "HolyPHP", "hello world world"));
+println(chr(65) . ":" . ord("A"));
+$a = [1, 2, 3, 4];
+println(array_sum($a));
+array_push($a, 5);
+println(array_pop($a));
+println(count($a));
+$sl = array_slice($a, 1, 2);
+println(implode("-", $sl));
+if (in_array(3, $a) && !in_array(99, $a)) { println("in_ok"); }
+$m = ["k1" => 10, "k2" => 20];
+if (array_key_exists("k1", $m) && !array_key_exists("k9", $m)) { println("key_ok"); }
+println(implode(",", array_keys($m)));
+println(implode(",", array_values($m)));
+if (is_int(42) && is_string("hi") && is_array($a) && is_null(null) && is_bool(true)) {
+    println("types_ok");
+}
+println(strval(123) . ":" . (boolval("1") ? "T" : "F"));
+PHP
+check_match "pure_builtins" "$tmp/pure_builtins.hphp"
+
+# Pure-rt zero-libc file I/O syscalls test.
+cat > "$tmp/pure_file_io.hphp" <<'PHP'
+<?php
+$p = "/tmp/hphp_pure_rt_io_test.txt";
+$n = file_put_contents($p, "hello pure-rt io");
+println($n);
+println(file_exists($p) ? "exists" : "missing");
+println(file_get_contents($p));
+println(unlink($p) ? "unlinked" : "fail");
+println(file_exists($p) ? "still" : "gone");
+PHP
+check_match "pure_file_io" "$tmp/pure_file_io.hphp"
 
 # Pure-rt OOP test: class constructor, fields, method dispatch.
 cat > "$tmp/pure_oop.hphp" <<'PHP'
