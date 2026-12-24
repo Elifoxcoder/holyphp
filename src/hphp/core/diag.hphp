@@ -20,6 +20,9 @@ class DiagState {
 }
 
 fn diag_stderr_is_tty(): bool {
+    if (util_is_windows()) {
+        return false;
+    }
     $p = realpath("/proc/self/fd/2");
     if ($p === false) {
         return false;

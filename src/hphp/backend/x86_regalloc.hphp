@@ -58,7 +58,7 @@ fn ra_op_writes_r1(int $op): bool {
     if ($op >= 27 && $op <= 29) { return true; }
     if ($op >= 32 && $op <= 47) { return true; }
     if ($op == 53 || $op == 54) { return true; }
-    if ($op == 60 || $op == 61) { return true; }
+    if ($op == 60 || $op == 61 || $op == 76) { return true; }
     if ($op >= 63 && $op <= 70) { return true; }
     if ($op >= 72 && $op <= 75) { return true; }
     if ($op == 90 || $op == 102) { return true; }
@@ -73,7 +73,7 @@ fn ra_op_reads_r1(int $op): bool {
     if ($op >= 31 && $op <= 47) { return true; }
     if ($op >= 50 && $op <= 52) { return true; }
     if ($op == 54) { return true; }
-    if ($op == 62) { return true; }
+    if ($op == 62 || $op == 77) { return true; }
     if ($op >= 66 && $op <= 71) { return true; }
     if ($op == 75 || $op == 84) { return true; }
     return false;
@@ -92,7 +92,11 @@ fn ra_op_reads_r2(int $op): bool {
 }
 
 fn ra_caller_saved_mask(): int {
-    /* GP: rax(0),rcx(1),rdx(2),rsi(6),rdi(7),r8(8),r9(9),r10(10),r11(11) + XMM 16..31 */
+    if (x86_target_is_win64()) {
+        /* Win64: rax(0),rcx(1),rdx(2),r8(8),r9(9),r10(10),r11(11) + xmm0..xmm5 (16..21) */
+        return 3847 | (63 << 16);
+    }
+    /* SysV: rax(0),rcx(1),rdx(2),rsi(6),rdi(7),r8(8),r9(9),r10(10),r11(11) + XMM 16..31 */
     return 4039 | (65535 << 16);
 }
 
@@ -100,9 +104,10 @@ fn ra_inst_phys_def_mask(X86Inst $ins): int {
     $op = $ins->op;
     if ($op == 83) {
         if ($ins->sym === "hp_throw_str") { return 0; }
-        return 4039 | (65535 << 16);
+        return ra_caller_saved_mask();
     }
-    if ($op == 84 || $op == 113) { return 4039 | (65535 << 16); } /* indirect call / syscall: full caller-saved clobber */
+    if ($op == 84) { return ra_caller_saved_mask(); }
+    if ($op == 113) { return 4039 | (65535 << 16); } /* syscall: full SysV caller-saved clobber */
     if ($op == 30) { return 4; } /* rdx */
     if ($op == 31 || $op == 26 || $op == 101 || $op == 105) { return 5; } /* rax | rdx */
     if ($op >= 92 && $op <= 94) { return 1; } /* inb/inw/inl -> rax */
@@ -1206,6 +1211,17 @@ fn ra_callee_offset(int $alloca_bytes, int $idx): int {
     return -($alloca_bytes + ($idx + 1) * 8);
 }
 
+fn ra_gp_callee_aligned(int $n_gp): int {
+    $b = $n_gp * 8;
+    $rem = $b % 16;
+    if ($rem != 0) { $b = $b + (16 - $rem); }
+    return $b;
+}
+
+fn ra_callee_xmm_offset(int $alloca_bytes, int $n_gp, int $xi): int {
+    return -($alloca_bytes + ra_gp_callee_aligned($n_gp) + ($xi + 1) * 16);
+}
+
 fn ra_emit_reload(RaState $st, [X86Inst] $out, int $vreg, int $scratch): void {
     $v = $vreg - 32;
     if (iarr_get($st->assign, $v) == -1000000000) {
@@ -1734,7 +1750,7 @@ fn ra_peephole(X86Func $f): void {
 
 /* ---------------- Top-Level Function & Module Entry Points ---------------- */
 
-fn ra_emit_epilogue_rbp([X86Inst] $out, [int] $used_callee, int $alloca_bytes): void {
+fn ra_emit_epilogue_rbp([X86Inst] $out, [int] $used_callee, [int] $used_callee_xmm, int $alloca_bytes): void {
     $nc = count($used_callee);
     $ci = 0;
     while ($ci < $nc) {
@@ -1744,6 +1760,16 @@ fn ra_emit_epilogue_rbp([X86Inst] $out, [int] $used_callee, int $alloca_bytes): 
         $ld->disp = ra_callee_offset($alloca_bytes, $ci);
         array_push($out, $ld);
         $ci = $ci + 1;
+    }
+    $nx = count($used_callee_xmm);
+    $xi = 0;
+    while ($xi < $nx) {
+        $lx = x86_inst_new(76);
+        $lx->r1 = $used_callee_xmm[$xi];
+        $lx->base = 5;
+        $lx->disp = ra_callee_xmm_offset($alloca_bytes, $nc, $xi);
+        array_push($out, $lx);
+        $xi = $xi + 1;
     }
     array_push($out, x86_inst_new(17)); /* leave */
     array_push($out, x86_inst_new(85)); /* ret */
@@ -1878,7 +1904,13 @@ fn ra_apply_frame(X86Func $f, int $frame_mode, bool $need_align8, int $pro_bi, i
                 $p1 = x86_inst_new(15); $p1->r1 = 5; array_push($out, $p1);
                 $p2 = x86_inst_new(1);  $p2->r1 = 5; $p2->r2 = 4; array_push($out, $p2);
                 if ($f->frame_size > 0) {
-                    $p3 = x86_inst_new(23); $p3->r1 = 4; $p3->imm = $f->frame_size; array_push($out, $p3);
+                    if (x86_target_is_win64() && $f->frame_size >= 4096) {
+                        $cm = x86_inst_new(2);  $cm->r1 = 0; $cm->imm = $f->frame_size; array_push($out, $cm);
+                        $cc = x86_inst_new(83); $cc->sym = "___chkstk_ms"; array_push($out, $cc);
+                        $cs = x86_inst_new(22); $cs->r1 = 4; $cs->r2 = 0; array_push($out, $cs);
+                    } else {
+                        $p3 = x86_inst_new(23); $p3->r1 = 4; $p3->imm = $f->frame_size; array_push($out, $p3);
+                    }
                 }
                 $nc = count($f->used_callee);
                 $ci = 0;
@@ -1889,6 +1921,16 @@ fn ra_apply_frame(X86Func $f, int $frame_mode, bool $need_align8, int $pro_bi, i
                     $sv->disp = ra_callee_offset($f->alloca_bytes, $ci);
                     array_push($out, $sv);
                     $ci = $ci + 1;
+                }
+                $nx = count($f->used_callee_xmm);
+                $xi = 0;
+                while ($xi < $nx) {
+                    $sx = x86_inst_new(77);
+                    $sx->r1 = $f->used_callee_xmm[$xi];
+                    $sx->base = 5;
+                    $sx->disp = ra_callee_xmm_offset($f->alloca_bytes, $nc, $xi);
+                    array_push($out, $sx);
+                    $xi = $xi + 1;
                 }
             } else if ($frame_mode == 2) {
                 ra_emit_prologue_min($out, $f->used_callee, $need_align8);
@@ -1903,7 +1945,7 @@ fn ra_apply_frame(X86Func $f, int $frame_mode, bool $need_align8, int $pro_bi, i
                 } else if ($frame_mode == 2) {
                     ra_emit_epilogue_min($out, $f->used_callee, $need_align8);
                 } else {
-                    ra_emit_epilogue_rbp($out, $f->used_callee, $f->alloca_bytes);
+                    ra_emit_epilogue_rbp($out, $f->used_callee, $f->used_callee_xmm, $f->alloca_bytes);
                 }
             } else {
                 array_push($out, $ins);
@@ -2033,22 +2075,41 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
     ra_linear_scan_class($st, 0, $g_ra_gp_pool, 12, 62415);
     ra_linear_scan_class($st, 1, $g_ra_xmm_pool, 14, 16383 << 16);
 
-    /* Determine used callee-saved GP regs in deterministic order (rbx, r12..r15) */
+    /* Determine used callee-saved GP (and Win64 XMM) regs in deterministic order */
     $used_mask = 0;
+    $has_xmm_spill = false;
     $v = 0;
     while ($v < $nv) {
         $a = iarr_get($asgn, $v);
         if ($a >= 0) { $used_mask = $used_mask | (1 << $a); }
+        else if (iarr_get($vcls, $v) == 1) { $has_xmm_spill = true; }
         $v = $v + 1;
     }
     $f->used_callee = [];
+    $f->used_callee_xmm = [];
     $callee_mask = 0;
+    $is_w64 = x86_target_is_win64();
     if ((($used_mask >> 3) & 1) != 0)  { array_push($f->used_callee, 3);  $callee_mask = $callee_mask | (1 << 3); }
+    if ($is_w64 && (($used_mask >> 6) & 1) != 0) { array_push($f->used_callee, 6); $callee_mask = $callee_mask | (1 << 6); }
+    if ($is_w64 && (($used_mask >> 7) & 1) != 0) { array_push($f->used_callee, 7); $callee_mask = $callee_mask | (1 << 7); }
     if ((($used_mask >> 12) & 1) != 0) { array_push($f->used_callee, 12); $callee_mask = $callee_mask | (1 << 12); }
     if ((($used_mask >> 13) & 1) != 0) { array_push($f->used_callee, 13); $callee_mask = $callee_mask | (1 << 13); }
     if ((($used_mask >> 14) & 1) != 0) { array_push($f->used_callee, 14); $callee_mask = $callee_mask | (1 << 14); }
     if ((($used_mask >> 15) & 1) != 0) { array_push($f->used_callee, 15); $callee_mask = $callee_mask | (1 << 15); }
-    $st->callee_bytes = count($f->used_callee) * 8;
+    if ($is_w64) {
+        $xk = 22;
+        while ($xk <= 29) {
+            if ((($used_mask >> $xk) & 1) != 0) { array_push($f->used_callee_xmm, $xk); }
+            $xk = $xk + 1;
+        }
+        if ($has_xmm_spill) {
+            array_push($f->used_callee_xmm, 30);
+            array_push($f->used_callee_xmm, 31);
+        }
+        $st->callee_bytes = ra_gp_callee_aligned(count($f->used_callee)) + count($f->used_callee_xmm) * 16;
+    } else {
+        $st->callee_bytes = count($f->used_callee) * 8;
+    }
 
     $raw_frame = $f->alloca_bytes + $st->callee_bytes + $st->num_spills * 8 + $f->max_out_bytes;
     $rem = $raw_frame % 16;
@@ -2063,7 +2124,7 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
     $need_align8 = false;
     $pro_bi = 0;
     $fast_bi = -1;
-    if ($opt_level >= 1 && $f->alloca_bytes == 0 && $st->num_spills == 0 && $f->max_out_bytes == 0) {
+    if ($opt_level >= 1 && $f->alloca_bytes == 0 && $st->num_spills == 0 && $f->max_out_bytes == 0 && count($f->used_callee_xmm) == 0) {
         $pflags = ra_scan_phys_flags($f);
         $has_calls = ($pflags & 1) != 0;
         $uses_rbp = ($pflags & 2) != 0;
@@ -2072,7 +2133,7 @@ fn ra_allocate_func_with_pools(X86Func $f, int $opt_level): void {
             if (!$has_calls && $nc == 0) {
                 $frame_mode = 1;
                 $f->frame_size = 0;
-            } else {
+            } else if (!$is_w64) {
                 $frame_mode = 2;
                 $need_align8 = $has_calls && (($nc % 2) == 0);
                 $f->frame_size = 0;

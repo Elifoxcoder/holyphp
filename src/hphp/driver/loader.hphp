@@ -44,7 +44,7 @@ fn load_normalize_spec(string $spec): string {
     $last_dot = -1;
     for ($i = 0; $i < $n; $i++) {
         $c = str_u8_at($spec, $i);
-        if ($c == 47) {
+        if ($c == 47 || $c == 92) {
             $last_slash = $i;
         } elseif ($c == 46) {
             $last_dot = $i;
@@ -123,8 +123,12 @@ fn load_search_hphp_path(string $spec, string $rel): string {
     if (strlen($env) == 0) {
         return "";
     }
-    $norm_env = str_replace(";", ":", $env);
-    $dirs = explode(":", $norm_env);
+    if (util_is_windows()) {
+        $dirs = explode(";", $env);
+    } else {
+        $norm_env = str_replace(";", ":", $env);
+        $dirs = explode(":", $norm_env);
+    }
     $nd = count($dirs);
     for ($i = 0; $i < $nd; $i++) {
         $d = strval($dirs[$i]);

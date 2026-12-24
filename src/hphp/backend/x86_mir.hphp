@@ -52,6 +52,32 @@ fn x86_gp_arg_reg(int $idx): int {
     return -1;
 }
 
+fn x86_set_target_win64(bool $v): void {
+    global $g_x86_win64;
+    $g_x86_win64 = $v ? 1 : 0;
+}
+
+fn x86_target_is_win64(): bool {
+    global $g_x86_win64;
+    return $g_x86_win64 !== null && intval($g_x86_win64) != 0;
+}
+
+fn x86_win_gp_arg_reg(int $slot): int {
+    if ($slot == 0) { return 1; } /* rcx */
+    if ($slot == 1) { return 2; } /* rdx */
+    if ($slot == 2) { return 8; } /* r8  */
+    if ($slot == 3) { return 9; } /* r9  */
+    return -1;
+}
+
+fn x86_win_xmm_arg_reg(int $slot): int {
+    if ($slot == 0) { return 16; } /* xmm0 */
+    if ($slot == 1) { return 17; } /* xmm1 */
+    if ($slot == 2) { return 18; } /* xmm2 */
+    if ($slot == 3) { return 19; } /* xmm3 */
+    return -1;
+}
+
 fn x86_reg_name64(int $r): string {
     if ($r == 0)  { return "%rax"; }
     if ($r == 1)  { return "%rcx"; }
@@ -239,6 +265,8 @@ fn x86_op_cvtsi2sd(): int    { return 72; } /* cvtsi2sdq gp(r2), xmm(r1) */
 fn x86_op_cvttsd2si(): int   { return 73; } /* cvttsd2siq xmm(r2), gp(r1) */
 fn x86_op_sqrtsd_xx(): int   { return 74; } /* sqrtsd x2, x1 */
 fn x86_op_andpd_xx(): int    { return 75; } /* andpd x2, x1 */
+fn x86_op_movups_xm(): int   { return 76; } /* movups disp(base), x1 */
+fn x86_op_movups_mx(): int   { return 77; } /* movups x1, disp(base) */
 
 /* Control flow & labels */
 fn x86_op_label(): int       { return 80; } /* local label definition (label_id) */
@@ -319,6 +347,7 @@ class X86Func {
     public int $max_out_bytes;  /* max outgoing call stack arg bytes */
     public int $frame_size;     /* final 16B-aligned frame size set by regalloc */
     public [int] $used_callee;  /* callee-saved GP regs saved by prologue */
+    public [int] $used_callee_xmm; /* callee-saved XMM regs saved by prologue (Win64) */
 }
 
 class X86DataItem {
@@ -378,6 +407,7 @@ fn x86_func_new(string $name, bool $is_exported): X86Func {
     $f->max_out_bytes = 0;
     $f->frame_size = 0;
     $f->used_callee = [];
+    $f->used_callee_xmm = [];
     return $f;
 }
 

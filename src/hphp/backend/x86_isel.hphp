@@ -31,6 +31,9 @@ class IselCtx {
     public int $opt_level;
     public int $num_vregs;
     public int $num_blocks;
+    public int $win_sret_vreg;
+    public int $win_call_base;
+    public int $win_ret_i128_off;
 }
 
 /* ---------------- Module-Level Flat Globals (GC-safe) ---------------- */
@@ -556,6 +559,22 @@ fn isel_prescan_fold_inst(IselCtx $c, IrInst $ins, int $bi): void {
     /* Call register args folding (const_i32 or alloca) */
     if ($op == 79 || $op == 80) {
         $na = count($ins->args);
+        if (x86_target_is_win64()) {
+            $slot = ($ins->ty == 5) ? 1 : 0;
+            $k = 0;
+            while ($k < $na) {
+                $at = $ins->arg_types[$k];
+                if ($slot < 4 && $at != 2 && $at != 5 && $at != 6) {
+                    $av = $ins->args[$k];
+                    if (isel_is_const_i32($c, $av) || isel_is_alloca($c, $av)) {
+                        isel_bump_fold($fcnt, $av);
+                    }
+                }
+                $slot = $slot + 1;
+                $k = $k + 1;
+            }
+            return;
+        }
         $gp_idx = 0;
         $k = 0;
         while ($k < $na) {
@@ -712,11 +731,95 @@ fn isel_prescan_func(IrFunc $fn, X86Func $xf, IselCtx $c): void {
         }
         $bi = $bi + 1;
     }
+    if (x86_target_is_win64()) {
+        $max_wb = 0;
+        $bi = 0;
+        while ($bi < $nb) {
+            $ib = $fn->blocks[$bi];
+            $ni = count($ib->insts);
+            $ii = 0;
+            while ($ii < $ni) {
+                $ins = $ib->insts[$ii];
+                $op = $ins->op;
+                if ($op == 79 || $op == 80) {
+                    $wb = 0;
+                    if ($ins->ty == 5 || $ins->ty == 6) { $wb = $wb + 16; }
+                    $na = count($ins->args);
+                    $ai = 0;
+                    while ($ai < $na) {
+                        $at = $ins->arg_types[$ai];
+                        if ($at == 5 || $at == 6) { $wb = $wb + 16; }
+                        $ai = $ai + 1;
+                    }
+                    if ($wb > $max_wb) { $max_wb = $wb; }
+                } else if ($op == 33 || $op == 34) {
+                    if ($max_wb < 48) { $max_wb = 48; }
+                }
+                $ii = $ii + 1;
+            }
+            $bi = $bi + 1;
+        }
+        if ($fn->ret_type == 6) {
+            $rem16 = $xf->alloca_bytes % 16;
+            if ($rem16 != 0) { $xf->alloca_bytes = $xf->alloca_bytes + (16 - $rem16); }
+            $xf->alloca_bytes = $xf->alloca_bytes + 16;
+            $c->win_ret_i128_off = -$xf->alloca_bytes;
+        }
+        if ($max_wb > 0) {
+            $rem16 = $xf->alloca_bytes % 16;
+            if ($rem16 != 0) { $xf->alloca_bytes = $xf->alloca_bytes + (16 - $rem16); }
+            $xf->alloca_bytes = $xf->alloca_bytes + $max_wb;
+            $c->win_call_base = -$xf->alloca_bytes;
+        }
+    }
 }
 
 /* ---------------- Parameter Prologue ---------------- */
 
-fn isel_emit_params(IrFunc $fn, IselCtx $c, X86Block $entry): void {
+fn isel_emit_params_win64(IrFunc $fn, X86Func $xf, IselCtx $c, X86Block $entry): void {
+    $slot = 0;
+    if ($fn->ret_type == 5) {
+        $sr = x86_func_new_vreg($xf, 0);
+        $c->win_sret_vreg = $sr;
+        x86_emit_rr($entry, 1, $sr, 1); /* hidden sret ptr in rcx */
+        $slot = 1;
+    }
+    $np = count($fn->params);
+    $lo_map = $c->lo_map;
+    $hi_map = $c->hi_map;
+    $i = 0;
+    while ($i < $np) {
+        $p = $fn->params[$i];
+        $ty = $p->ty;
+        $lo = iarr_get($lo_map, $p->vreg);
+        $stk = 48 + ($slot - 4) * 8;
+        if ($ty == 2) {
+            if ($slot < 4) { x86_emit_rr($entry, 60, $lo, x86_win_xmm_arg_reg($slot)); }
+            else { x86_emit_mem($entry, 61, $lo, 5, -1, 1, $stk); }
+        } else if ($ty == 5 || $ty == 6) {
+            $hi = iarr_get($hi_map, $p->vreg);
+            $ptr = x86_func_new_vreg($xf, 0);
+            if ($slot < 4) { x86_emit_rr($entry, 1, $ptr, x86_win_gp_arg_reg($slot)); }
+            else { x86_emit_mem($entry, 3, $ptr, 5, -1, 1, $stk); }
+            x86_emit_mem($entry, 3, $lo, $ptr, -1, 1, 0);
+            x86_emit_mem($entry, 3, $hi, $ptr, -1, 1, 8);
+        } else if ($ty == 3) {
+            if ($slot < 4) { x86_emit_rr($entry, 18, $lo, x86_win_gp_arg_reg($slot)); }
+            else { x86_emit_mem($entry, 7, $lo, 5, -1, 1, $stk); }
+        } else {
+            if ($slot < 4) { x86_emit_rr($entry, 1, $lo, x86_win_gp_arg_reg($slot)); }
+            else { x86_emit_mem($entry, 3, $lo, 5, -1, 1, $stk); }
+        }
+        $slot = $slot + 1;
+        $i = $i + 1;
+    }
+}
+
+fn isel_emit_params(IrFunc $fn, X86Func $xf, IselCtx $c, X86Block $entry): void {
+    if (x86_target_is_win64()) {
+        isel_emit_params_win64($fn, $xf, $c, $entry);
+        return;
+    }
     $gp_idx = 0;
     $xmm_idx = 0;
     $stk_off = 16;
@@ -1205,19 +1308,160 @@ fn isel_emit_i128_op(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
         x86_emit_rr($xb, 1, $dlo, 0);
         x86_emit_rr($xb, 1, $dhi, 2);
     } else if ($op == 33 || $op == 34) {
-        x86_emit_rr($xb, 1, 7, $alo);
-        x86_emit_rr($xb, 1, 6, $ahi);
-        x86_emit_rr($xb, 1, 2, $blo);
-        x86_emit_rr($xb, 1, 1, $bhi);
-        x86_emit_call_sym($xb, ($op == 33) ? "hp_i128_div_rt" : "hp_i128_mod_rt");
-        x86_emit_rr($xb, 1, $dlo, 0);
-        x86_emit_rr($xb, 1, $dhi, 2);
+        if (x86_target_is_win64()) {
+            $wb = $c->win_call_base;
+            if ($xf->max_out_bytes < 32) { $xf->max_out_bytes = 32; }
+            x86_emit_mem($xb, 4, $alo, 5, -1, 1, $wb);
+            x86_emit_mem($xb, 4, $ahi, 5, -1, 1, $wb + 8);
+            x86_emit_mem($xb, 4, $blo, 5, -1, 1, $wb + 16);
+            x86_emit_mem($xb, 4, $bhi, 5, -1, 1, $wb + 24);
+            x86_emit_mem($xb, 9, 1, 5, -1, 1, $wb);
+            x86_emit_mem($xb, 9, 2, 5, -1, 1, $wb + 16);
+            x86_emit_call_sym($xb, ($op == 33) ? "hp_i128_div_rt" : "hp_i128_mod_rt");
+            x86_emit_mem($xb, 77, 16, 5, -1, 1, $wb + 32);
+            x86_emit_mem($xb, 3, $dlo, 5, -1, 1, $wb + 32);
+            x86_emit_mem($xb, 3, $dhi, 5, -1, 1, $wb + 40);
+        } else {
+            x86_emit_rr($xb, 1, 7, $alo);
+            x86_emit_rr($xb, 1, 6, $ahi);
+            x86_emit_rr($xb, 1, 2, $blo);
+            x86_emit_rr($xb, 1, 1, $bhi);
+            x86_emit_call_sym($xb, ($op == 33) ? "hp_i128_div_rt" : "hp_i128_mod_rt");
+            x86_emit_rr($xb, 1, $dlo, 0);
+            x86_emit_rr($xb, 1, $dhi, 2);
+        }
     }
 }
 
-/* ---------------- Calls (Full SysV AMD64 ABI) ---------------- */
+/* ---------------- Calls (SysV AMD64 & Win64 ABI) ---------------- */
+
+fn isel_emit_call_win64(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    $na = count($ins->args);
+    $lo_map = $c->lo_map;
+    $hi_map = $c->hi_map;
+    $win_off = $c->win_call_base;
+    $sret_off = 0;
+    $slot = 0;
+    if ($ins->ty == 5) {
+        $sret_off = $win_off;
+        $win_off = $win_off + 16;
+        $slot = 1;
+    }
+    $copy_base = $win_off;
+    $copy_offs = isel_ensure_argloc($na);
+    $i = 0;
+    while ($i < $na) {
+        $at = $ins->arg_types[$i];
+        $av = $ins->args[$i];
+        if ($at == 5 || $at == 6) {
+            x86_emit_mem($xb, 4, iarr_get($lo_map, $av), 5, -1, 1, $win_off);
+            x86_emit_mem($xb, 4, iarr_get($hi_map, $av), 5, -1, 1, $win_off + 8);
+            iarr_set($copy_offs, $i, $win_off);
+            $win_off = $win_off + 16;
+        } else {
+            iarr_set($copy_offs, $i, 0);
+        }
+        $i = $i + 1;
+    }
+    $ret_i128_off = $win_off;
+    $total_slots = $slot + $na;
+    $out_bytes = 32 + (($total_slots > 4) ? (($total_slots - 4) * 8) : 0);
+    if ($out_bytes > $xf->max_out_bytes) { $xf->max_out_bytes = $out_bytes; }
+
+    /* Pass 1: stack-spilled args (slot >= 4) */
+    $i = 0;
+    while ($i < $na) {
+        $as = $slot + $i;
+        if ($as >= 4) {
+            $off = 32 + ($as - 4) * 8;
+            $at = $ins->arg_types[$i];
+            $av = $ins->args[$i];
+            if ($at == 2) {
+                x86_emit_mem($xb, 62, iarr_get($lo_map, $av), 4, -1, 1, $off);
+            } else if ($at == 5 || $at == 6) {
+                $tmp = x86_func_new_vreg($xf, 0);
+                x86_emit_mem($xb, 9, $tmp, 5, -1, 1, iarr_get($copy_offs, $i));
+                x86_emit_mem($xb, 4, $tmp, 4, -1, 1, $off);
+            } else {
+                x86_emit_mem($xb, 4, iarr_get($lo_map, $av), 4, -1, 1, $off);
+            }
+        }
+        $i = $i + 1;
+    }
+
+    /* Pass 2a: register args (slot < 4), non-folded first */
+    if ($ins->ty == 5) {
+        x86_emit_mem($xb, 9, 1, 5, -1, 1, $sret_off); /* hidden sret ptr in rcx */
+    }
+    $has_folded = false;
+    $i = 0;
+    while ($i < $na) {
+        $as = $slot + $i;
+        if ($as < 4) {
+            $at = $ins->arg_types[$i];
+            $av = $ins->args[$i];
+            if ($at == 2) {
+                x86_emit_rr($xb, 60, x86_win_xmm_arg_reg($as), iarr_get($lo_map, $av));
+            } else if ($at == 5 || $at == 6) {
+                x86_emit_mem($xb, 9, x86_win_gp_arg_reg($as), 5, -1, 1, iarr_get($copy_offs, $i));
+            } else if (isel_is_const_i32($c, $av) || isel_is_alloca($c, $av)) {
+                $has_folded = true;
+            } else {
+                x86_emit_rr($xb, 1, x86_win_gp_arg_reg($as), iarr_get($lo_map, $av));
+            }
+        }
+        $i = $i + 1;
+    }
+    if ($has_folded) {
+        $i = 0;
+        while ($i < $na) {
+            $as = $slot + $i;
+            if ($as < 4) {
+                $at = $ins->arg_types[$i];
+                if ($at != 2 && $at != 5 && $at != 6) {
+                    $av = $ins->args[$i];
+                    $reg = x86_win_gp_arg_reg($as);
+                    if (isel_is_const_i32($c, $av)) {
+                        x86_emit_ri($xb, 2, $reg, iarr_get($c->def_val, $av));
+                    } else if (isel_is_alloca($c, $av)) {
+                        x86_emit_mem($xb, 9, $reg, 5, -1, 1, iarr_get($c->def_val, $av));
+                    }
+                }
+            }
+            $i = $i + 1;
+        }
+    }
+
+    if ($ins->op == 79) {
+        x86_emit_call_sym($xb, $ins->sym);
+    } else {
+        x86_emit_r($xb, 84, iarr_get($lo_map, $ins->a));
+    }
+
+    if ($ins->dst >= 0 && $ins->ty != 0) {
+        $rty = $ins->ty;
+        if ($rty == 2) {
+            x86_emit_rr($xb, 60, iarr_get($lo_map, $ins->dst), 16);
+        } else if ($rty == 5) {
+            x86_emit_mem($xb, 3, iarr_get($lo_map, $ins->dst), 5, -1, 1, $sret_off);
+            x86_emit_mem($xb, 3, iarr_get($hi_map, $ins->dst), 5, -1, 1, $sret_off + 8);
+        } else if ($rty == 6) {
+            x86_emit_mem($xb, 77, 16, 5, -1, 1, $ret_i128_off);
+            x86_emit_mem($xb, 3, iarr_get($lo_map, $ins->dst), 5, -1, 1, $ret_i128_off);
+            x86_emit_mem($xb, 3, iarr_get($hi_map, $ins->dst), 5, -1, 1, $ret_i128_off + 8);
+        } else if ($rty == 3) {
+            x86_emit_rr($xb, 18, iarr_get($lo_map, $ins->dst), 0);
+        } else {
+            x86_emit_rr($xb, 1, iarr_get($lo_map, $ins->dst), 0);
+        }
+    }
+}
 
 fn isel_emit_call(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void {
+    if (x86_target_is_win64()) {
+        isel_emit_call_win64($xf, $c, $xb, $ins);
+        return;
+    }
     $na = count($ins->args);
     $lo_map = $c->lo_map;
     $hi_map = $c->hi_map;
@@ -1592,7 +1836,11 @@ fn isel_emit_intrinsic(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void
         x86_emit_mem($xb, 3, iarr_get($c->hi_map, $ins->dst), $vals, $off, 1, 8);
     } else if ($op == 76) {
         $dst = iarr_get($c->lo_map, $ins->dst);
-        if ($c->opt_level >= 1) {
+        if (x86_target_is_win64()) {
+            if ($xf->max_out_bytes < 32) { $xf->max_out_bytes = 32; }
+            x86_emit_call_sym($xb, "hp_cleanup_mark_rt");
+            x86_emit_rr($xb, 1, $dst, 0);
+        } else if ($c->opt_level >= 1) {
             $tl = x86_inst_new(90);
             $tl->r1 = $dst;
             $tl->sym = "hp_cleanup_len";
@@ -1603,7 +1851,11 @@ fn isel_emit_intrinsic(X86Func $xf, IselCtx $c, X86Block $xb, IrInst $ins): void
         }
     } else if ($op == 77) {
         $mark = iarr_get($c->lo_map, $ins->a);
-        if ($c->opt_level >= 1) {
+        if (x86_target_is_win64()) {
+            if ($xf->max_out_bytes < 32) { $xf->max_out_bytes = 32; }
+            x86_emit_rr($xb, 1, 1, $mark);
+            x86_emit_call_sym($xb, "hp_cleanup_pop_to_rt");
+        } else if ($c->opt_level >= 1) {
             $cur = x86_func_new_vreg($xf, 0);
             $skip = x86_func_new_label($xf);
             $tl = x86_inst_new(90);
@@ -1958,7 +2210,17 @@ fn isel_emit_cmp_or_conv_fast(IselCtx $c, X86Block $xb, IrInst $ins): void {
 
 fn isel_emit_ret(IselCtx $c, X86Block $xb, IrInst $ins): void {
     if ($ins->a >= 0 && $ins->ty != 0) {
-        if ($ins->ty == 2) {
+        if (x86_target_is_win64() && $ins->ty == 5) {
+            $sr = $c->win_sret_vreg;
+            x86_emit_mem($xb, 4, iarr_get($c->lo_map, $ins->a), $sr, -1, 1, 0);
+            x86_emit_mem($xb, 4, iarr_get($c->hi_map, $ins->a), $sr, -1, 1, 8);
+            x86_emit_rr($xb, 1, 0, $sr);
+        } else if (x86_target_is_win64() && $ins->ty == 6) {
+            $roff = $c->win_ret_i128_off;
+            x86_emit_mem($xb, 4, iarr_get($c->lo_map, $ins->a), 5, -1, 1, $roff);
+            x86_emit_mem($xb, 4, iarr_get($c->hi_map, $ins->a), 5, -1, 1, $roff + 8);
+            x86_emit_mem($xb, 76, 16, 5, -1, 1, $roff);
+        } else if ($ins->ty == 2) {
             x86_emit_rr($xb, 60, 16, iarr_get($c->lo_map, $ins->a));
         } else if ($ins->ty == 5 || $ins->ty == 6) {
             x86_emit_rr($xb, 1, 0, iarr_get($c->lo_map, $ins->a));
@@ -2117,6 +2379,9 @@ fn isel_lower_func(IrFunc $fn, int $opt_level): X86Func {
     $c->num_blocks = $nb;
     $c->cold_div0_lbl = -1;
     $c->cold_mod0_lbl = -1;
+    $c->win_sret_vreg = -1;
+    $c->win_call_base = 0;
+    $c->win_ret_i128_off = 0;
     isel_ctx_ensure_vcap($c, $nv);
     isel_ctx_ensure_bcap($c, $nb);
 
@@ -2166,7 +2431,7 @@ fn isel_lower_func(IrFunc $fn, int $opt_level): X86Func {
     isel_prescan_func($fn, $xf, $c);
 
     if ($nb > 0) {
-        isel_emit_params($fn, $c, $xf->blocks[0]);
+        isel_emit_params($fn, $xf, $c, $xf->blocks[0]);
     }
     $bi = 0;
     while ($bi < $nb) {
@@ -2177,7 +2442,12 @@ fn isel_lower_func(IrFunc $fn, int $opt_level): X86Func {
         $cb = x86_func_new_block($xf, "cold_div0");
         $cb->label_id = $c->cold_div0_lbl;
         $err_sym = isel_ensure_div0_sym();
-        x86_emit_rip($cb, 10, 7, $err_sym, 0);
+        if (x86_target_is_win64()) {
+            if ($xf->max_out_bytes < 32) { $xf->max_out_bytes = 32; }
+            x86_emit_rip($cb, 10, 1, $err_sym, 0);
+        } else {
+            x86_emit_rip($cb, 10, 7, $err_sym, 0);
+        }
         x86_emit_call_sym($cb, "hp_throw_str");
         x86_emit($cb, x86_inst_new(86));
     }
@@ -2185,7 +2455,12 @@ fn isel_lower_func(IrFunc $fn, int $opt_level): X86Func {
         $cb = x86_func_new_block($xf, "cold_mod0");
         $cb->label_id = $c->cold_mod0_lbl;
         $err_sym = isel_ensure_mod0_sym();
-        x86_emit_rip($cb, 10, 7, $err_sym, 0);
+        if (x86_target_is_win64()) {
+            if ($xf->max_out_bytes < 32) { $xf->max_out_bytes = 32; }
+            x86_emit_rip($cb, 10, 1, $err_sym, 0);
+        } else {
+            x86_emit_rip($cb, 10, 7, $err_sym, 0);
+        }
         x86_emit_call_sym($cb, "hp_throw_str");
         x86_emit($cb, x86_inst_new(86));
     }

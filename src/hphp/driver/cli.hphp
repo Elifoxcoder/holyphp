@@ -41,6 +41,7 @@ class CliArgs {
     public string $diag_mode;    // "" | "rich" | "compact" | "quiet" | "json"
     public bool $strict;
     public bool $watch;
+    public string $target;       // "" | "linux" | "windows"
     public string $parse_err;
     public [string] $prog_args;
 
@@ -59,6 +60,7 @@ class CliArgs {
         $this->diag_mode = "";
         $this->strict = false;
         $this->watch = false;
+        $this->target = "";
         $this->parse_err = "";
         $this->prog_args = [];
     }
@@ -550,6 +552,9 @@ fn cli_cmd_doctor(string $compiler_exe): int {
         echo "[WARN] docs index:  not found (run embed-bundle.py or run inside repo)\n";
     }
 
+    if (util_is_windows()) {
+        x86_set_target_win64(true);
+    }
     // Runtime archives
     $rt_dir = backend_find_rt_dir($compiler_exe);
     $rt_names = ["libhphp_std.a", "libhphp_rt_st.a", "libhphp_rt_mt.a", "libhphp_uring.a", "libhphp_sqlite.a"];
@@ -566,33 +571,65 @@ fn cli_cmd_doctor(string $compiler_exe): int {
         $failures = $failures + 1;
     }
 
-    // Linker
-    $ld = backend_find_ld();
-    $ld_res = util_exec_capture(util_shell_quote($ld) . " --version", ".");
-    if (intval($ld_res["code"]) == 0) {
-        echo "[OK]   linker:      " . $ld . " (" . cli_doctor_first_line(strval($ld_res["stdout"])) . ")\n";
-    } else {
-        echo "[FAIL] linker:      " . $ld . " not working (install binutils)\n";
-        $failures = $failures + 1;
-    }
-
-    // libc6-dev CRT objects
-    $crt_files = [
-        "/usr/lib/x86_64-linux-gnu/crt1.o",
-        "/usr/lib/x86_64-linux-gnu/crti.o",
-        "/usr/lib/x86_64-linux-gnu/crtn.o",
-    ];
-    $crt_ok = 0;
-    for ($i = 0; $i < count($crt_files); $i++) {
-        if (file_exists(strval($crt_files[$i]))) {
-            $crt_ok = $crt_ok + 1;
+    // Linker & CRT objects
+    if (x86_target_is_win64()) {
+        $ld = backend_find_win_ld();
+        $ld_is_unix = strlen($ld) > 0 && str_u8_at($ld, 0) == 47;
+        $ld_res = backend_exec_win_ld(util_shell_quote($ld) . " --version", $ld_is_unix);
+        if (intval($ld_res["code"]) == 0) {
+            echo "[OK]   linker:      " . $ld . " (" . cli_doctor_first_line(strval($ld_res["stdout"])) . ")\n";
+        } else {
+            echo "[FAIL] linker:      " . $ld . " not working (install mingw-w64 binutils)\n";
+            $failures = $failures + 1;
         }
-    }
-    if ($crt_ok == 3) {
-        echo "[OK]   libc6-dev:   /usr/lib/x86_64-linux-gnu/crt{1,i,n}.o present\n";
+        $dirs = backend_find_win_crt_dirs($ld);
+        $gccdir = $dirs[0];
+        $crtdir = $dirs[1];
+        $crt_files = [
+            util_path_join($crtdir, "crt2.o"),
+            util_path_join($gccdir, "crtbegin.o"),
+            util_path_join($gccdir, "crtend.o"),
+        ];
+        $crt_ok = 0;
+        for ($i = 0; $i < count($crt_files); $i++) {
+            if (file_exists(strval($crt_files[$i]))) {
+                $crt_ok = $crt_ok + 1;
+            }
+        }
+        if ($crt_ok == 3) {
+            echo "[OK]   mingw-crt:   crt2.o, crtbegin.o, crtend.o present\n";
+        } else {
+            echo "[FAIL] mingw-crt:   missing CRT objects (" . $crt_ok . "/3 found in " . $crtdir . " / " . $gccdir . ")\n";
+            $failures = $failures + 1;
+        }
     } else {
-        echo "[FAIL] libc6-dev:   missing CRT objects (" . $crt_ok . "/3 found; install libc6-dev)\n";
-        $failures = $failures + 1;
+        $ld = backend_find_ld();
+        $ld_res = util_exec_capture(util_shell_quote($ld) . " --version", ".");
+        if (intval($ld_res["code"]) == 0) {
+            echo "[OK]   linker:      " . $ld . " (" . cli_doctor_first_line(strval($ld_res["stdout"])) . ")\n";
+        } else {
+            echo "[FAIL] linker:      " . $ld . " not working (install binutils)\n";
+            $failures = $failures + 1;
+        }
+
+        // libc6-dev CRT objects
+        $crt_files = [
+            "/usr/lib/x86_64-linux-gnu/crt1.o",
+            "/usr/lib/x86_64-linux-gnu/crti.o",
+            "/usr/lib/x86_64-linux-gnu/crtn.o",
+        ];
+        $crt_ok = 0;
+        for ($i = 0; $i < count($crt_files); $i++) {
+            if (file_exists(strval($crt_files[$i]))) {
+                $crt_ok = $crt_ok + 1;
+            }
+        }
+        if ($crt_ok == 3) {
+            echo "[OK]   libc6-dev:   /usr/lib/x86_64-linux-gnu/crt{1,i,n}.o present\n";
+        } else {
+            echo "[FAIL] libc6-dev:   missing CRT objects (" . $crt_ok . "/3 found; install libc6-dev)\n";
+            $failures = $failures + 1;
+        }
     }
 
     // Environment & build cache
@@ -774,7 +811,7 @@ fn cli_find_compiler(string $argv0): string {
     if ($rp !== false && strlen(strval($rp)) > 0) {
         return strval($rp);
     }
-    if (str_contains($argv0, "/")) {
+    if (str_contains($argv0, "/") || str_contains($argv0, "\\")) {
         $rp2 = realpath($argv0);
         if ($rp2 !== false) {
             return strval($rp2);
@@ -783,7 +820,8 @@ fn cli_find_compiler(string $argv0): string {
     }
     $path_env = getenv("PATH");
     if (strlen($path_env) > 0) {
-        $dirs = explode(":", $path_env);
+        $sep = util_is_windows() ? ";" : ":";
+        $dirs = explode($sep, $path_env);
         $nd = count($dirs);
         for ($i = 0; $i < $nd; $i++) {
             $d = strval($dirs[$i]);
@@ -811,9 +849,21 @@ fn cli_work_dir(): string {
         cache_mkdir_p($d);
         return $d;
     }
+    $local = getenv("LOCALAPPDATA");
+    if (strlen($local) > 0) {
+        $d = util_path_join($local, ".hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
     $home = getenv("HOME");
     if (strlen($home) > 0) {
         $d = util_path_join($home, ".hphp");
+        cache_mkdir_p($d);
+        return $d;
+    }
+    $uprof = getenv("USERPROFILE");
+    if (strlen($uprof) > 0) {
+        $d = util_path_join($uprof, ".hphp");
         cache_mkdir_p($d);
         return $d;
     }
@@ -883,11 +933,12 @@ fn cli_opt_level(bool $dev, int $override): int {
 
 fn cli_cache_mode(bool $dev, int $opt_level, bool $gui, string $rt_dir): string {
     $opt_env = getenv("HPHP_OPT");
-    $ld_env = getenv("HPHP_LD");
-    $ld_extra = getenv("HPHP_LD_EXTRA");
+    $ld_env = x86_target_is_win64() ? getenv("HPHP_WIN_LD") : getenv("HPHP_LD");
+    $ld_extra = x86_target_is_win64() ? "" : getenv("HPHP_LD_EXTRA");
     $rt_hash = cache_rt_hash($rt_dir);
     $kind = $dev ? "dev" : "opt";
-    return $kind . "|O=" . $opt_level . "|gui=" . ($gui ? "1" : "0") . "|optenv=" . $opt_env . "|ld=" . $ld_env . "|ldx=" . $ld_extra . "|rt=" . $rt_hash;
+    $tgt = x86_target_is_win64() ? "win64" : "linux";
+    return $kind . "|tgt=" . $tgt . "|O=" . $opt_level . "|gui=" . ($gui ? "1" : "0") . "|optenv=" . $opt_env . "|ld=" . $ld_env . "|ldx=" . $ld_extra . "|rt=" . $rt_hash;
 }
 
 fn cli_resolve_exepath(string $file, string $outname): string {
@@ -901,6 +952,9 @@ fn cli_resolve_exepath(string $file, string $outname): string {
     $stem = util_path_stem($file);
     if (strlen($stem) == 0) {
         $stem = "prog";
+    }
+    if (x86_target_is_win64() && !str_ends_with(strtolower($stem), ".exe")) {
+        $stem = $stem . ".exe";
     }
     $dir = util_path_dirname($file);
     if ($dir === "." || strlen($dir) == 0) {
@@ -933,6 +987,16 @@ fn cli_cpu_limit_prefix(): string {
 fn cli_spawn_wait(string $exepath, [string] $prog_args): int {
     if (!file_exists($exepath)) {
         return 127;
+    }
+    if (util_is_windows()) {
+        $wsb = sb_new();
+        sb_put($wsb, util_shell_quote($exepath));
+        $wna = count($prog_args);
+        for ($i = 0; $i < $wna; $i++) {
+            sb_put($wsb, " ");
+            sb_put($wsb, util_shell_quote($prog_args[$i]));
+        }
+        return util_exec_inherit(sb_take_safe($wsb), ".");
     }
     $sb = sb_new();
     $prefix = cli_cpu_limit_prefix();
@@ -1239,6 +1303,24 @@ fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string]
     if ($a === "--time") { $ca->show_time = true; return 1; }
     if ($a === "--strict") { $ca->strict = true; return 1; }
     if ($a === "--watch") { $ca->watch = true; return 1; }
+    if (str_starts_with($a, "--target=")) {
+        $val = substr($a, 9, strlen($a) - 9);
+        if ($val === "windows" || $val === "win64" || $val === "linux") {
+            $ca->target = $val;
+        } else {
+            $ca->parse_err = "unknown --target value '" . $val . "' (expected linux or windows)";
+        }
+        return 1;
+    }
+    if ($a === "--target" && $idx + 1 < $arg_count) {
+        $val = $arg_list[$idx + 1];
+        if ($val === "windows" || $val === "win64" || $val === "linux") {
+            $ca->target = $val;
+        } else {
+            $ca->parse_err = "unknown --target value '" . $val . "' (expected linux or windows)";
+        }
+        return 2;
+    }
     if ($a === "--asm" && $ca->cmd === "emit") { $ca->emit_asm = true; $ca->emit_obj = false; return 1; }
     if ($a === "--obj" && $ca->cmd === "emit") { $ca->emit_obj = true; $ca->emit_asm = false; return 1; }
     if (str_starts_with($a, "--emit=")) {
@@ -1435,11 +1517,7 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTiming
     $keep_bin = strlen(getenv("HPHP_KEEP_BIN")) > 0;
     $use_cache = !$ca->no_cache && !cache_is_disabled();
 
-    $rt_env = getenv("HPHP_RT_DIR");
-    $rt_dir = $rt_env;
-    if (strlen($rt_dir) == 0) {
-        $rt_dir = backend_find_rt_dir($argv0);
-    }
+    $rt_dir = backend_find_rt_dir($argv0);
     $mode = cli_cache_mode($dev, $opt_level, $ca->gui, $rt_dir);
     $ckey = cache_key(load_last_files(), $mode);
     $exepath = cli_resolve_exepath($ca->file, $ca->outname);
@@ -1495,7 +1573,7 @@ fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTiming
     $bdir = util_path_join($wd, "b_" . $tag);
     cache_mkdir_p($bdir);
     $obj_path = util_path_join($bdir, "prog.o");
-    $tmp_exe = util_path_join($bdir, "prog.out");
+    $tmp_exe = util_path_join($bdir, x86_target_is_win64() ? "prog.exe" : "prog.out");
     $keep_obj = strlen(getenv("HPHP_KEEP_C")) > 0 || strlen(getenv("HPHP_KEEP_OBJ")) > 0;
 
     $t3 = hrtime(true);
@@ -1613,6 +1691,17 @@ fn cli_main(int $arg_count, [string] $arg_list): int {
     if (strlen($ca->parse_err) > 0) {
         util_eprintln("hphp: " . $ca->parse_err);
         return 1;
+    }
+    $eff_tgt = $ca->target;
+    if (strlen($eff_tgt) == 0) {
+        $eff_tgt = getenv("HPHP_TARGET");
+    }
+    if ($eff_tgt === "windows" || $eff_tgt === "win64") {
+        x86_set_target_win64(true);
+    } else if ($eff_tgt === "linux") {
+        x86_set_target_win64(false);
+    } else if (util_is_windows()) {
+        x86_set_target_win64(true);
     }
     if (strlen($ca->file) == 0) {
         $def_entry = proj_default_entry();

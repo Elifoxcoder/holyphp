@@ -3835,8 +3835,8 @@ fn lower_php_constant(LowerCtx $c, string $name): LowerVal {
     if ($name === "PHP_ROUND_HALF_DOWN") { return lower_val(lower_emit_const_i64($c, 1), ir_ty_i64()); }
     if ($name === "PHP_ROUND_HALF_EVEN") { return lower_val(lower_emit_const_i64($c, 2), ir_ty_i64()); }
     if ($name === "PHP_ROUND_HALF_ODD") { return lower_val(lower_emit_const_i64($c, 3), ir_ty_i64()); }
-    if ($name === "PHP_OS") { return lower_val(lower_emit_const_str($c, "Windows"), ir_ty_ptr()); }
-    if ($name === "PHP_EOL") { return lower_val(lower_emit_const_str($c, "\r\n"), ir_ty_ptr()); }
+    if ($name === "PHP_OS") { return lower_val(lower_emit_const_str($c, x86_target_is_win64() ? "Windows" : "Linux"), ir_ty_ptr()); }
+    if ($name === "PHP_EOL") { return lower_val(lower_emit_const_str($c, x86_target_is_win64() ? "\r\n" : "\n"), ir_ty_ptr()); }
     if ($name === "PHP_VERSION") { return lower_val(lower_emit_call($c, ir_ty_hval(), "hpbi_phpversion", [], []), ir_ty_hval()); }
     if ($name === "PHP_SAPI") { return lower_val(lower_emit_call($c, ir_ty_hval(), "hpbi_php_sapi_name", [], []), ir_ty_hval()); }
     if ($name === "PHP_UNAME") { return lower_val(lower_emit_call($c, ir_ty_hval(), "hpbi_php_uname", [], []), ir_ty_hval()); }

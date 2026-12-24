@@ -2293,7 +2293,11 @@ hval hpbi_filesize(hval path) {
 hval hpbi_rmdir(hval path) { RETB(rmdir(hp_val_to_str(path)->data) == 0); }
 hval hpbi_unlink(hval path) { RETB(remove(hp_val_to_str(path)->data) == 0); }
 hval hpbi_rename(hval from, hval to) {
+#if defined(_WIN32)
+    RETB(MoveFileExA(hp_val_to_str(from)->data, hp_val_to_str(to)->data, MOVEFILE_REPLACE_EXISTING) != 0);
+#else
     RETB(rename(hp_val_to_str(from)->data, hp_val_to_str(to)->data) == 0);
+#endif
 }
 hval hpbi_copy(hval from, hval to) {
     FILE *a = fopen(hp_val_to_str(from)->data, "rb");
@@ -2326,35 +2330,55 @@ typedef struct {
 } HpFileBuf;
 static FILE *g_files[HP_MAX_FILES];
 static bool g_file_open[HP_MAX_FILES];
+static bool g_file_no_close[HP_MAX_FILES];
 static HpFileBuf g_fbuf[HP_MAX_FILES];
 
 hval hpbi_fopen(hval path, hval mode) {
     hstr *p = hp_std_as_str(path), *m = hp_std_as_str(mode);
-    FILE *f = fopen(p->data, m->data);
+    bool no_close = false;
+    FILE *f = NULL;
+#if defined(_WIN32)
+    if (strcmp(p->data, "/dev/stderr") == 0 || strcmp(p->data, "php://stderr") == 0) {
+        f = stderr; no_close = true;
+    } else if (strcmp(p->data, "/dev/stdout") == 0 || strcmp(p->data, "php://stdout") == 0) {
+        f = stdout; no_close = true;
+    } else if (strcmp(p->data, "/dev/stdin") == 0 || strcmp(p->data, "php://stdin") == 0) {
+        f = stdin; no_close = true;
+    } else {
+        f = fopen(p->data, m->data);
+    }
+#else
+    f = fopen(p->data, m->data);
+#endif
     if (!f) RETB(false);
     for (int i = 1; i < HP_MAX_FILES; i++) {
         if (!g_file_open[i]) {
-            bool unbuf = false;
+            bool unbuf = no_close;
 #if defined(_WIN32)
-            int fd = _fileno(f);
-            if (fd >= 0) {
-                if (_isatty(fd)) unbuf = true;
-                else {
-                    HANDLE h = (HANDLE)_get_osfhandle(fd);
-                    if (h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK)
-                        unbuf = true;
+            if (!no_close) {
+                int fd = _fileno(f);
+                if (fd >= 0) {
+                    if (_isatty(fd)) unbuf = true;
+                    else {
+                        HANDLE h = (HANDLE)_get_osfhandle(fd);
+                        if (h == INVALID_HANDLE_VALUE || GetFileType(h) != FILE_TYPE_DISK)
+                            unbuf = true;
+                    }
                 }
             }
 #else
-            int fd = fileno(f);
-            if (fd >= 0) {
-                struct stat st;
-                if (isatty(fd) || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
-                    unbuf = true;
+            if (!no_close) {
+                int fd = fileno(f);
+                if (fd >= 0) {
+                    struct stat st;
+                    if (isatty(fd) || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode))
+                        unbuf = true;
+                }
             }
 #endif
             g_files[i] = f;
             g_file_open[i] = true;
+            g_file_no_close[i] = no_close;
             g_fbuf[i].buf = NULL;
             g_fbuf[i].pos = 0;
             g_fbuf[i].end = 0;
@@ -2363,7 +2387,7 @@ hval hpbi_fopen(hval path, hval mode) {
             RETI(i);
         }
     }
-    fclose(f);
+    if (!no_close) fclose(f);
     RETB(false);
 }
 static inline bool file_ok(hval fh) {
@@ -2628,7 +2652,8 @@ hval hpbi_fclose(hval fh) {
     fb->pos = fb->end = 0;
     fb->eof = false;
     fb->unbuffered = false;
-    fclose(g_files[fh.u.i]);
+    if (!g_file_no_close[fh.u.i]) fclose(g_files[fh.u.i]);
+    g_file_no_close[fh.u.i] = false;
     g_file_open[fh.u.i] = false;
     g_files[fh.u.i] = NULL;
     RETB(true);
@@ -2745,8 +2770,12 @@ static int hp_process_start(const char *command, const char *cwd) {
     CloseHandle(child_out); child_out = NULL;
     CloseHandle(child_err); child_err = NULL;
     if (!ok) goto win_fail;
-    CloseHandle(pi.hThread);
+    if (pi.hThread) CloseHandle(pi.hThread);
     p->process = pi.hProcess;
+    if (!p->process) {
+        p->exited = true;
+        p->exit_code = 0;
+    }
 #else
     int in_pipe[2] = {-1,-1}, out_pipe[2] = {-1,-1}, err_pipe[2] = {-1,-1};
     if (pipe(in_pipe) || pipe(out_pipe) || pipe(err_pipe)) goto posix_fail;
@@ -2795,11 +2824,18 @@ static bool hp_process_poll(HpProcess *p) {
     if (!p) return false;
     if (p->exited) return false;
 #if defined(_WIN32)
+    if (!p->process) {
+        p->exit_code = 0;
+        p->exited = true;
+        return false;
+    }
     DWORD wait = WaitForSingleObject(p->process, 0);
     if (wait == WAIT_OBJECT_0) {
         DWORD code = 1;
         GetExitCodeProcess(p->process, &code);
         p->exit_code = (int)code; p->exited = true;
+    } else if (wait == WAIT_FAILED) {
+        p->exit_code = 0; p->exited = true;
     }
 #else
     int status = 0;
@@ -2895,7 +2931,8 @@ hval hpbi_proc_close(hval handle) {
     if (!p) RETI(0);
     if (!p->exited) (void)hpbi_proc_kill(handle);
 #if defined(_WIN32)
-    CloseHandle(p->process); CloseHandle(p->input);
+    if (p->process) CloseHandle(p->process);
+    CloseHandle(p->input);
     CloseHandle(p->output); CloseHandle(p->error);
 #else
     close(p->input); close(p->output); close(p->error);
@@ -3931,7 +3968,13 @@ hval hpbi_realpath(hval path) {
     hstr *p = hp_val_to_str(path);
 #if defined(_WIN32)
     char out[MAX_PATH];
+    if (strcmp(p->data, "/proc/self/exe") == 0) {
+        DWORD n = GetModuleFileNameA(NULL, out, sizeof out);
+        if (n == 0 || n >= sizeof out) RETB(false);
+        RETS(hp_str_new(out, n));
+    }
     if (!_fullpath(out, p->data, sizeof out)) RETB(false);
+    if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES) RETB(false);
     RETS(hp_str_cstr(out));
 #else
     char out[4096];
