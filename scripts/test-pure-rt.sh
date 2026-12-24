@@ -51,6 +51,69 @@ check_match "hello" "$root/tests/positive/hello.hphp"
 check_match "concat_many" "$root/tests/positive/concat_many.hphp"
 check_match "if_else_scalar_locals" "$root/tests/positive/if_else_scalar_locals.hphp"
 check_match "string_index_compare" "$root/tests/positive/string_index_compare.hphp"
+check_match "borrow_new_object" "$root/tests/positive/borrow_new_object.hphp"
+check_match "contracts_flow_and_methods" "$root/tests/positive/contracts_flow_and_methods.hphp"
+check_match "nullable" "$root/tests/positive/nullable.hphp"
+
+# Pure-rt OOP test: class constructor, fields, method dispatch.
+cat > "$tmp/pure_oop.hphp" <<'PHP'
+<?php
+class Point {
+    public int $x;
+    public int $y;
+    public function __construct(int $x, int $y) {
+        $this->x = $x;
+        $this->y = $y;
+    }
+    public function dist_sq(): int {
+        return $this->x * $this->x + $this->y * $this->y;
+    }
+}
+$p = new Point(3, 4);
+println($p->dist_sq());
+$p->x = 5;
+println($p->x . "," . $p->y);
+PHP
+check_match "pure_oop" "$tmp/pure_oop.hphp"
+
+# Pure-rt arrays & maps test: literal, push, index read/write, count, map literal.
+cat > "$tmp/pure_arrays.hphp" <<'PHP'
+<?php
+$a = [10, 20, 30];
+$a[] = 40;
+$a[1] = 25;
+println(count($a));
+println($a[0] + $a[1] + $a[2] + $a[3]);
+$m = ["a" => 1, "b" => 2];
+$m["c"] = 3;
+println(count($m));
+println($m["a"] + $m["b"] + $m["c"]);
+PHP
+check_match "pure_arrays" "$tmp/pure_arrays.hphp"
+
+# Pure-rt core string builtins test.
+cat > "$tmp/pure_strings.hphp" <<'PHP'
+<?php
+$s = "  Hello, HolyPHP!  ";
+$t = trim($s);
+println($t);
+println(strtolower($t));
+println(strtoupper($t));
+println(substr($t, 7, 7));
+println(substr($t, -8));
+println(substr($t, 0, -1));
+println(strpos($t, "Holy"));
+if (strpos($t, "missing") === false) { println("no-pos"); }
+if (str_contains($t, "HolyPHP")) { println("contains"); }
+if (str_starts_with($t, "Hello")) { println("starts"); }
+if (str_ends_with($t, "!")) { println("ends"); }
+println(intval("  -42xyz"));
+$acc = "a";
+$acc .= "b";
+$acc .= "c";
+println($acc);
+PHP
+check_match "pure_strings" "$tmp/pure_strings.hphp"
 
 # Pure-rt dynamic mixed ops + core builtins (hval_pack 16-byte returns).
 cat > "$tmp/pure_dyn.hphp" <<'PHP'
