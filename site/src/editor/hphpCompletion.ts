@@ -1,7 +1,7 @@
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { snippetCompletion } from '@codemirror/autocomplete';
 import builtinsRaw from '@/generated/builtins.json';
-import packagesRaw from '@/generated/packages.json';
+import packagesRaw from '@/generated/packages-summary.json';
 import { HPHP_KEYWORDS, HPHP_TYPES } from './hphpLanguage';
 
 export interface BuiltinMeta {
@@ -10,6 +10,8 @@ export interface BuiltinMeta {
   desc: string;
   params: Array<{ name: string; type: string; description: string; optional: boolean }>;
   returns: string;
+  returnType?: string;
+  isConstant?: boolean;
   unsafe: boolean;
   category: string;
 }

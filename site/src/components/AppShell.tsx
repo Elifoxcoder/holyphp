@@ -6,7 +6,7 @@ import {
 import { appStore, ACHIEVEMENTS, computeXP } from '@/lib/appStore';
 import { useAppState } from '@/lib/useAppState';
 import builtinsRaw from '@/generated/builtins.json';
-import packagesRaw from '@/generated/packages.json';
+import packagesRaw from '@/generated/packages-summary.json';
 
 interface SearchEntry {
   title: string;

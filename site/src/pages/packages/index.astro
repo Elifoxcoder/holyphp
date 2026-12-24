@@ -2,22 +2,8 @@
 import BaseLayout from '@/layouts/BaseLayout.astro';
 import PackagesCatalog from '@/islands/PackagesCatalog';
 import { LESSON_SEARCH_LINKS } from '@/content/lessons';
-import packages from '@/generated/packages.json';
-
-const rows = packages.map((p) => ({
-  name: p.name,
-  version: p.version,
-  description: p.description,
-  source: p.source as 'core' | 'official' | 'community',
-  category: p.category,
-  symbolCount: p.symbolCount,
-  symbolsText: [
-    ...p.api.classes.flatMap((c: any) => [c.name, ...c.methods.map((m: any) => m.name)]),
-    ...p.api.functions.map((f: any) => f.name),
-    ...p.api.enums.map((e: any) => e.name),
-  ].join(' ').toLowerCase(),
-}));
+import packagesSummary from '@/generated/packages-summary.json';
 ---
-<BaseLayout title={`Packages (${packages.length}) — HolyPHP Registry`} active="packages" lessonLinks={LESSON_SEARCH_LINKS}>
-  <PackagesCatalog client:load packages={rows} />
+<BaseLayout title={`Packages (${packagesSummary.length}) — HolyPHP Registry`} active="packages" lessonLinks={LESSON_SEARCH_LINKS}>
+  <PackagesCatalog client:load packages={packagesSummary as any} />
 </BaseLayout>

@@ -5,6 +5,8 @@ interface BuiltinRow {
   name: string;
   sig: string;
   desc: string;
+  returnType?: string;
+  isConstant?: boolean;
   category: string;
   unsafe: boolean;
 }
@@ -20,6 +22,29 @@ export default function BuiltinsCatalog({ builtins }: { builtins: BuiltinRow[] }
     for (const b of builtins) counts.set(b.category, (counts.get(b.category) || 0) + 1);
     return [...counts.entries()].sort((a, b) => a[0].localeCompare(b[0]));
   }, [builtins]);
+
+  // Read initial ?category= and ?q= from URL so sidebar links deep-link cleanly
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const urlCat = params.get('category');
+    const urlQ = params.get('q');
+    if (urlCat && categories.some(([c]) => c === urlCat)) {
+      setCat(urlCat);
+    }
+    if (urlQ) {
+      setQuery(urlQ);
+    }
+  }, [categories]);
+
+  function selectCategory(nextCat: string) {
+    setCat(nextCat);
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (nextCat === 'All') url.searchParams.delete('category');
+    else url.searchParams.set('category', nextCat);
+    window.history.replaceState({}, '', url.toString());
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -55,7 +80,7 @@ export default function BuiltinsCatalog({ builtins }: { builtins: BuiltinRow[] }
         </div>
         <button
           type="button"
-          onClick={() => setCat('All')}
+          onClick={() => selectCategory('All')}
           className="flex w-full items-center justify-between px-2.5 py-1.5 rounded text-xs cursor-pointer"
           style={{ background: cat === 'All' ? 'var(--accent-soft)' : 'transparent', color: cat === 'All' ? 'var(--accent)' : 'var(--secondary)' }}
         >
@@ -66,7 +91,7 @@ export default function BuiltinsCatalog({ builtins }: { builtins: BuiltinRow[] }
           <button
             key={name}
             type="button"
-            onClick={() => setCat(name)}
+            onClick={() => selectCategory(name)}
             className="flex w-full items-center justify-between px-2.5 py-1.5 rounded text-xs cursor-pointer"
             style={{ background: cat === name ? 'var(--accent-soft)' : 'transparent', color: cat === name ? 'var(--accent)' : 'var(--secondary)' }}
           >
@@ -80,6 +105,9 @@ export default function BuiltinsCatalog({ builtins }: { builtins: BuiltinRow[] }
         <div className="flex flex-wrap items-end justify-between gap-4 mb-5">
           <div>
             <h1 className="text-3xl font-bold m-0">Built-in functions</h1>
+            <p className="text-sm mt-1 mb-0" style={{ color: 'var(--secondary)' }}>
+              {cat === 'All' ? 'Full runtime reference with parameters, return values, notes, and runnable examples.' : `Showing category: ${cat}`}
+            </p>
           </div>
           <span className="font-code text-xs tabular-nums" style={{ color: 'var(--muted)' }}>
             {filtered.length} / {builtins.length}
@@ -126,19 +154,36 @@ export default function BuiltinsCatalog({ builtins }: { builtins: BuiltinRow[] }
               <a
                 key={b.name}
                 href={`/reference/builtins/${b.name}/`}
-                className="grid sm:grid-cols-[minmax(220px,42%)_1fr] gap-2 sm:gap-5 px-4 py-3 no-underline transition-colors hover:bg-[var(--hover)]"
+                className="grid sm:grid-cols-[minmax(240px,46%)_1fr] gap-2 sm:gap-5 px-4 py-3 no-underline transition-colors hover:bg-[var(--hover)]"
                 style={{ borderColor: 'var(--border)' }}
               >
-                <div className="font-code text-[13px] break-words flex items-baseline gap-2 flex-wrap">
-                  <span className="font-semibold" style={{ color: 'var(--syntax-function)' }}>{b.name}()</span>
-                  {b.unsafe && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded border" style={{ borderColor: 'color-mix(in srgb, var(--error) 45%, transparent)', color: 'var(--error)' }}>
-                      unsafe
+                <div className="min-w-0">
+                  <div className="font-code text-[13px] flex items-center gap-2 flex-wrap">
+                    <span className="font-semibold" style={{ color: 'var(--syntax-function)' }}>
+                      {b.name}{b.isConstant ? '' : '()'}
                     </span>
-                  )}
+                    {b.returnType && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded border" style={{ borderColor: 'var(--border)', color: 'var(--syntax-type)' }}>
+                        {b.returnType}
+                      </span>
+                    )}
+                    {b.isConstant && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded border" style={{ borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)', color: 'var(--accent)' }}>
+                        const
+                      </span>
+                    )}
+                    {b.unsafe && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded border" style={{ borderColor: 'color-mix(in srgb, var(--error) 45%, transparent)', color: 'var(--error)' }}>
+                        unsafe
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-code text-[11px] mt-0.5 truncate" style={{ color: 'var(--muted)' }}>
+                    {b.sig}
+                  </div>
                 </div>
-                <div className="text-xs leading-relaxed" style={{ color: 'var(--secondary)' }}>
-                  {b.desc}
+                <div className="text-xs leading-relaxed flex flex-col justify-center" style={{ color: 'var(--secondary)' }}>
+                  <span>{b.desc}</span>
                 </div>
               </a>
             ))

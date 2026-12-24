@@ -349,9 +349,15 @@ export function resolveHoverAt(
     }
   }
 
-  // 4. Builtin function
+  // 4. Builtin function or constant
   const builtin = BUILTIN_MAP.get(word);
   if (builtin) {
+    const retText = builtin.returns ? builtin.returns.slice(0, 140) + (builtin.returns.length > 140 ? '…' : '') : '';
+    const detail = retText
+      ? `Returns${builtin.returnType ? ` (${builtin.returnType})` : ''}: ${retText}`
+      : builtin.returnType
+      ? `Returns: ${builtin.returnType}`
+      : undefined;
     return {
       from,
       to,
@@ -360,6 +366,7 @@ export function resolveHoverAt(
         title: builtin.name,
         signature: builtin.sig,
         description: builtin.desc || 'Built-in HolyPHP function.',
+        detail,
         docHref: `/reference/builtins/${builtin.name}/`,
       },
     };
