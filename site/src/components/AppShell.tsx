@@ -179,7 +179,7 @@ export default function AppShell({ active = 'home', slim = false, lessonLinks = 
                 className="hidden sm:inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-code border"
                 style={{ background: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--muted)' }}
               >
-                v2.4.0
+                v2.5.0
               </span>
             </a>
 

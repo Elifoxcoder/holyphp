@@ -224,8 +224,8 @@ export const BUILTIN_GUIDES = {
     examples: [
       {
         title: 'Prefix, middle, and negative tail slicing',
-        code: `<?php\n$s = "HolyPHP 2.4";\necho substr($s, 0, 7);\necho substr($s, 8);\necho substr($s, -3);`,
-        output: 'HolyPHP\n2.4\n2.4',
+        code: `<?php\n$s = "HolyPHP 2.5";\necho substr($s, 0, 7);\necho substr($s, 8);\necho substr($s, -3);`,
+        output: 'HolyPHP\n2.5\n2.5',
         runnable: true,
       },
       {
@@ -419,8 +419,8 @@ export const BUILTIN_GUIDES = {
       },
       {
         title: 'Trimming tabs and newlines',
-        code: `<?php\n$line = "\\tHolyPHP 2.4\\r\\n";\necho trim($line);`,
-        output: 'HolyPHP 2.4',
+        code: `<?php\n$line = "\\tHolyPHP 2.5\\r\\n";\necho trim($line);`,
+        output: 'HolyPHP 2.5',
         runnable: true,
       },
     ],
@@ -1154,8 +1154,8 @@ export const BUILTIN_GUIDES = {
     examples: [
       {
         title: 'Encoding an associative map',
-        code: `<?php\n$data = ["name" => "HolyPHP", "version" => "2.4.0", "ok" => true];\necho json_encode($data);`,
-        output: '{"name":"HolyPHP","version":"2.4.0","ok":true}',
+        code: `<?php\n$data = ["name" => "HolyPHP", "version" => "2.5.0", "ok" => true];\necho json_encode($data);`,
+        output: '{"name":"HolyPHP","version":"2.5.0","ok":true}',
         runnable: true,
       },
       {
@@ -1278,8 +1278,8 @@ export const BUILTIN_GUIDES = {
     examples: [
       {
         title: 'Capturing a version number',
-        code: `<?php\n$m = [];\nif (preg_match("/v([0-9]+\\.[0-9]+)/", "HolyPHP v2.4.0", $m) === 1) {\n    echo $m[1];\n}`,
-        output: '2.4',
+        code: `<?php\n$m = [];\nif (preg_match("/v([0-9]+\\.[0-9]+)/", "HolyPHP v2.5.0", $m) === 1) {\n    echo $m[1];\n}`,
+        output: '2.5',
         runnable: true,
       },
     ],

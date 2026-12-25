@@ -40,7 +40,7 @@ const PRESETS: Record<string, { label: string; files: Record<string, string> }> 
   json: {
     label: 'JSON Output',
     files: {
-      'main.hphp': `$data = ["language" => "HolyPHP", "version" => "2.4.0", "compiled" => true];\necho json_encode($data, JSON_PRETTY_PRINT) . "\\n";\n`,
+      'main.hphp': `$data = ["language" => "HolyPHP", "version" => "2.5.0", "compiled" => true];\necho json_encode($data, JSON_PRETTY_PRINT) . "\\n";\n`,
     },
   },
   colors: {
@@ -115,7 +115,7 @@ export default function PlaygroundIDE() {
   const [connectedLearn, setConnectedLearn] = useState(false);
 
   const [bottomTab, setBottomTab] = useState<'terminal' | 'problems'>('terminal');
-  const [termText, setTermText] = useState('Ready. Press Ctrl/⌘+Enter or Run to execute on the HolyPHP 2.4.0 compiler.');
+  const [termText, setTermText] = useState('Ready. Press Ctrl/⌘+Enter or Run to execute on the HolyPHP 2.5.0 compiler.');
   const [termErr, setTermErr] = useState(false);
   const [running, setRunning] = useState(false);
   const [authGateMsg, setAuthGateMsg] = useState('');
@@ -769,7 +769,7 @@ export default function PlaygroundIDE() {
           <span className="w-1.5 h-1.5 rounded-full" style={{ background: running ? 'var(--warning)' : 'var(--accent)' }} />
           {running ? 'Running' : vimMode ? 'Vim' : 'Ready'}
         </span>
-        <span className="hidden sm:inline">HolyPHP 2.4.0 · Spaces: 4 · UTF-8</span>
+        <span className="hidden sm:inline">HolyPHP 2.5.0 · Spaces: 4 · UTF-8</span>
         <span className="tabular-nums">Ln {cursor.line}, Col {cursor.col}</span>
       </div>
     </div>

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Deep documentation data extractor for HolyPHP 2.4.0 (hphp.ch).
+ * Deep documentation data extractor for HolyPHP 2.5.0 (hphp.ch).
  * Reads ONLY raw repository sources + curated guides:
  *   - packages/extension/hphp/data/builtins.json (595 builtins)
  *   - site/scripts/builtin-guides.mjs (curated deep docs for everyday builtins)
@@ -1519,7 +1519,7 @@ const benchmarks = {
     sourceUrl: 'https://github.com/arjaythedev/twelve-dollar-server-challenge/pull/640',
     rows: [
       { lang: 'Rust', vus: 310000, cpuPerReq: null, note: 'Top official leaderboard entry', highlight: false },
-      { lang: 'HolyPHP 2.4.0', vus: 304000, cpuPerReq: 25, note: 'PR #640 · direct io_uring + SQLite WAL (42/42 checks)', highlight: true },
+      { lang: 'HolyPHP 2.5.0', vus: 304000, cpuPerReq: 25, note: 'PR #640 · direct io_uring + SQLite WAL (42/42 checks)', highlight: true },
       { lang: 'C', vus: 290000, cpuPerReq: null, note: 'Official leaderboard entry', highlight: false },
       { lang: 'C#', vus: 280000, cpuPerReq: null, note: 'Official leaderboard entry', highlight: false },
       { lang: 'Swift', vus: 280000, cpuPerReq: null, note: 'Official leaderboard entry', highlight: false },
