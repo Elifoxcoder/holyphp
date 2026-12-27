@@ -3202,6 +3202,16 @@ fn lower_builtin_syscall(LowerCtx $c, string $name, array $args, AstType $ret): 
         $dst = lower_emit_bin($c, ir_op_hval_pack(), ir_ty_hval(), $tv->vreg, $vv->vreg);
         return lower_val($dst, ir_ty_hval());
     }
+    if ($name === "hval_tag" && $na == 1) {
+        $hv = lower_expr($c, $args[0]);
+        $dst = lower_emit_hval_tag($c, $hv->vreg);
+        return lower_val($dst, ir_ty_i64());
+    }
+    if ($name === "hval_val" && $na == 1) {
+        $hv = lower_expr($c, $args[0]);
+        $dst = lower_emit_unbox($c, ir_ty_i64(), $hv->vreg);
+        return lower_val($dst, ir_ty_i64());
+    }
     if ($name === "call_clo_fn" && $na == 2) {
         global $g_lower_cur_fn;
         $fv = lower_emit_to_type($c, $args[0], ast_ty_int());

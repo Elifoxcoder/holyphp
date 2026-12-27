@@ -24,12 +24,16 @@ class LinuxSys {
     public const int MPROTECT      = 10;
     public const int MUNMAP        = 11;
     public const int MREMAP        = 25;
+    public const int NANOSLEEP     = 35;
     public const int GETPID        = 39;
     public const int EXIT          = 60;
+    public const int GETCWD        = 79;
     public const int CLOCK_GETTIME = 228;
     public const int EXIT_GROUP    = 231;
     public const int OPENAT        = 257;
     public const int UNLINKAT      = 263;
+    public const int RENAMEAT      = 264;
+    public const int FACCESSAT     = 269;
     public const int GETRANDOM     = 318;
 }
 
@@ -56,6 +60,11 @@ class LinuxFlags {
     public const int SEEK_SET             = 0;
     public const int SEEK_CUR             = 1;
     public const int SEEK_END             = 2;
+    // faccessat modes
+    public const int F_OK                 = 0;
+    public const int X_OK                 = 1;
+    public const int W_OK                 = 2;
+    public const int R_OK                 = 4;
     // standard fds
     public const int STDIN                = 0;
     public const int STDOUT               = 1;
@@ -164,6 +173,41 @@ fn sys_clock_gettime(int $clk, int $ts): int {
 fn sys_unlinkat(int $dirfd, int $path, int $flags): int {
     $r = 0;
     unsafe { $r = linux_syscall3(LinuxSys::UNLINKAT, $dirfd, $path, $flags); }
+    return $r;
+}
+
+// nanosleep(req, rem) -> 0 | -errno
+fn sys_nanosleep(int $req, int $rem): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::NANOSLEEP, $req, $rem); }
+    return $r;
+}
+
+// getcwd(buf, size) -> bytes written (incl. NUL) | -errno
+fn sys_getcwd(int $buf, int $size): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::GETCWD, $buf, $size); }
+    return $r;
+}
+
+// renameat(olddirfd, oldpath, newdirfd, newpath) -> 0 | -errno
+fn sys_renameat(int $olddirfd, int $oldpath, int $newdirfd, int $newpath): int {
+    $r = 0;
+    unsafe { $r = linux_syscall4(LinuxSys::RENAMEAT, $olddirfd, $oldpath, $newdirfd, $newpath); }
+    return $r;
+}
+
+// faccessat(dirfd, path, mode, flags) -> 0 | -errno
+fn sys_faccessat(int $dirfd, int $path, int $mode, int $flags): int {
+    $r = 0;
+    unsafe { $r = linux_syscall4(LinuxSys::FACCESSAT, $dirfd, $path, $mode, $flags); }
+    return $r;
+}
+
+// getrandom(buf, len, flags) -> bytes read | -errno
+fn sys_getrandom(int $buf, int $len, int $flags): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::GETRANDOM, $buf, $len, $flags); }
     return $r;
 }
 
