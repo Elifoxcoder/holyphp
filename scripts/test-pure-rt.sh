@@ -516,4 +516,9 @@ check_match "ide_editor" "$root/tests/positive/ide_editor.hphp"
 check_match "php_stdlib_arrays_filter_hash" "$root/tests/positive/php_stdlib_arrays_filter_hash.hphp"
 check_match "php_stdlib_m2_zlib" "$root/tests/positive/php_stdlib_m2_zlib.hphp"
 
+# Pure-rt Milestone 15: PHP-8 stdlib wave 2 (builtins compat, strings/math/net/pack, DateTime/TimeZone/NOAA sun).
+check_match "php_builtins_compat" "$root/tests/positive/php_builtins_compat.hphp"
+check_match "php_stdlib_strings_math" "$root/tests/positive/php_stdlib_strings_math.hphp"
+TZ=UTC check_match "php_stdlib_m2_date" "$root/tests/positive/php_stdlib_m2_date.hphp"
+
 echo "pure-rt tests passed"

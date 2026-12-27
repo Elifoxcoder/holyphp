@@ -1,0 +1,236 @@
+// src/runtime/datetime.hphp — Pure-HolyPHP DateTime / DateTimeImmutable /
+// DateInterval / DateTimeZone / NOAA sunrise & sunset helpers.
+// Zero top-level globals (handle tables live in hp_rt.hphp).
+
+fn dt_tz_offset_for_name(int $name_s, int $out_abbr_ptr): int {
+    // Returns UTC offset in seconds; returns -999999 if invalid timezone name.
+    if (rt_str_len($name_s) == 0) { return -999999; }
+    if (hp_str_eq_lit($name_s, "UTC") != 0 || hp_str_eq_lit($name_s, "GMT") != 0 || hp_str_eq_lit($name_s, "Z") != 0) {
+        if ($out_abbr_ptr != 0) { unsafe { u64_set($out_abbr_ptr, 0, rt_str_from_lit("UTC")); } }
+        return 0;
+    }
+    if (hp_str_eq_lit($name_s, "Europe/Zurich") != 0 || hp_str_eq_lit($name_s, "Europe/Berlin") != 0 ||
+        hp_str_eq_lit($name_s, "Europe/Paris") != 0 || hp_str_eq_lit($name_s, "CET") != 0) {
+        if ($out_abbr_ptr != 0) { unsafe { u64_set($out_abbr_ptr, 0, rt_str_from_lit("CET")); } }
+        return 3600;
+    }
+    if (hp_str_eq_lit($name_s, "CEST") != 0) {
+        if ($out_abbr_ptr != 0) { unsafe { u64_set($out_abbr_ptr, 0, rt_str_from_lit("CEST")); } }
+        return 7200;
+    }
+    if (hp_str_eq_lit($name_s, "America/New_York") != 0 || hp_str_eq_lit($name_s, "EST") != 0) {
+        if ($out_abbr_ptr != 0) { unsafe { u64_set($out_abbr_ptr, 0, rt_str_from_lit("EST")); } }
+        return -18000;
+    }
+    if (hp_str_eq_lit($name_s, "America/Los_Angeles") != 0 || hp_str_eq_lit($name_s, "PST") != 0) {
+        if ($out_abbr_ptr != 0) { unsafe { u64_set($out_abbr_ptr, 0, rt_str_from_lit("PST")); } }
+        return -28800;
+    }
+    if (hp_str_eq_lit($name_s, "Asia/Tokyo") != 0 || hp_str_eq_lit($name_s, "JST") != 0) {
+        if ($out_abbr_ptr != 0) { unsafe { u64_set($out_abbr_ptr, 0, rt_str_from_lit("JST")); } }
+        return 32400;
+    }
+    // Parse ±HH:MM
+    $len = rt_str_len($name_s);
+    $d = rt_str_data($name_s);
+    if ($len == 6) {
+        $sg = 0; $col = 0;
+        unsafe { $sg = u8_at($d, 0); $col = u8_at($d, 3); }
+        if (($sg == 43 || $sg == 45) && $col == 58) {
+            $hh = hp_str_to_int_range_t($name_s, 1, 3);
+            $mm = hp_str_to_int_range_t($name_s, 4, 6);
+            if ($hh >= 0 && $hh <= 23 && $mm >= 0 && $mm <= 59) {
+                $off = ($hh * 3600 + $mm * 60) * (($sg == 45) ? -1 : 1);
+                if ($out_abbr_ptr != 0) {
+                    hp_val_rc_inc(HpTag::STR_T, $name_s);
+                    unsafe { u64_set($out_abbr_ptr, 0, $name_s); }
+                }
+                return $off;
+            }
+        }
+    }
+    return -999999;
+}
+
+fn dt_civil_to_epoch(int $y, int $m, int $d, int $hh, int $mm, int $ss): int {
+    // Howard Hinnant's days_from_civil algorithm (exact for all proleptic Gregorian dates)
+    $yy = ($m <= 2) ? ($y - 1) : $y;
+    $era = ($yy >= 0) ? ($yy / 400) : (($yy - 399) / 400);
+    $yoe = $yy - $era * 400;
+    $mp = ($m > 2) ? ($m - 3) : ($m + 9);
+    $doy = (153 * $mp + 2) / 5 + $d - 1;
+    $doe = $yoe * 365 + $yoe / 4 - $yoe / 100 + $doy;
+    $days = $era * 146097 + $doe - 719468;
+    return $days * 86400 + $hh * 3600 + $mm * 60 + $ss;
+}
+
+fn dt_epoch_to_ymd(int $ts, int $out_ymd): void {
+    $days = ($ts >= 0) ? ($ts / 86400) : (($ts - 86399) / 86400);
+    $z = $days + 719468;
+    $era = ($z >= 0) ? ($z / 146097) : (($z - 146096) / 146097);
+    $doe = $z - $era * 146097;
+    $yoe = ($doe - $doe / 1460 + $doe / 36524 - $doe / 146096) / 365;
+    $y = $yoe + $era * 400;
+    $doy = $doe - (365 * $yoe + $yoe / 4 - $yoe / 100);
+    $mp = (5 * $doy + 2) / 153;
+    $d = $doy - (153 * $mp + 2) / 5 + 1;
+    $m = ($mp < 10) ? ($mp + 3) : ($mp - 9);
+    if ($m <= 2) { $y = $y + 1; }
+    unsafe {
+        u64_set($out_ymd, 0, $y);
+        u64_set($out_ymd, 1, $m);
+        u64_set($out_ymd, 2, $d);
+        u64_set($out_ymd, 3, $doy);
+    }
+}
+
+fn dt_parse_by_fmt(int $fmt_s, int $str_s, int $out7): int {
+    // out7: 0=y, 1=m, 2=d, 3=h, 4=i, 5=s, 6=ok
+    unsafe {
+        u64_set($out7, 0, 1970); u64_set($out7, 1, 1); u64_set($out7, 2, 1);
+        u64_set($out7, 3, 0); u64_set($out7, 4, 0); u64_set($out7, 5, 0);
+        u64_set($out7, 6, 0);
+    }
+    $fd = rt_str_data($fmt_s); $fl = rt_str_len($fmt_s);
+    $sd = rt_str_data($str_s); $sl = rt_str_len($str_s);
+    $fi = 0; $si = 0;
+    while ($fi < $fl) {
+        $fc = 0; unsafe { $fc = u8_at($fd, $fi); }
+        $fi = $fi + 1;
+        if ($fc == 89) { // Y (4 digits)
+            if ($si + 4 > $sl) { return 0; }
+            $v = hp_str_to_int_range_t($str_s, $si, $si + 4);
+            if ($v < 0) { return 0; }
+            unsafe { u64_set($out7, 0, $v); }
+            $si = $si + 4;
+        } elseif ($fc == 109 || $fc == 100 || $fc == 72 || $fc == 105 || $fc == 115) {
+            // m, d, H, i, s (2 digits, or 1 if followed by non-digit)
+            if ($si >= $sl) { return 0; }
+            $end = $si + 1;
+            if ($end < $sl) {
+                $d2 = 0; unsafe { $d2 = u8_at($sd, $end); }
+                if ($d2 >= 48 && $d2 <= 57) { $end = $end + 1; }
+            }
+            $v = hp_str_to_int_range_t($str_s, $si, $end);
+            if ($v < 0) { return 0; }
+            if ($fc == 109) { unsafe { u64_set($out7, 1, $v); } }
+            elseif ($fc == 100) { unsafe { u64_set($out7, 2, $v); } }
+            elseif ($fc == 72) { unsafe { u64_set($out7, 3, $v); } }
+            elseif ($fc == 105) { unsafe { u64_set($out7, 4, $v); } }
+            else { unsafe { u64_set($out7, 5, $v); } }
+            $si = $end;
+        } else {
+            if ($si >= $sl) { return 0; }
+            $sc = 0; unsafe { $sc = u8_at($sd, $si); }
+            if ($sc != $fc) { return 0; }
+            $si = $si + 1;
+        }
+    }
+    unsafe { u64_set($out7, 6, 1); }
+    return 1;
+}
+
+fn dt_parse_modifier_delta(int $mod_s): int {
+    // Returns delta in seconds for e.g. "+1 day", "2 hours", "-3 weeks", "+5 days"
+    $sd = rt_str_data($mod_s); $sl = rt_str_len($mod_s);
+    $i = 0;
+    while ($i < $sl) { $c = 0; unsafe { $c = u8_at($sd, $i); } if ($c != 32 && $c != 9) { break; } $i = $i + 1; }
+    $sign = 1;
+    if ($i < $sl) {
+        $sg = 0; unsafe { $sg = u8_at($sd, $i); }
+        if ($sg == 45) { $sign = -1; $i = $i + 1; }
+        elseif ($sg == 43) { $i = $i + 1; }
+    }
+    while ($i < $sl) { $c = 0; unsafe { $c = u8_at($sd, $i); } if ($c != 32 && $c != 9) { break; } $i = $i + 1; }
+    $ns = $i;
+    while ($i < $sl) { $c = 0; unsafe { $c = u8_at($sd, $i); } if ($c < 48 || $c > 57) { break; } $i = $i + 1; }
+    $n = ($i > $ns) ? hp_str_to_int_range_t($mod_s, $ns, $i) : 0;
+    while ($i < $sl) { $c = 0; unsafe { $c = u8_at($sd, $i); } if ($c != 32 && $c != 9) { break; } $i = $i + 1; }
+    $u = 0;
+    if ($i < $sl) { unsafe { $u = hp_ascii_lower_byte(u8_at($sd, $i)); } }
+    $u2 = 0;
+    if ($i + 1 < $sl) { unsafe { $u2 = hp_ascii_lower_byte(u8_at($sd, $i + 1)); } }
+    $mult = 1;
+    if ($u == 115) { $mult = 1; } // second
+    elseif ($u == 109 && $u2 == 105) { $mult = 60; } // minute
+    elseif ($u == 104) { $mult = 3600; } // hour
+    elseif ($u == 100) { $mult = 86400; } // day
+    elseif ($u == 119) { $mult = 604800; } // week
+    elseif ($u == 109) { $mult = 2592000; } // month (~30d)
+    elseif ($u == 121) { $mult = 31536000; } // year (~365d)
+    return $sign * $n * $mult;
+}
+
+fn dt_parse_datetime_ts(int $time_s, int $tz_off, int $out_ok_ptr): int {
+    $sl = rt_str_len($time_s);
+    if ($sl == 0 || hp_str_eq_lit($time_s, "now") != 0) {
+        if ($out_ok_ptr != 0) { unsafe { u64_set($out_ok_ptr, 0, 1); } }
+        return hp_now_unix();
+    }
+    $out7 = rt_alloc(56);
+    $ok = 0;
+    $ts = 0;
+    if ($sl >= 19 && dt_parse_by_fmt(rt_str_from_lit("Y-m-d H:i:s"), $time_s, $out7) != 0) {
+        $ok = 1;
+    } elseif ($sl >= 16 && dt_parse_by_fmt(rt_str_from_lit("Y-m-d H:i"), $time_s, $out7) != 0) {
+        $ok = 1;
+    } elseif ($sl >= 10 && dt_parse_by_fmt(rt_str_from_lit("Y-m-d"), $time_s, $out7) != 0) {
+        $ok = 1;
+    }
+    if ($ok != 0) {
+        $y = 0; $m = 0; $d = 0; $hh = 0; $mm = 0; $ss = 0;
+        unsafe {
+            $y = u64_at($out7, 0); $m = u64_at($out7, 1); $d = u64_at($out7, 2);
+            $hh = u64_at($out7, 3); $mm = u64_at($out7, 4); $ss = u64_at($out7, 5);
+        }
+        $ts = dt_civil_to_epoch($y, $m, $d, $hh, $mm, $ss) - $tz_off;
+    }
+    rt_free($out7);
+    if ($out_ok_ptr != 0) { unsafe { u64_set($out_ok_ptr, 0, $ok); } }
+    return $ts;
+}
+
+fn dt_noaa_sun_pair(int $ts, float $lat, float $lon, int $out_sr_ss_tr): void {
+    // Approximate NOAA solar sunrise/sunset UTC epoch timestamps for day of $ts.
+    $ymd = rt_alloc(32);
+    dt_epoch_to_ymd($ts, $ymd);
+    $y = 0; $m = 0; $d = 0;
+    unsafe { $y = u64_at($ymd, 0); $m = u64_at($ymd, 1); $d = u64_at($ymd, 2); }
+    $doy = 0; unsafe { $doy = u64_at($ymd, 3); }
+    rt_free($ymd);
+    $pi = 3.14159265358979323846;
+    $deg2rad = $pi / 180.0;
+    $rad2deg = 180.0 / $pi;
+    $n = ($doy + 1) * 1.0;
+    $gamma = (2.0 * $pi / 365.0) * ($n - 1.0);
+    $eqtime = 229.18 * (0.000075 + 0.001868 * hp_f64_sincos($gamma, 1)
+        - 0.032077 * hp_f64_sincos($gamma, 0)
+        - 0.014615 * hp_f64_sincos(2.0 * $gamma, 1)
+        - 0.040849 * hp_f64_sincos(2.0 * $gamma, 0));
+    $decl = 0.006918 - 0.399912 * hp_f64_sincos($gamma, 1)
+        + 0.070257 * hp_f64_sincos($gamma, 0)
+        - 0.006758 * hp_f64_sincos(2.0 * $gamma, 1)
+        + 0.000907 * hp_f64_sincos(2.0 * $gamma, 0)
+        - 0.002697 * hp_f64_sincos(3.0 * $gamma, 1)
+        + 0.001480 * hp_f64_sincos(3.0 * $gamma, 0);
+    $lat_r = $lat * $deg2rad;
+    $zen_r = 90.833 * $deg2rad;
+    $cos_ha = (hp_f64_sincos($zen_r, 1) / (hp_f64_sincos($lat_r, 1) * hp_f64_sincos($decl, 1)))
+        - (hp_f64_sincos($lat_r, 0) / hp_f64_sincos($lat_r, 1)) * (hp_f64_sincos($decl, 0) / hp_f64_sincos($decl, 1));
+    if ($cos_ha > 1.0) { $cos_ha = 1.0; }
+    if ($cos_ha < -1.0) { $cos_ha = -1.0; }
+    // acos(x) = atan2(sqrt(1-x^2), x)
+    $ha_deg = hp_f64_atan2_f(hp_f64_sqrt_f(1.0 - $cos_ha * $cos_ha), $cos_ha) * $rad2deg;
+    $sr_min = 720.0 - 4.0 * ($lon + $ha_deg) - $eqtime;
+    $ss_min = 720.0 - 4.0 * ($lon - $ha_deg) - $eqtime;
+    $tr_min = 720.0 - 4.0 * $lon - $eqtime;
+    $day_start = dt_civil_to_epoch($y, $m, $d, 0, 0, 0);
+    $sr_ts = $day_start + intval($sr_min * 60.0);
+    $ss_ts = $day_start + intval($ss_min * 60.0);
+    $tr_ts = $day_start + intval($tr_min * 60.0);
+    unsafe {
+        u64_set($out_sr_ss_tr, 0, $sr_ts);
+        u64_set($out_sr_ss_tr, 1, $ss_ts);
+        u64_set($out_sr_ss_tr, 2, $tr_ts);
+    }
+}
