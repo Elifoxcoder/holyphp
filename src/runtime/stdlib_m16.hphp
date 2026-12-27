@@ -1,0 +1,929 @@
+// src/runtime/stdlib_m16.hphp — Milestone 16 pure-HolyPHP helpers (zero top-level globals).
+//
+// Provides: fileinfo magic detection, PHP tokenizer, /etc/passwd & /etc/group parsers,
+// deterministic $5$/$6$ crypt, strptime, hebrev, cookie formatting, and small byte/string
+// utilities used by the Milestone 16 builtins in hp_rt.hphp.
+//
+// All helper functions are prefixed with `m16_` to prevent name collisions.
+
+fn m16_byte_at(int $ptr, int $idx): int {
+    $b = 0;
+    unsafe { $b = u8_at($ptr, $idx); }
+    return $b;
+}
+
+fn m16_lower_b(int $c): int {
+    if ($c >= 65 && $c <= 90) { return $c + 32; }
+    return $c;
+}
+
+fn m16_starts_lit(int $ptr, int $len, int $off, string $lit, int $ci): int {
+    $lp = rt_lit_cstr($lit);
+    $ll = 0;
+    while (m16_byte_at($lp, $ll) != 0) { $ll = $ll + 1; }
+    if ($off + $ll > $len) { return 0; }
+    $i = 0;
+    while ($i < $ll) {
+        $a = m16_byte_at($ptr, $off + $i);
+        $b = m16_byte_at($lp, $i);
+        if ($ci != 0) {
+            $a = m16_lower_b($a);
+            $b = m16_lower_b($b);
+        }
+        if ($a != $b) { return 0; }
+        $i = $i + 1;
+    }
+    return 1;
+}
+
+fn m16_str_eq_ci(int $ap, int $al, int $bp, int $bl): int {
+    if ($al != $bl) { return 0; }
+    $i = 0;
+    while ($i < $al) {
+        if (m16_lower_b(m16_byte_at($ap, $i)) != m16_lower_b(m16_byte_at($bp, $i))) {
+            return 0;
+        }
+        $i = $i + 1;
+    }
+    return 1;
+}
+
+fn m16_str_eq_lit_ci(int $ptr, int $len, string $lit): int {
+    $lp = rt_lit_cstr($lit);
+    $ll = 0;
+    while (m16_byte_at($lp, $ll) != 0) { $ll = $ll + 1; }
+    return m16_str_eq_ci($ptr, $len, $lp, $ll);
+}
+
+fn m16_is_space(int $c): int {
+    return ($c == 32 || $c == 9 || $c == 13 || $c == 10) ? 1 : 0;
+}
+
+fn m16_is_digit(int $c): int {
+    return ($c >= 48 && $c <= 57) ? 1 : 0;
+}
+
+fn m16_is_ident_start(int $c): int {
+    if (($c >= 65 && $c <= 90) || ($c >= 97 && $c <= 122) || $c == 95 || $c >= 128) {
+        return 1;
+    }
+    return 0;
+}
+
+fn m16_is_ident_cont(int $c): int {
+    if (m16_is_ident_start($c) != 0 || m16_is_digit($c) != 0) {
+        return 1;
+    }
+    return 0;
+}
+
+fn m16_parse_int_slice(int $ptr, int $start, int $end): int {
+    $i = $start;
+    $neg = 0;
+    if ($i < $end && m16_byte_at($ptr, $i) == 45) {
+        $neg = 1;
+        $i = $i + 1;
+    }
+    $v = 0;
+    while ($i < $end) {
+        $c = m16_byte_at($ptr, $i);
+        if ($c < 48 || $c > 57) { break; }
+        $v = $v * 10 + ($c - 48);
+        $i = $i + 1;
+    }
+    return ($neg != 0) ? (0 - $v) : $v;
+}
+
+fn m16_read_file_raw(int $path_ptr, int $max_bytes): int {
+    $fd = sys_openat(LinuxFlags::AT_FDCWD, $path_ptr, LinuxFlags::O_RDONLY | LinuxFlags::O_CLOEXEC, 0);
+    if (sys_is_err($fd)) { return 0; }
+    $sb = rt_sb_new(512);
+    if ($sb == 0) {
+        sys_close($fd);
+        return 0;
+    }
+    $buf = rt_alloc(4096);
+    if ($buf == 0) {
+        rt_sb_free($sb);
+        sys_close($fd);
+        return 0;
+    }
+    $total = 0;
+    while ($max_bytes <= 0 || $total < $max_bytes) {
+        $want = 4096;
+        if ($max_bytes > 0 && ($max_bytes - $total) < $want) {
+            $want = $max_bytes - $total;
+        }
+        $n = sys_read($fd, $buf, $want);
+        if ($n == -4) { continue; }
+        if ($n <= 0) { break; }
+        rt_sb_put_raw($sb, $buf, $n);
+        $total = $total + $n;
+    }
+    rt_free($buf);
+    sys_close($fd);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn m16_write_file_raw(int $path_ptr, int $data_ptr, int $data_len): int {
+    $flags = LinuxFlags::O_WRONLY | LinuxFlags::O_CREAT | LinuxFlags::O_TRUNC | LinuxFlags::O_CLOEXEC;
+    $fd = sys_openat(LinuxFlags::AT_FDCWD, $path_ptr, $flags, 384);
+    if (sys_is_err($fd)) { return 0; }
+    $wr = rt_write_fd($fd, $data_ptr, $data_len);
+    sys_close($fd);
+    return ($wr == 0) ? 1 : 0;
+}
+
+fn m16_is_printable_text(int $ptr, int $len): int {
+    $i = 0;
+    while ($i < $len) {
+        $b = m16_byte_at($ptr, $i);
+        if ($b == 0) { return 0; }
+        if ($b < 32 && $b != 9 && $b != 10 && $b != 13) { return 0; }
+        $i = $i + 1;
+    }
+    return 1;
+}
+
+// =====================================================================
+// 1. fileinfo magic detection
+// =====================================================================
+
+fn m16_finfo_format(int $ptr, int $len, int $flags): int {
+    $mime = "application/octet-stream";
+    $enc = "binary";
+    $matched = 0;
+
+    if ($len >= 4 && m16_byte_at($ptr, 0) == 137 && m16_byte_at($ptr, 1) == 80 &&
+        m16_byte_at($ptr, 2) == 78 && m16_byte_at($ptr, 3) == 71) {
+        $mime = "image/png"; $enc = "binary"; $matched = 1;
+    } elseif ($len >= 4 && m16_starts_lit($ptr, $len, 0, "GIF8", 0) != 0) {
+        $mime = "image/gif"; $enc = "binary"; $matched = 1;
+    } elseif ($len >= 3 && m16_byte_at($ptr, 0) == 255 && m16_byte_at($ptr, 1) == 216 &&
+              m16_byte_at($ptr, 2) == 255) {
+        $mime = "image/jpeg"; $enc = "binary"; $matched = 1;
+    } elseif ($len >= 5 && m16_starts_lit($ptr, $len, 0, "%PDF-", 0) != 0) {
+        $mime = "application/pdf"; $enc = "binary"; $matched = 1;
+    } elseif ($len >= 2 && m16_byte_at($ptr, 0) == 31 && m16_byte_at($ptr, 1) == 139) {
+        $mime = "application/gzip"; $enc = "binary"; $matched = 1;
+    } elseif ($len >= 4 && m16_byte_at($ptr, 0) == 80 && m16_byte_at($ptr, 1) == 75 &&
+              m16_byte_at($ptr, 2) == 3 && m16_byte_at($ptr, 3) == 4) {
+        $mime = "application/zip"; $enc = "binary"; $matched = 1;
+    } elseif ($len >= 16 && m16_starts_lit($ptr, $len, 0, "SQLite format 3", 0) != 0 &&
+              m16_byte_at($ptr, 15) == 0) {
+        $mime = "application/x-sqlite3"; $enc = "binary"; $matched = 1;
+    }
+
+    if ($matched == 0) {
+        $s = 0;
+        while ($s < $len && m16_is_space(m16_byte_at($ptr, $s)) != 0) {
+            $s = $s + 1;
+        }
+        if ($s < $len) {
+            if (m16_starts_lit($ptr, $len, $s, "<?xml", 1) != 0) {
+                $mime = "text/xml"; $enc = "us-ascii"; $matched = 1;
+            } elseif (m16_starts_lit($ptr, $len, $s, "<?php", 1) != 0 ||
+                      m16_starts_lit($ptr, $len, $s, "<?hphp", 1) != 0) {
+                $mime = "text/x-php"; $enc = "us-ascii"; $matched = 1;
+            } elseif (m16_byte_at($ptr, $s) == 123 || m16_byte_at($ptr, $s) == 91) {
+                if (m16_is_printable_text($ptr, $len) != 0) {
+                    $mime = "application/json"; $enc = "us-ascii"; $matched = 1;
+                }
+            }
+        }
+    }
+
+    if ($matched == 0) {
+        if ($len == 0) {
+            $mime = "application/x-empty"; $enc = "binary";
+        } elseif (m16_is_printable_text($ptr, $len) != 0) {
+            $mime = "text/plain"; $enc = "us-ascii";
+        } else {
+            $mime = "application/octet-stream"; $enc = "binary";
+        }
+    }
+
+    $want_type = ($flags & 16);
+    $want_enc = ($flags & 1024);
+    if ($want_type != 0 && $want_enc != 0) {
+        $sb = rt_sb_new(64);
+        rt_sb_put_lit($sb, $mime);
+        rt_sb_put_lit($sb, "; charset=");
+        rt_sb_put_lit($sb, $enc);
+        $out = rt_sb_finish($sb);
+        rt_sb_free($sb);
+        return $out;
+    }
+    if ($want_enc != 0) {
+        return rt_str_from_lit($enc);
+    }
+    return rt_str_from_lit($mime);
+}
+
+// =====================================================================
+// 2. PHP Tokenizer (exact IDs matching src/hphpc/runtime/hphp_php_m3.c)
+// =====================================================================
+
+fn m16_token_name(int $id): int {
+    if ($id == 317) { return rt_str_from_lit("T_LNUMBER"); }
+    if ($id == 318) { return rt_str_from_lit("T_DNUMBER"); }
+    if ($id == 319) { return rt_str_from_lit("T_STRING"); }
+    if ($id == 320) { return rt_str_from_lit("T_VARIABLE"); }
+    if ($id == 321) { return rt_str_from_lit("T_INLINE_HTML"); }
+    if ($id == 323) { return rt_str_from_lit("T_CONSTANT_ENCAPSED_STRING"); }
+    if ($id == 324) { return rt_str_from_lit("T_STRING_VARNAME"); }
+    if ($id == 330) { return rt_str_from_lit("T_ARRAY"); }
+    if ($id == 331) { return rt_str_from_lit("T_AS"); }
+    if ($id == 334) { return rt_str_from_lit("T_BREAK"); }
+    if ($id == 336) { return rt_str_from_lit("T_CASE"); }
+    if ($id == 337) { return rt_str_from_lit("T_CATCH"); }
+    if ($id == 338) { return rt_str_from_lit("T_CLASS"); }
+    if ($id == 340) { return rt_str_from_lit("T_CONST"); }
+    if ($id == 341) { return rt_str_from_lit("T_CONTINUE"); }
+    if ($id == 342) { return rt_str_from_lit("T_DEFAULT"); }
+    if ($id == 343) { return rt_str_from_lit("T_DO"); }
+    if ($id == 344) { return rt_str_from_lit("T_ECHO"); }
+    if ($id == 345) { return rt_str_from_lit("T_ELSE"); }
+    if ($id == 346) { return rt_str_from_lit("T_ELSEIF"); }
+    if ($id == 348) { return rt_str_from_lit("T_EXTENDS"); }
+    if ($id == 349) { return rt_str_from_lit("T_FINALLY"); }
+    if ($id == 350) { return rt_str_from_lit("T_FN"); }
+    if ($id == 351) { return rt_str_from_lit("T_FOR"); }
+    if ($id == 352) { return rt_str_from_lit("T_FOREACH"); }
+    if ($id == 353) { return rt_str_from_lit("T_FUNCTION"); }
+    if ($id == 354) { return rt_str_from_lit("T_GLOBAL"); }
+    if ($id == 355) { return rt_str_from_lit("T_IF"); }
+    if ($id == 356) { return rt_str_from_lit("T_IMPLEMENTS"); }
+    if ($id == 357) { return rt_str_from_lit("T_INCLUDE"); }
+    if ($id == 358) { return rt_str_from_lit("T_INTERFACE"); }
+    if ($id == 359) { return rt_str_from_lit("T_MATCH"); }
+    if ($id == 360) { return rt_str_from_lit("T_NAMESPACE"); }
+    if ($id == 361) { return rt_str_from_lit("T_NEW"); }
+    if ($id == 362) { return rt_str_from_lit("T_PRIVATE"); }
+    if ($id == 363) { return rt_str_from_lit("T_PROTECTED"); }
+    if ($id == 364) { return rt_str_from_lit("T_PUBLIC"); }
+    if ($id == 365) { return rt_str_from_lit("T_REQUIRE"); }
+    if ($id == 366) { return rt_str_from_lit("T_RETURN"); }
+    if ($id == 367) { return rt_str_from_lit("T_STATIC"); }
+    if ($id == 368) { return rt_str_from_lit("T_SWITCH"); }
+    if ($id == 369) { return rt_str_from_lit("T_THROW"); }
+    if ($id == 370) { return rt_str_from_lit("T_TRAIT"); }
+    if ($id == 371) { return rt_str_from_lit("T_TRY"); }
+    if ($id == 372) { return rt_str_from_lit("T_USE"); }
+    if ($id == 373) { return rt_str_from_lit("T_WHILE"); }
+    if ($id == 374) { return rt_str_from_lit("T_YIELD"); }
+    if ($id == 375) { return rt_str_from_lit("T_BOOLEAN_AND"); }
+    if ($id == 376) { return rt_str_from_lit("T_BOOLEAN_OR"); }
+    if ($id == 377) { return rt_str_from_lit("T_COALESCE"); }
+    if ($id == 378) { return rt_str_from_lit("T_DEC"); }
+    if ($id == 379) { return rt_str_from_lit("T_DOUBLE_ARROW"); }
+    if ($id == 380) { return rt_str_from_lit("T_DOUBLE_COLON"); }
+    if ($id == 381) { return rt_str_from_lit("T_INC"); }
+    if ($id == 382) { return rt_str_from_lit("T_IS_EQUAL"); }
+    if ($id == 383) { return rt_str_from_lit("T_IS_GREATER_OR_EQUAL"); }
+    if ($id == 384) { return rt_str_from_lit("T_IS_IDENTICAL"); }
+    if ($id == 385) { return rt_str_from_lit("T_IS_NOT_EQUAL"); }
+    if ($id == 386) { return rt_str_from_lit("T_IS_NOT_IDENTICAL"); }
+    if ($id == 387) { return rt_str_from_lit("T_COMMENT"); }
+    if ($id == 388) { return rt_str_from_lit("T_DOC_COMMENT"); }
+    if ($id == 389) { return rt_str_from_lit("T_OPEN_TAG"); }
+    if ($id == 390) { return rt_str_from_lit("T_OPEN_TAG_WITH_ECHO"); }
+    if ($id == 391) { return rt_str_from_lit("T_CLOSE_TAG"); }
+    if ($id == 392) { return rt_str_from_lit("T_WHITESPACE"); }
+    if ($id == 393) { return rt_str_from_lit("T_IS_SMALLER_OR_EQUAL"); }
+    if ($id == 394) { return rt_str_from_lit("T_OBJECT_OPERATOR"); }
+    if ($id == 395) { return rt_str_from_lit("T_SPACESHIP"); }
+    if ($id == 396) { return rt_str_from_lit("T_CONCAT_EQUAL"); }
+    if ($id == 397) { return rt_str_from_lit("T_PLUS_EQUAL"); }
+    if ($id == 398) { return rt_str_from_lit("T_MINUS_EQUAL"); }
+    if ($id == 399) { return rt_str_from_lit("T_POW"); }
+    return rt_str_from_lit("UNKNOWN");
+}
+
+fn m16_tok_keyword(int $ptr, int $len): int {
+    if (m16_str_eq_lit_ci($ptr, $len, "array") != 0) { return 330; }
+    if (m16_str_eq_lit_ci($ptr, $len, "as") != 0) { return 331; }
+    if (m16_str_eq_lit_ci($ptr, $len, "break") != 0) { return 334; }
+    if (m16_str_eq_lit_ci($ptr, $len, "case") != 0) { return 336; }
+    if (m16_str_eq_lit_ci($ptr, $len, "catch") != 0) { return 337; }
+    if (m16_str_eq_lit_ci($ptr, $len, "class") != 0) { return 338; }
+    if (m16_str_eq_lit_ci($ptr, $len, "const") != 0) { return 340; }
+    if (m16_str_eq_lit_ci($ptr, $len, "continue") != 0) { return 341; }
+    if (m16_str_eq_lit_ci($ptr, $len, "default") != 0) { return 342; }
+    if (m16_str_eq_lit_ci($ptr, $len, "do") != 0) { return 343; }
+    if (m16_str_eq_lit_ci($ptr, $len, "echo") != 0) { return 344; }
+    if (m16_str_eq_lit_ci($ptr, $len, "else") != 0) { return 345; }
+    if (m16_str_eq_lit_ci($ptr, $len, "elseif") != 0) { return 346; }
+    if (m16_str_eq_lit_ci($ptr, $len, "extends") != 0) { return 348; }
+    if (m16_str_eq_lit_ci($ptr, $len, "finally") != 0) { return 349; }
+    if (m16_str_eq_lit_ci($ptr, $len, "fn") != 0) { return 350; }
+    if (m16_str_eq_lit_ci($ptr, $len, "for") != 0) { return 351; }
+    if (m16_str_eq_lit_ci($ptr, $len, "foreach") != 0) { return 352; }
+    if (m16_str_eq_lit_ci($ptr, $len, "function") != 0) { return 353; }
+    if (m16_str_eq_lit_ci($ptr, $len, "global") != 0) { return 354; }
+    if (m16_str_eq_lit_ci($ptr, $len, "if") != 0) { return 355; }
+    if (m16_str_eq_lit_ci($ptr, $len, "implements") != 0) { return 356; }
+    if (m16_str_eq_lit_ci($ptr, $len, "include") != 0) { return 357; }
+    if (m16_str_eq_lit_ci($ptr, $len, "interface") != 0) { return 358; }
+    if (m16_str_eq_lit_ci($ptr, $len, "match") != 0) { return 359; }
+    if (m16_str_eq_lit_ci($ptr, $len, "namespace") != 0) { return 360; }
+    if (m16_str_eq_lit_ci($ptr, $len, "new") != 0) { return 361; }
+    if (m16_str_eq_lit_ci($ptr, $len, "private") != 0) { return 362; }
+    if (m16_str_eq_lit_ci($ptr, $len, "protected") != 0) { return 363; }
+    if (m16_str_eq_lit_ci($ptr, $len, "public") != 0) { return 364; }
+    if (m16_str_eq_lit_ci($ptr, $len, "require") != 0) { return 365; }
+    if (m16_str_eq_lit_ci($ptr, $len, "return") != 0) { return 366; }
+    if (m16_str_eq_lit_ci($ptr, $len, "static") != 0) { return 367; }
+    if (m16_str_eq_lit_ci($ptr, $len, "switch") != 0) { return 368; }
+    if (m16_str_eq_lit_ci($ptr, $len, "throw") != 0) { return 369; }
+    if (m16_str_eq_lit_ci($ptr, $len, "trait") != 0) { return 370; }
+    if (m16_str_eq_lit_ci($ptr, $len, "try") != 0) { return 371; }
+    if (m16_str_eq_lit_ci($ptr, $len, "use") != 0) { return 372; }
+    if (m16_str_eq_lit_ci($ptr, $len, "while") != 0) { return 373; }
+    if (m16_str_eq_lit_ci($ptr, $len, "yield") != 0) { return 374; }
+    return 319;
+}
+
+fn m16_tok_push(int $out, int $id, int $ptr, int $len, int $line): void {
+    $t = hp_arr_new();
+    hp_arr_push_take($t, HpTag::INT_T, $id);
+    hp_arr_push_take($t, HpTag::STR_T, rt_str_from_raw($ptr, $len));
+    hp_arr_push_take($t, HpTag::INT_T, $line);
+    hp_arr_push_take($out, HpTag::ARR_T, $t);
+}
+
+fn m16_tokenize(int $src): int {
+    $s = rt_str_data($src);
+    $n = rt_str_len($src);
+    $i = 0;
+    $line = 1;
+    $in_php = 0;
+    $out = hp_arr_new();
+
+    while ($i < $n) {
+        if ($in_php == 0) {
+            $start = $i;
+            $sline = $line;
+            while ($i < $n) {
+                if (m16_starts_lit($s, $n, $i, "<?php", 1) != 0 ||
+                    m16_starts_lit($s, $n, $i, "<?hphp", 1) != 0 ||
+                    m16_starts_lit($s, $n, $i, "<?=", 0) != 0) {
+                    break;
+                }
+                if (m16_byte_at($s, $i) == 10) { $line = $line + 1; }
+                $i = $i + 1;
+            }
+            if ($i > $start) {
+                m16_tok_push($out, 321, $s + $start, $i - $start, $sline);
+            }
+            if ($i < $n) {
+                $tline = $line;
+                if (m16_starts_lit($s, $n, $i, "<?=", 0) != 0) {
+                    m16_tok_push($out, 390, $s + $i, 3, $tline);
+                    $i = $i + 3;
+                    $in_php = 1;
+                } elseif (m16_starts_lit($s, $n, $i, "<?hphp", 1) != 0) {
+                    $tl = 6;
+                    if ($i + $tl < $n && m16_is_space(m16_byte_at($s, $i + $tl)) != 0) {
+                        if (m16_byte_at($s, $i + $tl) == 10) { $line = $line + 1; }
+                        $tl = $tl + 1;
+                    }
+                    m16_tok_push($out, 389, $s + $i, $tl, $tline);
+                    $i = $i + $tl;
+                    $in_php = 1;
+                } else {
+                    $tl = 5;
+                    if ($i + $tl < $n && m16_is_space(m16_byte_at($s, $i + $tl)) != 0) {
+                        if (m16_byte_at($s, $i + $tl) == 10) { $line = $line + 1; }
+                        $tl = $tl + 1;
+                    }
+                    m16_tok_push($out, 389, $s + $i, $tl, $tline);
+                    $i = $i + $tl;
+                    $in_php = 1;
+                }
+            }
+            continue;
+        }
+
+        $c = m16_byte_at($s, $i);
+        // Whitespace
+        if (m16_is_space($c) != 0) {
+            $start = $i;
+            $sline = $line;
+            while ($i < $n && m16_is_space(m16_byte_at($s, $i)) != 0) {
+                if (m16_byte_at($s, $i) == 10) { $line = $line + 1; }
+                $i = $i + 1;
+            }
+            m16_tok_push($out, 392, $s + $start, $i - $start, $sline);
+            continue;
+        }
+        // Close tag
+        if ($c == 63 && $i + 1 < $n && m16_byte_at($s, $i + 1) == 62) {
+            m16_tok_push($out, 391, $s + $i, 2, $line);
+            $i = $i + 2;
+            $in_php = 0;
+            continue;
+        }
+        // Line comment // or #
+        if (($c == 47 && $i + 1 < $n && m16_byte_at($s, $i + 1) == 47) || $c == 35) {
+            $start = $i;
+            $sline = $line;
+            while ($i < $n && m16_byte_at($s, $i) != 10) { $i = $i + 1; }
+            m16_tok_push($out, 387, $s + $start, $i - $start, $sline);
+            continue;
+        }
+        // Block comment /* ... */
+        if ($c == 47 && $i + 1 < $n && m16_byte_at($s, $i + 1) == 42) {
+            $start = $i;
+            $sline = $line;
+            $is_doc = ($i + 2 < $n && m16_byte_at($s, $i + 2) == 42 && !($i + 3 < $n && m16_byte_at($s, $i + 3) == 47)) ? 1 : 0;
+            $i = $i + 2;
+            while ($i + 1 < $n && !(m16_byte_at($s, $i) == 42 && m16_byte_at($s, $i + 1) == 47)) {
+                if (m16_byte_at($s, $i) == 10) { $line = $line + 1; }
+                $i = $i + 1;
+            }
+            if ($i + 1 < $n) { $i = $i + 2; } else { $i = $n; }
+            m16_tok_push($out, ($is_doc != 0) ? 388 : 387, $s + $start, $i - $start, $sline);
+            continue;
+        }
+        // Variable $ident
+        if ($c == 36 && $i + 1 < $n && m16_is_ident_start(m16_byte_at($s, $i + 1)) != 0) {
+            $start = $i;
+            $i = $i + 2;
+            while ($i < $n && m16_is_ident_cont(m16_byte_at($s, $i)) != 0) { $i = $i + 1; }
+            m16_tok_push($out, 320, $s + $start, $i - $start, $line);
+            continue;
+        }
+        // String literal '...' or "..."
+        if ($c == 39 || $c == 34) {
+            $q = $c;
+            $start = $i;
+            $sline = $line;
+            $i = $i + 1;
+            while ($i < $n) {
+                $sc = m16_byte_at($s, $i);
+                if ($sc == 92 && $i + 1 < $n) {
+                    if (m16_byte_at($s, $i + 1) == 10) { $line = $line + 1; }
+                    $i = $i + 2;
+                    continue;
+                }
+                if ($sc == 10) { $line = $line + 1; }
+                $i = $i + 1;
+                if ($sc == $q) { break; }
+            }
+            m16_tok_push($out, 323, $s + $start, $i - $start, $sline);
+            continue;
+        }
+        // Numbers
+        if (m16_is_digit($c) != 0) {
+            $start = $i;
+            $is_float = 0;
+            while ($i < $n && m16_is_digit(m16_byte_at($s, $i)) != 0) { $i = $i + 1; }
+            if ($i + 1 < $n && m16_byte_at($s, $i) == 46 && m16_is_digit(m16_byte_at($s, $i + 1)) != 0) {
+                $is_float = 1;
+                $i = $i + 1;
+                while ($i < $n && m16_is_digit(m16_byte_at($s, $i)) != 0) { $i = $i + 1; }
+            }
+            m16_tok_push($out, ($is_float != 0) ? 318 : 317, $s + $start, $i - $start, $line);
+            continue;
+        }
+        // Identifiers & keywords
+        if (m16_is_ident_start($c) != 0) {
+            $start = $i;
+            $i = $i + 1;
+            while ($i < $n && m16_is_ident_cont(m16_byte_at($s, $i)) != 0) { $i = $i + 1; }
+            $kid = m16_tok_keyword($s + $start, $i - $start);
+            m16_tok_push($out, $kid, $s + $start, $i - $start, $line);
+            continue;
+        }
+        // 3-char operators
+        if ($i + 2 < $n) {
+            if (m16_starts_lit($s, $n, $i, "===", 0) != 0) { m16_tok_push($out, 384, $s + $i, 3, $line); $i = $i + 3; continue; }
+            if (m16_starts_lit($s, $n, $i, "!==", 0) != 0) { m16_tok_push($out, 386, $s + $i, 3, $line); $i = $i + 3; continue; }
+            if (m16_starts_lit($s, $n, $i, "<=>", 0) != 0) { m16_tok_push($out, 395, $s + $i, 3, $line); $i = $i + 3; continue; }
+        }
+        // 2-char operators
+        if ($i + 1 < $n) {
+            if (m16_starts_lit($s, $n, $i, "&&", 0) != 0) { m16_tok_push($out, 375, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "||", 0) != 0) { m16_tok_push($out, 376, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "??", 0) != 0) { m16_tok_push($out, 377, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "--", 0) != 0) { m16_tok_push($out, 378, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "=>", 0) != 0) { m16_tok_push($out, 379, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "::", 0) != 0) { m16_tok_push($out, 380, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "++", 0) != 0) { m16_tok_push($out, 381, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "==", 0) != 0) { m16_tok_push($out, 382, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, ">=", 0) != 0) { m16_tok_push($out, 383, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "!=", 0) != 0) { m16_tok_push($out, 385, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "<>", 0) != 0) { m16_tok_push($out, 385, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "<=", 0) != 0) { m16_tok_push($out, 393, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "->", 0) != 0) { m16_tok_push($out, 394, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, ".=", 0) != 0) { m16_tok_push($out, 396, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "+=", 0) != 0) { m16_tok_push($out, 397, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "-=", 0) != 0) { m16_tok_push($out, 398, $s + $i, 2, $line); $i = $i + 2; continue; }
+            if (m16_starts_lit($s, $n, $i, "**", 0) != 0) { m16_tok_push($out, 399, $s + $i, 2, $line); $i = $i + 2; continue; }
+        }
+        // Single character token
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_raw($s + $i, 1));
+        $i = $i + 1;
+    }
+    return $out;
+}
+
+// =====================================================================
+// 3. POSIX /etc/passwd and /etc/group parsers
+// =====================================================================
+
+fn m16_split_char(int $ptr, int $len, int $sep): int {
+    $out = hp_arr_new();
+    $start = 0;
+    $i = 0;
+    while ($i <= $len) {
+        if ($i == $len || m16_byte_at($ptr, $i) == $sep) {
+            hp_arr_push_take($out, HpTag::STR_T, rt_str_from_raw($ptr + $start, $i - $start));
+            $start = $i + 1;
+        }
+        $i = $i + 1;
+    }
+    return $out;
+}
+
+fn m16_arr_set_str_key(int $arr, string $key, int $vt, int $vv): void {
+    $ks = rt_str_from_lit($key);
+    hp_arr_set_impl($arr, HpTag::STR_T, $ks, $vt, $vv, 0);
+    hp_val_rc_dec(HpTag::STR_T, $ks);
+}
+
+fn m16_arr_set_str_key_take(int $arr, string $key, int $vt, int $vv): void {
+    $ks = rt_str_from_lit($key);
+    hp_arr_set_impl($arr, HpTag::STR_T, $ks, $vt, $vv, 1);
+    hp_val_rc_dec(HpTag::STR_T, $ks);
+}
+
+fn m16_parse_passwd(int $want_uid, int $by_name, int $name_str): mixed {
+    $content = m16_read_file_raw(rt_lit_cstr("/etc/passwd"), 1048576);
+    if ($content == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $ptr = rt_str_data($content);
+    $len = rt_str_len($content);
+    $ls = 0;
+    while ($ls < $len) {
+        $le = $ls;
+        while ($le < $len && m16_byte_at($ptr, $le) != 10) { $le = $le + 1; }
+        if ($le > $ls && m16_byte_at($ptr, $ls) != 35) {
+            $fields = m16_split_char($ptr + $ls, $le - $ls, 58);
+            if (hp_arr_get_len($fields) >= 7) {
+                $f_name = hp_arr_get_unchecked($fields, 0);
+                $f_pass = hp_arr_get_unchecked($fields, 1);
+                $f_uid_s = hp_arr_get_unchecked($fields, 2);
+                $f_gid_s = hp_arr_get_unchecked($fields, 3);
+                $f_gecos = hp_arr_get_unchecked($fields, 4);
+                $f_dir = hp_arr_get_unchecked($fields, 5);
+                $f_shell = hp_arr_get_unchecked($fields, 6);
+                $ns = 0; $ps = 0; $us = 0; $gs = 0; $gcs = 0; $ds = 0; $shs = 0;
+                unsafe {
+                    $ns = hval_val($f_name);
+                    $ps = hval_val($f_pass);
+                    $us = hval_val($f_uid_s);
+                    $gs = hval_val($f_gid_s);
+                    $gcs = hval_val($f_gecos);
+                    $ds = hval_val($f_dir);
+                    $shs = hval_val($f_shell);
+                }
+                $uid = m16_parse_int_slice(rt_str_data($us), 0, rt_str_len($us));
+                $gid = m16_parse_int_slice(rt_str_data($gs), 0, rt_str_len($gs));
+                $hit = 0;
+                if ($by_name != 0) {
+                    if ($name_str != 0 && rt_str_eq($ns, $name_str) != 0) { $hit = 1; }
+                } else {
+                    if ($uid == $want_uid) { $hit = 1; }
+                }
+                if ($hit != 0) {
+                    $res = hp_arr_new();
+                    m16_arr_set_str_key($res, "name", HpTag::STR_T, $ns);
+                    m16_arr_set_str_key($res, "passwd", HpTag::STR_T, $ps);
+                    m16_arr_set_str_key($res, "uid", HpTag::INT_T, $uid);
+                    m16_arr_set_str_key($res, "gid", HpTag::INT_T, $gid);
+                    m16_arr_set_str_key($res, "gecos", HpTag::STR_T, $gcs);
+                    m16_arr_set_str_key($res, "dir", HpTag::STR_T, $ds);
+                    m16_arr_set_str_key($res, "shell", HpTag::STR_T, $shs);
+                    hp_val_rc_dec(HpTag::ARR_T, $fields);
+                    hp_val_rc_dec(HpTag::STR_T, $content);
+                    return hp_pack_hv(HpTag::ARR_T, $res);
+                }
+            }
+            hp_val_rc_dec(HpTag::ARR_T, $fields);
+        }
+        $ls = $le + 1;
+    }
+    hp_val_rc_dec(HpTag::STR_T, $content);
+    return hp_pack_hv(HpTag::BOOL_T, 0);
+}
+
+fn m16_parse_group(int $want_gid, int $by_name, int $name_str): mixed {
+    $content = m16_read_file_raw(rt_lit_cstr("/etc/group"), 1048576);
+    if ($content == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $ptr = rt_str_data($content);
+    $len = rt_str_len($content);
+    $ls = 0;
+    while ($ls < $len) {
+        $le = $ls;
+        while ($le < $len && m16_byte_at($ptr, $le) != 10) { $le = $le + 1; }
+        if ($le > $ls && m16_byte_at($ptr, $ls) != 35) {
+            $fields = m16_split_char($ptr + $ls, $le - $ls, 58);
+            if (hp_arr_get_len($fields) >= 4) {
+                $f_name = hp_arr_get_unchecked($fields, 0);
+                $f_pass = hp_arr_get_unchecked($fields, 1);
+                $f_gid_s = hp_arr_get_unchecked($fields, 2);
+                $f_mem_s = hp_arr_get_unchecked($fields, 3);
+                $ns = 0; $ps = 0; $gs = 0; $ms = 0;
+                unsafe {
+                    $ns = hval_val($f_name);
+                    $ps = hval_val($f_pass);
+                    $gs = hval_val($f_gid_s);
+                    $ms = hval_val($f_mem_s);
+                }
+                $gid = m16_parse_int_slice(rt_str_data($gs), 0, rt_str_len($gs));
+                $hit = 0;
+                if ($by_name != 0) {
+                    if ($name_str != 0 && rt_str_eq($ns, $name_str) != 0) { $hit = 1; }
+                } else {
+                    if ($gid == $want_gid) { $hit = 1; }
+                }
+                if ($hit != 0) {
+                    $members = hp_arr_new();
+                    if (rt_str_len($ms) > 0) {
+                        hp_val_rc_dec(HpTag::ARR_T, $members);
+                        $members = m16_split_char(rt_str_data($ms), rt_str_len($ms), 44);
+                    }
+                    $res = hp_arr_new();
+                    m16_arr_set_str_key($res, "name", HpTag::STR_T, $ns);
+                    m16_arr_set_str_key($res, "passwd", HpTag::STR_T, $ps);
+                    m16_arr_set_str_key($res, "gid", HpTag::INT_T, $gid);
+                    m16_arr_set_str_key_take($res, "members", HpTag::ARR_T, $members);
+                    hp_val_rc_dec(HpTag::ARR_T, $fields);
+                    hp_val_rc_dec(HpTag::STR_T, $content);
+                    return hp_pack_hv(HpTag::ARR_T, $res);
+                }
+            }
+            hp_val_rc_dec(HpTag::ARR_T, $fields);
+        }
+        $ls = $le + 1;
+    }
+    hp_val_rc_dec(HpTag::STR_T, $content);
+    return hp_pack_hv(HpTag::BOOL_T, 0);
+}
+
+// =====================================================================
+// 4. Deterministic $5$ (SHA-256) and $6$ (SHA-512) crypt
+// =====================================================================
+
+fn m16_crypt64_encode(int $src, int $len): int {
+    $alpha = rt_lit_cstr("./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+    $sb = rt_sb_new((($len + 2) / 3) * 4 + 2);
+    $i = 0;
+    while ($i < $len) {
+        $b0 = m16_byte_at($src, $i);
+        $b1 = ($i + 1 < $len) ? m16_byte_at($src, $i + 1) : 0;
+        $b2 = ($i + 2 < $len) ? m16_byte_at($src, $i + 2) : 0;
+        $v = ($b0) | ($b1 << 8) | ($b2 << 16);
+        $cnt = 4;
+        if ($i + 1 >= $len) { $cnt = 2; }
+        elseif ($i + 2 >= $len) { $cnt = 3; }
+        $j = 0;
+        while ($j < $cnt) {
+            $ch = m16_byte_at($alpha, $v & 63);
+            rt_sb_put_byte($sb, $ch);
+            $v = $v >> 6;
+            $j = $j + 1;
+        }
+        $i = $i + 3;
+    }
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn m16_crypt(int $pass, int $salt): int {
+    $pp = rt_str_data($pass); $pl = rt_str_len($pass);
+    $sp = rt_str_data($salt); $sl = rt_str_len($salt);
+    $mode = 5;
+    $seg_start = 0;
+    $seg_len = 0;
+    if ($sl >= 3 && m16_byte_at($sp, 0) == 36 &&
+        (m16_byte_at($sp, 1) == 53 || m16_byte_at($sp, 1) == 54) &&
+        m16_byte_at($sp, 2) == 36) {
+        $mode = (m16_byte_at($sp, 1) == 54) ? 6 : 5;
+        $seg_start = 3;
+        $k = 3;
+        while ($k < $sl && $k < 19 && m16_byte_at($sp, $k) != 36) {
+            $k = $k + 1;
+        }
+        $seg_len = $k - 3;
+    } else {
+        $seg_len = ($sl < 2) ? $sl : 2;
+    }
+
+    $dlen = ($mode == 6) ? 64 : 32;
+    $digest = rt_alloc(64);
+    $sb = rt_sb_new($pl + $seg_len + 16);
+    rt_sb_put_byte($sb, 36);
+    rt_sb_put_byte($sb, ($mode == 6) ? 54 : 53);
+    rt_sb_put_byte($sb, 36);
+    rt_sb_put_raw($sb, $sp + $seg_start, $seg_len);
+    rt_sb_put_byte($sb, 0);
+    rt_sb_put_raw($sb, $pp, $pl);
+    $seed = rt_sb_finish($sb);
+    rt_sb_free($sb);
+
+    if ($mode == 6) {
+        sha512_digest(rt_str_data($seed), rt_str_len($seed), $digest, 0);
+    } else {
+        hp_sha256_raw(rt_str_data($seed), rt_str_len($seed), $digest);
+    }
+    hp_val_rc_dec(HpTag::STR_T, $seed);
+
+    $in_cap = $dlen + $pl + $seg_len;
+    $buf = rt_alloc($in_cap);
+    $r = 0;
+    while ($r < 128) {
+        rt_memcpy($buf, $digest, $dlen);
+        if ($pl > 0) { rt_memcpy($buf + $dlen, $pp, $pl); }
+        if ($seg_len > 0) { rt_memcpy($buf + $dlen + $pl, $sp + $seg_start, $seg_len); }
+        if ($mode == 6) {
+            sha512_digest($buf, $in_cap, $digest, 0);
+        } else {
+            hp_sha256_raw($buf, $in_cap, $digest);
+        }
+        $r = $r + 1;
+    }
+    rt_free($buf);
+
+    $b64 = m16_crypt64_encode($digest, $dlen);
+    rt_free($digest);
+
+    $osb = rt_sb_new(128);
+    rt_sb_put_byte($osb, 36);
+    rt_sb_put_byte($osb, ($mode == 6) ? 54 : 53);
+    rt_sb_put_byte($osb, 36);
+    rt_sb_put_raw($osb, $sp + $seg_start, $seg_len);
+    rt_sb_put_byte($osb, 36);
+    rt_sb_put_str($osb, $b64);
+    hp_val_rc_dec(HpTag::STR_T, $b64);
+    $out = rt_sb_finish($osb);
+    rt_sb_free($osb);
+    return $out;
+}
+
+// =====================================================================
+// 5. strptime & hebrev & cookie formatting
+// =====================================================================
+
+fn m16_parse_digits(int $ptr, int $len, int $pos, int $maxd, int $out_ptr): int {
+    $v = 0;
+    $got = 0;
+    while ($pos < $len && $got < $maxd) {
+        $c = m16_byte_at($ptr, $pos);
+        if ($c < 48 || $c > 57) { break; }
+        $v = $v * 10 + ($c - 48);
+        $pos = $pos + 1;
+        $got = $got + 1;
+    }
+    if ($got == 0) { return -1; }
+    unsafe { u64_set($out_ptr, 0, $v); }
+    return $pos;
+}
+
+fn m16_strptime(int $s, int $fmt): mixed {
+    $sp = rt_str_data($s); $sl = rt_str_len($s);
+    $fp = rt_str_data($fmt); $fl = rt_str_len($fmt);
+    $si = 0; $fi = 0;
+    $tm_year = 0; $tm_mon = 0; $tm_mday = 1;
+    $tm_hour = 0; $tm_min = 0; $tm_sec = 0;
+    $tmp = rt_alloc(8);
+    while ($fi < $fl) {
+        $fc = m16_byte_at($fp, $fi);
+        if ($fc == 37 && $fi + 1 < $fl) {
+            $spec = m16_byte_at($fp, $fi + 1);
+            $fi = $fi + 2;
+            if ($spec == 89) { // %Y
+                $np = m16_parse_digits($sp, $sl, $si, 4, $tmp);
+                if ($np < 0) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $v = 0; unsafe { $v = u64_at($tmp, 0); }
+                $tm_year = $v - 1900; $si = $np;
+            } elseif ($spec == 121) { // %y
+                $np = m16_parse_digits($sp, $sl, $si, 2, $tmp);
+                if ($np < 0) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $v = 0; unsafe { $v = u64_at($tmp, 0); }
+                $tm_year = ($v < 69) ? ($v + 100) : $v; $si = $np;
+            } elseif ($spec == 109) { // %m
+                $np = m16_parse_digits($sp, $sl, $si, 2, $tmp);
+                if ($np < 0) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $v = 0; unsafe { $v = u64_at($tmp, 0); }
+                $tm_mon = $v - 1; $si = $np;
+            } elseif ($spec == 100 || $spec == 101) { // %d / %e
+                while ($spec == 101 && $si < $sl && m16_byte_at($sp, $si) == 32) { $si = $si + 1; }
+                $np = m16_parse_digits($sp, $sl, $si, 2, $tmp);
+                if ($np < 0) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $v = 0; unsafe { $v = u64_at($tmp, 0); }
+                $tm_mday = $v; $si = $np;
+            } elseif ($spec == 72) { // %H
+                $np = m16_parse_digits($sp, $sl, $si, 2, $tmp);
+                if ($np < 0) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $v = 0; unsafe { $v = u64_at($tmp, 0); }
+                $tm_hour = $v; $si = $np;
+            } elseif ($spec == 77) { // %M
+                $np = m16_parse_digits($sp, $sl, $si, 2, $tmp);
+                if ($np < 0) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $v = 0; unsafe { $v = u64_at($tmp, 0); }
+                $tm_min = $v; $si = $np;
+            } elseif ($spec == 83) { // %S
+                $np = m16_parse_digits($sp, $sl, $si, 2, $tmp);
+                if ($np < 0) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $v = 0; unsafe { $v = u64_at($tmp, 0); }
+                $tm_sec = $v; $si = $np;
+            } elseif ($spec == 37) {
+                if ($si >= $sl || m16_byte_at($sp, $si) != 37) { rt_free($tmp); return hp_pack_hv(HpTag::BOOL_T, 0); }
+                $si = $si + 1;
+            }
+        } else {
+            if ($si >= $sl || m16_byte_at($sp, $si) != $fc) {
+                rt_free($tmp);
+                return hp_pack_hv(HpTag::BOOL_T, 0);
+            }
+            $si = $si + 1;
+            $fi = $fi + 1;
+        }
+    }
+    rt_free($tmp);
+    $res = hp_arr_new();
+    m16_arr_set_str_key($res, "tm_sec", HpTag::INT_T, $tm_sec);
+    m16_arr_set_str_key($res, "tm_min", HpTag::INT_T, $tm_min);
+    m16_arr_set_str_key($res, "tm_hour", HpTag::INT_T, $tm_hour);
+    m16_arr_set_str_key($res, "tm_mday", HpTag::INT_T, $tm_mday);
+    m16_arr_set_str_key($res, "tm_mon", HpTag::INT_T, $tm_mon);
+    m16_arr_set_str_key($res, "tm_year", HpTag::INT_T, $tm_year);
+    m16_arr_set_str_key($res, "tm_wday", HpTag::INT_T, 0);
+    m16_arr_set_str_key($res, "tm_yday", HpTag::INT_T, 0);
+    m16_arr_set_str_key_take($res, "unparsed", HpTag::STR_T, rt_str_from_raw($sp + $si, $sl - $si));
+    return hp_pack_hv(HpTag::ARR_T, $res);
+}
+
+fn m16_hebrev(int $s): int {
+    $sp = rt_str_data($s); $sl = rt_str_len($s);
+    $sb = rt_sb_new($sl + 1);
+    $i = $sl - 1;
+    while ($i >= 0) {
+        rt_sb_put_byte($sb, m16_byte_at($sp, $i));
+        $i = $i - 1;
+    }
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn m16_header_name_len(int $ptr, int $len): int {
+    $i = 0;
+    while ($i < $len) {
+        if (m16_byte_at($ptr, $i) == 58) { return $i; }
+        $i = $i + 1;
+    }
+    return $len;
+}
+
+fn m16_format_cookie(int $name, int $val, int $expires, int $path, int $domain, int $secure, int $httponly, int $raw): int {
+    $sb = rt_sb_new(128);
+    rt_sb_put_lit($sb, "Set-Cookie: ");
+    rt_sb_put_str($sb, $name);
+    rt_sb_put_byte($sb, 61);
+    if ($raw != 0) {
+        rt_sb_put_str($sb, $val);
+    } else {
+        $ev = hpbi_rawurlencode(HpTag::STR_T, $val);
+        $evs = 0;
+        unsafe { $evs = hval_val($ev); }
+        rt_sb_put_str($sb, $evs);
+        hp_val_rc_dec(HpTag::STR_T, $evs);
+    }
+    if ($expires > 0) {
+        rt_sb_put_lit($sb, "; Max-Age=");
+        rt_sb_put_int($sb, $expires);
+    }
+    if ($path != 0 && rt_str_len($path) > 0) {
+        rt_sb_put_lit($sb, "; path=");
+        rt_sb_put_str($sb, $path);
+    }
+    if ($domain != 0 && rt_str_len($domain) > 0) {
+        rt_sb_put_lit($sb, "; domain=");
+        rt_sb_put_str($sb, $domain);
+    }
+    if ($secure != 0) {
+        rt_sb_put_lit($sb, "; Secure");
+    }
+    if ($httponly != 0) {
+        rt_sb_put_lit($sb, "; HttpOnly");
+    }
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}

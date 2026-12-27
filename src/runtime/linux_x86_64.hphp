@@ -33,9 +33,11 @@ class LinuxSys {
     public const int ACCEPT        = 43;
     public const int SENDTO        = 44;
     public const int RECVFROM      = 45;
+    public const int SHUTDOWN      = 48;
     public const int BIND          = 49;
     public const int LISTEN        = 50;
     public const int GETPEERNAME   = 52;
+    public const int SOCKETPAIR    = 53;
     public const int SETSOCKOPT    = 54;
     public const int FORK          = 57;
     public const int EXECVE        = 59;
@@ -51,6 +53,8 @@ class LinuxSys {
     public const int GETEUID       = 107;
     public const int GETEGID       = 108;
     public const int GETPPID       = 110;
+    public const int GETGROUPS     = 115;
+    public const int GETPGID       = 121;
     public const int ARCH_PRCTL    = 158;
     public const int GETTID        = 186;
     public const int FUTEX         = 202;
@@ -84,6 +88,7 @@ class LinuxFlags {
     public const int O_WRONLY             = 1;
     public const int O_RDWR               = 2;
     public const int O_CREAT              = 64;       // 0x40
+    public const int O_EXCL               = 128;      // 0x80
     public const int O_TRUNC              = 512;      // 0x200
     public const int O_APPEND             = 1024;     // 0x400
     public const int O_CLOEXEC            = 524288;   // 0x80000
@@ -91,6 +96,7 @@ class LinuxFlags {
     public const int O_DIRECTORY          = 65536;    // 0x10000
     public const int AT_REMOVEDIR         = 512;      // 0x200
     // sockets / fcntl / poll / rlimit
+    public const int AF_UNIX              = 1;
     public const int AF_INET              = 2;
     public const int SOCK_STREAM          = 1;
     public const int SOCK_NONBLOCK        = 2048;
@@ -105,6 +111,9 @@ class LinuxFlags {
     public const int F_SETFL              = 4;
     public const int RLIMIT_NOFILE        = 7;
     public const int POLLIN               = 1;
+    public const int POLLOUT              = 4;
+    public const int POLLERR              = 8;
+    public const int POLLHUP              = 16;
     public const int MSG_NOSIGNAL         = 16384;
     // lseek whence
     public const int SEEK_SET             = 0;
@@ -457,5 +466,29 @@ fn sys_futex(int $uaddr, int $op, int $val, int $timeout, int $uaddr2, int $val3
 fn sys_sched_getaffinity(int $pid, int $size, int $mask_ptr): int {
     $r = 0;
     unsafe { $r = linux_syscall3(LinuxSys::SCHED_GETAFFINITY, $pid, $size, $mask_ptr); }
+    return $r;
+}
+
+fn sys_shutdown(int $fd, int $how): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::SHUTDOWN, $fd, $how); }
+    return $r;
+}
+
+fn sys_socketpair(int $domain, int $type, int $proto, int $sv): int {
+    $r = 0;
+    unsafe { $r = linux_syscall4(LinuxSys::SOCKETPAIR, $domain, $type, $proto, $sv); }
+    return $r;
+}
+
+fn sys_getgroups(int $size, int $list): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::GETGROUPS, $size, $list); }
+    return $r;
+}
+
+fn sys_getpgid(int $pid): int {
+    $r = 0;
+    unsafe { $r = linux_syscall1(LinuxSys::GETPGID, $pid); }
     return $r;
 }

@@ -19,6 +19,7 @@ import "./map.hphp";
 import "./regex.hphp";
 import "./sb.hphp";
 import "./sha512.hphp";
+import "./stdlib_m16.hphp";
 import "./stdlib_str_math.hphp";
 import "./vec.hphp";
 import "./zlib.hphp";
@@ -81,6 +82,39 @@ $g_hp_tz_objs: int = 0;
 $g_hp_dt_objs: int = 0;
 $g_hp_iv_objs: int = 0;
 $g_hp_dt_err_cnt: int = 0;
+// Milestone 16 globals (fileinfo, session, array cursor, core/SPL, HTTP/streams)
+$g_hp_finfo_flags: int = 0;
+$g_hp_finfo_next: int = 0;
+$g_hp_sess_status: int = 0;
+$g_hp_sess_save_path: int = 0;
+$g_hp_sess_name: int = 0;
+$g_hp_sess_cache_lim: int = 0;
+$g_hp_sess_cache_exp: int = 0;
+$g_hp_sess_id: int = 0;
+$g_hp_sess_data: int = 0;
+$g_hp_sess_ck_life: int = 0;
+$g_hp_sess_ck_path: int = 0;
+$g_hp_sess_ck_dom: int = 0;
+$g_hp_sess_ck_sec: int = 0;
+$g_hp_sess_ck_http: int = 0;
+$g_hp_arr_cur_keys: int = 0;
+$g_hp_arr_cur_vals: int = 0;
+$g_hp_arr_cur_len: int = 0;
+$g_hp_consts: int = 0;
+$g_hp_err_rep: int = 0;
+$g_hp_err_rep_init: int = 0;
+$g_hp_err_handlers: int = 0;
+$g_hp_exc_handlers: int = 0;
+$g_hp_cls_aliases: int = 0;
+$g_hp_autoloaders: int = 0;
+$g_hp_http_code: int = 0;
+$g_hp_headers: int = 0;
+$g_hp_ctx_opts: int = 0;
+$g_hp_ctx_params: int = 0;
+$g_hp_ctx_next: int = 0;
+$g_hp_ctx_default: int = 0;
+$g_hp_wrappers: int = 0;
+$g_hp_tmpfile_seq: int = 0;
 
 extern fn hp_setjmp(int $buf): int;
 extern fn hp_longjmp(int $buf, int $val): void;
@@ -8890,6 +8924,7 @@ export fn hpbi_end(int $at, int $av): mixed {
     if ($at != HpTag::ARR_T || $av == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
     $len = hp_arr_get_len($av);
     if ($len == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    hp_arr_cur_set($av, $len - 1);
     $vals = hp_arr_vals_ptr($av);
     $vt = 0; $vv = 0;
     unsafe { $vt = u64_at($vals, ($len - 1) * 2); $vv = u64_at($vals, ($len - 1) * 2 + 1); }
@@ -8901,6 +8936,7 @@ export fn hpbi_reset(int $at, int $av): mixed {
     if ($at != HpTag::ARR_T || $av == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
     $len = hp_arr_get_len($av);
     if ($len == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    hp_arr_cur_set($av, 0);
     $vals = hp_arr_vals_ptr($av);
     $vt = 0; $vv = 0;
     unsafe { $vt = u64_at($vals, 0); $vv = u64_at($vals, 1); }
@@ -17539,4 +17575,1716 @@ export fn hpbi_date_sunrise(int $tst, int $tsv, int $rft, int $rfv, int $latt, i
 
 export fn hpbi_date_sunset(int $tst, int $tsv, int $rft, int $rfv, int $latt, int $latv, int $lont, int $lonv, int $zt, int $zv, int $gt, int $gv): mixed {
     return hp_sun_fmt_impl($tst, $tsv, $rft, $rfv, $latt, $latv, $lont, $lonv, 1);
+}
+
+// ============================================================================
+// Milestone 16: finfo/tokenizer/session, posix/standard, core/SPL/opcache,
+//               HTTP/headers/cookies/OB/streams/sockets (114 builtins)
+// ============================================================================
+
+// ---------------- Shared array cursor helpers
+
+fn hp_arr_cur_ensure(): void {
+    global $g_hp_arr_cur_keys, $g_hp_arr_cur_vals, $g_hp_arr_cur_len;
+    if ($g_hp_arr_cur_keys == 0) {
+        $g_hp_arr_cur_keys = rt_calloc(256 * 8);
+        $g_hp_arr_cur_vals = rt_calloc(256 * 8);
+        $g_hp_arr_cur_len = 0;
+    }
+}
+
+fn hp_arr_cur_get(int $arr): int {
+    global $g_hp_arr_cur_keys, $g_hp_arr_cur_vals, $g_hp_arr_cur_len;
+    hp_arr_cur_ensure();
+    $i = 0;
+    while ($i < $g_hp_arr_cur_len) {
+        $k = 0;
+        unsafe { $k = u64_at($g_hp_arr_cur_keys, $i); }
+        if ($k == $arr) {
+            $v = 0;
+            unsafe { $v = u64_at($g_hp_arr_cur_vals, $i); }
+            return $v;
+        }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
+fn hp_arr_cur_set(int $arr, int $idx): void {
+    global $g_hp_arr_cur_keys, $g_hp_arr_cur_vals, $g_hp_arr_cur_len;
+    hp_arr_cur_ensure();
+    $i = 0;
+    while ($i < $g_hp_arr_cur_len) {
+        $k = 0;
+        unsafe { $k = u64_at($g_hp_arr_cur_keys, $i); }
+        if ($k == $arr) {
+            unsafe { u64_set($g_hp_arr_cur_vals, $i, $idx); }
+            return;
+        }
+        $i = $i + 1;
+    }
+    $slot = ($g_hp_arr_cur_len < 256) ? $g_hp_arr_cur_len : 0;
+    if ($g_hp_arr_cur_len < 256) {
+        $g_hp_arr_cur_len = $g_hp_arr_cur_len + 1;
+    }
+    unsafe {
+        u64_set($g_hp_arr_cur_keys, $slot, $arr);
+        u64_set($g_hp_arr_cur_vals, $slot, $idx);
+    }
+}
+
+// ---------------- Suite A: fileinfo (6), tokenizer (2), session (16)
+
+fn hp_finfo_ensure(): void {
+    global $g_hp_finfo_flags, $g_hp_finfo_next;
+    if ($g_hp_finfo_flags == 0) {
+        $g_hp_finfo_flags = rt_calloc(64 * 8);
+        $g_hp_finfo_next = 1;
+    }
+}
+
+export fn hpbi_finfo_open(int $ft, int $fv, int $mt, int $mv): mixed {
+    global $g_hp_finfo_flags, $g_hp_finfo_next;
+    hp_finfo_ensure();
+    $flags = ($ft == HpTag::NULL_T) ? 0 : hp_val_to_int_rt($ft, $fv);
+    $id = $g_hp_finfo_next;
+    if ($id >= 64) { $id = 1; }
+    $g_hp_finfo_next = $id + 1;
+    unsafe { u64_set($g_hp_finfo_flags, $id, $flags); }
+    return hp_pack_hv(HpTag::INT_T, $id);
+}
+
+export fn hpbi_finfo_set_flags(int $ht, int $hv, int $ft, int $fv): mixed {
+    global $g_hp_finfo_flags;
+    hp_finfo_ensure();
+    $id = hp_val_to_int_rt($ht, $hv);
+    if ($id <= 0 || $id >= 64) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $flags = hp_val_to_int_rt($ft, $fv);
+    unsafe { u64_set($g_hp_finfo_flags, $id, $flags); }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_finfo_buffer(int $ht, int $hv, int $st, int $sv, int $ft, int $fv, int $ct, int $cv): mixed {
+    global $g_hp_finfo_flags;
+    hp_finfo_ensure();
+    $id = hp_val_to_int_rt($ht, $hv);
+    $flags = 0;
+    if ($ft != HpTag::NULL_T) {
+        $flags = hp_val_to_int_rt($ft, $fv);
+    } elseif ($id > 0 && $id < 64) {
+        unsafe { $flags = u64_at($g_hp_finfo_flags, $id); }
+    }
+    $s = hp_val_to_str($st, $sv);
+    $out = m16_finfo_format(rt_str_data($s), rt_str_len($s), $flags);
+    hp_val_rc_dec(HpTag::STR_T, $s);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+export fn hpbi_finfo_file(int $ht, int $hv, int $pt, int $pv, int $ft, int $fv, int $ct, int $cv): mixed {
+    global $g_hp_finfo_flags;
+    hp_finfo_ensure();
+    $id = hp_val_to_int_rt($ht, $hv);
+    $flags = 0;
+    if ($ft != HpTag::NULL_T) {
+        $flags = hp_val_to_int_rt($ft, $fv);
+    } elseif ($id > 0 && $id < 64) {
+        unsafe { $flags = u64_at($g_hp_finfo_flags, $id); }
+    }
+    $p = hp_val_to_str($pt, $pv);
+    $data = m16_read_file_raw(rt_str_data($p), 8192);
+    hp_val_rc_dec(HpTag::STR_T, $p);
+    if ($data == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $out = m16_finfo_format(rt_str_data($data), rt_str_len($data), $flags);
+    hp_val_rc_dec(HpTag::STR_T, $data);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+export fn hpbi_finfo_close(int $ht, int $hv): mixed {
+    global $g_hp_finfo_flags;
+    hp_finfo_ensure();
+    $id = hp_val_to_int_rt($ht, $hv);
+    if ($id > 0 && $id < 64) {
+        unsafe { u64_set($g_hp_finfo_flags, $id, 0); }
+    }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_mime_content_type(int $pt, int $pv): mixed {
+    $p = hp_val_to_str($pt, $pv);
+    $data = m16_read_file_raw(rt_str_data($p), 8192);
+    hp_val_rc_dec(HpTag::STR_T, $p);
+    if ($data == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $out = m16_finfo_format(rt_str_data($data), rt_str_len($data), 16);
+    hp_val_rc_dec(HpTag::STR_T, $data);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+export fn hpbi_token_get_all(int $st, int $sv, int $ft, int $fv): mixed {
+    $s = hp_val_to_str($st, $sv);
+    $arr = m16_tokenize($s);
+    hp_val_rc_dec(HpTag::STR_T, $s);
+    return hp_pack_hv(HpTag::ARR_T, $arr);
+}
+
+export fn hpbi_token_name(int $it, int $iv): mixed {
+    $id = hp_val_to_int_rt($it, $iv);
+    return hp_pack_hv(HpTag::STR_T, m16_token_name($id));
+}
+
+fn hp_sess_ensure(): void {
+    global $g_hp_sess_status, $g_hp_sess_save_path, $g_hp_sess_name;
+    global $g_hp_sess_cache_lim, $g_hp_sess_cache_exp;
+    global $g_hp_sess_id, $g_hp_sess_data;
+    global $g_hp_sess_ck_path, $g_hp_sess_ck_dom;
+    if ($g_hp_sess_status == 0) { $g_hp_sess_status = 1; }
+    if ($g_hp_sess_save_path == 0) { $g_hp_sess_save_path = rt_str_from_lit("/tmp"); }
+    if ($g_hp_sess_name == 0) { $g_hp_sess_name = rt_str_from_lit("PHPSESSID"); }
+    if ($g_hp_sess_cache_lim == 0) { $g_hp_sess_cache_lim = rt_str_from_lit("nocache"); }
+    if ($g_hp_sess_cache_exp == 0) { $g_hp_sess_cache_exp = 180; }
+    if ($g_hp_sess_id == 0) { $g_hp_sess_id = rt_str_alloc(0); }
+    if ($g_hp_sess_data == 0) { $g_hp_sess_data = rt_str_alloc(0); }
+    if ($g_hp_sess_ck_path == 0) { $g_hp_sess_ck_path = rt_str_from_lit("/"); }
+    if ($g_hp_sess_ck_dom == 0) { $g_hp_sess_ck_dom = rt_str_alloc(0); }
+}
+
+fn hp_sess_file_path(int $sid): int {
+    global $g_hp_sess_save_path;
+    hp_sess_ensure();
+    $sb = rt_sb_new(128);
+    rt_sb_put_str($sb, $g_hp_sess_save_path);
+    rt_sb_put_lit($sb, "/sess_");
+    rt_sb_put_str($sb, $sid);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn hp_sess_gen_id(int $prefix): int {
+    $rnd = rt_alloc(16);
+    $got = sys_getrandom($rnd, 16, 0);
+    if ($got <= 0) {
+        $i = 0;
+        while ($i < 16) {
+            unsafe { u8_set($rnd, $i, ($i * 37 + 91) & 255); }
+            $i = $i + 1;
+        }
+    }
+    $hex = hp_bytes_to_hex_str($rnd, 16);
+    rt_free($rnd);
+    if ($prefix != 0 && rt_str_len($prefix) > 0) {
+        $out = rt_str_concat($prefix, $hex);
+        hp_val_rc_dec(HpTag::STR_T, $hex);
+        return $out;
+    }
+    return $hex;
+}
+
+export fn hpbi_session_status(): mixed {
+    global $g_hp_sess_status;
+    hp_sess_ensure();
+    return hp_pack_hv(HpTag::INT_T, $g_hp_sess_status);
+}
+
+export fn hpbi_session_save_path(int $pt, int $pv): mixed {
+    global $g_hp_sess_save_path;
+    hp_sess_ensure();
+    $old = $g_hp_sess_save_path;
+    hp_val_rc_inc(HpTag::STR_T, $old);
+    if ($pt != HpTag::NULL_T) {
+        $np = hp_val_to_str($pt, $pv);
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_save_path);
+        $g_hp_sess_save_path = $np;
+    }
+    return hp_pack_hv(HpTag::STR_T, $old);
+}
+
+export fn hpbi_session_name(int $nt, int $nv): mixed {
+    global $g_hp_sess_name;
+    hp_sess_ensure();
+    $old = $g_hp_sess_name;
+    hp_val_rc_inc(HpTag::STR_T, $old);
+    if ($nt != HpTag::NULL_T) {
+        $nn = hp_val_to_str($nt, $nv);
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_name);
+        $g_hp_sess_name = $nn;
+    }
+    return hp_pack_hv(HpTag::STR_T, $old);
+}
+
+export fn hpbi_session_cache_limiter(int $lt, int $lv): mixed {
+    global $g_hp_sess_cache_lim;
+    hp_sess_ensure();
+    $old = $g_hp_sess_cache_lim;
+    hp_val_rc_inc(HpTag::STR_T, $old);
+    if ($lt != HpTag::NULL_T) {
+        $nl = hp_val_to_str($lt, $lv);
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_cache_lim);
+        $g_hp_sess_cache_lim = $nl;
+    }
+    return hp_pack_hv(HpTag::STR_T, $old);
+}
+
+export fn hpbi_session_cache_expire(int $et, int $ev): mixed {
+    global $g_hp_sess_cache_exp;
+    hp_sess_ensure();
+    $old = $g_hp_sess_cache_exp;
+    if ($et != HpTag::NULL_T) {
+        $g_hp_sess_cache_exp = hp_val_to_int_rt($et, $ev);
+    }
+    return hp_pack_hv(HpTag::INT_T, $old);
+}
+
+export fn hpbi_session_set_cookie_params(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2, int $t3, int $v3, int $t4, int $v4): mixed {
+    global $g_hp_sess_ck_life, $g_hp_sess_ck_path, $g_hp_sess_ck_dom, $g_hp_sess_ck_sec, $g_hp_sess_ck_http;
+    hp_sess_ensure();
+    if ($t0 == HpTag::ARR_T && $v0 != 0) {
+        $lk = rt_str_from_lit("lifetime");
+        if (hp_arr_has($v0, HpTag::STR_T, $lk) != 0) {
+            $lv = hp_arr_get($v0, HpTag::STR_T, $lk);
+            $lt = 0; $lvv = 0; unsafe { $lt = hval_tag($lv); $lvv = hval_val($lv); }
+            $g_hp_sess_ck_life = hp_val_to_int_rt($lt, $lvv);
+        }
+        hp_val_rc_dec(HpTag::STR_T, $lk);
+        return hp_pack_hv(HpTag::BOOL_T, 1);
+    }
+    if ($t0 != HpTag::NULL_T) { $g_hp_sess_ck_life = hp_val_to_int_rt($t0, $v0); }
+    if ($t1 != HpTag::NULL_T) {
+        $np = hp_val_to_str($t1, $v1);
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_ck_path);
+        $g_hp_sess_ck_path = $np;
+    }
+    if ($t2 != HpTag::NULL_T) {
+        $nd = hp_val_to_str($t2, $v2);
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_ck_dom);
+        $g_hp_sess_ck_dom = $nd;
+    }
+    if ($t3 != HpTag::NULL_T) { $g_hp_sess_ck_sec = hp_val_to_bool($t3, $v3); }
+    if ($t4 != HpTag::NULL_T) { $g_hp_sess_ck_http = hp_val_to_bool($t4, $v4); }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_session_get_cookie_params(): mixed {
+    global $g_hp_sess_ck_life, $g_hp_sess_ck_path, $g_hp_sess_ck_dom, $g_hp_sess_ck_sec, $g_hp_sess_ck_http;
+    hp_sess_ensure();
+    $res = hp_arr_new();
+    m16_arr_set_str_key($res, "lifetime", HpTag::INT_T, $g_hp_sess_ck_life);
+    m16_arr_set_str_key($res, "path", HpTag::STR_T, $g_hp_sess_ck_path);
+    m16_arr_set_str_key($res, "domain", HpTag::STR_T, $g_hp_sess_ck_dom);
+    m16_arr_set_str_key($res, "secure", HpTag::BOOL_T, $g_hp_sess_ck_sec);
+    m16_arr_set_str_key($res, "httponly", HpTag::BOOL_T, $g_hp_sess_ck_http);
+    m16_arr_set_str_key_take($res, "samesite", HpTag::STR_T, rt_str_alloc(0));
+    return hp_pack_hv(HpTag::ARR_T, $res);
+}
+
+export fn hpbi_session_create_id(int $pt, int $pv): mixed {
+    $prefix = ($pt == HpTag::NULL_T) ? 0 : hp_val_to_str($pt, $pv);
+    $id = hp_sess_gen_id($prefix);
+    if ($prefix != 0) { hp_val_rc_dec(HpTag::STR_T, $prefix); }
+    return hp_pack_hv(HpTag::STR_T, $id);
+}
+
+export fn hpbi_session_id(int $st, int $sv): mixed {
+    global $g_hp_sess_id;
+    hp_sess_ensure();
+    $old = $g_hp_sess_id;
+    hp_val_rc_inc(HpTag::STR_T, $old);
+    if ($st != HpTag::NULL_T) {
+        $nid = hp_val_to_str($st, $sv);
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_id);
+        $g_hp_sess_id = $nid;
+    }
+    return hp_pack_hv(HpTag::STR_T, $old);
+}
+
+export fn hpbi_session_start(int $ot, int $ov): mixed {
+    global $g_hp_sess_status, $g_hp_sess_id, $g_hp_sess_data;
+    hp_sess_ensure();
+    if (rt_str_len($g_hp_sess_id) == 0) {
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_id);
+        $g_hp_sess_id = hp_sess_gen_id(0);
+    }
+    $fp = hp_sess_file_path($g_hp_sess_id);
+    $loaded = m16_read_file_raw(rt_str_data($fp), 1048576);
+    hp_val_rc_dec(HpTag::STR_T, $fp);
+    if ($loaded != 0) {
+        hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_data);
+        $g_hp_sess_data = $loaded;
+    }
+    $g_hp_sess_status = 2;
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_session_decode(int $dt, int $dv): mixed {
+    global $g_hp_sess_data;
+    hp_sess_ensure();
+    $ns = hp_val_to_str($dt, $dv);
+    hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_data);
+    $g_hp_sess_data = $ns;
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_session_encode(): mixed {
+    global $g_hp_sess_data;
+    hp_sess_ensure();
+    hp_val_rc_inc(HpTag::STR_T, $g_hp_sess_data);
+    return hp_pack_hv(HpTag::STR_T, $g_hp_sess_data);
+}
+
+export fn hpbi_session_write_close(): mixed {
+    global $g_hp_sess_status, $g_hp_sess_id, $g_hp_sess_data;
+    hp_sess_ensure();
+    if ($g_hp_sess_status == 2 && rt_str_len($g_hp_sess_id) > 0) {
+        $fp = hp_sess_file_path($g_hp_sess_id);
+        m16_write_file_raw(rt_str_data($fp), rt_str_data($g_hp_sess_data), rt_str_len($g_hp_sess_data));
+        hp_val_rc_dec(HpTag::STR_T, $fp);
+    }
+    $g_hp_sess_status = 1;
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_session_regenerate_id(int $dt, int $dv): mixed {
+    global $g_hp_sess_status, $g_hp_sess_id, $g_hp_sess_data;
+    hp_sess_ensure();
+    $del = ($dt != HpTag::NULL_T) ? hp_val_to_bool($dt, $dv) : 0;
+    if ($del != 0 && rt_str_len($g_hp_sess_id) > 0) {
+        $old_fp = hp_sess_file_path($g_hp_sess_id);
+        sys_unlinkat(LinuxFlags::AT_FDCWD, rt_str_data($old_fp), 0);
+        hp_val_rc_dec(HpTag::STR_T, $old_fp);
+    }
+    $nid = hp_sess_gen_id(0);
+    hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_id);
+    $g_hp_sess_id = $nid;
+    if ($g_hp_sess_status == 2) {
+        $new_fp = hp_sess_file_path($g_hp_sess_id);
+        m16_write_file_raw(rt_str_data($new_fp), rt_str_data($g_hp_sess_data), rt_str_len($g_hp_sess_data));
+        hp_val_rc_dec(HpTag::STR_T, $new_fp);
+    }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_session_gc(): mixed {
+    return hp_pack_hv(HpTag::INT_T, 0);
+}
+
+export fn hpbi_session_destroy(): mixed {
+    global $g_hp_sess_status, $g_hp_sess_id, $g_hp_sess_data;
+    hp_sess_ensure();
+    if (rt_str_len($g_hp_sess_id) > 0) {
+        $fp = hp_sess_file_path($g_hp_sess_id);
+        sys_unlinkat(LinuxFlags::AT_FDCWD, rt_str_data($fp), 0);
+        hp_val_rc_dec(HpTag::STR_T, $fp);
+    }
+    hp_val_rc_dec(HpTag::STR_T, $g_hp_sess_data);
+    $g_hp_sess_data = rt_str_alloc(0);
+    $g_hp_sess_status = 1;
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+// ---------------- Suite B: POSIX (7), array cursors (5), u-arrays (4), callbacks (2), misc (7)
+
+export fn hpbi_posix_getpwuid(int $ut, int $uv): mixed {
+    return m16_parse_passwd(hp_val_to_int_rt($ut, $uv), 0, 0);
+}
+
+export fn hpbi_posix_getpwnam(int $nt, int $nv): mixed {
+    $s = hp_val_to_str($nt, $nv);
+    $res = m16_parse_passwd(0, 1, $s);
+    hp_val_rc_dec(HpTag::STR_T, $s);
+    return $res;
+}
+
+export fn hpbi_posix_getgrgid(int $gt, int $gv): mixed {
+    return m16_parse_group(hp_val_to_int_rt($gt, $gv), 0, 0);
+}
+
+export fn hpbi_posix_getgroups(): mixed {
+    $out = hp_arr_new();
+    $buf = rt_alloc(64 * 4);
+    $n = sys_getgroups(64, $buf);
+    if ($n > 0) {
+        $i = 0;
+        while ($i < $n) {
+            $g = 0;
+            unsafe { $g = u32_at($buf, $i); }
+            hp_arr_push_take($out, HpTag::INT_T, $g);
+            $i = $i + 1;
+        }
+    } else {
+        hp_arr_push_take($out, HpTag::INT_T, sys_getgid());
+    }
+    rt_free($buf);
+    return hp_pack_hv(HpTag::ARR_T, $out);
+}
+
+export fn hpbi_posix_getpgid(int $pt, int $pv): mixed {
+    $pid = ($pt == HpTag::NULL_T) ? 0 : hp_val_to_int_rt($pt, $pv);
+    $r = sys_getpgid($pid);
+    if (sys_is_err($r)) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    return hp_pack_hv(HpTag::INT_T, $r);
+}
+
+export fn hpbi_posix_ctermid(): mixed {
+    return hp_pack_hv(HpTag::STR_T, rt_str_from_lit("/dev/tty"));
+}
+
+export fn hpbi_posix_sysconf(int $nt, int $nv): mixed {
+    $n = hp_val_to_int_rt($nt, $nv);
+    if ($n == 30) { return hp_pack_hv(HpTag::INT_T, 4096); }
+    if ($n == 2) { return hp_pack_hv(HpTag::INT_T, 100); }
+    if ($n == 83 || $n == 84) { return hpbi_thr_cpu_count(); }
+    return hp_pack_hv(HpTag::INT_T, 1);
+}
+
+fn hp_arr_val_at_idx(int $av, int $idx): mixed {
+    $len = hp_arr_get_len($av);
+    if ($idx < 0 || $idx >= $len) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $vals = hp_arr_vals_ptr($av);
+    $vt = 0; $vv = 0;
+    unsafe { $vt = u64_at($vals, $idx * 2); $vv = u64_at($vals, $idx * 2 + 1); }
+    hp_val_rc_inc($vt, $vv);
+    return hp_pack_hv($vt, $vv);
+}
+
+export fn hpbi_current(int $at, int $av): mixed {
+    if ($at != HpTag::ARR_T || $av == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    return hp_arr_val_at_idx($av, hp_arr_cur_get($av));
+}
+
+export fn hpbi_pos(int $at, int $av): mixed {
+    return hpbi_current($at, $av);
+}
+
+export fn hpbi_key(int $at, int $av): mixed {
+    if ($at != HpTag::ARR_T || $av == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    $len = hp_arr_get_len($av);
+    $cur = hp_arr_cur_get($av);
+    if ($cur < 0 || $cur >= $len) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    if (hp_arr_is_map($av) != 0) {
+        $keys = hp_arr_keys_ptr($av);
+        $kt = 0; $kv = 0;
+        unsafe { $kt = u64_at($keys, $cur * 2); $kv = u64_at($keys, $cur * 2 + 1); }
+        hp_val_rc_inc($kt, $kv);
+        return hp_pack_hv($kt, $kv);
+    }
+    return hp_pack_hv(HpTag::INT_T, $cur);
+}
+
+export fn hpbi_next(int $at, int $av): mixed {
+    if ($at != HpTag::ARR_T || $av == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $nc = hp_arr_cur_get($av) + 1;
+    hp_arr_cur_set($av, $nc);
+    return hp_arr_val_at_idx($av, $nc);
+}
+
+export fn hpbi_prev(int $at, int $av): mixed {
+    if ($at != HpTag::ARR_T || $av == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $nc = hp_arr_cur_get($av) - 1;
+    hp_arr_cur_set($av, $nc);
+    return hp_arr_val_at_idx($av, $nc);
+}
+
+fn hp_arr_ucmp_impl(int $a0, int $a1, int $ct, int $cv, int $is_diff, int $by_key): mixed {
+    $out = hp_arr_new();
+    if ($a0 == 0 || $a1 == 0) { return hp_pack_hv(HpTag::ARR_T, $out); }
+    $n0 = hp_arr_get_len($a0);
+    $n1 = hp_arr_get_len($a1);
+    $m0 = hp_arr_is_map($a0);
+    $m1 = hp_arr_is_map($a1);
+    $vals0 = hp_arr_vals_ptr($a0);
+    $vals1 = hp_arr_vals_ptr($a1);
+    $keys0 = ($m0 != 0) ? hp_arr_keys_ptr($a0) : 0;
+    $keys1 = ($m1 != 0) ? hp_arr_keys_ptr($a1) : 0;
+    $args = rt_alloc(32);
+    $i = 0;
+    while ($i < $n0) {
+        $k0t = HpTag::INT_T; $k0v = $i;
+        if ($keys0 != 0) { unsafe { $k0t = u64_at($keys0, $i * 2); $k0v = u64_at($keys0, $i * 2 + 1); } }
+        $v0t = 0; $v0v = 0;
+        unsafe { $v0t = u64_at($vals0, $i * 2); $v0v = u64_at($vals0, $i * 2 + 1); }
+        $lt = ($by_key != 0) ? $k0t : $v0t;
+        $lv = ($by_key != 0) ? $k0v : $v0v;
+        $found = 0;
+        $j = 0;
+        while ($j < $n1) {
+            $k1t = HpTag::INT_T; $k1v = $j;
+            if ($keys1 != 0) { unsafe { $k1t = u64_at($keys1, $j * 2); $k1v = u64_at($keys1, $j * 2 + 1); } }
+            $v1t = 0; $v1v = 0;
+            unsafe { $v1t = u64_at($vals1, $j * 2); $v1v = u64_at($vals1, $j * 2 + 1); }
+            $rt = ($by_key != 0) ? $k1t : $v1t;
+            $rv = ($by_key != 0) ? $k1v : $v1v;
+            hp_val_rc_inc($lt, $lv);
+            hp_val_rc_inc($rt, $rv);
+            unsafe {
+                u64_set($args, 0, $lt); u64_set($args, 1, $lv);
+                u64_set($args, 2, $rt); u64_set($args, 3, $rv);
+            }
+            $cr = hp_call_value($ct, $cv, 2, $args);
+            $crt = 0; $crv = 0;
+            unsafe { $crt = hval_tag($cr); $crv = hval_val($cr); }
+            $cmp = hp_val_to_int_rt($crt, $crv);
+            hp_val_rc_dec($crt, $crv);
+            if ($cmp == 0) { $found = 1; break; }
+            $j = $j + 1;
+        }
+        $keep = ($is_diff != 0) ? (($found == 0) ? 1 : 0) : $found;
+        if ($keep != 0) {
+            hp_arr_set_impl($out, $k0t, $k0v, $v0t, $v0v, 0);
+        }
+        $i = $i + 1;
+    }
+    rt_free($args);
+    return hp_pack_hv(HpTag::ARR_T, $out);
+}
+
+export fn hpbi_array_uintersect(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2): mixed {
+    return hp_arr_ucmp_impl(($t0 == HpTag::ARR_T) ? $v0 : 0, ($t1 == HpTag::ARR_T) ? $v1 : 0, $t2, $v2, 0, 0);
+}
+
+export fn hpbi_array_udiff(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2): mixed {
+    return hp_arr_ucmp_impl(($t0 == HpTag::ARR_T) ? $v0 : 0, ($t1 == HpTag::ARR_T) ? $v1 : 0, $t2, $v2, 1, 0);
+}
+
+export fn hpbi_array_intersect_ukey(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2): mixed {
+    return hp_arr_ucmp_impl(($t0 == HpTag::ARR_T) ? $v0 : 0, ($t1 == HpTag::ARR_T) ? $v1 : 0, $t2, $v2, 0, 1);
+}
+
+export fn hpbi_array_diff_ukey(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2): mixed {
+    return hp_arr_ucmp_impl(($t0 == HpTag::ARR_T) ? $v0 : 0, ($t1 == HpTag::ARR_T) ? $v1 : 0, $t2, $v2, 1, 1);
+}
+
+export fn hpbi_call_user_func(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2, int $t3, int $v3, int $t4, int $v4, int $t5, int $v5, int $t6, int $v6): mixed {
+    $nargs = 0;
+    if ($t6 != HpTag::NULL_T) { $nargs = 6; }
+    elseif ($t5 != HpTag::NULL_T) { $nargs = 5; }
+    elseif ($t4 != HpTag::NULL_T) { $nargs = 4; }
+    elseif ($t3 != HpTag::NULL_T) { $nargs = 3; }
+    elseif ($t2 != HpTag::NULL_T) { $nargs = 2; }
+    elseif ($t1 != HpTag::NULL_T) { $nargs = 1; }
+    $buf = rt_alloc(6 * 16);
+    if ($nargs >= 1) { hp_val_rc_inc($t1, $v1); unsafe { u64_set($buf, 0, $t1); u64_set($buf, 1, $v1); } }
+    if ($nargs >= 2) { hp_val_rc_inc($t2, $v2); unsafe { u64_set($buf, 2, $t2); u64_set($buf, 3, $v2); } }
+    if ($nargs >= 3) { hp_val_rc_inc($t3, $v3); unsafe { u64_set($buf, 4, $t3); u64_set($buf, 5, $v3); } }
+    if ($nargs >= 4) { hp_val_rc_inc($t4, $v4); unsafe { u64_set($buf, 6, $t4); u64_set($buf, 7, $v4); } }
+    if ($nargs >= 5) { hp_val_rc_inc($t5, $v5); unsafe { u64_set($buf, 8, $t5); u64_set($buf, 9, $v5); } }
+    if ($nargs >= 6) { hp_val_rc_inc($t6, $v6); unsafe { u64_set($buf, 10, $t6); u64_set($buf, 11, $v6); } }
+    $res = hp_call_value($t0, $v0, $nargs, $buf);
+    rt_free($buf);
+    return $res;
+}
+
+export fn hpbi_forward_static_call_array(int $t0, int $v0, int $t1, int $v1): mixed {
+    $len = ($t1 == HpTag::ARR_T && $v1 != 0) ? hp_arr_get_len($v1) : 0;
+    $buf = ($len > 0) ? rt_alloc($len * 16) : 0;
+    if ($len > 0) {
+        $vals = hp_arr_vals_ptr($v1);
+        $i = 0;
+        while ($i < $len) {
+            $et = 0; $ev = 0;
+            unsafe { $et = u64_at($vals, $i * 2); $ev = u64_at($vals, $i * 2 + 1); }
+            hp_val_rc_inc($et, $ev);
+            unsafe { u64_set($buf, $i * 2, $et); u64_set($buf, $i * 2 + 1, $ev); }
+            $i = $i + 1;
+        }
+    }
+    $res = hp_call_value($t0, $v0, $len, $buf);
+    if ($buf != 0) { rt_free($buf); }
+    return $res;
+}
+
+export fn hpbi_crypt(int $pt, int $pv, int $st, int $sv): mixed {
+    $pass = hp_val_to_str($pt, $pv);
+    $salt = hp_val_to_str($st, $sv);
+    $out = m16_crypt($pass, $salt);
+    hp_val_rc_dec(HpTag::STR_T, $pass);
+    hp_val_rc_dec(HpTag::STR_T, $salt);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+export fn hpbi_strptime(int $st, int $sv, int $ft, int $fv): mixed {
+    $s = hp_val_to_str($st, $sv);
+    $fmt = hp_val_to_str($ft, $fv);
+    $res = m16_strptime($s, $fmt);
+    hp_val_rc_dec(HpTag::STR_T, $s);
+    hp_val_rc_dec(HpTag::STR_T, $fmt);
+    return $res;
+}
+
+export fn hpbi_hebrev(int $st, int $sv, int $mt, int $mv): mixed {
+    $s = hp_val_to_str($st, $sv);
+    $out = m16_hebrev($s);
+    hp_val_rc_dec(HpTag::STR_T, $s);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+export fn hpbi_net_get_interfaces(): mixed {
+    $uni_entry = hp_arr_new();
+    m16_arr_set_str_key_take($uni_entry, "address", HpTag::STR_T, rt_str_from_lit("127.0.0.1"));
+    m16_arr_set_str_key_take($uni_entry, "netmask", HpTag::STR_T, rt_str_from_lit("255.0.0.0"));
+    $uni = hp_arr_new();
+    hp_arr_push_take($uni, HpTag::ARR_T, $uni_entry);
+    $lo = hp_arr_new();
+    m16_arr_set_str_key($lo, "up", HpTag::BOOL_T, 1);
+    m16_arr_set_str_key_take($lo, "unicast", HpTag::ARR_T, $uni);
+    $res = hp_arr_new();
+    m16_arr_set_str_key_take($res, "lo", HpTag::ARR_T, $lo);
+    return hp_pack_hv(HpTag::ARR_T, $res);
+}
+
+export fn hpbi_dns_check_record(int $ht, int $hv, int $tt, int $tv): mixed {
+    $h = hp_val_to_str($ht, $hv);
+    $ok = 0;
+    if (hp_str_eq_lit($h, "127.0.0.1") != 0 || hp_str_eq_lit($h, "localhost") != 0 || hp_str_eq_lit($h, "::1") != 0) {
+        $ok = 1;
+    }
+    hp_val_rc_dec(HpTag::STR_T, $h);
+    return hp_pack_hv(HpTag::BOOL_T, $ok);
+}
+
+export fn hpbi_dns_get_record(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2, int $t3, int $v3, int $t4, int $v4): mixed {
+    $h = hp_val_to_str($t0, $v0);
+    $out = hp_arr_new();
+    if (hp_str_eq_lit($h, "127.0.0.1") != 0 || hp_str_eq_lit($h, "localhost") != 0) {
+        $rec = hp_arr_new();
+        m16_arr_set_str_key($rec, "host", HpTag::STR_T, $h);
+        m16_arr_set_str_key_take($rec, "class", HpTag::STR_T, rt_str_from_lit("IN"));
+        m16_arr_set_str_key($rec, "ttl", HpTag::INT_T, 60);
+        m16_arr_set_str_key_take($rec, "type", HpTag::STR_T, rt_str_from_lit("A"));
+        m16_arr_set_str_key_take($rec, "ip", HpTag::STR_T, rt_str_from_lit("127.0.0.1"));
+        hp_arr_push_take($out, HpTag::ARR_T, $rec);
+    }
+    hp_val_rc_dec(HpTag::STR_T, $h);
+    return hp_pack_hv(HpTag::ARR_T, $out);
+}
+
+export fn hpbi_assert_options(int $wt, int $wv, int $vt, int $vv): mixed {
+    return hp_pack_hv(HpTag::INT_T, 1);
+}
+
+// ---------------- Suite C: Core (17), SPL (6), Zend OPcache (4)
+
+fn hp_consts_ensure(): void {
+    global $g_hp_consts;
+    if ($g_hp_consts == 0) {
+        $g_hp_consts = hp_arr_new();
+        m16_arr_set_str_key_take($g_hp_consts, "PHP_VERSION", HpTag::STR_T, rt_str_from_lit("8.4.0"));
+        m16_arr_set_str_key_take($g_hp_consts, "PHP_OS", HpTag::STR_T, rt_str_from_lit("Linux"));
+        m16_arr_set_str_key_take($g_hp_consts, "PHP_EOL", HpTag::STR_T, rt_str_from_lit("\n"));
+        m16_arr_set_str_key_take($g_hp_consts, "PHP_SAPI", HpTag::STR_T, rt_str_from_lit("cli"));
+        m16_arr_set_str_key($g_hp_consts, "PHP_INT_MAX", HpTag::INT_T, 9223372036854775807);
+        m16_arr_set_str_key($g_hp_consts, "PHP_INT_SIZE", HpTag::INT_T, 8);
+        m16_arr_set_str_key_take($g_hp_consts, "DIRECTORY_SEPARATOR", HpTag::STR_T, rt_str_from_lit("/"));
+        m16_arr_set_str_key($g_hp_consts, "TRUE", HpTag::BOOL_T, 1);
+        m16_arr_set_str_key($g_hp_consts, "FALSE", HpTag::BOOL_T, 0);
+        m16_arr_set_str_key($g_hp_consts, "NULL", HpTag::NULL_T, 0);
+    }
+}
+
+export fn hpbi_define(int $nt, int $nv, int $vt, int $vv, int $ct, int $cv): mixed {
+    global $g_hp_consts;
+    hp_consts_ensure();
+    $name = hp_val_to_str($nt, $nv);
+    if (hp_arr_has($g_hp_consts, HpTag::STR_T, $name) != 0) {
+        hp_val_rc_dec(HpTag::STR_T, $name);
+        return hp_pack_hv(HpTag::BOOL_T, 0);
+    }
+    hp_arr_set_impl($g_hp_consts, HpTag::STR_T, $name, $vt, $vv, 0);
+    hp_val_rc_dec(HpTag::STR_T, $name);
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_defined(int $nt, int $nv): mixed {
+    global $g_hp_consts;
+    hp_consts_ensure();
+    $name = hp_val_to_str($nt, $nv);
+    $ok = hp_arr_has($g_hp_consts, HpTag::STR_T, $name);
+    hp_val_rc_dec(HpTag::STR_T, $name);
+    return hp_pack_hv(HpTag::BOOL_T, $ok);
+}
+
+export fn hpbi_constant(int $nt, int $nv): mixed {
+    global $g_hp_consts;
+    hp_consts_ensure();
+    $name = hp_val_to_str($nt, $nv);
+    $r = hp_arr_get($g_hp_consts, HpTag::STR_T, $name);
+    hp_val_rc_dec(HpTag::STR_T, $name);
+    $rt = 0; $rv = 0; unsafe { $rt = hval_tag($r); $rv = hval_val($r); }
+    hp_val_rc_inc($rt, $rv);
+    return $r;
+}
+
+export fn hpbi_get_defined_constants(int $ct, int $cv): mixed {
+    global $g_hp_consts;
+    hp_consts_ensure();
+    $copy = hp_arr_clone($g_hp_consts);
+    if ($ct != HpTag::NULL_T && hp_val_to_bool($ct, $cv) != 0) {
+        $wrap = hp_arr_new();
+        m16_arr_set_str_key_take($wrap, "user", HpTag::ARR_T, $copy);
+        return hp_pack_hv(HpTag::ARR_T, $wrap);
+    }
+    return hp_pack_hv(HpTag::ARR_T, $copy);
+}
+
+export fn hpbi_clone(int $vt, int $vv): mixed {
+    if ($vt == HpTag::ARR_T && $vv != 0) {
+        return hp_pack_hv(HpTag::ARR_T, hp_arr_clone($vv));
+    }
+    hp_val_rc_inc($vt, $vv);
+    return hp_pack_hv($vt, $vv);
+}
+
+export fn hpbi_error_reporting(int $lt, int $lv): mixed {
+    global $g_hp_err_rep, $g_hp_err_rep_init;
+    if ($g_hp_err_rep_init == 0) {
+        $g_hp_err_rep = 32767;
+        $g_hp_err_rep_init = 1;
+    }
+    $old = $g_hp_err_rep;
+    if ($lt != HpTag::NULL_T) {
+        $g_hp_err_rep = hp_val_to_int_rt($lt, $lv);
+    }
+    return hp_pack_hv(HpTag::INT_T, $old);
+}
+
+export fn hpbi_set_error_handler(int $ht, int $hv, int $lt, int $lv): mixed {
+    global $g_hp_err_handlers;
+    if ($g_hp_err_handlers == 0) { $g_hp_err_handlers = hp_arr_new(); }
+    $len = hp_arr_get_len($g_hp_err_handlers);
+    $prev_t = HpTag::NULL_T; $prev_v = 0;
+    if ($len > 0) {
+        $vals = hp_arr_vals_ptr($g_hp_err_handlers);
+        unsafe { $prev_t = u64_at($vals, ($len - 1) * 2); $prev_v = u64_at($vals, ($len - 1) * 2 + 1); }
+        hp_val_rc_inc($prev_t, $prev_v);
+    }
+    hp_arr_push($g_hp_err_handlers, $ht, $hv);
+    return hp_pack_hv($prev_t, $prev_v);
+}
+
+export fn hpbi_get_error_handler(): mixed {
+    global $g_hp_err_handlers;
+    if ($g_hp_err_handlers == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    $len = hp_arr_get_len($g_hp_err_handlers);
+    if ($len == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    $vals = hp_arr_vals_ptr($g_hp_err_handlers);
+    $vt = 0; $vv = 0;
+    unsafe { $vt = u64_at($vals, ($len - 1) * 2); $vv = u64_at($vals, ($len - 1) * 2 + 1); }
+    hp_val_rc_inc($vt, $vv);
+    return hp_pack_hv($vt, $vv);
+}
+
+export fn hpbi_restore_error_handler(): mixed {
+    global $g_hp_err_handlers;
+    if ($g_hp_err_handlers != 0 && hp_arr_get_len($g_hp_err_handlers) > 0) {
+        $p = hp_arr_pop($g_hp_err_handlers);
+        $pt = 0; $pv = 0; unsafe { $pt = hval_tag($p); $pv = hval_val($p); }
+        hp_val_rc_dec($pt, $pv);
+    }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_set_exception_handler(int $ht, int $hv): mixed {
+    global $g_hp_exc_handlers;
+    if ($g_hp_exc_handlers == 0) { $g_hp_exc_handlers = hp_arr_new(); }
+    $len = hp_arr_get_len($g_hp_exc_handlers);
+    $prev_t = HpTag::NULL_T; $prev_v = 0;
+    if ($len > 0) {
+        $vals = hp_arr_vals_ptr($g_hp_exc_handlers);
+        unsafe { $prev_t = u64_at($vals, ($len - 1) * 2); $prev_v = u64_at($vals, ($len - 1) * 2 + 1); }
+        hp_val_rc_inc($prev_t, $prev_v);
+    }
+    hp_arr_push($g_hp_exc_handlers, $ht, $hv);
+    return hp_pack_hv($prev_t, $prev_v);
+}
+
+export fn hpbi_get_exception_handler(): mixed {
+    global $g_hp_exc_handlers;
+    if ($g_hp_exc_handlers == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    $len = hp_arr_get_len($g_hp_exc_handlers);
+    if ($len == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    $vals = hp_arr_vals_ptr($g_hp_exc_handlers);
+    $vt = 0; $vv = 0;
+    unsafe { $vt = u64_at($vals, ($len - 1) * 2); $vv = u64_at($vals, ($len - 1) * 2 + 1); }
+    hp_val_rc_inc($vt, $vv);
+    return hp_pack_hv($vt, $vv);
+}
+
+export fn hpbi_restore_exception_handler(): mixed {
+    global $g_hp_exc_handlers;
+    if ($g_hp_exc_handlers != 0 && hp_arr_get_len($g_hp_exc_handlers) > 0) {
+        $p = hp_arr_pop($g_hp_exc_handlers);
+        $pt = 0; $pv = 0; unsafe { $pt = hval_tag($p); $pv = hval_val($p); }
+        hp_val_rc_dec($pt, $pv);
+    }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_class_alias(int $ot, int $ov, int $at, int $av, int $aut, int $auv): mixed {
+    global $g_hp_cls_aliases;
+    if ($g_hp_cls_aliases == 0) { $g_hp_cls_aliases = hp_arr_new(); }
+    $orig = hp_val_to_str($ot, $ov);
+    $alias = hp_val_to_str($at, $av);
+    hp_arr_set_impl($g_hp_cls_aliases, HpTag::STR_T, $alias, HpTag::STR_T, $orig, 0);
+    hp_val_rc_dec(HpTag::STR_T, $orig);
+    hp_val_rc_dec(HpTag::STR_T, $alias);
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_class_exists(int $ct, int $cv, int $aut, int $auv): mixed {
+    global $g_hp_cls_aliases;
+    $name = hp_val_to_str($ct, $cv);
+    $ok = 0;
+    if ($g_hp_cls_aliases != 0 && hp_arr_has($g_hp_cls_aliases, HpTag::STR_T, $name) != 0) {
+        $ok = 1;
+    } else {
+        $np = rt_str_data($name); $nl = rt_str_len($name);
+        if (m16_str_eq_lit_ci($np, $nl, "stdClass") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "Closure") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "Exception") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "Error") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "Throwable") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "DateTime") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "DateTimeImmutable") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "DateTimeZone") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "DateInterval") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "SplQueue") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "SplStack") != 0 ||
+            m16_str_eq_lit_ci($np, $nl, "SplFixedArray") != 0) {
+            $ok = 1;
+        }
+    }
+    hp_val_rc_dec(HpTag::STR_T, $name);
+    return hp_pack_hv(HpTag::BOOL_T, $ok);
+}
+
+export fn hpbi_get_extension_funcs(int $et, int $ev): mixed {
+    $ext = hp_val_to_str($et, $ev);
+    $ep = rt_str_data($ext); $el = rt_str_len($ext);
+    $out = 0;
+    if (m16_str_eq_lit_ci($ep, $el, "json") != 0) {
+        $out = hp_arr_new();
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("json_encode"));
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("json_decode"));
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("json_validate"));
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("json_last_error"));
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("json_last_error_msg"));
+    } elseif (m16_str_eq_lit_ci($ep, $el, "hash") != 0) {
+        $out = hp_arr_new();
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("hash"));
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("hash_hmac"));
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("hash_algos"));
+    } elseif (m16_str_eq_lit_ci($ep, $el, "spl") != 0) {
+        $out = hp_arr_new();
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("spl_classes"));
+        hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("spl_autoload_register"));
+    }
+    hp_val_rc_dec(HpTag::STR_T, $ext);
+    if ($out == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    return hp_pack_hv(HpTag::ARR_T, $out);
+}
+
+export fn hpbi_get_class(int $ot, int $ov): mixed {
+    if ($ot == HpTag::CLO_T) { return hp_pack_hv(HpTag::STR_T, rt_str_from_lit("Closure")); }
+    if ($ot == HpTag::OBJ_T) { return hp_pack_hv(HpTag::STR_T, rt_str_from_lit("stdClass")); }
+    return hp_pack_hv(HpTag::BOOL_T, 0);
+}
+
+export fn hpbi_is_a(int $ot, int $ov, int $ct, int $cv, int $st, int $sv): mixed {
+    $cls = hp_val_to_str($ct, $cv);
+    $cp = rt_str_data($cls); $cl = rt_str_len($cls);
+    $ok = 0;
+    if ($ot == HpTag::CLO_T && m16_str_eq_lit_ci($cp, $cl, "Closure") != 0) {
+        $ok = 1;
+    } elseif ($ot == HpTag::OBJ_T && m16_str_eq_lit_ci($cp, $cl, "stdClass") != 0) {
+        $ok = 1;
+    }
+    hp_val_rc_dec(HpTag::STR_T, $cls);
+    return hp_pack_hv(HpTag::BOOL_T, $ok);
+}
+
+export fn hpbi_get_resource_type(int $rt, int $rv): mixed {
+    if ($rt == HpTag::INT_T && $rv > 0) {
+        return hp_pack_hv(HpTag::STR_T, rt_str_from_lit("stream"));
+    }
+    return hp_pack_hv(HpTag::STR_T, rt_str_from_lit("Unknown"));
+}
+
+export fn hpbi_spl_autoload_register(int $ct, int $cv, int $tt, int $tv, int $pt, int $pv): mixed {
+    global $g_hp_autoloaders;
+    if ($g_hp_autoloaders == 0) { $g_hp_autoloaders = hp_arr_new(); }
+    $prep = ($pt != HpTag::NULL_T) ? hp_val_to_bool($pt, $pv) : 0;
+    if ($prep != 0) {
+        $next = hp_arr_new();
+        hp_arr_push($next, $ct, $cv);
+        $len = hp_arr_get_len($g_hp_autoloaders);
+        $vals = hp_arr_vals_ptr($g_hp_autoloaders);
+        $i = 0;
+        while ($i < $len) {
+            $et = 0; $ev = 0;
+            unsafe { $et = u64_at($vals, $i * 2); $ev = u64_at($vals, $i * 2 + 1); }
+            hp_arr_push($next, $et, $ev);
+            $i = $i + 1;
+        }
+        hp_val_rc_dec(HpTag::ARR_T, $g_hp_autoloaders);
+        $g_hp_autoloaders = $next;
+    } else {
+        hp_arr_push($g_hp_autoloaders, $ct, $cv);
+    }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_spl_autoload_unregister(int $ct, int $cv): mixed {
+    global $g_hp_autoloaders;
+    if ($g_hp_autoloaders == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $len = hp_arr_get_len($g_hp_autoloaders);
+    $vals = hp_arr_vals_ptr($g_hp_autoloaders);
+    $next = hp_arr_new();
+    $removed = 0;
+    $i = 0;
+    while ($i < $len) {
+        $et = 0; $ev = 0;
+        unsafe { $et = u64_at($vals, $i * 2); $ev = u64_at($vals, $i * 2 + 1); }
+        $match = 0;
+        if ($removed == 0 && $et == $ct && $ev == $cv) {
+            $match = 1;
+        } elseif ($removed == 0 && $et == HpTag::STR_T && $ct == HpTag::STR_T && rt_str_eq($ev, $cv) != 0) {
+            $match = 1;
+        }
+        if ($match != 0) {
+            $removed = 1;
+        } else {
+            hp_arr_push($next, $et, $ev);
+        }
+        $i = $i + 1;
+    }
+    hp_val_rc_dec(HpTag::ARR_T, $g_hp_autoloaders);
+    $g_hp_autoloaders = $next;
+    return hp_pack_hv(HpTag::BOOL_T, $removed);
+}
+
+export fn hpbi_spl_autoload_functions(): mixed {
+    global $g_hp_autoloaders;
+    if ($g_hp_autoloaders == 0) { return hp_pack_hv(HpTag::ARR_T, hp_arr_new()); }
+    return hp_pack_hv(HpTag::ARR_T, hp_arr_clone($g_hp_autoloaders));
+}
+
+export fn hpbi_spl_autoload_call(int $ct, int $cv): mixed {
+    global $g_hp_autoloaders;
+    if ($g_hp_autoloaders == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    $len = hp_arr_get_len($g_hp_autoloaders);
+    $vals = hp_arr_vals_ptr($g_hp_autoloaders);
+    $arg = rt_alloc(16);
+    $i = 0;
+    while ($i < $len) {
+        $ft = 0; $fv = 0;
+        unsafe { $ft = u64_at($vals, $i * 2); $fv = u64_at($vals, $i * 2 + 1); }
+        hp_val_rc_inc($ct, $cv);
+        unsafe { u64_set($arg, 0, $ct); u64_set($arg, 1, $cv); }
+        $r = hp_call_value($ft, $fv, 1, $arg);
+        $rt = 0; $rv = 0; unsafe { $rt = hval_tag($r); $rv = hval_val($r); }
+        hp_val_rc_dec($rt, $rv);
+        $i = $i + 1;
+    }
+    rt_free($arg);
+    return hp_pack_hv(HpTag::NULL_T, 0);
+}
+
+export fn hpbi_spl_classes(): mixed {
+    $res = hp_arr_new();
+    m16_arr_set_str_key_take($res, "SplQueue", HpTag::STR_T, rt_str_from_lit("SplQueue"));
+    m16_arr_set_str_key_take($res, "SplStack", HpTag::STR_T, rt_str_from_lit("SplStack"));
+    m16_arr_set_str_key_take($res, "SplDoublyLinkedList", HpTag::STR_T, rt_str_from_lit("SplDoublyLinkedList"));
+    m16_arr_set_str_key_take($res, "SplFixedArray", HpTag::STR_T, rt_str_from_lit("SplFixedArray"));
+    m16_arr_set_str_key_take($res, "SplObjectStorage", HpTag::STR_T, rt_str_from_lit("SplObjectStorage"));
+    m16_arr_set_str_key_take($res, "ArrayObject", HpTag::STR_T, rt_str_from_lit("ArrayObject"));
+    m16_arr_set_str_key_take($res, "ArrayIterator", HpTag::STR_T, rt_str_from_lit("ArrayIterator"));
+    return hp_pack_hv(HpTag::ARR_T, $res);
+}
+
+export fn hpbi_iterator_apply(int $it, int $iv, int $ft, int $fv, int $at, int $av): mixed {
+    if ($it != HpTag::ARR_T || $iv == 0) { return hp_pack_hv(HpTag::INT_T, 0); }
+    $len = hp_arr_get_len($iv);
+    $vals = hp_arr_vals_ptr($iv);
+    $arg = rt_alloc(16);
+    $count = 0;
+    $i = 0;
+    while ($i < $len) {
+        $et = 0; $ev = 0;
+        unsafe { $et = u64_at($vals, $i * 2); $ev = u64_at($vals, $i * 2 + 1); }
+        hp_val_rc_inc($et, $ev);
+        unsafe { u64_set($arg, 0, $et); u64_set($arg, 1, $ev); }
+        $r = hp_call_value($ft, $fv, 1, $arg);
+        $rt = 0; $rv = 0; unsafe { $rt = hval_tag($r); $rv = hval_val($r); }
+        $cont = hp_val_to_bool($rt, $rv);
+        hp_val_rc_dec($rt, $rv);
+        $count = $count + 1;
+        if ($cont == 0) { break; }
+        $i = $i + 1;
+    }
+    rt_free($arg);
+    return hp_pack_hv(HpTag::INT_T, $count);
+}
+
+export fn hpbi_opcache_reset(): mixed {
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_opcache_get_status(int $st, int $sv): mixed {
+    $stats = hp_arr_new();
+    m16_arr_set_str_key($stats, "num_cached_scripts", HpTag::INT_T, 0);
+    m16_arr_set_str_key($stats, "hits", HpTag::INT_T, 0);
+    m16_arr_set_str_key($stats, "misses", HpTag::INT_T, 0);
+    $res = hp_arr_new();
+    m16_arr_set_str_key($res, "opcache_enabled", HpTag::BOOL_T, 1);
+    m16_arr_set_str_key($res, "cache_full", HpTag::BOOL_T, 0);
+    m16_arr_set_str_key($res, "restart_pending", HpTag::BOOL_T, 0);
+    m16_arr_set_str_key_take($res, "opcache_statistics", HpTag::ARR_T, $stats);
+    return hp_pack_hv(HpTag::ARR_T, $res);
+}
+
+export fn hpbi_opcache_get_configuration(): mixed {
+    $dir = hp_arr_new();
+    m16_arr_set_str_key($dir, "opcache.enable", HpTag::BOOL_T, 1);
+    $ver = hp_arr_new();
+    m16_arr_set_str_key_take($ver, "version", HpTag::STR_T, rt_str_from_lit("8.4.0"));
+    m16_arr_set_str_key_take($ver, "opcache_product_name", HpTag::STR_T, rt_str_from_lit("HolyPHP Native"));
+    $res = hp_arr_new();
+    m16_arr_set_str_key_take($res, "directives", HpTag::ARR_T, $dir);
+    m16_arr_set_str_key_take($res, "version", HpTag::ARR_T, $ver);
+    return hp_pack_hv(HpTag::ARR_T, $res);
+}
+
+export fn hpbi_opcache_is_script_cached(int $ft, int $fv): mixed {
+    return hp_pack_hv(HpTag::BOOL_T, 0);
+}
+
+// ---------------- Suite D: HTTP/headers/cookies (7), OB (5), contexts/wrappers (11),
+//                           file streams (9), socket pair/select (5)
+
+fn hp_headers_remove_ci(int $name_ptr, int $name_len): void {
+    global $g_hp_headers;
+    if ($g_hp_headers == 0) { return; }
+    $len = hp_arr_get_len($g_hp_headers);
+    $vals = hp_arr_vals_ptr($g_hp_headers);
+    $next = hp_arr_new();
+    $i = 0;
+    while ($i < $len) {
+        $et = 0; $ev = 0;
+        unsafe { $et = u64_at($vals, $i * 2); $ev = u64_at($vals, $i * 2 + 1); }
+        $keep = 1;
+        if ($et == HpTag::STR_T && $ev != 0) {
+            $hp = rt_str_data($ev); $hl = rt_str_len($ev);
+            $nl = m16_header_name_len($hp, $hl);
+            if (m16_str_eq_ci($hp, $nl, $name_ptr, $name_len) != 0) {
+                $keep = 0;
+            }
+        }
+        if ($keep != 0) { hp_arr_push($next, $et, $ev); }
+        $i = $i + 1;
+    }
+    hp_val_rc_dec(HpTag::ARR_T, $g_hp_headers);
+    $g_hp_headers = $next;
+}
+
+export fn hpbi_http_response_code(int $ct, int $cv): mixed {
+    global $g_hp_http_code;
+    if ($g_hp_http_code == 0) { $g_hp_http_code = 200; }
+    $prev = $g_hp_http_code;
+    if ($ct != HpTag::NULL_T) {
+        $g_hp_http_code = hp_val_to_int_rt($ct, $cv);
+    }
+    return hp_pack_hv(HpTag::INT_T, $prev);
+}
+
+export fn hpbi_header(int $ht, int $hv, int $rt, int $rv, int $ct, int $cv): mixed {
+    global $g_hp_headers, $g_hp_http_code;
+    if ($g_hp_headers == 0) { $g_hp_headers = hp_arr_new(); }
+    if ($g_hp_http_code == 0) { $g_hp_http_code = 200; }
+    $h = hp_val_to_str($ht, $hv);
+    $replace = ($rt == HpTag::NULL_T) ? 1 : hp_val_to_bool($rt, $rv);
+    if ($ct != HpTag::NULL_T) {
+        $rc = hp_val_to_int_rt($ct, $cv);
+        if ($rc > 0) { $g_hp_http_code = $rc; }
+    }
+    if ($replace != 0) {
+        $hp = rt_str_data($h); $hl = rt_str_len($h);
+        $nl = m16_header_name_len($hp, $hl);
+        if ($nl > 0) {
+            hp_headers_remove_ci($hp, $nl);
+        }
+    }
+    hp_arr_push_take($g_hp_headers, HpTag::STR_T, $h);
+    return hp_pack_hv(HpTag::NULL_T, 0);
+}
+
+export fn hpbi_header_remove(int $nt, int $nv): mixed {
+    global $g_hp_headers;
+    if ($g_hp_headers == 0) { return hp_pack_hv(HpTag::NULL_T, 0); }
+    if ($nt == HpTag::NULL_T) {
+        hp_val_rc_dec(HpTag::ARR_T, $g_hp_headers);
+        $g_hp_headers = hp_arr_new();
+        return hp_pack_hv(HpTag::NULL_T, 0);
+    }
+    $n = hp_val_to_str($nt, $nv);
+    if (rt_str_len($n) == 0) {
+        hp_val_rc_dec(HpTag::ARR_T, $g_hp_headers);
+        $g_hp_headers = hp_arr_new();
+    } else {
+        hp_headers_remove_ci(rt_str_data($n), rt_str_len($n));
+    }
+    hp_val_rc_dec(HpTag::STR_T, $n);
+    return hp_pack_hv(HpTag::NULL_T, 0);
+}
+
+export fn hpbi_headers_list(): mixed {
+    global $g_hp_headers;
+    if ($g_hp_headers == 0) { return hp_pack_hv(HpTag::ARR_T, hp_arr_new()); }
+    return hp_pack_hv(HpTag::ARR_T, hp_arr_clone($g_hp_headers));
+}
+
+export fn hpbi_headers_sent(int $ft, int $fv, int $lt, int $lv): mixed {
+    return hp_pack_hv(HpTag::BOOL_T, 0);
+}
+
+fn hp_setcookie_impl(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2, int $t3, int $v3, int $t4, int $v4, int $t5, int $v5, int $t6, int $v6, int $raw): mixed {
+    global $g_hp_headers;
+    if ($g_hp_headers == 0) { $g_hp_headers = hp_arr_new(); }
+    $name = hp_val_to_str($t0, $v0);
+    $val = ($t1 == HpTag::NULL_T) ? rt_str_alloc(0) : hp_val_to_str($t1, $v1);
+    $expires = ($t2 == HpTag::NULL_T) ? 0 : hp_val_to_int_rt($t2, $v2);
+    $path = ($t3 == HpTag::NULL_T) ? 0 : hp_val_to_str($t3, $v3);
+    $domain = ($t4 == HpTag::NULL_T) ? 0 : hp_val_to_str($t4, $v4);
+    $secure = ($t5 == HpTag::NULL_T) ? 0 : hp_val_to_bool($t5, $v5);
+    $httponly = ($t6 == HpTag::NULL_T) ? 0 : hp_val_to_bool($t6, $v6);
+    $hdr = m16_format_cookie($name, $val, $expires, $path, $domain, $secure, $httponly, $raw);
+    hp_val_rc_dec(HpTag::STR_T, $name);
+    hp_val_rc_dec(HpTag::STR_T, $val);
+    if ($path != 0) { hp_val_rc_dec(HpTag::STR_T, $path); }
+    if ($domain != 0) { hp_val_rc_dec(HpTag::STR_T, $domain); }
+    hp_arr_push_take($g_hp_headers, HpTag::STR_T, $hdr);
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_setcookie(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2, int $t3, int $v3, int $t4, int $v4, int $t5, int $v5, int $t6, int $v6): mixed {
+    return hp_setcookie_impl($t0, $v0, $t1, $v1, $t2, $v2, $t3, $v3, $t4, $v4, $t5, $v5, $t6, $v6, 0);
+}
+
+export fn hpbi_setrawcookie(int $t0, int $v0, int $t1, int $v1, int $t2, int $v2, int $t3, int $v3, int $t4, int $v4, int $t5, int $v5, int $t6, int $v6): mixed {
+    return hp_setcookie_impl($t0, $v0, $t1, $v1, $t2, $v2, $t3, $v3, $t4, $v4, $t5, $v5, $t6, $v6, 1);
+}
+
+export fn hpbi_ob_end_clean(): mixed {
+    global $g_hp_ob_stack, $g_hp_ob_depth;
+    if ($g_hp_ob_depth <= 0 || $g_hp_ob_stack == 0) {
+        return hp_pack_hv(HpTag::BOOL_T, 0);
+    }
+    $g_hp_ob_depth = $g_hp_ob_depth - 1;
+    $sb = 0;
+    unsafe {
+        $sb = u64_at($g_hp_ob_stack, $g_hp_ob_depth);
+        u64_set($g_hp_ob_stack, $g_hp_ob_depth, 0);
+    }
+    if ($sb != 0) { rt_sb_free($sb); }
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+fn hp_ob_status_entry(int $lvl, int $sb): int {
+    $e = hp_arr_new();
+    m16_arr_set_str_key_take($e, "name", HpTag::STR_T, rt_str_from_lit("default output handler"));
+    m16_arr_set_str_key($e, "type", HpTag::INT_T, 0);
+    m16_arr_set_str_key($e, "flags", HpTag::INT_T, 112);
+    m16_arr_set_str_key($e, "level", HpTag::INT_T, $lvl);
+    m16_arr_set_str_key($e, "chunk_size", HpTag::INT_T, 0);
+    m16_arr_set_str_key($e, "buffer_size", HpTag::INT_T, 16384);
+    m16_arr_set_str_key($e, "buffer_used", HpTag::INT_T, ($sb != 0) ? rt_sb_len($sb) : 0);
+    return $e;
+}
+
+export fn hpbi_ob_get_status(int $ft, int $fv): mixed {
+    global $g_hp_ob_stack, $g_hp_ob_depth;
+    $full = ($ft != HpTag::NULL_T) ? hp_val_to_bool($ft, $fv) : 0;
+    if ($full != 0) {
+        $out = hp_arr_new();
+        $i = 0;
+        while ($i < $g_hp_ob_depth) {
+            $sb = 0;
+            unsafe { $sb = u64_at($g_hp_ob_stack, $i); }
+            hp_arr_push_take($out, HpTag::ARR_T, hp_ob_status_entry($i, $sb));
+            $i = $i + 1;
+        }
+        return hp_pack_hv(HpTag::ARR_T, $out);
+    }
+    if ($g_hp_ob_depth <= 0 || $g_hp_ob_stack == 0) {
+        return hp_pack_hv(HpTag::ARR_T, hp_arr_new());
+    }
+    $top_sb = 0;
+    unsafe { $top_sb = u64_at($g_hp_ob_stack, $g_hp_ob_depth - 1); }
+    return hp_pack_hv(HpTag::ARR_T, hp_ob_status_entry($g_hp_ob_depth - 1, $top_sb));
+}
+
+export fn hpbi_output_add_rewrite_var(int $kt, int $kv, int $vt, int $vv): mixed {
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_output_reset_rewrite_vars(): mixed {
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_flush(): mixed {
+    return hp_pack_hv(HpTag::NULL_T, 0);
+}
+
+fn hp_ctx_ensure(): void {
+    global $g_hp_ctx_opts, $g_hp_ctx_params, $g_hp_ctx_next;
+    if ($g_hp_ctx_opts == 0) {
+        $g_hp_ctx_opts = hp_arr_new();
+        $g_hp_ctx_params = hp_arr_new();
+        $g_hp_ctx_next = 1;
+    }
+}
+
+export fn hpbi_stream_context_create(int $ot, int $ov, int $pt, int $pv): mixed {
+    global $g_hp_ctx_opts, $g_hp_ctx_params, $g_hp_ctx_next;
+    hp_ctx_ensure();
+    $id = $g_hp_ctx_next;
+    $g_hp_ctx_next = $id + 1;
+    $opts = ($ot == HpTag::ARR_T && $ov != 0) ? hp_arr_clone($ov) : hp_arr_new();
+    $params = ($pt == HpTag::ARR_T && $pv != 0) ? hp_arr_clone($pv) : hp_arr_new();
+    hp_arr_set_impl($g_hp_ctx_opts, HpTag::INT_T, $id, HpTag::ARR_T, $opts, 1);
+    hp_arr_set_impl($g_hp_ctx_params, HpTag::INT_T, $id, HpTag::ARR_T, $params, 1);
+    return hp_pack_hv(HpTag::INT_T, $id);
+}
+
+export fn hpbi_stream_context_get_default(int $ot, int $ov): mixed {
+    global $g_hp_ctx_default;
+    hp_ctx_ensure();
+    if ($g_hp_ctx_default == 0) {
+        $r = hpbi_stream_context_create($ot, $ov, HpTag::NULL_T, 0);
+        $rv = 0; unsafe { $rv = hval_val($r); }
+        $g_hp_ctx_default = $rv;
+    }
+    return hp_pack_hv(HpTag::INT_T, $g_hp_ctx_default);
+}
+
+export fn hpbi_stream_context_get_options(int $ct, int $cv): mixed {
+    global $g_hp_ctx_opts;
+    hp_ctx_ensure();
+    $id = hp_val_to_int_rt($ct, $cv);
+    if (hp_arr_has($g_hp_ctx_opts, HpTag::INT_T, $id) == 0) {
+        return hp_pack_hv(HpTag::ARR_T, hp_arr_new());
+    }
+    $r = hp_arr_get($g_hp_ctx_opts, HpTag::INT_T, $id);
+    $rt = 0; $rv = 0; unsafe { $rt = hval_tag($r); $rv = hval_val($r); }
+    if ($rt == HpTag::ARR_T && $rv != 0) {
+        return hp_pack_hv(HpTag::ARR_T, hp_arr_clone($rv));
+    }
+    return hp_pack_hv(HpTag::ARR_T, hp_arr_new());
+}
+
+export fn hpbi_stream_context_set_option(int $ct, int $cv, int $wt, int $wv, int $ot, int $ov, int $vt, int $vv): mixed {
+    global $g_hp_ctx_opts;
+    hp_ctx_ensure();
+    $id = hp_val_to_int_rt($ct, $cv);
+    $opts = 0;
+    if (hp_arr_has($g_hp_ctx_opts, HpTag::INT_T, $id) != 0) {
+        $r = hp_arr_get($g_hp_ctx_opts, HpTag::INT_T, $id);
+        $rt = 0; $rv = 0; unsafe { $rt = hval_tag($r); $rv = hval_val($r); }
+        if ($rt == HpTag::ARR_T && $rv != 0) {
+            $opts = hp_arr_clone($rv);
+        }
+    }
+    if ($opts == 0) { $opts = hp_arr_new(); }
+    $wrap = hp_val_to_str($wt, $wv);
+    $sub = 0;
+    if (hp_arr_has($opts, HpTag::STR_T, $wrap) != 0) {
+        $sr = hp_arr_get($opts, HpTag::STR_T, $wrap);
+        $srt = 0; $srv = 0; unsafe { $srt = hval_tag($sr); $srv = hval_val($sr); }
+        if ($srt == HpTag::ARR_T && $srv != 0) {
+            $sub = hp_arr_clone($srv);
+        }
+    }
+    if ($sub == 0) { $sub = hp_arr_new(); }
+    $opt = hp_val_to_str($ot, $ov);
+    hp_arr_set_impl($sub, HpTag::STR_T, $opt, $vt, $vv, 0);
+    hp_val_rc_dec(HpTag::STR_T, $opt);
+    hp_arr_set_impl($opts, HpTag::STR_T, $wrap, HpTag::ARR_T, $sub, 1);
+    hp_val_rc_dec(HpTag::STR_T, $wrap);
+    hp_arr_set_impl($g_hp_ctx_opts, HpTag::INT_T, $id, HpTag::ARR_T, $opts, 1);
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_stream_context_get_params(int $ct, int $cv): mixed {
+    global $g_hp_ctx_params;
+    hp_ctx_ensure();
+    $id = hp_val_to_int_rt($ct, $cv);
+    if (hp_arr_has($g_hp_ctx_params, HpTag::INT_T, $id) == 0) {
+        return hp_pack_hv(HpTag::ARR_T, hp_arr_new());
+    }
+    $r = hp_arr_get($g_hp_ctx_params, HpTag::INT_T, $id);
+    $rt = 0; $rv = 0; unsafe { $rt = hval_tag($r); $rv = hval_val($r); }
+    if ($rt == HpTag::ARR_T && $rv != 0) {
+        return hp_pack_hv(HpTag::ARR_T, hp_arr_clone($rv));
+    }
+    return hp_pack_hv(HpTag::ARR_T, hp_arr_new());
+}
+
+export fn hpbi_stream_context_set_params(int $ct, int $cv, int $pt, int $pv): mixed {
+    global $g_hp_ctx_params;
+    hp_ctx_ensure();
+    $id = hp_val_to_int_rt($ct, $cv);
+    if ($pt != HpTag::ARR_T || $pv == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $copy = hp_arr_clone($pv);
+    hp_arr_set_impl($g_hp_ctx_params, HpTag::INT_T, $id, HpTag::ARR_T, $copy, 1);
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+fn hp_wrappers_ensure(): void {
+    global $g_hp_wrappers;
+    if ($g_hp_wrappers == 0) {
+        $g_hp_wrappers = hp_arr_new();
+        hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, rt_str_from_lit("php"));
+        hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, rt_str_from_lit("file"));
+        hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, rt_str_from_lit("glob"));
+        hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, rt_str_from_lit("data"));
+        hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, rt_str_from_lit("http"));
+        hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, rt_str_from_lit("ftp"));
+        hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, rt_str_from_lit("compress.zlib"));
+    }
+}
+
+export fn hpbi_stream_get_wrappers(): mixed {
+    global $g_hp_wrappers;
+    hp_wrappers_ensure();
+    return hp_pack_hv(HpTag::ARR_T, hp_arr_clone($g_hp_wrappers));
+}
+
+export fn hpbi_stream_wrapper_register(int $pt, int $pv, int $ct, int $cv, int $ft, int $fv): mixed {
+    global $g_hp_wrappers;
+    hp_wrappers_ensure();
+    $p = hp_val_to_str($pt, $pv);
+    hp_arr_push_take($g_hp_wrappers, HpTag::STR_T, $p);
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_stream_wrapper_unregister(int $pt, int $pv): mixed {
+    global $g_hp_wrappers;
+    hp_wrappers_ensure();
+    $p = hp_val_to_str($pt, $pv);
+    $len = hp_arr_get_len($g_hp_wrappers);
+    $vals = hp_arr_vals_ptr($g_hp_wrappers);
+    $next = hp_arr_new();
+    $removed = 0;
+    $i = 0;
+    while ($i < $len) {
+        $et = 0; $ev = 0;
+        unsafe { $et = u64_at($vals, $i * 2); $ev = u64_at($vals, $i * 2 + 1); }
+        if ($removed == 0 && $et == HpTag::STR_T && rt_str_eq($ev, $p) != 0) {
+            $removed = 1;
+        } else {
+            hp_arr_push($next, $et, $ev);
+        }
+        $i = $i + 1;
+    }
+    hp_val_rc_dec(HpTag::STR_T, $p);
+    hp_val_rc_dec(HpTag::ARR_T, $g_hp_wrappers);
+    $g_hp_wrappers = $next;
+    return hp_pack_hv(HpTag::BOOL_T, $removed);
+}
+
+export fn hpbi_stream_get_transports(): mixed {
+    $out = hp_arr_new();
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("tcp"));
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("udp"));
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("unix"));
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("udg"));
+    return hp_pack_hv(HpTag::ARR_T, $out);
+}
+
+export fn hpbi_stream_get_filters(): mixed {
+    $out = hp_arr_new();
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("zlib.*"));
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("string.rot13"));
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("string.toupper"));
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("string.tolower"));
+    hp_arr_push_take($out, HpTag::STR_T, rt_str_from_lit("convert.base64-*"));
+    return hp_pack_hv(HpTag::ARR_T, $out);
+}
+
+export fn hpbi_tmpfile(): mixed {
+    global $g_hp_tmpfile_seq;
+    $pid = sys_getpid();
+    $flags = LinuxFlags::O_RDWR | LinuxFlags::O_CREAT | LinuxFlags::O_EXCL | LinuxFlags::O_CLOEXEC;
+    $tries = 0;
+    while ($tries < 64) {
+        $g_hp_tmpfile_seq = $g_hp_tmpfile_seq + 1;
+        $sb = rt_sb_new(64);
+        rt_sb_put_lit($sb, "/tmp/hphp_tmpfile_");
+        rt_sb_put_int($sb, $pid);
+        rt_sb_put_byte($sb, 95);
+        rt_sb_put_int($sb, $g_hp_tmpfile_seq);
+        $path = rt_sb_finish($sb);
+        rt_sb_free($sb);
+        $fd = sys_openat(LinuxFlags::AT_FDCWD, rt_str_data($path), $flags, 384);
+        if (!sys_is_err($fd)) {
+            sys_unlinkat(LinuxFlags::AT_FDCWD, rt_str_data($path), 0);
+            hp_val_rc_dec(HpTag::STR_T, $path);
+            hp_fd_eof_set($fd, 0);
+            return hp_pack_hv(HpTag::INT_T, $fd + 1);
+        }
+        hp_val_rc_dec(HpTag::STR_T, $path);
+        $tries = $tries + 1;
+    }
+    return hp_pack_hv(HpTag::BOOL_T, 0);
+}
+
+export fn hpbi_rewind(int $ft, int $fv): mixed {
+    if ($ft != HpTag::INT_T || $fv <= 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $fd = $fv - 1;
+    sys_lseek($fd, 0, LinuxFlags::SEEK_SET);
+    hp_fd_eof_set($fd, 0);
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_stream_get_line(int $ft, int $fv, int $lt, int $lv, int $et, int $ev): mixed {
+    if ($ft != HpTag::INT_T || $fv <= 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $fd = $fv - 1;
+    $max = ($lt == HpTag::NULL_T) ? 65536 : hp_val_to_int_rt($lt, $lv);
+    if ($max <= 0) { return hp_pack_hv(HpTag::STR_T, rt_str_alloc(0)); }
+    $end = ($et == HpTag::NULL_T) ? rt_str_from_lit("\n") : hp_val_to_str($et, $ev);
+    $ep = rt_str_data($end); $el = rt_str_len($end);
+    $sb = rt_sb_new(128);
+    $ch = rt_alloc(8);
+    $got = 0;
+    while ($got < $max) {
+        $r = sys_read($fd, $ch, 1);
+        if ($r == -4) { continue; }
+        if ($r == 0) { hp_fd_eof_set($fd, 1); break; }
+        if ($r < 0) { break; }
+        $b = 0; unsafe { $b = u8_at($ch, 0); }
+        rt_sb_put_byte($sb, $b);
+        $got = $got + 1;
+        if ($el > 0 && $got >= $el) {
+            $data_p = 0;
+            unsafe { $data_p = u64_at($sb, 2); }
+            $match = 1;
+            $mi = 0;
+            while ($mi < $el) {
+                $db = 0; $eb = 0;
+                unsafe {
+                    $db = u8_at($data_p, $got - $el + $mi);
+                    $eb = u8_at($ep, $mi);
+                }
+                if ($db != $eb) { $match = 0; break; }
+                $mi = $mi + 1;
+            }
+            if ($match != 0) {
+                unsafe { u64_set($sb, 0, $got - $el); }
+                break;
+            }
+        }
+    }
+    rt_free($ch);
+    hp_val_rc_dec(HpTag::STR_T, $end);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+export fn hpbi_stream_get_contents(int $ft, int $fv, int $mt, int $mv, int $ot, int $ov): mixed {
+    if ($ft != HpTag::INT_T || $fv <= 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $fd = $fv - 1;
+    $max = ($mt == HpTag::NULL_T) ? -1 : hp_val_to_int_rt($mt, $mv);
+    $off = ($ot == HpTag::NULL_T) ? -1 : hp_val_to_int_rt($ot, $ov);
+    if ($off >= 0) {
+        sys_lseek($fd, $off, LinuxFlags::SEEK_SET);
+        hp_fd_eof_set($fd, 0);
+    }
+    $sb = rt_sb_new(256);
+    $buf = rt_alloc(4096);
+    $total = 0;
+    while ($max < 0 || $total < $max) {
+        $want = 4096;
+        if ($max >= 0 && ($max - $total) < $want) { $want = $max - $total; }
+        $r = sys_read($fd, $buf, $want);
+        if ($r == -4) { continue; }
+        if ($r == 0) { hp_fd_eof_set($fd, 1); break; }
+        if ($r < 0) { break; }
+        rt_sb_put_raw($sb, $buf, $r);
+        $total = $total + $r;
+    }
+    rt_free($buf);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+export fn hpbi_stream_copy_to_stream(int $st, int $sv, int $dt, int $dv, int $mt, int $mv, int $ot, int $ov): mixed {
+    if ($st != HpTag::INT_T || $sv <= 0 || $dt != HpTag::INT_T || $dv <= 0) {
+        return hp_pack_hv(HpTag::BOOL_T, 0);
+    }
+    $sfd = $sv - 1;
+    $dfd = $dv - 1;
+    $max = ($mt == HpTag::NULL_T) ? -1 : hp_val_to_int_rt($mt, $mv);
+    $off = ($ot == HpTag::NULL_T) ? -1 : hp_val_to_int_rt($ot, $ov);
+    if ($off >= 0) {
+        sys_lseek($sfd, $off, LinuxFlags::SEEK_SET);
+        hp_fd_eof_set($sfd, 0);
+    }
+    $buf = rt_alloc(4096);
+    $total = 0;
+    while ($max < 0 || $total < $max) {
+        $want = 4096;
+        if ($max >= 0 && ($max - $total) < $want) { $want = $max - $total; }
+        $r = sys_read($sfd, $buf, $want);
+        if ($r == -4) { continue; }
+        if ($r == 0) { hp_fd_eof_set($sfd, 1); break; }
+        if ($r < 0) { break; }
+        rt_write_fd($dfd, $buf, $r);
+        $total = $total + $r;
+    }
+    rt_free($buf);
+    return hp_pack_hv(HpTag::INT_T, $total);
+}
+
+export fn hpbi_stream_get_meta_data(int $ft, int $fv): mixed {
+    $eof = 0;
+    if ($ft == HpTag::INT_T && $fv > 0) {
+        $eof = (hp_fd_eof_get($fv - 1) == 1) ? 1 : 0;
+    }
+    $res = hp_arr_new();
+    m16_arr_set_str_key($res, "timed_out", HpTag::BOOL_T, 0);
+    m16_arr_set_str_key($res, "blocked", HpTag::BOOL_T, 1);
+    m16_arr_set_str_key($res, "eof", HpTag::BOOL_T, $eof);
+    m16_arr_set_str_key($res, "seekable", HpTag::BOOL_T, 1);
+    m16_arr_set_str_key_take($res, "stream_type", HpTag::STR_T, rt_str_from_lit("STDIO"));
+    m16_arr_set_str_key_take($res, "mode", HpTag::STR_T, rt_str_from_lit("r+"));
+    return hp_pack_hv(HpTag::ARR_T, $res);
+}
+
+export fn hpbi_stream_supports_lock(int $ft, int $fv): mixed {
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_stream_is_local(int $ft, int $fv): mixed {
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_stream_set_write_buffer(int $ft, int $fv, int $bt, int $bv): mixed {
+    return hp_pack_hv(HpTag::INT_T, 0);
+}
+
+export fn hpbi_stream_socket_pair(int $dt, int $dv, int $tt, int $tv, int $pt, int $pv): mixed {
+    $sv = rt_calloc(16);
+    $r = sys_socketpair(LinuxFlags::AF_UNIX, LinuxFlags::SOCK_STREAM | LinuxFlags::SOCK_CLOEXEC, 0, $sv);
+    if (sys_is_err($r)) {
+        rt_free($sv);
+        return hp_pack_hv(HpTag::BOOL_T, 0);
+    }
+    $fd0 = 0; $fd1 = 0;
+    unsafe {
+        $fd0 = u32_at($sv, 0);
+        $fd1 = u32_at($sv, 1);
+    }
+    rt_free($sv);
+    hp_fd_eof_set($fd0, 0);
+    hp_fd_eof_set($fd1, 0);
+    $out = hp_arr_new();
+    hp_arr_push_take($out, HpTag::INT_T, $fd0 + 1);
+    hp_arr_push_take($out, HpTag::INT_T, $fd1 + 1);
+    return hp_pack_hv(HpTag::ARR_T, $out);
+}
+
+export fn hpbi_stream_select(int $rt, int $rv, int $wt, int $wv, int $et, int $ev, int $st, int $sv, int $ut, int $uv): mixed {
+    $nr = ($rt == HpTag::ARR_T && $rv != 0) ? hp_arr_get_len($rv) : 0;
+    $nw = ($wt == HpTag::ARR_T && $wv != 0) ? hp_arr_get_len($wv) : 0;
+    $ne = ($et == HpTag::ARR_T && $ev != 0) ? hp_arr_get_len($ev) : 0;
+    $total = $nr + $nw + $ne;
+    if ($total == 0) { return hp_pack_hv(HpTag::INT_T, 0); }
+    $pfds = rt_calloc($total * 8);
+    $pos = 0;
+    $i = 0;
+    while ($i < $nr) {
+        $elem = hp_arr_get_unchecked($rv, $i);
+        $etg = 0; $evl = 0; unsafe { $etg = hval_tag($elem); $evl = hval_val($elem); }
+        if ($etg == HpTag::INT_T && $evl > 0) {
+            unsafe {
+                u32_set($pfds, $pos * 2, $evl - 1);
+                u8_set($pfds, $pos * 8 + 4, LinuxFlags::POLLIN & 255);
+                u8_set($pfds, $pos * 8 + 5, 0);
+            }
+            $pos = $pos + 1;
+        }
+        $i = $i + 1;
+    }
+    $i = 0;
+    while ($i < $nw) {
+        $elem = hp_arr_get_unchecked($wv, $i);
+        $etg = 0; $evl = 0; unsafe { $etg = hval_tag($elem); $evl = hval_val($elem); }
+        if ($etg == HpTag::INT_T && $evl > 0) {
+            unsafe {
+                u32_set($pfds, $pos * 2, $evl - 1);
+                u8_set($pfds, $pos * 8 + 4, LinuxFlags::POLLOUT & 255);
+                u8_set($pfds, $pos * 8 + 5, 0);
+            }
+            $pos = $pos + 1;
+        }
+        $i = $i + 1;
+    }
+    $i = 0;
+    while ($i < $ne) {
+        $elem = hp_arr_get_unchecked($ev, $i);
+        $etg = 0; $evl = 0; unsafe { $etg = hval_tag($elem); $evl = hval_val($elem); }
+        if ($etg == HpTag::INT_T && $evl > 0) {
+            unsafe {
+                u32_set($pfds, $pos * 2, $evl - 1);
+                u8_set($pfds, $pos * 8 + 4, (LinuxFlags::POLLERR | LinuxFlags::POLLHUP) & 255);
+                u8_set($pfds, $pos * 8 + 5, 0);
+            }
+            $pos = $pos + 1;
+        }
+        $i = $i + 1;
+    }
+    $ms = -1;
+    if ($st != HpTag::NULL_T) {
+        $ms = hp_val_to_int_rt($st, $sv) * 1000;
+        if ($ut != HpTag::NULL_T) {
+            $ms = $ms + (hp_val_to_int_rt($ut, $uv) / 1000);
+        }
+    }
+    $ready = sys_poll($pfds, $pos, $ms);
+    rt_free($pfds);
+    if (sys_is_err($ready)) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    return hp_pack_hv(HpTag::INT_T, $ready);
+}
+
+export fn hpbi_stream_socket_sendto(int $ft, int $fv, int $dt, int $dv, int $flt, int $flv, int $at, int $av): mixed {
+    if ($ft != HpTag::INT_T || $fv <= 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $fd = $fv - 1;
+    $d = hp_val_to_str($dt, $dv);
+    $n = sys_sendto($fd, rt_str_data($d), rt_str_len($d), 0, 0, 0);
+    hp_val_rc_dec(HpTag::STR_T, $d);
+    if (sys_is_err($n)) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    return hp_pack_hv(HpTag::INT_T, $n);
+}
+
+export fn hpbi_stream_socket_recvfrom(int $ft, int $fv, int $lt, int $lv, int $flt, int $flv, int $at, int $av): mixed {
+    if ($ft != HpTag::INT_T || $fv <= 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $fd = $fv - 1;
+    $want = hp_val_to_int_rt($lt, $lv);
+    if ($want <= 0) { return hp_pack_hv(HpTag::STR_T, rt_str_alloc(0)); }
+    if ($want > 1048576) { $want = 1048576; }
+    $buf = rt_str_alloc($want);
+    if ($buf == 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $n = sys_recvfrom($fd, rt_str_data($buf), $want, 0, 0, 0);
+    if (sys_is_err($n)) {
+        hp_val_rc_dec(HpTag::STR_T, $buf);
+        return hp_pack_hv(HpTag::BOOL_T, 0);
+    }
+    rt_str_set_len($buf, $n);
+    return hp_pack_hv(HpTag::STR_T, $buf);
+}
+
+export fn hpbi_stream_socket_shutdown(int $ft, int $fv, int $mt, int $mv): mixed {
+    if ($ft != HpTag::INT_T || $fv <= 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
+    $fd = $fv - 1;
+    $r = sys_shutdown($fd, hp_val_to_int_rt($mt, $mv));
+    return hp_pack_hv(HpTag::BOOL_T, ($r == 0) ? 1 : 0);
 }

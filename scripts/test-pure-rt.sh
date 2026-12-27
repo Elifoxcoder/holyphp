@@ -521,4 +521,10 @@ check_match "php_builtins_compat" "$root/tests/positive/php_builtins_compat.hphp
 check_match "php_stdlib_strings_math" "$root/tests/positive/php_stdlib_strings_math.hphp"
 TZ=UTC check_match "php_stdlib_m2_date" "$root/tests/positive/php_stdlib_m2_date.hphp"
 
+# Pure-rt Milestone 16: finfo/tokenizer/session, posix/standard, core/SPL/OPcache, HTTP/headers/OB/streams/sockets.
+check_match "php_stdlib_m3_finfo_tok_session" "$root/tests/positive/php_stdlib_m3_finfo_tok_session.hphp"
+check_match "php_stdlib_m4_posix_standard" "$root/tests/positive/php_stdlib_m4_posix_standard.hphp"
+check_match "php_stdlib_m4_core_spl_opcache" "$root/tests/positive/php_stdlib_m4_core_spl_opcache.hphp"
+check_match "php_stdlib_m3_http_streams" "$root/tests/positive/php_stdlib_m3_http_streams.hphp"
+
 echo "pure-rt tests passed"
