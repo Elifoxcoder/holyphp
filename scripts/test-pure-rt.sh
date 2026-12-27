@@ -380,5 +380,38 @@ println(fclose($fh2) ? "c2" : "e2");
 unlink($p);
 PHP
 TZ=UTC check_match "pure_m7" "$tmp/pure_m7.hphp"
+check_match "contracts_ergonomics" "$root/tests/positive/contracts_ergonomics.hphp"
+check_match "isset_nested_missing" "$root/tests/positive/isset_nested_missing.hphp"
+check_match "memory_cow_unset" "$root/tests/positive/memory_cow_unset.hphp"
+check_match "nested_array_append" "$root/tests/positive/nested_array_append.hphp"
+check_match "borrow_builtin_mutation" "$root/tests/positive/borrow_builtin_mutation.hphp"
+check_match "switch_narrow" "$root/tests/positive/switch_narrow.hphp"
+check_match "ownership_misc_sb" "$root/tests/positive/ownership_misc_sb.hphp"
+check_match "ownership_net_bounds" "$root/tests/positive/ownership_net_bounds.hphp"
+
+# Pure-rt Milestone 8: sprintf, urlencode/urldecode, http_build_query, filesize/is_file/pathinfo, checkdate, html_entity_decode, sort/rsort.
+cat > "$tmp/pure_m8.hphp" <<'PHP'
+<?php
+println(sprintf("id=%04d hex=%x name=%.3s", 7, 255, "HolyPHP"));
+$enc = urlencode("a b&c=d");
+println($enc . "|" . urldecode($enc));
+println(http_build_query(["a" => "1 2", "b" => "x"]));
+println(html_entity_decode("&lt;a href=&quot;x&quot;&gt;a&amp;b&lt;/a&gt;"));
+println((checkdate(2, 29, 2024) ? "leap" : "no") . "," . (checkdate(2, 29, 2023) ? "bad" : "ok"));
+
+$s = [5, 1, 4, 2, 3];
+sort($s);
+println(implode(",", $s));
+rsort($s);
+println(implode(",", $s));
+
+$p = "/tmp/hphp_pure_rt_m8_stat.txt";
+file_put_contents($p, "12345678");
+println(is_file($p) ? "file" : "no");
+println(filesize($p));
+println(pathinfo($p, 4) . "|" . pathinfo($p, 8));
+unlink($p);
+PHP
+check_match "pure_m8" "$tmp/pure_m8.hphp"
 
 echo "pure-rt tests passed"
