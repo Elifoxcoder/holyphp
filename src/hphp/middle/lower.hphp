@@ -3232,6 +3232,16 @@ fn lower_builtin_syscall(LowerCtx $c, string $name, array $args, AstType $ret): 
         lower_emit($c, $ins);
         return lower_val($dst, ir_ty_hval());
     }
+    if ($name === "f64_from_bits" && $na == 1) {
+        $v = lower_emit_to_type($c, $args[0], ast_ty_int());
+        $dst = lower_emit_un($c, ir_op_i2f_bits(), ir_ty_f64(), $v->vreg);
+        return lower_val($dst, ir_ty_f64());
+    }
+    if ($name === "f64_to_bits" && $na == 1) {
+        $v = lower_emit_to_type($c, $args[0], ast_ty_float());
+        $dst = lower_emit_un($c, ir_op_f2i_bits(), ir_ty_i64(), $v->vreg);
+        return lower_val($dst, ir_ty_i64());
+    }
     $nsys = -1;
     for ($k = 0; $k <= 6; $k++) {
         if ($name === "linux_syscall" . $k) { $nsys = $k; }

@@ -413,5 +413,21 @@ println(pathinfo($p, 4) . "|" . pathinfo($p, 8));
 unlink($p);
 PHP
 check_match "pure_m8" "$tmp/pure_m8.hphp"
+check_match "array_loose_eq" "$root/tests/positive/array_loose_eq.hphp"
+check_match "array_sum_overflow" "$root/tests/positive/array_sum_overflow.hphp"
+check_match "cast_string_numeric" "$root/tests/positive/cast_string_numeric.hphp"
+check_match "codegen_regress" "$root/tests/positive/codegen_regress.hphp"
+check_match "concat_number_format" "$root/tests/positive/concat_number_format.hphp"
+check_match "explode_chars" "$root/tests/positive/explode_chars.hphp"
+check_match "index_bounds" "$root/tests/positive/index_bounds.hphp"
+check_match "nullobj" "$root/tests/positive/nullobj.hphp"
+check_match "ownership_io_contents" "$root/tests/positive/ownership_io_contents.hphp"
+check_match "ownership_json_encode" "$root/tests/positive/ownership_json_encode.hphp"
+check_match "ownership_misc_iarr" "$root/tests/positive/ownership_misc_iarr.hphp"
+check_match "ownership_net_parse_url" "$root/tests/positive/ownership_net_parse_url.hphp"
+check_match "strict" "$root/tests/positive/strict.hphp"
+check_match "borrow_two_byref" "$root/tests/positive/borrow_two_byref.hphp"
+check_match "mixedops" "$root/tests/positive/mixedops.hphp"
+check_match "values" "$root/tests/positive/values.hphp"
 
 echo "pure-rt tests passed"
