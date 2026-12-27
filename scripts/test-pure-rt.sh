@@ -537,4 +537,9 @@ check_match "php_stdlib_m2_iconv_mbstring_pcre" "$root/tests/positive/php_stdlib
 check_match "php_stdlib_m3_xml" "$root/tests/positive/php_stdlib_m3_xml.hphp"
 check_match "php_stdlib_m4_openssl" "$root/tests/positive/php_stdlib_m4_openssl.hphp"
 
+# Pure-rt Milestone 19: pure-HolyPHP SQLite3 file-format & B-tree cursor engine + str_i64_at (0 linkfail!).
+check_match "ownership_misc_sqlite" "$root/tests/positive/ownership_misc_sqlite.hphp"
+check_match "safe_runtime_wrappers" "$root/tests/positive/safe_runtime_wrappers.hphp"
+check_match "bt_cursor" "$root/tests/positive/bt_cursor.hphp"
+
 echo "pure-rt tests passed"

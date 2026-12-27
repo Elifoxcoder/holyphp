@@ -1,0 +1,900 @@
+// src/runtime/sqlite_bt.hphp — Pure-HolyPHP SQLite3 binary file-format & B-tree engine (zero globals).
+//
+// Reads real SQLite3 .db files directly (no C libsqlite3, no libc):
+//   * 100-byte database header + page size decoding
+//   * SQLite varint & signed big-endian integer record decoding
+//   * Interior/leaf Table B-tree (0x05 / 0x0D) and Index B-tree (0x02 / 0x0A) walks
+//   * sqlite_master schema discovery (tables, indexes, rootpage, CREATE TABLE DDL)
+//   * B-tree cursor navigation, binary-search seek, range counting, tail & multi-seek
+//   * Minimal SQL SELECT engine (constant SELECT, SELECT cols FROM tbl [WHERE col = val])
+//
+// All helpers are prefixed with `sq_` to prevent name collisions.
+
+// =====================================================================
+// 1. Varint & Big-Endian Integer / Serial Type Decoders
+// =====================================================================
+
+fn sq_read_varint(int $ptr, int $max_off, int $off, int $out_val): int {
+    $v = 0;
+    $i = 0;
+    while ($i < 8 && $off < $max_off) {
+        $b = m17_byte($ptr, $off);
+        $off = $off + 1;
+        $v = ($v << 7) | ($b & 127);
+        if (($b & 128) == 0) {
+            unsafe { u64_set($out_val, 0, $v); }
+            return $off;
+        }
+        $i = $i + 1;
+    }
+    if ($i == 8 && $off < $max_off) {
+        $b = m17_byte($ptr, $off);
+        $off = $off + 1;
+        $v = ($v << 8) | $b;
+    }
+    unsafe { u64_set($out_val, 0, $v); }
+    return $off;
+}
+
+fn sq_serial_len(int $st): int {
+    if ($st == 0 || $st == 8 || $st == 9) { return 0; }
+    if ($st == 1) { return 1; }
+    if ($st == 2) { return 2; }
+    if ($st == 3) { return 3; }
+    if ($st == 4) { return 4; }
+    if ($st == 5) { return 6; }
+    if ($st == 6 || $st == 7) { return 8; }
+    if ($st >= 12) {
+        if (($st & 1) == 0) { return ($st - 12) / 2; }
+        return ($st - 13) / 2;
+    }
+    return 0;
+}
+
+fn sq_read_signed_be(int $ptr, int $nbytes): int {
+    if ($nbytes <= 0) { return 0; }
+    $v = 0;
+    $i = 0;
+    while ($i < $nbytes) {
+        $v = ($v << 8) | m17_byte($ptr, $i);
+        $i = $i + 1;
+    }
+    if ($nbytes < 8) {
+        $bits = $nbytes * 8;
+        $sign_bit = 1 << ($bits - 1);
+        if (($v & $sign_bit) != 0) {
+            $v = $v - (1 << $bits);
+        }
+    }
+    return $v;
+}
+
+fn sq_decode_record(
+    int $ptr, int $size,
+    int $out_st, int $out_off, int $out_len, int $out_iv, int $max_cols
+): int {
+    if ($ptr == 0 || $size <= 0) { return 0; }
+    $tmp = rt_alloc(8);
+    $hdr_pos = sq_read_varint($ptr, $size, 0, $tmp);
+    $hdr_size = 0; unsafe { $hdr_size = u64_at($tmp, 0); }
+    if ($hdr_size > $size) { $hdr_size = $size; }
+    $body_off = $hdr_size;
+    $col = 0;
+    while ($hdr_pos < $hdr_size && $col < $max_cols) {
+        $hdr_pos = sq_read_varint($ptr, $hdr_size, $hdr_pos, $tmp);
+        $st = 0; unsafe { $st = u64_at($tmp, 0); }
+        $clen = sq_serial_len($st);
+        $iv = 0;
+        if ($st == 8) { $iv = 0; }
+        elseif ($st == 9) { $iv = 1; }
+        elseif ($st >= 1 && $st <= 6 && $body_off + $clen <= $size) {
+            $iv = sq_read_signed_be($ptr + $body_off, $clen);
+        }
+        unsafe {
+            u64_set($out_st, $col, $st);
+            u64_set($out_off, $col, $body_off);
+            u64_set($out_len, $col, $clen);
+            u64_set($out_iv, $col, $iv);
+        }
+        $body_off = $body_off + $clen;
+        $col = $col + 1;
+    }
+    rt_free($tmp);
+    return $col;
+}
+
+// =====================================================================
+// 2. Growable Row Collector (3 qwords per row: key/rowid, ptr, size)
+// =====================================================================
+
+// Vec struct (24 bytes): 0: buf_ptr, 1: len, 2: cap
+fn sq_vec_new(): int {
+    $v = rt_calloc(24);
+    $cap = 32;
+    $buf = rt_alloc($cap * 24);
+    unsafe {
+        u64_set($v, 0, $buf);
+        u64_set($v, 1, 0);
+        u64_set($v, 2, $cap);
+    }
+    return $v;
+}
+
+fn sq_vec_push(int $v, int $k, int $p, int $s): void {
+    $buf = 0; $len = 0; $cap = 0;
+    unsafe {
+        $buf = u64_at($v, 0);
+        $len = u64_at($v, 1);
+        $cap = u64_at($v, 2);
+    }
+    if ($len >= $cap) {
+        $ncap = $cap * 2;
+        $nbuf = rt_alloc($ncap * 24);
+        rt_memcpy($nbuf, $buf, $len * 24);
+        rt_free($buf);
+        $buf = $nbuf;
+        $cap = $ncap;
+        unsafe {
+            u64_set($v, 0, $buf);
+            u64_set($v, 2, $cap);
+        }
+    }
+    unsafe {
+        u64_set($buf, $len * 3, $k);
+        u64_set($buf, $len * 3 + 1, $p);
+        u64_set($buf, $len * 3 + 2, $s);
+        u64_set($v, 1, $len + 1);
+    }
+}
+
+// =====================================================================
+// 3. B-Tree Page Walkers (Table 0x05/0x0D & Index 0x02/0x0A)
+// =====================================================================
+
+fn sq_collect_table_rows(int $data, int $dlen, int $page_size, int $page_no, int $vec): void {
+    if ($page_no <= 0) { return; }
+    $page_off = ($page_no - 1) * $page_size;
+    if ($page_off + 12 > $dlen) { return; }
+    $hdr_off = $page_off + (($page_no == 1) ? 100 : 0);
+    if ($hdr_off + 12 > $dlen) { return; }
+    $ptype = m17_byte($data, $hdr_off);
+    $ncells = m17_u16_be($data, $hdr_off + 3);
+    $tmp = rt_alloc(8);
+
+    if ($ptype == 5) {
+        // Interior table page
+        $cptr_base = $hdr_off + 12;
+        $i = 0;
+        while ($i < $ncells) {
+            $cell_off = m17_u16_be($data, $cptr_base + $i * 2);
+            $cabs = $page_off + $cell_off;
+            if ($cabs + 4 <= $dlen) {
+                $left = m17_u32_be($data, $cabs);
+                sq_collect_table_rows($data, $dlen, $page_size, $left, $vec);
+            }
+            $i = $i + 1;
+        }
+        $right = m17_u32_be($data, $hdr_off + 8);
+        sq_collect_table_rows($data, $dlen, $page_size, $right, $vec);
+    } elseif ($ptype == 13) {
+        // Leaf table page
+        $cptr_base = $hdr_off + 8;
+        $i = 0;
+        while ($i < $ncells) {
+            $cell_off = m17_u16_be($data, $cptr_base + $i * 2);
+            $cabs = $page_off + $cell_off;
+            if ($cabs < $dlen) {
+                $pos = sq_read_varint($data, $dlen, $cabs, $tmp);
+                $psize = 0; unsafe { $psize = u64_at($tmp, 0); }
+                $pos = sq_read_varint($data, $dlen, $pos, $tmp);
+                $rowid = 0; unsafe { $rowid = u64_at($tmp, 0); }
+                if ($pos + $psize <= $dlen) {
+                    sq_vec_push($vec, $rowid, $data + $pos, $psize);
+                }
+            }
+            $i = $i + 1;
+        }
+    }
+    rt_free($tmp);
+}
+
+fn sq_index_payload_key(int $ptr, int $size): int {
+    $st = rt_alloc(64);
+    $off = rt_alloc(64);
+    $len = rt_alloc(64);
+    $iv = rt_alloc(64);
+    $nc = sq_decode_record($ptr, $size, $st, $off, $len, $iv, 8);
+    $k = 0;
+    if ($nc > 0) { unsafe { $k = u64_at($iv, 0); } }
+    rt_free($st); rt_free($off); rt_free($len); rt_free($iv);
+    return $k;
+}
+
+fn sq_collect_index_keys(int $data, int $dlen, int $page_size, int $page_no, int $vec): void {
+    if ($page_no <= 0) { return; }
+    $page_off = ($page_no - 1) * $page_size;
+    if ($page_off + 12 > $dlen) { return; }
+    $hdr_off = $page_off + (($page_no == 1) ? 100 : 0);
+    if ($hdr_off + 12 > $dlen) { return; }
+    $ptype = m17_byte($data, $hdr_off);
+    $ncells = m17_u16_be($data, $hdr_off + 3);
+    $tmp = rt_alloc(8);
+
+    if ($ptype == 2) {
+        // Interior index page
+        $cptr_base = $hdr_off + 12;
+        $i = 0;
+        while ($i < $ncells) {
+            $cell_off = m17_u16_be($data, $cptr_base + $i * 2);
+            $cabs = $page_off + $cell_off;
+            if ($cabs + 4 < $dlen) {
+                $left = m17_u32_be($data, $cabs);
+                sq_collect_index_keys($data, $dlen, $page_size, $left, $vec);
+                $pos = sq_read_varint($data, $dlen, $cabs + 4, $tmp);
+                $psize = 0; unsafe { $psize = u64_at($tmp, 0); }
+                if ($pos + $psize <= $dlen) {
+                    $k = sq_index_payload_key($data + $pos, $psize);
+                    sq_vec_push($vec, $k, $data + $pos, $psize);
+                }
+            }
+            $i = $i + 1;
+        }
+        $right = m17_u32_be($data, $hdr_off + 8);
+        sq_collect_index_keys($data, $dlen, $page_size, $right, $vec);
+    } elseif ($ptype == 10) {
+        // Leaf index page
+        $cptr_base = $hdr_off + 8;
+        $i = 0;
+        while ($i < $ncells) {
+            $cell_off = m17_u16_be($data, $cptr_base + $i * 2);
+            $cabs = $page_off + $cell_off;
+            if ($cabs < $dlen) {
+                $pos = sq_read_varint($data, $dlen, $cabs, $tmp);
+                $psize = 0; unsafe { $psize = u64_at($tmp, 0); }
+                if ($pos + $psize <= $dlen) {
+                    $k = sq_index_payload_key($data + $pos, $psize);
+                    sq_vec_push($vec, $k, $data + $pos, $psize);
+                }
+            }
+            $i = $i + 1;
+        }
+    }
+    rt_free($tmp);
+}
+
+// =====================================================================
+// 4. Database Handle & sqlite_master Loader
+// =====================================================================
+
+// DB struct (64 bytes): 0: buf_str, 1: page_size, 2: num_pages, 3: master_rows
+fn sq_db_open(int $path_s): int {
+    if (hp_str_eq_lit($path_s, ":memory:") != 0) {
+        $db = rt_calloc(64);
+        unsafe {
+            u64_set($db, 0, 0);
+            u64_set($db, 1, 4096);
+            u64_set($db, 2, 0);
+            u64_set($db, 3, hp_arr_new());
+        }
+        return $db;
+    }
+    $raw = m16_read_file_raw(rt_str_data($path_s), 67108864);
+    if ($raw == 0) { return 0; }
+    $data = rt_str_data($raw); $dlen = rt_str_len($raw);
+    if ($dlen < 100 || m16_starts_lit($data, $dlen, 0, "SQLite format 3", 0) == 0) {
+        hp_val_rc_dec(HpTag::STR_T, $raw);
+        return 0;
+    }
+    $ps = m17_u16_be($data, 16);
+    if ($ps == 1) { $ps = 65536; }
+    if ($ps < 512) { $ps = 4096; }
+
+    $master = hp_arr_new();
+    $vec = sq_vec_new();
+    sq_collect_table_rows($data, $dlen, $ps, 1, $vec);
+    $buf = 0; $nrows = 0;
+    unsafe { $buf = u64_at($vec, 0); $nrows = u64_at($vec, 1); }
+
+    $st = rt_alloc(8 * 8);
+    $off = rt_alloc(8 * 8);
+    $len = rt_alloc(8 * 8);
+    $iv = rt_alloc(8 * 8);
+    $i = 0;
+    while ($i < $nrows) {
+        $pp = 0; $psz = 0;
+        unsafe {
+            $pp = u64_at($buf, $i * 3 + 1);
+            $psz = u64_at($buf, $i * 3 + 2);
+        }
+        $nc = sq_decode_record($pp, $psz, $st, $off, $len, $iv, 8);
+        if ($nc >= 5) {
+            $o0 = 0; $l0 = 0; $o1 = 0; $l1 = 0; $o2 = 0; $l2 = 0; $rp = 0; $o4 = 0; $l4 = 0;
+            unsafe {
+                $o0 = u64_at($off, 0); $l0 = u64_at($len, 0);
+                $o1 = u64_at($off, 1); $l1 = u64_at($len, 1);
+                $o2 = u64_at($off, 2); $l2 = u64_at($len, 2);
+                $rp = u64_at($iv, 3);
+                $o4 = u64_at($off, 4); $l4 = u64_at($len, 4);
+            }
+            $row = hp_arr_new();
+            m17_arr_set_kv_take($row, "type", HpTag::STR_T, rt_str_from_raw($pp + $o0, $l0));
+            m17_arr_set_kv_take($row, "name", HpTag::STR_T, rt_str_from_raw($pp + $o1, $l1));
+            m17_arr_set_kv_take($row, "tbl_name", HpTag::STR_T, rt_str_from_raw($pp + $o2, $l2));
+            m17_arr_set_kv($row, "rootpage", HpTag::INT_T, $rp);
+            m17_arr_set_kv_take($row, "sql", HpTag::STR_T, rt_str_from_raw($pp + $o4, $l4));
+            hp_arr_push_take($master, HpTag::ARR_T, $row);
+        }
+        $i = $i + 1;
+    }
+    rt_free($st); rt_free($off); rt_free($len); rt_free($iv);
+    rt_free($buf); rt_free($vec);
+
+    $db = rt_calloc(64);
+    unsafe {
+        u64_set($db, 0, $raw);
+        u64_set($db, 1, $ps);
+        u64_set($db, 2, $dlen / $ps);
+        u64_set($db, 3, $master);
+    }
+    return $db;
+}
+
+fn sq_db_close(int $db): void {
+    if ($db == 0) { return; }
+    $raw = 0; $master = 0;
+    unsafe { $raw = u64_at($db, 0); $master = u64_at($db, 3); }
+    if ($master != 0) { hp_val_rc_dec(HpTag::ARR_T, $master); }
+    if ($raw != 0) { hp_val_rc_dec(HpTag::STR_T, $raw); }
+    rt_free($db);
+}
+
+fn sq_db_find_entry(int $db, int $name_s, int $is_idx): int {
+    if ($db == 0) { return 0; }
+    $master = 0; unsafe { $master = u64_at($db, 3); }
+    if ($master == 0) { return 0; }
+    $want_type = ($is_idx != 0) ? "index" : "table";
+    $n = hp_arr_get_len($master);
+    $i = 0;
+    while ($i < $n) {
+        $e_hv = hp_arr_get_unchecked($master, $i);
+        $e = 0; unsafe { $e = hval_val($e_hv); }
+        if ($e != 0) {
+            $tk = rt_str_from_lit("type"); $nk = rt_str_from_lit("name");
+            $tr = hp_arr_get($e, HpTag::STR_T, $tk);
+            $nr = hp_arr_get($e, HpTag::STR_T, $nk);
+            hp_val_rc_dec(HpTag::STR_T, $tk);
+            hp_val_rc_dec(HpTag::STR_T, $nk);
+            $ts = 0; $ns = 0; unsafe { $ts = hval_val($tr); $ns = hval_val($nr); }
+            if ($ts != 0 && $ns != 0 &&
+                m16_str_eq_lit_ci(rt_str_data($ts), rt_str_len($ts), $want_type) != 0 &&
+                m16_str_eq_ci(rt_str_data($ns), rt_str_len($ns), rt_str_data($name_s), rt_str_len($name_s)) != 0) {
+                return $e;
+            }
+        }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
+fn sq_bt_root(int $db, int $name_s, int $is_idx): int {
+    $e = sq_db_find_entry($db, $name_s, $is_idx);
+    if ($e == 0) { return 0; }
+    $rk = rt_str_from_lit("rootpage");
+    $rr = hp_arr_get($e, HpTag::STR_T, $rk);
+    hp_val_rc_dec(HpTag::STR_T, $rk);
+    $rp = 0; unsafe { $rp = hval_val($rr); }
+    return $rp;
+}
+
+// =====================================================================
+// 5. B-Tree Cursor & Multi-Seek Operations
+// =====================================================================
+
+// Cursor struct (64 bytes): 0: db, 1: is_idx, 2: root, 3: nrows, 4: rows_buf, 5: cur_idx
+fn sq_bt_open(int $db, int $name_s, int $is_idx): int {
+    $rp = sq_bt_root($db, $name_s, $is_idx);
+    if ($rp <= 0) { return 0; }
+    $raw = 0; $ps = 4096;
+    unsafe { $raw = u64_at($db, 0); $ps = u64_at($db, 1); }
+    if ($raw == 0) { return 0; }
+    $vec = sq_vec_new();
+    if ($is_idx != 0) {
+        sq_collect_index_keys(rt_str_data($raw), rt_str_len($raw), $ps, $rp, $vec);
+    } else {
+        sq_collect_table_rows(rt_str_data($raw), rt_str_len($raw), $ps, $rp, $vec);
+    }
+    $buf = 0; $nrows = 0;
+    unsafe { $buf = u64_at($vec, 0); $nrows = u64_at($vec, 1); }
+    rt_free($vec);
+    $cur = rt_calloc(64);
+    unsafe {
+        u64_set($cur, 0, $db);
+        u64_set($cur, 1, $is_idx);
+        u64_set($cur, 2, $rp);
+        u64_set($cur, 3, $nrows);
+        u64_set($cur, 4, $buf);
+        u64_set($cur, 5, -1);
+    }
+    return $cur;
+}
+
+fn sq_bt_close(int $cur): void {
+    if ($cur == 0) { return; }
+    $buf = 0; unsafe { $buf = u64_at($cur, 4); }
+    if ($buf != 0) { rt_free($buf); }
+    rt_free($cur);
+}
+
+fn sq_bt_first(int $cur): int {
+    if ($cur == 0) { return 0; }
+    $n = 0; unsafe { $n = u64_at($cur, 3); }
+    if ($n == 0) { unsafe { u64_set($cur, 5, -1); } return 0; }
+    unsafe { u64_set($cur, 5, 0); }
+    return 1;
+}
+
+fn sq_bt_last(int $cur): int {
+    if ($cur == 0) { return 0; }
+    $n = 0; unsafe { $n = u64_at($cur, 3); }
+    if ($n == 0) { unsafe { u64_set($cur, 5, -1); } return 0; }
+    unsafe { u64_set($cur, 5, $n - 1); }
+    return 1;
+}
+
+fn sq_bt_next(int $cur): int {
+    if ($cur == 0) { return 0; }
+    $n = 0; $idx = -1;
+    unsafe { $n = u64_at($cur, 3); $idx = u64_at($cur, 5); }
+    if ($idx + 1 >= $n) { unsafe { u64_set($cur, 5, -1); } return 0; }
+    unsafe { u64_set($cur, 5, $idx + 1); }
+    return 1;
+}
+
+fn sq_bt_prev(int $cur): int {
+    if ($cur == 0) { return 0; }
+    $idx = -1; unsafe { $idx = u64_at($cur, 5); }
+    if ($idx <= 0) { unsafe { u64_set($cur, 5, -1); } return 0; }
+    unsafe { u64_set($cur, 5, $idx - 1); }
+    return 1;
+}
+
+fn sq_bt_find_idx(int $cur, int $key): int {
+    $n = 0; $buf = 0;
+    unsafe { $n = u64_at($cur, 3); $buf = u64_at($cur, 4); }
+    $lo = 0; $hi = $n - 1;
+    while ($lo <= $hi) {
+        $mid = $lo + (($hi - $lo) / 2);
+        $mk = 0; unsafe { $mk = u64_at($buf, $mid * 3); }
+        if ($mk == $key) { return $mid; }
+        if ($mk < $key) { $lo = $mid + 1; } else { $hi = $mid - 1; }
+    }
+    return -1;
+}
+
+fn sq_bt_seek(int $cur, int $rowid): int {
+    if ($cur == 0) { return 0; }
+    $idx = sq_bt_find_idx($cur, $rowid);
+    unsafe { u64_set($cur, 5, $idx); }
+    return ($idx >= 0) ? 1 : 0;
+}
+
+fn sq_bt_rowid(int $cur): int {
+    if ($cur == 0) { return -1; }
+    $n = 0; $buf = 0; $idx = -1;
+    unsafe { $n = u64_at($cur, 3); $buf = u64_at($cur, 4); $idx = u64_at($cur, 5); }
+    if ($idx < 0 || $idx >= $n) { return -1; }
+    $r = 0; unsafe { $r = u64_at($buf, $idx * 3); }
+    return $r;
+}
+
+fn sq_bt_payload_ptr(int $cur): int {
+    if ($cur == 0) { return 0; }
+    $n = 0; $buf = 0; $idx = -1;
+    unsafe { $n = u64_at($cur, 3); $buf = u64_at($cur, 4); $idx = u64_at($cur, 5); }
+    if ($idx < 0 || $idx >= $n) { return 0; }
+    $p = 0; unsafe { $p = u64_at($buf, $idx * 3 + 1); }
+    return $p;
+}
+
+fn sq_bt_payload_size(int $cur): int {
+    if ($cur == 0) { return 0; }
+    $n = 0; $buf = 0; $idx = -1;
+    unsafe { $n = u64_at($cur, 3); $buf = u64_at($cur, 4); $idx = u64_at($cur, 5); }
+    if ($idx < 0 || $idx >= $n) { return 0; }
+    $s = 0; unsafe { $s = u64_at($buf, $idx * 3 + 2); }
+    return $s;
+}
+
+fn sq_bt_count_key(int $cur, int $key): int {
+    if ($cur == 0) { return 0; }
+    $n = 0; $buf = 0;
+    unsafe { $n = u64_at($cur, 3); $buf = u64_at($cur, 4); }
+    $cnt = 0; $i = 0;
+    while ($i < $n) {
+        $k = 0; unsafe { $k = u64_at($buf, $i * 3); }
+        if ($k == $key) { $cnt = $cnt + 1; }
+        $i = $i + 1;
+    }
+    return $cnt;
+}
+
+fn sq_bt_count_range(int $cur, int $lo, int $hi, int $out_iarr): int {
+    if ($cur == 0 || $out_iarr == 0 || $hi < $lo) { return -1; }
+    $buckets = $hi - $lo + 1;
+    $b = 0;
+    while ($b < $buckets) {
+        hp_iarr_set_t($out_iarr, $b, 0);
+        $b = $b + 1;
+    }
+    $n = 0; $buf = 0;
+    unsafe { $n = u64_at($cur, 3); $buf = u64_at($cur, 4); }
+    $i = 0;
+    while ($i < $n) {
+        $k = 0; unsafe { $k = u64_at($buf, $i * 3); }
+        if ($k >= $lo && $k <= $hi) {
+            $slot = $k - $lo;
+            hp_iarr_set_t($out_iarr, $slot, hp_iarr_get_t($out_iarr, $slot) + 1);
+        }
+        $i = $i + 1;
+    }
+    return 0;
+}
+
+// Multi struct (32 bytes): 0: count, 1: keys_buf (count*8), 2: payloads_buf (count*24)
+fn sq_bt_tail(int $cur, int $count): int {
+    if ($cur == 0 || $count <= 0) { return 0; }
+    $n = 0; $buf = 0;
+    unsafe { $n = u64_at($cur, 3); $buf = u64_at($cur, 4); }
+    $take = ($count < $n) ? $count : $n;
+    $m = rt_calloc(32);
+    $kb = rt_alloc($take * 8);
+    $pb = rt_alloc($take * 24);
+    $i = 0;
+    while ($i < $take) {
+        $src = $n - 1 - $i;
+        $k = 0; $p = 0; $sz = 0;
+        unsafe {
+            $k = u64_at($buf, $src * 3);
+            $p = u64_at($buf, $src * 3 + 1);
+            $sz = u64_at($buf, $src * 3 + 2);
+            u64_set($kb, $i, $k);
+            u64_set($pb, $i * 3, 1);
+            u64_set($pb, $i * 3 + 1, $p);
+            u64_set($pb, $i * 3 + 2, $sz);
+        }
+        $i = $i + 1;
+    }
+    unsafe {
+        u64_set($m, 0, $take);
+        u64_set($m, 1, $kb);
+        u64_set($m, 2, $pb);
+    }
+    return $m;
+}
+
+fn sq_bt_multi_seek(int $cur, int $keys_iarr, int $count): int {
+    if ($cur == 0 || $keys_iarr == 0 || $count <= 0) { return 0; }
+    $buf = 0; unsafe { $buf = u64_at($cur, 4); }
+    $m = rt_calloc(32);
+    $kb = rt_alloc($count * 8);
+    $pb = rt_alloc($count * 24);
+    $i = 0;
+    while ($i < $count) {
+        $k = hp_iarr_get_t($keys_iarr, $i);
+        $idx = sq_bt_find_idx($cur, $k);
+        unsafe { u64_set($kb, $i, $k); }
+        if ($idx >= 0) {
+            $p = 0; $sz = 0;
+            unsafe {
+                $p = u64_at($buf, $idx * 3 + 1);
+                $sz = u64_at($buf, $idx * 3 + 2);
+                u64_set($pb, $i * 3, 1);
+                u64_set($pb, $i * 3 + 1, $p);
+                u64_set($pb, $i * 3 + 2, $sz);
+            }
+        } else {
+            unsafe {
+                u64_set($pb, $i * 3, 0);
+                u64_set($pb, $i * 3 + 1, 0);
+                u64_set($pb, $i * 3 + 2, 0);
+            }
+        }
+        $i = $i + 1;
+    }
+    unsafe {
+        u64_set($m, 0, $count);
+        u64_set($m, 1, $kb);
+        u64_set($m, 2, $pb);
+    }
+    return $m;
+}
+
+fn sq_bt_multi_keys(int $m, int $out_iarr): int {
+    if ($m == 0 || $out_iarr == 0) { return -1; }
+    $cnt = 0; $kb = 0;
+    unsafe { $cnt = u64_at($m, 0); $kb = u64_at($m, 1); }
+    $i = 0;
+    while ($i < $cnt) {
+        $k = 0; unsafe { $k = u64_at($kb, $i); }
+        hp_iarr_set_t($out_iarr, $i, $k);
+        $i = $i + 1;
+    }
+    return $cnt;
+}
+
+fn sq_bt_multi_payloads(int $m, int $out_iarr): int {
+    if ($m == 0 || $out_iarr == 0) { return 0; }
+    $cnt = 0; $pb = 0;
+    unsafe { $cnt = u64_at($m, 0); $pb = u64_at($m, 2); }
+    $i = 0;
+    while ($i < $cnt) {
+        $f = 0; $p = 0; $sz = 0;
+        unsafe {
+            $f = u64_at($pb, $i * 3);
+            $p = u64_at($pb, $i * 3 + 1);
+            $sz = u64_at($pb, $i * 3 + 2);
+        }
+        hp_iarr_set_t($out_iarr, $i * 3, $f);
+        hp_iarr_set_t($out_iarr, $i * 3 + 1, $p);
+        hp_iarr_set_t($out_iarr, $i * 3 + 2, $sz);
+        $i = $i + 1;
+    }
+    return 1;
+}
+
+fn sq_bt_multi_release(int $m): void {
+    if ($m == 0) { return; }
+    $kb = 0; $pb = 0;
+    unsafe { $kb = u64_at($m, 1); $pb = u64_at($m, 2); }
+    if ($kb != 0) { rt_free($kb); }
+    if ($pb != 0) { rt_free($pb); }
+    rt_free($m);
+}
+
+// =====================================================================
+// 6. Minimal SQL SELECT Engine over Pure B-Tree
+// =====================================================================
+
+// Parse column names from "CREATE TABLE t (col1 ..., col2 ...)" into harr of names,
+// and write rowid-alias column index (INTEGER PRIMARY KEY) to $out_rowid_col (-1 if none).
+fn sq_parse_schema_cols(int $ddl_s, int $out_rowid_col): int {
+    $cols = hp_arr_new();
+    $p = rt_str_data($ddl_s); $n = rt_str_len($ddl_s);
+    $lp = 0;
+    while ($lp < $n && m17_byte($p, $lp) != 40) { $lp = $lp + 1; }
+    if ($lp >= $n) { unsafe { u64_set($out_rowid_col, 0, -1); } return $cols; }
+    $rp = $n - 1;
+    while ($rp > $lp && m17_byte($p, $rp) != 41) { $rp = $rp - 1; }
+    $rowid_col = -1;
+    $i = $lp + 1; $depth = 0; $ds = $i;
+    while ($i <= $rp) {
+        $c = ($i < $rp) ? m17_byte($p, $i) : 44;
+        if ($c == 40) { $depth = $depth + 1; }
+        elseif ($c == 41) { $depth = $depth - 1; }
+        elseif ($c == 44 && $depth == 0) {
+            $s = $ds; $e = $i;
+            while ($s < $e && m17_is_ws(m17_byte($p, $s)) != 0) { $s = $s + 1; }
+            $ne = $s;
+            while ($ne < $e && m17_is_ws(m17_byte($p, $ne)) == 0) { $ne = $ne + 1; }
+            if ($ne > $s) {
+                $cname = rt_str_from_raw($p + $s, $ne - $s);
+                $idx = hp_arr_get_len($cols);
+                hp_arr_push_take($cols, HpTag::STR_T, $cname);
+                // Check for PRIMARY KEY in the column definition
+                $k = $ne;
+                while ($k + 7 <= $e) {
+                    if (m16_starts_lit($p, $e, $k, "PRIMARY", 1) != 0) { $rowid_col = $idx; break; }
+                    $k = $k + 1;
+                }
+            }
+            $ds = $i + 1;
+        }
+        $i = $i + 1;
+    }
+    unsafe { u64_set($out_rowid_col, 0, $rowid_col); }
+    return $cols;
+}
+
+fn sq_find_col_idx(int $cols, int $name_p, int $name_l): int {
+    $n = hp_arr_get_len($cols);
+    $vals = hp_arr_vals_ptr($cols);
+    $i = 0;
+    while ($i < $n) {
+        $cs = 0; unsafe { $cs = u64_at($vals, $i * 2 + 1); }
+        if (m16_str_eq_ci(rt_str_data($cs), rt_str_len($cs), $name_p, $name_l) != 0) {
+            return $i;
+        }
+        $i = $i + 1;
+    }
+    return -1;
+}
+
+fn sq_col_val(int $rowid, int $pp, int $psz, int $st_a, int $off_a, int $len_a, int $iv_a, int $cidx, int $rowid_col): mixed {
+    $st = 0; $off = 0; $ln = 0; $iv = 0;
+    unsafe {
+        $st = u64_at($st_a, $cidx);
+        $off = u64_at($off_a, $cidx);
+        $ln = u64_at($len_a, $cidx);
+        $iv = u64_at($iv_a, $cidx);
+    }
+    if ($st == 0) {
+        if ($cidx == $rowid_col) { return hp_pack_hv(HpTag::INT_T, $rowid); }
+        return hp_pack_hv(HpTag::NULL_T, 0);
+    }
+    if ($st >= 1 && $st <= 6) { return hp_pack_hv(HpTag::INT_T, $iv); }
+    if ($st == 8 || $st == 9) { return hp_pack_hv(HpTag::INT_T, $iv); }
+    if ($st >= 13 && ($st & 1) == 1 && $off + $ln <= $psz) {
+        return hp_pack_hv(HpTag::STR_T, rt_str_from_raw($pp + $off, $ln));
+    }
+    return hp_pack_hv(HpTag::NULL_T, 0);
+}
+
+// Stmt struct (32 bytes): 0: rows_arr, 1: cur_row (-1 initially)
+fn sq_stmt_prepare(int $db, int $sql_s): int {
+    if ($db == 0) { return 0; }
+    $p = rt_str_data($sql_s); $n = rt_str_len($sql_s);
+    $i = 0;
+    while ($i < $n && m17_is_ws(m17_byte($p, $i)) != 0) { $i = $i + 1; }
+    if (m16_starts_lit($p, $n, $i, "SELECT", 1) == 0) { return 0; }
+    $i = $i + 6;
+    while ($i < $n && m17_is_ws(m17_byte($p, $i)) != 0) { $i = $i + 1; }
+
+    // Find " FROM " if present
+    $from_pos = -1;
+    $k = $i;
+    while ($k + 6 <= $n) {
+        if (m17_is_ws(m17_byte($p, $k)) != 0 && m16_starts_lit($p, $n, $k + 1, "FROM", 1) != 0 &&
+            ($k + 5 < $n && m17_is_ws(m17_byte($p, $k + 5)) != 0)) {
+            $from_pos = $k;
+            break;
+        }
+        $k = $k + 1;
+    }
+
+    $rows = hp_arr_new();
+    if ($from_pos < 0) {
+        // Constant SELECT <int>
+        $v = m16_parse_int_slice($p, $i, $n);
+        $r = hp_arr_new();
+        hp_arr_push_take($r, HpTag::INT_T, $v);
+        hp_arr_push_take($rows, HpTag::ARR_T, $r);
+    } else {
+        // Extract column name (trim whitespace)
+        $cs = $i; $ce = $from_pos;
+        while ($cs < $ce && m17_is_ws(m17_byte($p, $cs)) != 0) { $cs = $cs + 1; }
+        while ($ce > $cs && m17_is_ws(m17_byte($p, $ce - 1)) != 0) { $ce = $ce - 1; }
+        // Extract table name
+        $ts = $from_pos + 6;
+        while ($ts < $n && m17_is_ws(m17_byte($p, $ts)) != 0) { $ts = $ts + 1; }
+        $te = $ts;
+        while ($te < $n && m17_is_ws(m17_byte($p, $te)) == 0 && m17_byte($p, $te) != 59) { $te = $te + 1; }
+        $tbl_s = rt_str_from_raw($p + $ts, $te - $ts);
+
+        // Optional WHERE col = int_val
+        $has_where = 0; $wcol_s = 0; $wval_int = 0;
+        $wk = $te;
+        while ($wk + 7 <= $n) {
+            if (m17_is_ws(m17_byte($p, $wk)) != 0 && m16_starts_lit($p, $n, $wk + 1, "WHERE", 1) != 0 &&
+                ($wk + 6 < $n && m17_is_ws(m17_byte($p, $wk + 6)) != 0)) {
+                $wcs = $wk + 7;
+                while ($wcs < $n && m17_is_ws(m17_byte($p, $wcs)) != 0) { $wcs = $wcs + 1; }
+                $wce = $wcs;
+                while ($wce < $n && m17_is_ws(m17_byte($p, $wce)) == 0 && m17_byte($p, $wce) != 61) { $wce = $wce + 1; }
+                $eq = $wce;
+                while ($eq < $n && m17_byte($p, $eq) != 61) { $eq = $eq + 1; }
+                if ($eq < $n) {
+                    $vs = $eq + 1;
+                    while ($vs < $n && m17_is_ws(m17_byte($p, $vs)) != 0) { $vs = $vs + 1; }
+                    $wcol_s = rt_str_from_raw($p + $wcs, $wce - $wcs);
+                    $wval_int = m16_parse_int_slice($p, $vs, $n);
+                    $has_where = 1;
+                }
+                break;
+            }
+            $wk = $wk + 1;
+        }
+
+        $entry = sq_db_find_entry($db, $tbl_s, 0);
+        if ($entry != 0) {
+            $sk = rt_str_from_lit("sql");
+            $sr = hp_arr_get($entry, HpTag::STR_T, $sk);
+            hp_val_rc_dec(HpTag::STR_T, $sk);
+            $ddl_s = 0; unsafe { $ddl_s = hval_val($sr); }
+            $rc_ptr = rt_alloc(8);
+            $schema_cols = sq_parse_schema_cols($ddl_s, $rc_ptr);
+            $rowid_col = 0; unsafe { $rowid_col = u64_at($rc_ptr, 0); }
+            rt_free($rc_ptr);
+            $sel_idx = sq_find_col_idx($schema_cols, $p + $cs, $ce - $cs);
+            $w_idx = ($has_where != 0 && $wcol_s != 0) ? sq_find_col_idx($schema_cols, rt_str_data($wcol_s), rt_str_len($wcol_s)) : -1;
+
+            $cur = sq_bt_open($db, $tbl_s, 0);
+            if ($cur != 0) {
+                $st_a = rt_alloc(64 * 8); $off_a = rt_alloc(64 * 8);
+                $len_a = rt_alloc(64 * 8); $iv_a = rt_alloc(64 * 8);
+                $more = sq_bt_first($cur);
+                while ($more != 0) {
+                    $rid = sq_bt_rowid($cur);
+                    $pp = sq_bt_payload_ptr($cur);
+                    $psz = sq_bt_payload_size($cur);
+                    $nc = sq_decode_record($pp, $psz, $st_a, $off_a, $len_a, $iv_a, 64);
+                    $match = 1;
+                    if ($has_where != 0 && $w_idx >= 0 && $w_idx < $nc) {
+                        $wv_hv = sq_col_val($rid, $pp, $psz, $st_a, $off_a, $len_a, $iv_a, $w_idx, $rowid_col);
+                        $wvt = 0; $wvv = 0; unsafe { $wvt = hval_tag($wv_hv); $wvv = hval_val($wv_hv); }
+                        $match = ($wvt == HpTag::INT_T && $wvv == $wval_int) ? 1 : 0;
+                        hp_val_rc_dec($wvt, $wvv);
+                    }
+                    if ($match != 0) {
+                        $row = hp_arr_new();
+                        if ($sel_idx >= 0 && $sel_idx < $nc) {
+                            $cv_hv = sq_col_val($rid, $pp, $psz, $st_a, $off_a, $len_a, $iv_a, $sel_idx, $rowid_col);
+                            $cvt = 0; $cvv = 0; unsafe { $cvt = hval_tag($cv_hv); $cvv = hval_val($cv_hv); }
+                            hp_arr_push_take($row, $cvt, $cvv);
+                        }
+                        hp_arr_push_take($rows, HpTag::ARR_T, $row);
+                    }
+                    $more = sq_bt_next($cur);
+                }
+                rt_free($st_a); rt_free($off_a); rt_free($len_a); rt_free($iv_a);
+                sq_bt_close($cur);
+            }
+            hp_val_rc_dec(HpTag::ARR_T, $schema_cols);
+        }
+        if ($wcol_s != 0) { hp_val_rc_dec(HpTag::STR_T, $wcol_s); }
+        hp_val_rc_dec(HpTag::STR_T, $tbl_s);
+    }
+
+    $stmt = rt_calloc(32);
+    unsafe {
+        u64_set($stmt, 0, $rows);
+        u64_set($stmt, 1, -1);
+    }
+    return $stmt;
+}
+
+fn sq_stmt_step(int $stmt): int {
+    if ($stmt == 0) { return 21; }
+    $rows = 0; $cur = -1;
+    unsafe { $rows = u64_at($stmt, 0); $cur = u64_at($stmt, 1); }
+    $n = ($rows != 0) ? hp_arr_get_len($rows) : 0;
+    if ($cur + 1 < $n) {
+        unsafe { u64_set($stmt, 1, $cur + 1); }
+        return 100; // SQLITE_ROW
+    }
+    unsafe { u64_set($stmt, 1, $n); }
+    return 101; // SQLITE_DONE
+}
+
+fn sq_stmt_col_text(int $stmt, int $col): int {
+    if ($stmt == 0) { return rt_str_alloc(0); }
+    $rows = 0; $cur = -1;
+    unsafe { $rows = u64_at($stmt, 0); $cur = u64_at($stmt, 1); }
+    if ($rows == 0 || $cur < 0 || $cur >= hp_arr_get_len($rows)) { return rt_str_alloc(0); }
+    $r_hv = hp_arr_get_unchecked($rows, $cur);
+    $r = 0; unsafe { $r = hval_val($r_hv); }
+    if ($r == 0 || $col < 0 || $col >= hp_arr_get_len($r)) { return rt_str_alloc(0); }
+    $c_hv = hp_arr_get_unchecked($r, $col);
+    $ct = 0; $cv = 0; unsafe { $ct = hval_tag($c_hv); $cv = hval_val($c_hv); }
+    // Always returns a fresh owned copy so it outlives sqlite_finalize / sqlite_close!
+    return hp_val_to_str($ct, $cv);
+}
+
+fn sq_stmt_col_int(int $stmt, int $col): int {
+    if ($stmt == 0) { return 0; }
+    $rows = 0; $cur = -1;
+    unsafe { $rows = u64_at($stmt, 0); $cur = u64_at($stmt, 1); }
+    if ($rows == 0 || $cur < 0 || $cur >= hp_arr_get_len($rows)) { return 0; }
+    $r_hv = hp_arr_get_unchecked($rows, $cur);
+    $r = 0; unsafe { $r = hval_val($r_hv); }
+    if ($r == 0 || $col < 0 || $col >= hp_arr_get_len($r)) { return 0; }
+    $c_hv = hp_arr_get_unchecked($r, $col);
+    $ct = 0; $cv = 0; unsafe { $ct = hval_tag($c_hv); $cv = hval_val($c_hv); }
+    return hp_val_to_int_rt($ct, $cv);
+}
+
+fn sq_stmt_finalize(int $stmt): void {
+    if ($stmt == 0) { return; }
+    $rows = 0; unsafe { $rows = u64_at($stmt, 0); }
+    if ($rows != 0) { hp_val_rc_dec(HpTag::ARR_T, $rows); }
+    rt_free($stmt);
+}

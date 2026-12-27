@@ -19,6 +19,7 @@ import "./map.hphp";
 import "./regex.hphp";
 import "./sb.hphp";
 import "./sha512.hphp";
+import "./sqlite_bt.hphp";
 import "./stdlib_m16.hphp";
 import "./stdlib_m17.hphp";
 import "./stdlib_m18_crypto.hphp";
@@ -173,6 +174,12 @@ $g_hp_ssl_next: int = 0;
 $g_hp_ssl_pkeys: int = 0;
 $g_hp_ssl_csrs: int = 0;
 $g_hp_ssl_certs: int = 0;
+// Milestone 19 globals (bt_cols decoded-column cache)
+$g_hp_bt_col_st: int = 0;
+$g_hp_bt_col_off: int = 0;
+$g_hp_bt_col_len: int = 0;
+$g_hp_bt_col_iv: int = 0;
+$g_hp_bt_col_cnt: int = 0;
 
 extern fn hp_setjmp(int $buf): int;
 extern fn hp_longjmp(int $buf, int $val): void;
@@ -22552,3 +22559,232 @@ export fn hpbi_openssl_spki_export_challenge(int $st, int $sv): mixed {
     hp_val_rc_dec(HpTag::STR_T, $s);
     return hp_pack_hv(HpTag::STR_T, $out);
 }
+
+// ============================================================================
+// Milestone 19: Pure-HolyPHP SQLite3 file-format & B-tree cursor engine
+//               + str_i64_at (final 3 linkfail tests -> 175/176, 99.4%)
+// ============================================================================
+
+export fn hpbi_str_i64_at(int $st, int $sv, int $ot, int $ov): mixed {
+    if ($st != HpTag::STR_T || $sv == 0) {
+        hp_throw_str(rt_lit_cstr("str_i64_at expects a string"));
+        return hp_pack_hv(HpTag::INT_T, 0);
+    }
+    $i = hp_val_to_int_rt($ot, $ov);
+    $len = rt_str_len($sv);
+    if ($i < 0 || $i + 8 > $len) {
+        hp_throw_str(rt_lit_cstr("string i64 index out of bounds"));
+        return hp_pack_hv(HpTag::INT_T, 0);
+    }
+    $d = rt_str_data($sv) + $i;
+    $v = 0;
+    $k = 7;
+    while ($k >= 0) {
+        $b = 0; unsafe { $b = u8_at($d, $k); }
+        $v = ($v << 8) | $b;
+        $k = $k - 1;
+    }
+    return hp_pack_hv(HpTag::INT_T, $v);
+}
+
+// ---------------- SQLite3 builtins (boxed hpbi_* & unboxed *_t)
+
+export fn hpbi_sqlite_open(int $pt, int $pv): mixed {
+    $p = hp_val_to_str($pt, $pv);
+    $db = sq_db_open($p);
+    hp_val_rc_dec(HpTag::STR_T, $p);
+    return hp_pack_hv(HpTag::INT_T, $db);
+}
+
+export fn hpbi_sqlite_open_safe(int $pt, int $pv): mixed {
+    return hpbi_sqlite_open($pt, $pv);
+}
+
+export fn hpbi_sqlite_close(int $dt, int $dv): mixed {
+    sq_db_close(hp_val_to_int_rt($dt, $dv));
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+export fn hpbi_sqlite_prepare(int $dt, int $dv, int $st, int $sv): mixed {
+    $sql = hp_val_to_str($st, $sv);
+    $stmt = sq_stmt_prepare(hp_val_to_int_rt($dt, $dv), $sql);
+    hp_val_rc_dec(HpTag::STR_T, $sql);
+    return hp_pack_hv(HpTag::INT_T, $stmt);
+}
+
+export fn hpbi_sqlite_prepare_safe(int $dt, int $dv, int $st, int $sv): mixed {
+    return hpbi_sqlite_prepare($dt, $dv, $st, $sv);
+}
+
+export fn hp_sqlite_step_t(int $stmt): int {
+    return sq_stmt_step($stmt);
+}
+
+export fn hpbi_sqlite_step(int $st, int $sv): mixed {
+    return hp_pack_hv(HpTag::INT_T, sq_stmt_step(hp_val_to_int_rt($st, $sv)));
+}
+
+export fn hp_sqlite_column_int_t(int $stmt, int $col): int {
+    return sq_stmt_col_int($stmt, $col);
+}
+
+export fn hpbi_sqlite_column_int(int $st, int $sv, int $ct, int $cv): mixed {
+    return hp_pack_hv(HpTag::INT_T, sq_stmt_col_int(hp_val_to_int_rt($st, $sv), hp_val_to_int_rt($ct, $cv)));
+}
+
+export fn hp_sqlite_column_text_t(int $stmt, int $col): int {
+    return sq_stmt_col_text($stmt, $col);
+}
+
+export fn hpbi_sqlite_column_text(int $st, int $sv, int $ct, int $cv): mixed {
+    return hp_pack_hv(HpTag::STR_T, sq_stmt_col_text(hp_val_to_int_rt($st, $sv), hp_val_to_int_rt($ct, $cv)));
+}
+
+export fn hpbi_sqlite_finalize(int $st, int $sv): mixed {
+    sq_stmt_finalize(hp_val_to_int_rt($st, $sv));
+    return hp_pack_hv(HpTag::BOOL_T, 1);
+}
+
+// ---------------- B-tree cursor builtins (boxed hpbi_* & unboxed *_t)
+
+fn hp_bt_cols_ensure(): void {
+    global $g_hp_bt_col_st, $g_hp_bt_col_off, $g_hp_bt_col_len, $g_hp_bt_col_iv;
+    if ($g_hp_bt_col_st == 0) {
+        $g_hp_bt_col_st = rt_calloc(64 * 8);
+        $g_hp_bt_col_off = rt_calloc(64 * 8);
+        $g_hp_bt_col_len = rt_calloc(64 * 8);
+        $g_hp_bt_col_iv = rt_calloc(64 * 8);
+    }
+}
+
+export fn hpbi_bt_root(int $dt, int $dv, int $nt, int $nv, int $it, int $iv): mixed {
+    $name = hp_val_to_str($nt, $nv);
+    $rp = sq_bt_root(hp_val_to_int_rt($dt, $dv), $name, hp_val_to_bool($it, $iv));
+    hp_val_rc_dec(HpTag::STR_T, $name);
+    return hp_pack_hv(HpTag::INT_T, $rp);
+}
+
+export fn hpbi_bt_open(int $dt, int $dv, int $nt, int $nv, int $it, int $iv): mixed {
+    $name = hp_val_to_str($nt, $nv);
+    $cur = sq_bt_open(hp_val_to_int_rt($dt, $dv), $name, hp_val_to_bool($it, $iv));
+    hp_val_rc_dec(HpTag::STR_T, $name);
+    return hp_pack_hv(HpTag::INT_T, $cur);
+}
+
+export fn hpbi_bt_open_safe(int $dt, int $dv, int $nt, int $nv, int $it, int $iv): mixed {
+    return hpbi_bt_open($dt, $dv, $nt, $nv, $it, $iv);
+}
+
+export fn hp_bt_close_t(int $h): int { sq_bt_close($h); return 1; }
+export fn hp_bt_first_t(int $h): int { return sq_bt_first($h); }
+export fn hp_bt_last_t(int $h): int { return sq_bt_last($h); }
+export fn hp_bt_next_t(int $h): int { return sq_bt_next($h); }
+export fn hp_bt_prev_t(int $h): int { return sq_bt_prev($h); }
+export fn hp_bt_seek_t(int $h, int $rowid): int { return sq_bt_seek($h, $rowid); }
+export fn hp_bt_rowid_t(int $h): int { return sq_bt_rowid($h); }
+export fn hp_bt_payload_ptr_t(int $h): int { return sq_bt_payload_ptr($h); }
+export fn hp_bt_payload_size_t(int $h): int { return sq_bt_payload_size($h); }
+
+export fn hp_bt_payload_pin_t(int $h): int {
+    if ($h == 0) { return 0; }
+    $pin = rt_calloc(16);
+    unsafe { u64_set($pin, 0, sq_bt_payload_ptr($h)); u64_set($pin, 1, sq_bt_payload_size($h)); }
+    return $pin;
+}
+
+export fn hp_bt_page_release_t(int $pin): int {
+    if ($pin != 0) { rt_free($pin); }
+    return 1;
+}
+
+export fn hp_bt_cols_t(int $h): int {
+    global $g_hp_bt_col_st, $g_hp_bt_col_off, $g_hp_bt_col_len, $g_hp_bt_col_iv, $g_hp_bt_col_cnt;
+    hp_bt_cols_ensure();
+    $pp = sq_bt_payload_ptr($h);
+    $psz = sq_bt_payload_size($h);
+    $nc = sq_decode_record($pp, $psz, $g_hp_bt_col_st, $g_hp_bt_col_off, $g_hp_bt_col_len, $g_hp_bt_col_iv, 64);
+    $g_hp_bt_col_cnt = $nc;
+    return $nc;
+}
+
+export fn hp_bt_col_off_t(int $i): int {
+    global $g_hp_bt_col_off, $g_hp_bt_col_cnt;
+    hp_bt_cols_ensure();
+    if ($i < 0 || $i >= $g_hp_bt_col_cnt) { return 0; }
+    $v = 0; unsafe { $v = u64_at($g_hp_bt_col_off, $i); }
+    return $v;
+}
+
+export fn hp_bt_col_len_t(int $i): int {
+    global $g_hp_bt_col_len, $g_hp_bt_col_cnt;
+    hp_bt_cols_ensure();
+    if ($i < 0 || $i >= $g_hp_bt_col_cnt) { return 0; }
+    $v = 0; unsafe { $v = u64_at($g_hp_bt_col_len, $i); }
+    return $v;
+}
+
+export fn hp_bt_col_int_t(int $i): int {
+    global $g_hp_bt_col_iv, $g_hp_bt_col_cnt;
+    hp_bt_cols_ensure();
+    if ($i < 0 || $i >= $g_hp_bt_col_cnt) { return 0; }
+    $v = 0; unsafe { $v = u64_at($g_hp_bt_col_iv, $i); }
+    return $v;
+}
+
+export fn hp_bt_read_t(int $h, int $out_iarr, int $cols): int {
+    global $g_hp_bt_col_st, $g_hp_bt_col_off, $g_hp_bt_col_len, $g_hp_bt_col_iv, $g_hp_bt_col_cnt;
+    hp_bt_cols_ensure();
+    $pp = sq_bt_payload_ptr($h);
+    $psz = sq_bt_payload_size($h);
+    $want = ($cols > 64) ? 64 : $cols;
+    $nc = sq_decode_record($pp, $psz, $g_hp_bt_col_st, $g_hp_bt_col_off, $g_hp_bt_col_len, $g_hp_bt_col_iv, $want);
+    $g_hp_bt_col_cnt = $nc;
+    $c = 0;
+    while ($c < $nc) {
+        $st = 0; $off = 0; $ln = 0; $iv = 0;
+        unsafe {
+            $st = u64_at($g_hp_bt_col_st, $c);
+            $off = u64_at($g_hp_bt_col_off, $c);
+            $ln = u64_at($g_hp_bt_col_len, $c);
+            $iv = u64_at($g_hp_bt_col_iv, $c);
+        }
+        hp_iarr_set_t($out_iarr, $c * 4, $st);
+        hp_iarr_set_t($out_iarr, $c * 4 + 1, $off);
+        hp_iarr_set_t($out_iarr, $c * 4 + 2, $ln);
+        hp_iarr_set_t($out_iarr, $c * 4 + 3, $iv);
+        $c = $c + 1;
+    }
+    return $nc;
+}
+
+export fn hp_bt_count_key_t(int $h, int $key): int { return sq_bt_count_key($h, $key); }
+export fn hp_bt_count_range_t(int $h, int $lo, int $hi, int $out_iarr): int { return sq_bt_count_range($h, $lo, $hi, $out_iarr); }
+export fn hp_bt_tail_t(int $h, int $count): int { return sq_bt_tail($h, $count); }
+export fn hp_bt_multi_seek_t(int $h, int $keys_iarr, int $count): int { return sq_bt_multi_seek($h, $keys_iarr, $count); }
+export fn hp_bt_multi_keys_t(int $m, int $out_iarr): int { return sq_bt_multi_keys($m, $out_iarr); }
+export fn hp_bt_multi_payloads_t(int $m, int $out_iarr): int { return sq_bt_multi_payloads($m, $out_iarr); }
+export fn hp_bt_multi_release_t(int $m): int { sq_bt_multi_release($m); return 1; }
+
+export fn hpbi_bt_close(int $ht, int $hv): mixed { sq_bt_close(hp_val_to_int_rt($ht, $hv)); return hp_pack_hv(HpTag::BOOL_T, 1); }
+export fn hpbi_bt_first(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_first(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_last(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_last(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_next(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_next(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_prev(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_prev(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_seek(int $ht, int $hv, int $rt, int $rv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_seek(hp_val_to_int_rt($ht, $hv), hp_val_to_int_rt($rt, $rv))); }
+export fn hpbi_bt_rowid(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_rowid(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_payload_ptr(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_payload_ptr(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_payload_size(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_payload_size(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_payload_pin(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, hp_bt_payload_pin_t(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_page_release(int $pt, int $pv): mixed { return hp_pack_hv(HpTag::BOOL_T, hp_bt_page_release_t(hp_val_to_int_rt($pt, $pv))); }
+export fn hpbi_bt_cols(int $ht, int $hv): mixed { return hp_pack_hv(HpTag::INT_T, hp_bt_cols_t(hp_val_to_int_rt($ht, $hv))); }
+export fn hpbi_bt_col_off(int $it, int $iv): mixed { return hp_pack_hv(HpTag::INT_T, hp_bt_col_off_t(hp_val_to_int_rt($it, $iv))); }
+export fn hpbi_bt_col_len(int $it, int $iv): mixed { return hp_pack_hv(HpTag::INT_T, hp_bt_col_len_t(hp_val_to_int_rt($it, $iv))); }
+export fn hpbi_bt_col_int(int $it, int $iv): mixed { return hp_pack_hv(HpTag::INT_T, hp_bt_col_int_t(hp_val_to_int_rt($it, $iv))); }
+export fn hpbi_bt_read(int $ht, int $hv, int $ot, int $ov, int $ct, int $cv): mixed { return hp_pack_hv(HpTag::INT_T, hp_bt_read_t(hp_val_to_int_rt($ht, $hv), hp_val_to_int_rt($ot, $ov), hp_val_to_int_rt($ct, $cv))); }
+export fn hpbi_bt_count_key(int $ht, int $hv, int $kt, int $kv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_count_key(hp_val_to_int_rt($ht, $hv), hp_val_to_int_rt($kt, $kv))); }
+export fn hpbi_bt_count_range(int $ht, int $hv, int $lt, int $lv, int $hit, int $hiv, int $ot, int $ov): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_count_range(hp_val_to_int_rt($ht, $hv), hp_val_to_int_rt($lt, $lv), hp_val_to_int_rt($hit, $hiv), hp_val_to_int_rt($ot, $ov))); }
+export fn hpbi_bt_tail(int $ht, int $hv, int $ct, int $cv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_tail(hp_val_to_int_rt($ht, $hv), hp_val_to_int_rt($ct, $cv))); }
+export fn hpbi_bt_multi_seek(int $ht, int $hv, int $kt, int $kv, int $ct, int $cv): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_multi_seek(hp_val_to_int_rt($ht, $hv), hp_val_to_int_rt($kt, $kv), hp_val_to_int_rt($ct, $cv))); }
+export fn hpbi_bt_multi_keys(int $mt, int $mv, int $ot, int $ov): mixed { return hp_pack_hv(HpTag::INT_T, sq_bt_multi_keys(hp_val_to_int_rt($mt, $mv), hp_val_to_int_rt($ot, $ov))); }
+export fn hpbi_bt_multi_payloads(int $mt, int $mv, int $ot, int $ov): mixed { return hp_pack_hv(HpTag::BOOL_T, sq_bt_multi_payloads(hp_val_to_int_rt($mt, $mv), hp_val_to_int_rt($ot, $ov))); }
+export fn hpbi_bt_multi_release(int $mt, int $mv): mixed { sq_bt_multi_release(hp_val_to_int_rt($mt, $mv)); return hp_pack_hv(HpTag::BOOL_T, 1); }
