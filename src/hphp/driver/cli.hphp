@@ -32,6 +32,7 @@ class CliArgs {
     public string $outname;
     public bool $freestanding;
     public bool $pure_rt;
+    public bool $c_rt;
     public bool $gui;
     public bool $emit_asm;
     public bool $emit_obj;
@@ -52,6 +53,7 @@ class CliArgs {
         $this->outname = "";
         $this->freestanding = false;
         $this->pure_rt = false;
+        $this->c_rt = false;
         $this->gui = false;
         $this->emit_asm = false;
         $this->emit_obj = false;
@@ -236,6 +238,8 @@ fn cli_help_topics(string $topic): string {
             . "  -O2, --release                      Full optimizations (default)\n"
             . "  -o <path>                           Output executable path\n"
             . "  --freestanding                      Enable libc-free freestanding mode (build/emit/check)\n"
+            . "  --pure-rt                           Use pure-HolyPHP zero-libc runtime (default on Linux)\n"
+            . "  --c-rt, --legacy-c-rt               Use legacy C11 runtime (also used for --gui / --target=windows)\n"
             . "  --no-cache                          Bypass content-hash build cache\n"
             . "  --verbose                           Print cache hits/misses and linker command\n"
             . "  --time                              Print per-phase compilation timings to stderr\n"
@@ -255,7 +259,10 @@ fn cli_help_topics(string $topic): string {
             . "  HPHP_NO_CACHE   Non-empty/non-0 disables the build cache\n"
             . "  HPHP_DIAG       Default diagnostic format (rich, compact, quiet)\n"
             . "  HPHP_VERBOSE    Non-empty enables verbose compiler & linker logs\n"
-            . "  HPHP_RT_DIR     Override runtime static archive directory\n"
+            . "  HPHP_RT_DIR       Override legacy C11 runtime static archive directory\n"
+            . "  HPHP_PURE_RT      Set to 1 to require pure-rt, 0 to fall back to legacy C11 runtime\n"
+            . "  HPHP_C_RT         Set to 1 to force legacy C11 runtime\n"
+            . "  HPHP_PURE_RT_OBJ  Override path to hphp_rt_pure.o\n"
             . "  HPHP_LD         Override native ELF linker binary (default: /usr/bin/ld)\n"
             . "  HPHP_REGISTRY   Override package registry URL\n"
             . "  NO_COLOR        Disable ANSI color escape sequences\n";
@@ -557,24 +564,23 @@ fn cli_cmd_doctor(string $compiler_exe): int {
     if (util_is_windows()) {
         x86_set_target_win64(true);
     }
-    // Runtime archives
-    $rt_dir = backend_find_rt_dir($compiler_exe);
-    $rt_names = ["libhphp_std.a", "libhphp_rt_st.a", "libhphp_rt_mt.a", "libhphp_uring.a", "libhphp_sqlite.a"];
-    $rt_ok = 0;
-    for ($i = 0; $i < count($rt_names); $i++) {
-        if (file_exists(util_path_join($rt_dir, strval($rt_names[$i])))) {
-            $rt_ok = $rt_ok + 1;
-        }
-    }
-    if ($rt_ok == 5) {
-        echo "[OK]   runtime:     " . $rt_dir . " (5/5 archives)\n";
-    } else {
-        echo "[FAIL] runtime:     " . $rt_dir . " (" . $rt_ok . "/5 archives missing)\n";
-        $failures = $failures + 1;
-    }
 
-    // Linker & CRT objects
+    // Linker, runtime & CRT objects
     if (x86_target_is_win64()) {
+        $rt_dir = backend_find_rt_dir($compiler_exe);
+        $rt_names = ["libhphp_std.a", "libhphp_rt_st.a", "libhphp_rt_mt.a", "libhphp_uring.a", "libhphp_sqlite.a"];
+        $rt_ok = 0;
+        for ($i = 0; $i < count($rt_names); $i++) {
+            if (file_exists(util_path_join($rt_dir, strval($rt_names[$i])))) {
+                $rt_ok = $rt_ok + 1;
+            }
+        }
+        if ($rt_ok == 5) {
+            echo "[OK]   runtime:     " . $rt_dir . " (5/5 archives)\n";
+        } else {
+            echo "[FAIL] runtime:     " . $rt_dir . " (" . $rt_ok . "/5 archives missing)\n";
+            $failures = $failures + 1;
+        }
         $ld = backend_find_win_ld();
         $ld_is_unix = strlen($ld) > 0 && str_u8_at($ld, 0) == 47;
         $ld_res = backend_exec_win_ld(util_shell_quote($ld) . " --version", $ld_is_unix);
@@ -614,7 +620,32 @@ fn cli_cmd_doctor(string $compiler_exe): int {
             $failures = $failures + 1;
         }
 
-        // libc6-dev CRT objects
+        // Pure-HolyPHP zero-libc runtime (default on Linux) & legacy C11 runtime
+        $pure_obj = backend_find_pure_rt_obj($compiler_exe);
+        $has_pure = file_exists($pure_obj);
+        if ($has_pure) {
+            echo "[OK]   pure-rt:     " . $pure_obj . " (static zero-libc default)\n";
+        } else {
+            echo "[INFO] pure-rt:     " . $pure_obj . " (not found; run scripts/build-pure-runtime.sh)\n";
+        }
+        $rt_dir = backend_find_rt_dir($compiler_exe);
+        $rt_names = ["libhphp_std.a", "libhphp_rt_st.a", "libhphp_rt_mt.a", "libhphp_uring.a", "libhphp_sqlite.a"];
+        $rt_ok = 0;
+        for ($i = 0; $i < count($rt_names); $i++) {
+            if (file_exists(util_path_join($rt_dir, strval($rt_names[$i])))) {
+                $rt_ok = $rt_ok + 1;
+            }
+        }
+        if ($rt_ok == 5) {
+            echo "[OK]   legacy c-rt: " . $rt_dir . " (5/5 archives)\n";
+        } elseif ($has_pure) {
+            echo "[INFO] legacy c-rt: " . $rt_dir . " (" . $rt_ok . "/5 archives; optional for --c-rt / --gui)\n";
+        } else {
+            echo "[FAIL] runtime:     neither pure-rt nor legacy c-rt found (" . $rt_dir . ", " . $rt_ok . "/5)\n";
+            $failures = $failures + 1;
+        }
+
+        // libc6-dev CRT objects (only needed for legacy --c-rt / --gui)
         $crt_files = [
             "/usr/lib/x86_64-linux-gnu/crt1.o",
             "/usr/lib/x86_64-linux-gnu/crti.o",
@@ -628,6 +659,8 @@ fn cli_cmd_doctor(string $compiler_exe): int {
         }
         if ($crt_ok == 3) {
             echo "[OK]   libc6-dev:   /usr/lib/x86_64-linux-gnu/crt{1,i,n}.o present\n";
+        } elseif ($has_pure) {
+            echo "[INFO] libc6-dev:   missing CRT objects (" . $crt_ok . "/3; optional for --c-rt / --gui)\n";
         } else {
             echo "[FAIL] libc6-dev:   missing CRT objects (" . $crt_ok . "/3 found; install libc6-dev)\n";
             $failures = $failures + 1;
@@ -1296,6 +1329,7 @@ fn cli_try_parse_flag(CliArgs $ca, string $a, int $idx, int $arg_count, [string]
     }
     if ($a === "--freestanding" && ($ca->cmd === "build" || $ca->cmd === "emit" || $ca->cmd === "check")) { $ca->freestanding = true; return 1; }
     if ($a === "--pure-rt" && ($ca->cmd === "build" || $ca->cmd === "run" || $ca->cmd === "dev")) { $ca->pure_rt = true; return 1; }
+    if (($a === "--c-rt" || $a === "--legacy-c-rt") && ($ca->cmd === "build" || $ca->cmd === "run" || $ca->cmd === "dev")) { $ca->c_rt = true; return 1; }
     if ($a === "--gui") { $ca->gui = true; return 1; }
     if ($a === "-O0" || $a === "--debug") { $ca->opt_override = 0; return 1; }
     if ($a === "-O1") { $ca->opt_override = 1; return 1; }
@@ -1514,20 +1548,33 @@ fn cli_dispatch_project_cmd(string $cmd, [string] $rest, string $compiler_exe, i
 
 fn cli_run_build_or_exec(CliArgs $ca, AstProgram $prog, string $argv0, CliTimings $tm): int {
     if ($ca->freestanding) { return cli_build_freestanding($ca, $prog); }
-    $pure_rt = $ca->pure_rt || getenv("HPHP_PURE_RT") === "1";
+    $explicit_pure = $ca->pure_rt || getenv("HPHP_PURE_RT") === "1";
+    $explicit_c = $ca->c_rt || getenv("HPHP_C_RT") === "1" || getenv("HPHP_PURE_RT") === "0"
+        || $ca->gui || x86_target_is_win64();
+    $pure_rt = false;
+    $pure_obj = "";
+    if ($explicit_pure) {
+        $pure_rt = true;
+        $pure_obj = backend_find_pure_rt_obj($argv0);
+        if (!file_exists($pure_obj)) {
+            util_eprintln("hphp: pure runtime object not found: " . $pure_obj);
+            util_eprintln("  run: bash scripts/build-pure-runtime.sh");
+            return 1;
+        }
+    } elseif (!$explicit_c) {
+        $cand = backend_find_pure_rt_obj($argv0);
+        if (file_exists($cand)) {
+            $pure_rt = true;
+            $pure_obj = $cand;
+        }
+    }
     $dev = ($ca->cmd === "dev");
     $opt_level = cli_opt_level($dev, $ca->opt_override);
     $verbose = $ca->verbose || strlen(getenv("HPHP_VERBOSE")) > 0;
     $keep_bin = strlen(getenv("HPHP_KEEP_BIN")) > 0;
     $use_cache = !$ca->no_cache && !cache_is_disabled();
 
-    $rt_dir = backend_find_rt_dir($argv0);
-    $pure_obj = $pure_rt ? backend_find_pure_rt_obj($argv0) : "";
-    if ($pure_rt && !file_exists($pure_obj)) {
-        util_eprintln("hphp: pure runtime object not found: " . $pure_obj);
-        util_eprintln("  run: bash scripts/build-pure-runtime.sh");
-        return 1;
-    }
+    $rt_dir = $pure_rt ? "" : backend_find_rt_dir($argv0);
     $mode = cli_cache_mode($dev, $opt_level, $ca->gui, $pure_rt ? $pure_obj : $rt_dir);
     if ($pure_rt) { $mode = $mode . "|pure=1"; }
     $ckey = cache_key(load_last_files(), $mode);

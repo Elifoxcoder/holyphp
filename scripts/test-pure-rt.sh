@@ -16,7 +16,7 @@ check_match() {
     local exe_pure="$tmp/${name}_pure"
     local exe_ref="$tmp/${name}_ref"
 
-    "$compiler" build --pure-rt --no-cache "$src" -o "$exe_pure"
+    "$compiler" build --no-cache "$src" -o "$exe_pure"
     if readelf -lW "$exe_pure" | grep -Eq 'INTERP|DYNAMIC'; then
         echo "pure-rt FAIL ($name): dynamic segment found in $exe_pure" >&2
         exit 1
@@ -27,7 +27,7 @@ check_match() {
         exit 1
     fi
 
-    "$compiler" build --no-cache "$src" -o "$exe_ref"
+    "$compiler" build --c-rt --no-cache "$src" -o "$exe_ref"
 
     set +e
     "$exe_pure" > "$tmp/${name}_pure.out" 2> "$tmp/${name}_pure.err"

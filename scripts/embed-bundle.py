@@ -313,15 +313,28 @@ def build_payload(
     scripts_dir: Path,
     all_libs: bool = False,
     include_docs: bool = True,
+    pure_rt_obj: Path | None = None,
+    pure_only: bool = False,
 ) -> tuple[bytes, int, int, int]:
     entries: list[tuple[int, str, bytes]] = []
 
-    # 1. Runtime static archives (strictly all 5 required, sorted by name)
-    for name in sorted(REQUIRED_RT_ARCHIVES):
-        p = rt_dir / name
-        if not p.is_file():
-            raise FileNotFoundError(f"missing runtime archive: {p}")
-        entries.append((KIND_RT, name, p.read_bytes()))
+    # 1. Runtime objects: bundle hphp_rt_pure.o when available + legacy C archives unless pure_only
+    has_pure = pure_rt_obj is not None and pure_rt_obj.is_file()
+    if has_pure:
+        entries.append((KIND_RT, "hphp_rt_pure.o", pure_rt_obj.read_bytes()))
+    if not pure_only:
+        all_c_present = all((rt_dir / name).is_file() for name in REQUIRED_RT_ARCHIVES)
+        if all_c_present:
+            for name in sorted(REQUIRED_RT_ARCHIVES):
+                p = rt_dir / name
+                entries.append((KIND_RT, name, p.read_bytes()))
+        elif not has_pure:
+            for name in sorted(REQUIRED_RT_ARCHIVES):
+                p = rt_dir / name
+                if not p.is_file():
+                    raise FileNotFoundError(f"missing runtime archive: {p}")
+    elif not has_pure:
+        raise FileNotFoundError(f"missing pure runtime object: {pure_rt_obj}")
     rt_count = len(entries)
 
     # 2. Standard library .hphp files (lean CORE_LIBS closure by default, or --all-libs)
@@ -383,6 +396,8 @@ def main() -> int:
     ap.add_argument("binary", type=Path, help="Input ELF64 hphp binary")
     ap.add_argument("--out", type=Path, default=None, help="Output path (default: update binary in place)")
     ap.add_argument("--rt-dir", type=Path, default=repo_root / "build" / "runtime-lib", help="Runtime archives directory")
+    ap.add_argument("--pure-rt-obj", type=Path, default=repo_root / "build" / "runtime-pure" / "hphp_rt_pure.o", help="Pure-HolyPHP zero-libc runtime object")
+    ap.add_argument("--pure-only", action="store_true", help="Bundle only hphp_rt_pure.o without legacy C11 archives")
     ap.add_argument("--lib-dir", type=Path, default=repo_root / "packages" / "lib", help="Standard library directory")
     ap.add_argument("--scripts-dir", type=Path, default=repo_root / "scripts", help="Scripts directory containing builtin-docs.js")
     ap.add_argument("--all-libs", action="store_true", help="Bundle all libraries under --lib-dir instead of lean CORE_LIBS")
@@ -433,6 +448,8 @@ def main() -> int:
         args.scripts_dir,
         all_libs=args.all_libs,
         include_docs=not args.no_docs,
+        pure_rt_obj=args.pure_rt_obj,
+        pure_only=args.pure_only,
     )
     payload_offset = len(bare)
     payload_len = len(payload)

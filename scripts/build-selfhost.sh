@@ -163,11 +163,23 @@ else
     echo "  OK Stage 1 built in $(fmt_ms "$dt1") ($(stat -c%s "$S1") bytes)"
 fi
 
-# ---- Step 2: Stage 1 -> Stage 2 (zero-GCC & zero-as) ------------------------
-build_clean_path
+# ---- Step 1b: Ensure pure-HolyPHP zero-libc runtime object exists -----------
+PURE_OBJ="build/runtime-pure/hphp_rt_pure.o"
 S1_ABS="$(resolve_bin "$S1")"
+if [ "$REBUILD_RUNTIME" -eq 1 ] || [ ! -f "$PURE_OBJ" ]; then
+    echo "=== [1b/3] Building pure runtime object ($PURE_OBJ) ==="
+    t0="$(now_ms)"
+    HPHP="$S1_ABS" bash scripts/build-pure-runtime.sh
+    t1="$(now_ms)"
+    echo "  OK pure runtime built in $(fmt_ms $((t1 - t0)))"
+else
+    echo "=== [1b/3] Pure runtime object already present ($PURE_OBJ) ==="
+fi
 
-echo "=== [2/3] Stage 1 ($S1) -> $S2 (strict zero-GCC & zero-as PATH) ==="
+# ---- Step 2: Stage 1 -> Stage 2 (zero-GCC, zero-as, default pure-rt) --------
+build_clean_path
+
+echo "=== [2/3] Stage 1 ($S1) -> $S2 (strict zero-GCC & zero-as PATH, pure-rt default) ==="
 t0="$(now_ms)"
 PATH="$CLEAN_PATH" HPHP_NO_CACHE=1 "$S1_ABS" build "$ENTRY" -o "$S2"
 t1="$(now_ms)"
@@ -175,10 +187,10 @@ dt2=$((t1 - t0))
 chmod +x "$S2"
 echo "  OK Stage 2 built in $(fmt_ms "$dt2") ($(stat -c%s "$S2") bytes)"
 
-# ---- Step 3: Stage 2 -> Stage 3 (zero-GCC & zero-as) ------------------------
+# ---- Step 3: Stage 2 -> Stage 3 (zero-GCC, zero-as, default pure-rt) --------
 S2_ABS="$(resolve_bin "$S2")"
 
-echo "=== [3/3] Stage 2 ($S2) -> $S3 (strict zero-GCC & zero-as PATH) ==="
+echo "=== [3/3] Stage 2 ($S2) -> $S3 (strict zero-GCC & zero-as PATH, pure-rt default) ==="
 t0="$(now_ms)"
 PATH="$CLEAN_PATH" HPHP_NO_CACHE=1 "$S2_ABS" build "$ENTRY" -o "$S3"
 t1="$(now_ms)"
@@ -186,7 +198,18 @@ dt3=$((t1 - t0))
 chmod +x "$S3"
 echo "  OK Stage 3 built in $(fmt_ms "$dt3") ($(stat -c%s "$S3") bytes)"
 
-# ---- Step 4: Fixed-point verification ---------------------------------------
+# ---- Step 4: Fixed-point & static zero-libc verification --------------------
+for bin in "$S2" "$S3"; do
+    if readelf -lW "$bin" | grep -Eq 'INTERP|DYNAMIC'; then
+        echo "FAIL: $bin contains dynamic INTERP/DYNAMIC segment (expected static zero-libc!)" >&2
+        exit 1
+    fi
+    if [ -n "$(nm -u "$bin")" ]; then
+        echo "FAIL: $bin has undefined symbols:" >&2
+        nm -u "$bin" >&2
+        exit 1
+    fi
+done
 sz1="$(stat -c%s "$S1")"
 sz2="$(stat -c%s "$S2")"
 sz3="$(stat -c%s "$S3")"
@@ -212,14 +235,14 @@ if [ "$h2" != "$h3" ]; then
 fi
 
 echo ""
-echo "PASS: Bit-for-bit fixed-point verified (sha256(stage2) == sha256(stage3) == $h2)"
+echo "PASS: Bit-for-bit fixed-point verified (static zero-libc, sha256(stage2) == sha256(stage3) == $h2)"
 
 # ---- Step 5: Attach HPHPRT01 standalone bundle ------------------------------
 STANDALONE="build/hphp-standalone"
 if [ -f "scripts/embed-bundle.py" ] && command -v python3 >/dev/null 2>&1; then
     echo ""
     echo "=== Attaching HPHPRT01 standalone bundle -> $STANDALONE ==="
-    python3 scripts/embed-bundle.py "$S2" --out "$STANDALONE" --rt-dir "$RT_DIR" --lib-dir "packages/lib"
+    python3 scripts/embed-bundle.py "$S2" --out "$STANDALONE" --rt-dir "$RT_DIR" --pure-rt-obj "$PURE_OBJ" --lib-dir "packages/lib"
     chmod +x "$STANDALONE"
 else
     echo "build-selfhost: ERROR: scripts/embed-bundle.py or python3 missing; cannot build standalone bundle" >&2

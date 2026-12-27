@@ -703,6 +703,13 @@ fn backend_find_pure_rt_obj(string $argv0): string {
             return $p;
         }
     }
+    $bdir = cache_ensure_bundle_dir();
+    if (strlen($bdir) > 0) {
+        $bpure = util_path_join(util_path_join($bdir, "runtime-lib"), "hphp_rt_pure.o");
+        if (file_exists($bpure)) {
+            return $bpure;
+        }
+    }
     return "build/runtime-pure/hphp_rt_pure.o";
 }
 
