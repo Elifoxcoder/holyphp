@@ -527,4 +527,9 @@ check_match "php_stdlib_m4_posix_standard" "$root/tests/positive/php_stdlib_m4_p
 check_match "php_stdlib_m4_core_spl_opcache" "$root/tests/positive/php_stdlib_m4_core_spl_opcache.hphp"
 check_match "php_stdlib_m3_http_streams" "$root/tests/positive/php_stdlib_m3_http_streams.hphp"
 
+# Pure-rt Milestone 17: fs/OB/date/mb/posix, standard_utils, curl/mysqli/PDO.
+TZ=UTC check_match "php_stdlib_fs_ob_date_mb_posix" "$root/tests/positive/php_stdlib_fs_ob_date_mb_posix.hphp"
+check_match "php_stdlib_m3_standard_utils" "$root/tests/positive/php_stdlib_m3_standard_utils.hphp"
+check_match "php_stdlib_m4_curl_mysqli_pdo" "$root/tests/positive/php_stdlib_m4_curl_mysqli_pdo.hphp"
+
 echo "pure-rt tests passed"

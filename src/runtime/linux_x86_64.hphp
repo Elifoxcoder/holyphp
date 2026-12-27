@@ -44,10 +44,15 @@ class LinuxSys {
     public const int EXIT          = 60;
     public const int WAIT4         = 61;
     public const int KILL          = 62;
+    public const int UNAME         = 63;
     public const int FCNTL         = 72;
+    public const int FLOCK         = 73;
+    public const int FSYNC         = 74;
+    public const int FDATASYNC     = 75;
     public const int GETCWD        = 79;
     public const int CHDIR         = 80;
     public const int GETRLIMIT     = 97;
+    public const int GETRUSAGE     = 98;
     public const int GETUID        = 102;
     public const int GETGID        = 104;
     public const int GETEUID       = 107;
@@ -55,6 +60,7 @@ class LinuxSys {
     public const int GETPPID       = 110;
     public const int GETGROUPS     = 115;
     public const int GETPGID       = 121;
+    public const int STATFS        = 137;
     public const int ARCH_PRCTL    = 158;
     public const int GETTID        = 186;
     public const int FUTEX         = 202;
@@ -490,5 +496,41 @@ fn sys_getgroups(int $size, int $list): int {
 fn sys_getpgid(int $pid): int {
     $r = 0;
     unsafe { $r = linux_syscall1(LinuxSys::GETPGID, $pid); }
+    return $r;
+}
+
+fn sys_uname(int $buf): int {
+    $r = 0;
+    unsafe { $r = linux_syscall1(LinuxSys::UNAME, $buf); }
+    return $r;
+}
+
+fn sys_flock(int $fd, int $op): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::FLOCK, $fd, $op); }
+    return $r;
+}
+
+fn sys_fsync(int $fd): int {
+    $r = 0;
+    unsafe { $r = linux_syscall1(LinuxSys::FSYNC, $fd); }
+    return $r;
+}
+
+fn sys_fdatasync(int $fd): int {
+    $r = 0;
+    unsafe { $r = linux_syscall1(LinuxSys::FDATASYNC, $fd); }
+    return $r;
+}
+
+fn sys_getrusage(int $who, int $buf): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::GETRUSAGE, $who, $buf); }
+    return $r;
+}
+
+fn sys_statfs(int $path, int $buf): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::STATFS, $path, $buf); }
     return $r;
 }
