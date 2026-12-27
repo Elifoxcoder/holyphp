@@ -464,4 +464,24 @@ check_match "ownership_arrays_slice" "$root/tests/positive/ownership_arrays_slic
 check_match "ownership_arrays_sort" "$root/tests/positive/ownership_arrays_sort.hphp"
 check_match "ownership_arrays_setops" "$root/tests/positive/ownership_arrays_setops.hphp"
 
+# Pure-rt Milestone 11: regex engine, dirs/glob, hashes/baseconv, math/trig/RNG,
+# unserialize, ctype, json_validate, raw memory, runtime diagnostics, and i128.
+check_match "ownership_regex_match" "$root/tests/positive/ownership_regex_match.hphp"
+check_match "ownership_regex_all" "$root/tests/positive/ownership_regex_all.hphp"
+check_match "ownership_regex_replace" "$root/tests/positive/ownership_regex_replace.hphp"
+check_match "ownership_regex_split" "$root/tests/positive/ownership_regex_split.hphp"
+check_match "ownership_regex_grep" "$root/tests/positive/ownership_regex_grep.hphp"
+check_match "ownership_regex_loop" "$root/tests/positive/ownership_regex_loop.hphp"
+check_match "ownership_regex_invalid" "$root/tests/positive/ownership_regex_invalid.hphp"
+check_match "ownership_io_dirs" "$root/tests/positive/ownership_io_dirs.hphp"
+check_match "ownership_strings_case" "$root/tests/positive/ownership_strings_case.hphp"
+check_match "ownership_strings_encoding" "$root/tests/positive/ownership_strings_encoding.hphp"
+check_match "ownership_math_int" "$root/tests/positive/ownership_math_int.hphp"
+check_match "ownership_math_trig" "$root/tests/positive/ownership_math_trig.hphp"
+TZ=UTC check_match "builtins_regress_1_1" "$root/tests/positive/builtins_regress_1_1.hphp"
+check_match "php_stdlib_ctype_json_random" "$root/tests/positive/php_stdlib_ctype_json_random.hphp"
+check_match "ownership_misc_unsafe" "$root/tests/positive/ownership_misc_unsafe.hphp"
+check_match "ownership_misc_runtime" "$root/tests/positive/ownership_misc_runtime.hphp"
+check_match "i128_basic" "$root/tests/positive/i128_basic.hphp"
+
 echo "pure-rt tests passed"

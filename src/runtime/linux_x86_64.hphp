@@ -28,9 +28,12 @@ class LinuxSys {
     public const int GETPID        = 39;
     public const int EXIT          = 60;
     public const int GETCWD        = 79;
+    public const int CHDIR         = 80;
+    public const int GETDENTS64    = 217;
     public const int CLOCK_GETTIME = 228;
     public const int EXIT_GROUP    = 231;
     public const int OPENAT        = 257;
+    public const int MKDIRAT       = 258;
     public const int UNLINKAT      = 263;
     public const int RENAMEAT      = 264;
     public const int FACCESSAT     = 269;
@@ -56,6 +59,8 @@ class LinuxFlags {
     public const int O_TRUNC              = 512;      // 0x200
     public const int O_APPEND             = 1024;     // 0x400
     public const int O_CLOEXEC            = 524288;   // 0x80000
+    public const int O_DIRECTORY          = 65536;    // 0x10000
+    public const int AT_REMOVEDIR         = 512;      // 0x200
     // lseek whence
     public const int SEEK_SET             = 0;
     public const int SEEK_CUR             = 1;
@@ -208,6 +213,27 @@ fn sys_faccessat(int $dirfd, int $path, int $mode, int $flags): int {
 fn sys_getrandom(int $buf, int $len, int $flags): int {
     $r = 0;
     unsafe { $r = linux_syscall3(LinuxSys::GETRANDOM, $buf, $len, $flags); }
+    return $r;
+}
+
+// chdir(path) -> 0 | -errno
+fn sys_chdir(int $path): int {
+    $r = 0;
+    unsafe { $r = linux_syscall1(LinuxSys::CHDIR, $path); }
+    return $r;
+}
+
+// getdents64(fd, dirp, count) -> bytes read | -errno
+fn sys_getdents64(int $fd, int $dirp, int $count): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::GETDENTS64, $fd, $dirp, $count); }
+    return $r;
+}
+
+// mkdirat(dirfd, path, mode) -> 0 | -errno
+fn sys_mkdirat(int $dirfd, int $path, int $mode): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::MKDIRAT, $dirfd, $path, $mode); }
     return $r;
 }
 

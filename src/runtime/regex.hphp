@@ -1,0 +1,980 @@
+// src/runtime/regex.hphp — Pure-HolyPHP PCRE-subset regex compiler & backtracking VM.
+// Zero top-level globals (imported by src/runtime/hp_rt.hphp).
+//
+// Program layout (allocated via rt_alloc):
+//   +0  u64 ins_ptr   (array of 32-byte instructions: [op, a, b, c])
+//   +8  u64 ins_len
+//   +16 u64 ins_cap
+//   +24 u64 flags     (1=i, 2=m, 4=s)
+//   +32 u64 ngroups   (capture groups 1..15)
+//   +40 u64 cls_ptr   (array of 32-byte bitmaps for OP_CLASS)
+//   +48 u64 cls_len
+//   +56 u64 cls_cap
+//   +64 u64 error     (0=ok, 1=invalid)
+//
+// Parser cursor layout (32 bytes):
+//   +0  u64 pat_ptr
+//   +8  u64 pat_len
+//   +16 u64 pos
+//   +24 u64 prog
+
+class RxOp {
+    public const int MATCH = 0;
+    public const int LIT   = 1; // a = byte
+    public const int ANY   = 2; // '.'
+    public const int CLASS = 3; // a = bitmap idx in cls_ptr
+    public const int BOL   = 4; // '^'
+    public const int EOL   = 5; // '$'
+    public const int WORDB = 6; // a = 0 (\b) | 1 (\B)
+    public const int SAVE  = 7; // a = slot (0..31)
+    public const int JMP   = 8; // a = target pc
+    public const int SPLIT = 9; // a = target1, b = target2
+}
+
+class RxConst {
+    public const int MAX_GROUPS = 15;
+    public const int FLAG_I = 1;
+    public const int FLAG_M = 2;
+    public const int FLAG_S = 4;
+    public const int MAX_STEPS = 200000;
+}
+
+fn rx_ascii_lower(int $c): int {
+    if ($c >= 65 && $c <= 90) { return $c + 32; }
+    return $c;
+}
+
+fn rx_is_word(int $c): int {
+    if ($c >= 48 && $c <= 57) { return 1; }
+    if ($c >= 65 && $c <= 90) { return 1; }
+    if ($c >= 97 && $c <= 122) { return 1; }
+    if ($c == 95) { return 1; }
+    return 0;
+}
+
+fn rx_is_digit(int $c): int {
+    return ($c >= 48 && $c <= 57) ? 1 : 0;
+}
+
+fn rx_is_space(int $c): int {
+    return ($c == 32 || $c == 9 || $c == 10 || $c == 13 || $c == 12 || $c == 11) ? 1 : 0;
+}
+
+fn rx_prog_free(int $prog): void {
+    if ($prog == 0) { return; }
+    $ins = 0;
+    $cls = 0;
+    unsafe {
+        $ins = u64_at($prog, 0);
+        $cls = u64_at($prog, 5);
+    }
+    if ($ins != 0) { rt_free($ins); }
+    if ($cls != 0) { rt_free($cls); }
+    rt_free($prog);
+}
+
+fn rx_prog_new(int $flags): int {
+    $prog = rt_alloc(72);
+    if ($prog == 0) { return 0; }
+    $ins = rt_alloc(64 * 32);
+    $cls = rt_alloc(8 * 32);
+    if ($ins == 0 || $cls == 0) {
+        if ($ins != 0) { rt_free($ins); }
+        if ($cls != 0) { rt_free($cls); }
+        rt_free($prog);
+        return 0;
+    }
+    rt_memset($prog, 0, 72);
+    unsafe {
+        u64_set($prog, 0, $ins);
+        u64_set($prog, 2, 64);
+        u64_set($prog, 3, $flags);
+        u64_set($prog, 5, $cls);
+        u64_set($prog, 7, 8);
+    }
+    return $prog;
+}
+
+fn rx_set_err(int $prog): void {
+    if ($prog != 0) { unsafe { u64_set($prog, 8, 1); } }
+}
+
+fn rx_has_err(int $prog): int {
+    if ($prog == 0) { return 1; }
+    $e = 0;
+    unsafe { $e = u64_at($prog, 8); }
+    return $e;
+}
+
+fn rx_pc(int $prog): int {
+    $n = 0;
+    unsafe { $n = u64_at($prog, 1); }
+    return $n;
+}
+
+fn rx_emit(int $prog, int $op, int $a, int $b, int $c): int {
+    $ins = 0; $len = 0; $cap = 0;
+    unsafe {
+        $ins = u64_at($prog, 0);
+        $len = u64_at($prog, 1);
+        $cap = u64_at($prog, 2);
+    }
+    if ($len >= $cap) {
+        $ncap = $cap * 2;
+        if ($ncap > 16384) { rx_set_err($prog); return 0; }
+        $nins = rt_alloc($ncap * 32);
+        if ($nins == 0) { rx_set_err($prog); return 0; }
+        rt_memcpy($nins, $ins, $len * 32);
+        rt_free($ins);
+        $ins = $nins;
+        unsafe {
+            u64_set($prog, 0, $nins);
+            u64_set($prog, 2, $ncap);
+        }
+    }
+    unsafe {
+        u64_set($ins, $len * 4, $op);
+        u64_set($ins, $len * 4 + 1, $a);
+        u64_set($ins, $len * 4 + 2, $b);
+        u64_set($ins, $len * 4 + 3, $c);
+        u64_set($prog, 1, $len + 1);
+    }
+    return $len;
+}
+
+fn rx_patch_a(int $prog, int $pc, int $a): void {
+    $ins = 0;
+    unsafe {
+        $ins = u64_at($prog, 0);
+        u64_set($ins, $pc * 4 + 1, $a);
+    }
+}
+
+fn rx_patch_b(int $prog, int $pc, int $b): void {
+    $ins = 0;
+    unsafe {
+        $ins = u64_at($prog, 0);
+        u64_set($ins, $pc * 4 + 2, $b);
+    }
+}
+
+fn rx_alloc_class(int $prog): int {
+    $cls = 0; $len = 0; $cap = 0;
+    unsafe {
+        $cls = u64_at($prog, 5);
+        $len = u64_at($prog, 6);
+        $cap = u64_at($prog, 7);
+    }
+    if ($len >= $cap) {
+        $ncap = $cap * 2;
+        if ($ncap > 1024) { rx_set_err($prog); return -1; }
+        $ncls = rt_alloc($ncap * 32);
+        if ($ncls == 0) { rx_set_err($prog); return -1; }
+        rt_memcpy($ncls, $cls, $len * 32);
+        rt_free($cls);
+        $cls = $ncls;
+        unsafe {
+            u64_set($prog, 5, $ncls);
+            u64_set($prog, 7, $ncap);
+        }
+    }
+    rt_memset($cls + $len * 32, 0, 32);
+    unsafe { u64_set($prog, 6, $len + 1); }
+    return $len;
+}
+
+fn rx_cls_set(int $prog, int $cid, int $b): void {
+    if ($b < 0 || $b > 255) { return; }
+    $cls = 0;
+    unsafe { $cls = u64_at($prog, 5); }
+    $base = $cls + $cid * 32;
+    $idx = $b >> 3;
+    $bit = 1 << ($b & 7);
+    $cur = 0;
+    unsafe {
+        $cur = u8_at($base, $idx);
+        u8_set($base, $idx, $cur | $bit);
+    }
+}
+
+fn rx_cls_test(int $cls_ptr, int $cid, int $b): int {
+    if ($b < 0 || $b > 255) { return 0; }
+    $base = $cls_ptr + $cid * 32;
+    $idx = $b >> 3;
+    $cur = 0;
+    unsafe { $cur = u8_at($base, $idx); }
+    return (($cur >> ($b & 7)) & 1);
+}
+
+fn rx_cls_set_ci(int $prog, int $cid, int $b, int $ci): void {
+    rx_cls_set($prog, $cid, $b);
+    if ($ci != 0) {
+        if ($b >= 65 && $b <= 90) { rx_cls_set($prog, $cid, $b + 32); }
+        elseif ($b >= 97 && $b <= 122) { rx_cls_set($prog, $cid, $b - 32); }
+    }
+}
+
+fn rx_cls_fill_shorthand(int $prog, int $cid, int $esc): void {
+    $b = 0;
+    while ($b < 256) {
+        $hit = 0;
+        if ($esc == 100) { $hit = rx_is_digit($b); }                         // \d
+        elseif ($esc == 68) { $hit = (rx_is_digit($b) == 0) ? 1 : 0; }       // \D
+        elseif ($esc == 119) { $hit = rx_is_word($b); }                      // \w
+        elseif ($esc == 87) { $hit = (rx_is_word($b) == 0) ? 1 : 0; }        // \W
+        elseif ($esc == 115) { $hit = rx_is_space($b); }                     // \s
+        elseif ($esc == 83) { $hit = (rx_is_space($b) == 0) ? 1 : 0; }       // \S
+        if ($hit != 0) { rx_cls_set($prog, $cid, $b); }
+        $b = $b + 1;
+    }
+}
+
+fn rx_cls_invert(int $prog, int $cid): void {
+    $cls = 0;
+    unsafe { $cls = u64_at($prog, 5); }
+    $base = $cls + $cid * 32;
+    $i = 0;
+    while ($i < 32) {
+        $v = 0;
+        unsafe {
+            $v = u8_at($base, $i);
+            u8_set($base, $i, $v ^ 255);
+        }
+        $i = $i + 1;
+    }
+}
+
+fn rx_cur_peek(int $ctx): int {
+    $p = 0; $len = 0; $pos = 0;
+    unsafe {
+        $p = u64_at($ctx, 0);
+        $len = u64_at($ctx, 1);
+        $pos = u64_at($ctx, 2);
+    }
+    if ($pos >= $len) { return -1; }
+    $c = 0;
+    unsafe { $c = u8_at($p, $pos); }
+    return $c;
+}
+
+fn rx_cur_get(int $ctx): int {
+    $p = 0; $len = 0; $pos = 0;
+    unsafe {
+        $p = u64_at($ctx, 0);
+        $len = u64_at($ctx, 1);
+        $pos = u64_at($ctx, 2);
+    }
+    if ($pos >= $len) { return -1; }
+    $c = 0;
+    unsafe {
+        $c = u8_at($p, $pos);
+        u64_set($ctx, 2, $pos + 1);
+    }
+    return $c;
+}
+
+fn rx_cur_pos(int $ctx): int {
+    $pos = 0;
+    unsafe { $pos = u64_at($ctx, 2); }
+    return $pos;
+}
+
+fn rx_cur_set_pos(int $ctx, int $pos): void {
+    unsafe { u64_set($ctx, 2, $pos); }
+}
+
+fn rx_cur_prog(int $ctx): int {
+    $pr = 0;
+    unsafe { $pr = u64_at($ctx, 3); }
+    return $pr;
+}
+
+fn rx_parse_esc_char(int $c): int {
+    if ($c == 110) { return 10; } // \n
+    if ($c == 114) { return 13; } // \r
+    if ($c == 116) { return 9; }  // \t
+    if ($c == 102) { return 12; } // \f
+    if ($c == 118) { return 11; } // \v
+    return $c;
+}
+
+fn rx_parse_class(int $ctx): int {
+    $prog = rx_cur_prog($ctx);
+    $flags = 0;
+    unsafe { $flags = u64_at($prog, 3); }
+    $ci = ($flags & RxConst::FLAG_I) != 0 ? 1 : 0;
+    $cid = rx_alloc_class($prog);
+    if ($cid < 0) { return -1; }
+    $neg = 0;
+    if (rx_cur_peek($ctx) == 94) { // '^'
+        $neg = 1;
+        rx_cur_get($ctx);
+    }
+    $first = 1;
+    while (true) {
+        $c = rx_cur_get($ctx);
+        if ($c < 0) { rx_set_err($prog); return -1; }
+        if ($c == 93 && $first == 0) { break; } // ']'
+        $first = 0;
+        if ($c == 92) { // '\'
+            $e = rx_cur_get($ctx);
+            if ($e < 0) { rx_set_err($prog); return -1; }
+            if ($e == 100 || $e == 68 || $e == 119 || $e == 87 || $e == 115 || $e == 83) {
+                rx_cls_fill_shorthand($prog, $cid, $e);
+                continue;
+            }
+            $c = rx_parse_esc_char($e);
+        }
+        if (rx_cur_peek($ctx) == 45) { // '-'
+            $save = rx_cur_pos($ctx);
+            rx_cur_get($ctx);
+            $hi = rx_cur_peek($ctx);
+            if ($hi >= 0 && $hi != 93) {
+                $hi = rx_cur_get($ctx);
+                if ($hi == 92) {
+                    $e2 = rx_cur_get($ctx);
+                    if ($e2 < 0) { rx_set_err($prog); return -1; }
+                    $hi = rx_parse_esc_char($e2);
+                }
+                if ($hi < $c) { rx_set_err($prog); return -1; }
+                $k = $c;
+                while ($k <= $hi) {
+                    rx_cls_set_ci($prog, $cid, $k, $ci);
+                    $k = $k + 1;
+                }
+                continue;
+            }
+            rx_cur_set_pos($ctx, $save);
+        }
+        rx_cls_set_ci($prog, $cid, $c, $ci);
+    }
+    if ($neg != 0) { rx_cls_invert($prog, $cid); }
+    return $cid;
+}
+
+fn rx_copy_range(int $prog, int $src_start, int $src_end): void {
+    $ins = 0;
+    unsafe { $ins = u64_at($prog, 0); }
+    $cur_base = rx_pc($prog);
+    $delta = $cur_base - $src_start;
+    $pc = $src_start;
+    while ($pc < $src_end) {
+        $op = 0; $a = 0; $b = 0; $c = 0;
+        unsafe {
+            $ins = u64_at($prog, 0);
+            $op = u64_at($ins, $pc * 4);
+            $a  = u64_at($ins, $pc * 4 + 1);
+            $b  = u64_at($ins, $pc * 4 + 2);
+            $c  = u64_at($ins, $pc * 4 + 3);
+        }
+        if ($op == RxOp::JMP) { $a = $a + $delta; }
+        elseif ($op == RxOp::SPLIT) { $a = $a + $delta; $b = $b + $delta; }
+        rx_emit($prog, $op, $a, $b, $c);
+        if (rx_has_err($prog) != 0) { return; }
+        $pc = $pc + 1;
+    }
+}
+
+fn rx_parse_num(int $ctx): int {
+    $val = 0;
+    $cnt = 0;
+    while (true) {
+        $c = rx_cur_peek($ctx);
+        if ($c < 48 || $c > 57) { break; }
+        rx_cur_get($ctx);
+        $val = $val * 10 + ($c - 48);
+        $cnt = $cnt + 1;
+        if ($cnt > 4) { return -1; }
+    }
+    if ($cnt == 0) { return -1; }
+    return $val;
+}
+
+fn rx_parse_atom(int $ctx): int {
+    $prog = rx_cur_prog($ctx);
+    $c = rx_cur_peek($ctx);
+    if ($c < 0) { return 0; }
+    if ($c == 40) { // '('
+        rx_cur_get($ctx);
+        $noncap = 0;
+        if (rx_cur_peek($ctx) == 63) { // '?'
+            $save = rx_cur_pos($ctx);
+            rx_cur_get($ctx);
+            if (rx_cur_peek($ctx) == 58) { // ':'
+                rx_cur_get($ctx);
+                $noncap = 1;
+            } else {
+                rx_cur_set_pos($ctx, $save);
+            }
+        }
+        $g = 0;
+        if ($noncap == 0) {
+            unsafe {
+                $ng = u64_at($prog, 4);
+                if ($ng < RxConst::MAX_GROUPS) {
+                    $g = $ng + 1;
+                    u64_set($prog, 4, $g);
+                }
+            }
+        }
+        if ($g > 0) { rx_emit($prog, RxOp::SAVE, $g * 2, 0, 0); }
+        rx_parse_alt($ctx);
+        if (rx_has_err($prog) != 0) { return 0; }
+        if (rx_cur_get($ctx) != 41) { rx_set_err($prog); return 0; } // ')'
+        if ($g > 0) { rx_emit($prog, RxOp::SAVE, $g * 2 + 1, 0, 0); }
+        return 1;
+    }
+    if ($c == 91) { // '['
+        rx_cur_get($ctx);
+        $cid = rx_parse_class($ctx);
+        if ($cid < 0 || rx_has_err($prog) != 0) { return 0; }
+        rx_emit($prog, RxOp::CLASS, $cid, 0, 0);
+        return 1;
+    }
+    if ($c == 46) { // '.'
+        rx_cur_get($ctx);
+        rx_emit($prog, RxOp::ANY, 0, 0, 0);
+        return 1;
+    }
+    if ($c == 94) { // '^'
+        rx_cur_get($ctx);
+        rx_emit($prog, RxOp::BOL, 0, 0, 0);
+        return 1;
+    }
+    if ($c == 36) { // '$'
+        rx_cur_get($ctx);
+        rx_emit($prog, RxOp::EOL, 0, 0, 0);
+        return 1;
+    }
+    if ($c == 92) { // '\'
+        rx_cur_get($ctx);
+        $e = rx_cur_get($ctx);
+        if ($e < 0) { rx_set_err($prog); return 0; }
+        if ($e == 98) { rx_emit($prog, RxOp::WORDB, 0, 0, 0); return 1; } // \b
+        if ($e == 66) { rx_emit($prog, RxOp::WORDB, 1, 0, 0); return 1; } // \B
+        if ($e == 100 || $e == 68 || $e == 119 || $e == 87 || $e == 115 || $e == 83) {
+            $cid2 = rx_alloc_class($prog);
+            if ($cid2 < 0) { return 0; }
+            rx_cls_fill_shorthand($prog, $cid2, $e);
+            rx_emit($prog, RxOp::CLASS, $cid2, 0, 0);
+            return 1;
+        }
+        rx_emit($prog, RxOp::LIT, rx_parse_esc_char($e), 0, 0);
+        return 1;
+    }
+    if ($c == 42 || $c == 43 || $c == 63) { // stray quantifier
+        rx_set_err($prog);
+        return 0;
+    }
+    rx_cur_get($ctx);
+    rx_emit($prog, RxOp::LIT, $c, 0, 0);
+    return 1;
+}
+
+fn rx_wrap_star(int $prog, int $start, int $end, int $lazy): void {
+    $cnt = $end - $start;
+    // Shift instructions [start..end) right by 1 to insert SPLIT at start
+    rx_emit($prog, RxOp::JMP, 0, 0, 0); // grow capacity
+    if (rx_has_err($prog) != 0) { return; }
+    $ins = 0;
+    unsafe { $ins = u64_at($prog, 0); }
+    $pc = $end - 1;
+    while ($pc >= $start) {
+        $op = 0; $a = 0; $b = 0; $c = 0;
+        unsafe {
+            $op = u64_at($ins, $pc * 4);
+            $a  = u64_at($ins, $pc * 4 + 1);
+            $b  = u64_at($ins, $pc * 4 + 2);
+            $c  = u64_at($ins, $pc * 4 + 3);
+        }
+        if ($op == RxOp::JMP) { $a = $a + 1; }
+        elseif ($op == RxOp::SPLIT) { $a = $a + 1; $b = $b + 1; }
+        unsafe {
+            u64_set($ins, ($pc + 1) * 4, $op);
+            u64_set($ins, ($pc + 1) * 4 + 1, $a);
+            u64_set($ins, ($pc + 1) * 4 + 2, $b);
+            u64_set($ins, ($pc + 1) * 4 + 3, $c);
+        }
+        $pc = $pc - 1;
+    }
+    $after = $end + 2;
+    $t1 = ($lazy != 0) ? $after : ($start + 1);
+    $t2 = ($lazy != 0) ? ($start + 1) : $after;
+    unsafe {
+        u64_set($ins, $start * 4, RxOp::SPLIT);
+        u64_set($ins, $start * 4 + 1, $t1);
+        u64_set($ins, $start * 4 + 2, $t2);
+        u64_set($ins, $start * 4 + 3, 0);
+    }
+    rx_emit($prog, RxOp::JMP, $start, 0, 0);
+    // fix JMP pc (we grew once at start; current pc is end+1)
+    $ins2 = 0;
+    unsafe { $ins2 = u64_at($prog, 0); }
+    unsafe {
+        u64_set($ins2, ($end + 1) * 4, RxOp::JMP);
+        u64_set($ins2, ($end + 1) * 4 + 1, $start);
+        u64_set($ins2, ($end + 1) * 4 + 2, 0);
+        u64_set($ins2, ($end + 1) * 4 + 3, 0);
+        u64_set($prog, 1, $end + 2);
+    }
+}
+
+fn rx_wrap_opt(int $prog, int $start, int $end, int $lazy): void {
+    rx_emit($prog, RxOp::JMP, 0, 0, 0);
+    if (rx_has_err($prog) != 0) { return; }
+    $ins = 0;
+    unsafe { $ins = u64_at($prog, 0); }
+    $pc = $end - 1;
+    while ($pc >= $start) {
+        $op = 0; $a = 0; $b = 0; $c = 0;
+        unsafe {
+            $op = u64_at($ins, $pc * 4);
+            $a  = u64_at($ins, $pc * 4 + 1);
+            $b  = u64_at($ins, $pc * 4 + 2);
+            $c  = u64_at($ins, $pc * 4 + 3);
+        }
+        if ($op == RxOp::JMP) { $a = $a + 1; }
+        elseif ($op == RxOp::SPLIT) { $a = $a + 1; $b = $b + 1; }
+        unsafe {
+            u64_set($ins, ($pc + 1) * 4, $op);
+            u64_set($ins, ($pc + 1) * 4 + 1, $a);
+            u64_set($ins, ($pc + 1) * 4 + 2, $b);
+            u64_set($ins, ($pc + 1) * 4 + 3, $c);
+        }
+        $pc = $pc - 1;
+    }
+    $after = $end + 1;
+    $t1 = ($lazy != 0) ? $after : ($start + 1);
+    $t2 = ($lazy != 0) ? ($start + 1) : $after;
+    unsafe {
+        u64_set($ins, $start * 4, RxOp::SPLIT);
+        u64_set($ins, $start * 4 + 1, $t1);
+        u64_set($ins, $start * 4 + 2, $t2);
+        u64_set($ins, $start * 4 + 3, 0);
+        u64_set($prog, 1, $after);
+    }
+}
+
+fn rx_parse_quant(int $ctx): void {
+    $prog = rx_cur_prog($ctx);
+    $start = rx_pc($prog);
+    if (rx_parse_atom($ctx) == 0) { return; }
+    $end = rx_pc($prog);
+    if (rx_has_err($prog) != 0) { return; }
+    $q = rx_cur_peek($ctx);
+    if ($q == 42) { // '*'
+        rx_cur_get($ctx);
+        $lazy = 0;
+        if (rx_cur_peek($ctx) == 63) { rx_cur_get($ctx); $lazy = 1; }
+        rx_wrap_star($prog, $start, $end, $lazy);
+    } elseif ($q == 43) { // '+'
+        rx_cur_get($ctx);
+        $lazy2 = 0;
+        if (rx_cur_peek($ctx) == 63) { rx_cur_get($ctx); $lazy2 = 1; }
+        $t1 = ($lazy2 != 0) ? ($end + 1) : $start;
+        $t2 = ($lazy2 != 0) ? $start : ($end + 1);
+        rx_emit($prog, RxOp::SPLIT, $t1, $t2, 0);
+    } elseif ($q == 63) { // '?'
+        rx_cur_get($ctx);
+        $lazy3 = 0;
+        if (rx_cur_peek($ctx) == 63) { rx_cur_get($ctx); $lazy3 = 1; }
+        rx_wrap_opt($prog, $start, $end, $lazy3);
+    } elseif ($q == 123) { // '{m[,n]}'
+        $save = rx_cur_pos($ctx);
+        rx_cur_get($ctx);
+        $mn = rx_parse_num($ctx);
+        if ($mn < 0) { rx_cur_set_pos($ctx, $save); return; }
+        $mx = $mn;
+        $ch = rx_cur_peek($ctx);
+        if ($ch == 44) { // ','
+            rx_cur_get($ctx);
+            if (rx_cur_peek($ctx) == 125) {
+                $mx = -1; // unbounded
+            } else {
+                $mx = rx_parse_num($ctx);
+                if ($mx < 0 || $mx < $mn) { rx_set_err($prog); return; }
+            }
+        }
+        if (rx_cur_get($ctx) != 125) { rx_cur_set_pos($ctx, $save); return; }
+        $lazy4 = 0;
+        if (rx_cur_peek($ctx) == 63) { rx_cur_get($ctx); $lazy4 = 1; }
+        if ($mn > 64 || $mx > 64) { rx_set_err($prog); return; }
+        // Copy atom into temporary buffer so we can rewrite cleanly
+        $alen = $end - $start;
+        $tmp = rt_alloc($alen * 32);
+        if ($tmp == 0) { rx_set_err($prog); return; }
+        $ins = 0;
+        unsafe { $ins = u64_at($prog, 0); }
+        rt_memcpy($tmp, $ins + $start * 32, $alen * 32);
+        unsafe { u64_set($prog, 1, $start); }
+        $k = 0;
+        while ($k < $mn) {
+            $dst_base = rx_pc($prog);
+            $dlt = $dst_base - $start;
+            $pi = 0;
+            while ($pi < $alen) {
+                $op = 0; $a = 0; $b = 0; $c = 0;
+                unsafe {
+                    $op = u64_at($tmp, $pi * 4);
+                    $a  = u64_at($tmp, $pi * 4 + 1);
+                    $b  = u64_at($tmp, $pi * 4 + 2);
+                    $c  = u64_at($tmp, $pi * 4 + 3);
+                }
+                if ($op == RxOp::JMP) { $a = $a + $dlt; }
+                elseif ($op == RxOp::SPLIT) { $a = $a + $dlt; $b = $b + $dlt; }
+                rx_emit($prog, $op, $a, $b, $c);
+                $pi = $pi + 1;
+            }
+            $k = $k + 1;
+        }
+        if ($mx < 0) {
+            $rs = rx_pc($prog);
+            $dlt2 = $rs - $start;
+            $pi2 = 0;
+            while ($pi2 < $alen) {
+                $op2 = 0; $a2 = 0; $b2 = 0; $c2 = 0;
+                unsafe {
+                    $op2 = u64_at($tmp, $pi2 * 4);
+                    $a2  = u64_at($tmp, $pi2 * 4 + 1);
+                    $b2  = u64_at($tmp, $pi2 * 4 + 2);
+                    $c2  = u64_at($tmp, $pi2 * 4 + 3);
+                }
+                if ($op2 == RxOp::JMP) { $a2 = $a2 + $dlt2; }
+                elseif ($op2 == RxOp::SPLIT) { $a2 = $a2 + $dlt2; $b2 = $b2 + $dlt2; }
+                rx_emit($prog, $op2, $a2, $b2, $c2);
+                $pi2 = $pi2 + 1;
+            }
+            rx_wrap_star($prog, $rs, rx_pc($prog), $lazy4);
+        } else {
+            $extra = $mx - $mn;
+            $ek = 0;
+            while ($ek < $extra) {
+                $os = rx_pc($prog);
+                $dlt3 = $os - $start;
+                $pi3 = 0;
+                while ($pi3 < $alen) {
+                    $op3 = 0; $a3 = 0; $b3 = 0; $c3 = 0;
+                    unsafe {
+                        $op3 = u64_at($tmp, $pi3 * 4);
+                        $a3  = u64_at($tmp, $pi3 * 4 + 1);
+                        $b3  = u64_at($tmp, $pi3 * 4 + 2);
+                        $c3  = u64_at($tmp, $pi3 * 4 + 3);
+                    }
+                    if ($op3 == RxOp::JMP) { $a3 = $a3 + $dlt3; }
+                    elseif ($op3 == RxOp::SPLIT) { $a3 = $a3 + $dlt3; $b3 = $b3 + $dlt3; }
+                    rx_emit($prog, $op3, $a3, $b3, $c3);
+                    $pi3 = $pi3 + 1;
+                }
+                rx_wrap_opt($prog, $os, rx_pc($prog), $lazy4);
+                $ek = $ek + 1;
+            }
+        }
+        rt_free($tmp);
+    }
+}
+
+fn rx_parse_seq(int $ctx): void {
+    $prog = rx_cur_prog($ctx);
+    while (rx_has_err($prog) == 0) {
+        $c = rx_cur_peek($ctx);
+        if ($c < 0 || $c == 124 || $c == 41) { break; } // EOF, '|', ')'
+        rx_parse_quant($ctx);
+    }
+}
+
+fn rx_parse_alt(int $ctx): void {
+    $prog = rx_cur_prog($ctx);
+    $start = rx_pc($prog);
+    rx_parse_seq($ctx);
+    if (rx_has_err($prog) != 0) { return; }
+    if (rx_cur_peek($ctx) != 124) { return; } // '|'
+    $jmp_list = rt_alloc(64 * 8);
+    if ($jmp_list == 0) { rx_set_err($prog); return; }
+    $jcnt = 0;
+    $prev_start = $start;
+    while (rx_cur_peek($ctx) == 124) {
+        rx_cur_get($ctx);
+        $end1 = rx_pc($prog);
+        // Shift [prev_start..end1) right by 1 to insert SPLIT
+        rx_emit($prog, RxOp::JMP, 0, 0, 0);
+        if (rx_has_err($prog) != 0) { rt_free($jmp_list); return; }
+        $ins = 0;
+        unsafe { $ins = u64_at($prog, 0); }
+        $pc = $end1 - 1;
+        while ($pc >= $prev_start) {
+            $op = 0; $a = 0; $b = 0; $c = 0;
+            unsafe {
+                $op = u64_at($ins, $pc * 4);
+                $a  = u64_at($ins, $pc * 4 + 1);
+                $b  = u64_at($ins, $pc * 4 + 2);
+                $c  = u64_at($ins, $pc * 4 + 3);
+            }
+            if ($op == RxOp::JMP) { $a = $a + 1; }
+            elseif ($op == RxOp::SPLIT) { $a = $a + 1; $b = $b + 1; }
+            unsafe {
+                u64_set($ins, ($pc + 1) * 4, $op);
+                u64_set($ins, ($pc + 1) * 4 + 1, $a);
+                u64_set($ins, ($pc + 1) * 4 + 2, $b);
+                u64_set($ins, ($pc + 1) * 4 + 3, $c);
+            }
+            $pc = $pc - 1;
+        }
+        $jmp_pc = $end1 + 1;
+        $alt_pc = $jmp_pc + 1;
+        unsafe {
+            u64_set($ins, $prev_start * 4, RxOp::SPLIT);
+            u64_set($ins, $prev_start * 4 + 1, $prev_start + 1);
+            u64_set($ins, $prev_start * 4 + 2, $alt_pc);
+            u64_set($ins, $prev_start * 4 + 3, 0);
+            u64_set($ins, $jmp_pc * 4, RxOp::JMP);
+            u64_set($ins, $jmp_pc * 4 + 1, 0);
+            u64_set($ins, $jmp_pc * 4 + 2, 0);
+            u64_set($ins, $jmp_pc * 4 + 3, 0);
+            u64_set($prog, 1, $alt_pc);
+        }
+        if ($jcnt < 64) {
+            unsafe { u64_set($jmp_list, $jcnt, $jmp_pc); }
+            $jcnt = $jcnt + 1;
+        }
+        // Adjust any previous jumps in this alt chain that pointed past prev_start? They all sit before prev_start.
+        $prev_start = $alt_pc;
+        rx_parse_seq($ctx);
+        if (rx_has_err($prog) != 0) { rt_free($jmp_list); return; }
+    }
+    $done_pc = rx_pc($prog);
+    $ji = 0;
+    while ($ji < $jcnt) {
+        $jp = 0;
+        unsafe { $jp = u64_at($jmp_list, $ji); }
+        rx_patch_a($prog, $jp, $done_pc);
+        $ji = $ji + 1;
+    }
+    rt_free($jmp_list);
+}
+
+fn rx_compile(int $pat_str): int {
+    if ($pat_str == 0) { return 0; }
+    $len = rt_str_len($pat_str);
+    $data = rt_str_data($pat_str);
+    if ($len < 2) { return 0; }
+    $open = 0;
+    unsafe { $open = u8_at($data, 0); }
+    $close = $open;
+    if ($open == 40) { $close = 41; }       // ( )
+    elseif ($open == 91) { $close = 93; }   // [ ]
+    elseif ($open == 123) { $close = 125; } // { }
+    elseif ($open == 60) { $close = 62; }   // < >
+    $end = -1;
+    $i = 1;
+    while ($i < $len) {
+        $c = 0;
+        unsafe { $c = u8_at($data, $i); }
+        if ($c == 92 && $i + 1 < $len) {
+            $i = $i + 2;
+            continue;
+        }
+        if ($c == $close) { $end = $i; break; }
+        $i = $i + 1;
+    }
+    if ($end < 0) { return 0; }
+    $flags = 0;
+    $fi = $end + 1;
+    while ($fi < $len) {
+        $fc = 0;
+        unsafe { $fc = u8_at($data, $fi); }
+        if ($fc == 105) { $flags = $flags | RxConst::FLAG_I; }      // i
+        elseif ($fc == 109) { $flags = $flags | RxConst::FLAG_M; }  // m
+        elseif ($fc == 115) { $flags = $flags | RxConst::FLAG_S; }  // s
+        $fi = $fi + 1;
+    }
+    $prog = rx_prog_new($flags);
+    if ($prog == 0) { return 0; }
+    $ctx = rt_alloc(32);
+    if ($ctx == 0) { rx_prog_free($prog); return 0; }
+    unsafe {
+        u64_set($ctx, 0, $data + 1);
+        u64_set($ctx, 1, $end - 1);
+        u64_set($ctx, 2, 0);
+        u64_set($ctx, 3, $prog);
+    }
+    rx_emit($prog, RxOp::SAVE, 0, 0, 0);
+    rx_parse_alt($ctx);
+    if (rx_cur_peek($ctx) >= 0) { rx_set_err($prog); }
+    rx_emit($prog, RxOp::SAVE, 1, 0, 0);
+    rx_emit($prog, RxOp::MATCH, 0, 0, 0);
+    rt_free($ctx);
+    if (rx_has_err($prog) != 0) {
+        rx_prog_free($prog);
+        return 0;
+    }
+    return $prog;
+}
+
+fn rx_ngroups(int $prog): int {
+    if ($prog == 0) { return 0; }
+    $ng = 0;
+    unsafe { $ng = u64_at($prog, 4); }
+    return $ng;
+}
+
+// Backtracking VM starting at exact position `pos` (recursive helper).
+// `state` layout: +0 ins, +8 flags, +16 cls, +24 subj, +32 slen, +40 caps (32*u64), +48 steps
+fn rx_match_at(int $st, int $pc, int $pos): int {
+    $steps = 0;
+    unsafe { $steps = u64_at($st, 6); }
+    if ($steps > RxConst::MAX_STEPS) { return 0; }
+    unsafe { u64_set($st, 6, $steps + 1); }
+
+    $ins = 0; $flags = 0; $cls = 0; $subj = 0; $slen = 0; $caps = 0;
+    unsafe {
+        $ins   = u64_at($st, 0);
+        $flags = u64_at($st, 1);
+        $cls   = u64_at($st, 2);
+        $subj  = u64_at($st, 3);
+        $slen  = u64_at($st, 4);
+        $caps  = u64_at($st, 5);
+    }
+    $ci = ($flags & RxConst::FLAG_I) != 0 ? 1 : 0;
+    $ml = ($flags & RxConst::FLAG_M) != 0 ? 1 : 0;
+    $da = ($flags & RxConst::FLAG_S) != 0 ? 1 : 0;
+
+    while (true) {
+        $op = 0; $a = 0; $b = 0;
+        unsafe {
+            $op = u64_at($ins, $pc * 4);
+            $a  = u64_at($ins, $pc * 4 + 1);
+            $b  = u64_at($ins, $pc * 4 + 2);
+        }
+        if ($op == RxOp::MATCH) { return 1; }
+        if ($op == RxOp::LIT) {
+            if ($pos >= $slen) { return 0; }
+            $sc = 0;
+            unsafe { $sc = u8_at($subj, $pos); }
+            if ($ci != 0) {
+                if (rx_ascii_lower($sc) != rx_ascii_lower($a)) { return 0; }
+            } else {
+                if ($sc != $a) { return 0; }
+            }
+            $pos = $pos + 1;
+            $pc = $pc + 1;
+            continue;
+        }
+        if ($op == RxOp::ANY) {
+            if ($pos >= $slen) { return 0; }
+            $sc2 = 0;
+            unsafe { $sc2 = u8_at($subj, $pos); }
+            if ($da == 0 && $sc2 == 10) { return 0; }
+            $pos = $pos + 1;
+            $pc = $pc + 1;
+            continue;
+        }
+        if ($op == RxOp::CLASS) {
+            if ($pos >= $slen) { return 0; }
+            $sc3 = 0;
+            unsafe { $sc3 = u8_at($subj, $pos); }
+            if (rx_cls_test($cls, $a, $sc3) == 0) { return 0; }
+            $pos = $pos + 1;
+            $pc = $pc + 1;
+            continue;
+        }
+        if ($op == RxOp::BOL) {
+            if ($pos == 0) { $pc = $pc + 1; continue; }
+            if ($ml != 0 && $pos > 0) {
+                $prev = 0;
+                unsafe { $prev = u8_at($subj, $pos - 1); }
+                if ($prev == 10) { $pc = $pc + 1; continue; }
+            }
+            return 0;
+        }
+        if ($op == RxOp::EOL) {
+            if ($pos == $slen) { $pc = $pc + 1; continue; }
+            if ($ml != 0 && $pos < $slen) {
+                $nxt = 0;
+                unsafe { $nxt = u8_at($subj, $pos); }
+                if ($nxt == 10) { $pc = $pc + 1; continue; }
+            }
+            return 0;
+        }
+        if ($op == RxOp::WORDB) {
+            $lw = 0; $rw = 0;
+            if ($pos > 0) {
+                $lc = 0;
+                unsafe { $lc = u8_at($subj, $pos - 1); }
+                $lw = rx_is_word($lc);
+            }
+            if ($pos < $slen) {
+                $rc = 0;
+                unsafe { $rc = u8_at($subj, $pos); }
+                $rw = rx_is_word($rc);
+            }
+            $is_b = ($lw != $rw) ? 1 : 0;
+            if (($a == 0 && $is_b == 0) || ($a != 0 && $is_b != 0)) { return 0; }
+            $pc = $pc + 1;
+            continue;
+        }
+        if ($op == RxOp::SAVE) {
+            $old = 0;
+            unsafe {
+                $old = u64_at($caps, $a);
+                u64_set($caps, $a, $pos);
+            }
+            if (rx_match_at($st, $pc + 1, $pos) != 0) { return 1; }
+            unsafe { u64_set($caps, $a, $old); }
+            return 0;
+        }
+        if ($op == RxOp::JMP) {
+            $pc = $a;
+            $steps = 0;
+            unsafe { $steps = u64_at($st, 6); }
+            if ($steps > RxConst::MAX_STEPS) { return 0; }
+            unsafe { u64_set($st, 6, $steps + 1); }
+            continue;
+        }
+        if ($op == RxOp::SPLIT) {
+            if (rx_match_at($st, $a, $pos) != 0) { return 1; }
+            $pc = $b;
+            $steps = 0;
+            unsafe { $steps = u64_at($st, 6); }
+            if ($steps > RxConst::MAX_STEPS) { return 0; }
+            unsafe { u64_set($st, 6, $steps + 1); }
+            continue;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+fn rx_search(int $prog, int $subj, int $slen, int $start_off, int $caps_out): int {
+    if ($prog == 0 || $caps_out == 0) { return 0; }
+    $st = rt_alloc(56);
+    if ($st == 0) { return 0; }
+    $ins = 0; $flags = 0; $cls = 0;
+    unsafe {
+        $ins   = u64_at($prog, 0);
+        $flags = u64_at($prog, 3);
+        $cls   = u64_at($prog, 5);
+        u64_set($st, 0, $ins);
+        u64_set($st, 1, $flags);
+        u64_set($st, 2, $cls);
+        u64_set($st, 3, $subj);
+        u64_set($st, 4, $slen);
+        u64_set($st, 5, $caps_out);
+        u64_set($st, 6, 0);
+    }
+    $pos = $start_off;
+    while ($pos <= $slen) {
+        $ci = 0;
+        while ($ci < 32) {
+            unsafe { u64_set($caps_out, $ci, -1); }
+            $ci = $ci + 1;
+        }
+        unsafe { u64_set($st, 6, 0); }
+        if (rx_match_at($st, 0, $pos) != 0) {
+            rt_free($st);
+            return 1;
+        }
+        $pos = $pos + 1;
+    }
+    rt_free($st);
+    return 0;
+}
