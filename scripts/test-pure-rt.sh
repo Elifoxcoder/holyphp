@@ -247,5 +247,59 @@ println(count($m));
 println(abs(-7) . "," . min(3, 9) . "," . max(3, 9));
 PHP
 check_match "pure_m5" "$tmp/pure_m5.hphp"
+check_match "closure_class_param" "$root/tests/positive/closure_class_param.hphp"
+check_match "memory_region_local" "$root/tests/positive/memory_region_local.hphp"
+check_match "ownership_json_roundtrip" "$root/tests/positive/ownership_json_roundtrip.hphp"
+
+# Pure-rt Milestone 6: capturing closures, by-ref capture, higher-order calls, is_callable.
+cat > "$tmp/pure_closures.hphp" <<'PHP'
+<?php
+$base = 10;
+$add = function($x) use ($base) {
+    return $x + $base;
+};
+println(is_callable($add) ? "clo_yes" : "clo_no");
+println(is_callable(42) ? "int_yes" : "int_no");
+println($add(5));
+
+function apply_twice($fn, $v) {
+    return $fn($fn($v));
+}
+println(apply_twice($add, 2));
+
+$acc = 1;
+$bump = function($d) use (&$acc) {
+    $acc = $acc + $d;
+    return $acc;
+};
+println($bump(4));
+println($bump(5));
+println($acc);
+PHP
+check_match "pure_closures" "$tmp/pure_closures.hphp"
+
+# Pure-rt Milestone 6: array_splice, array_merge, sys_get_temp_dir, json_encode/json_decode.
+cat > "$tmp/pure_splice_json.hphp" <<'PHP'
+<?php
+$a = [1, 2, 3, 4, 5];
+$rem = array_splice($a, 1, 2, [20, 30, 40]);
+println(implode(",", $rem));
+println(implode(",", $a));
+
+$m1 = ["a" => 1, "b" => 2];
+$m2 = ["b" => 9, "c" => 3];
+$mg = array_merge($m1, $m2);
+println($mg["a"] . "," . $mg["b"] . "," . $mg["c"]);
+println(sys_get_temp_dir());
+
+$doc = ["ok" => true, "nums" => [1, -2, 3], "msg" => "hi\n\"world\""];
+$j = json_encode($doc);
+println($j);
+$d = json_decode($j, true);
+println($d["msg"]);
+println($d["nums"][1]);
+println(json_encode([1, 2], 1));
+PHP
+check_match "pure_splice_json" "$tmp/pure_splice_json.hphp"
 
 echo "pure-rt tests passed"

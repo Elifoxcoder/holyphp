@@ -3202,6 +3202,18 @@ fn lower_builtin_syscall(LowerCtx $c, string $name, array $args, AstType $ret): 
         $dst = lower_emit_bin($c, ir_op_hval_pack(), ir_ty_hval(), $tv->vreg, $vv->vreg);
         return lower_val($dst, ir_ty_hval());
     }
+    if ($name === "call_clo_fn" && $na == 2) {
+        global $g_lower_cur_fn;
+        $fv = lower_emit_to_type($c, $args[0], ast_ty_int());
+        $av = lower_emit_to_type($c, $args[1], ast_ty_int());
+        $dst = ir_func_new_vreg($g_lower_cur_fn, ir_ty_hval());
+        $ins = ir_inst_new(ir_op_call_indirect(), ir_ty_hval(), $dst);
+        $ins->a = $fv->vreg;
+        array_push($ins->args, $av->vreg);
+        array_push($ins->arg_types, ir_ty_ptr());
+        lower_emit($c, $ins);
+        return lower_val($dst, ir_ty_hval());
+    }
     $nsys = -1;
     for ($k = 0; $k <= 6; $k++) {
         if ($name === "linux_syscall" . $k) { $nsys = $k; }
