@@ -19,16 +19,32 @@ class LinuxSys {
     public const int WRITE         = 1;
     public const int CLOSE         = 3;
     public const int FSTAT         = 5;
+    public const int POLL          = 7;
     public const int LSEEK         = 8;
     public const int MMAP          = 9;
     public const int MPROTECT      = 10;
     public const int MUNMAP        = 11;
     public const int MREMAP        = 25;
+    public const int DUP2          = 33;
     public const int NANOSLEEP     = 35;
     public const int GETPID        = 39;
+    public const int SOCKET        = 41;
+    public const int CONNECT       = 42;
+    public const int ACCEPT        = 43;
+    public const int SENDTO        = 44;
+    public const int RECVFROM      = 45;
+    public const int BIND          = 49;
+    public const int LISTEN        = 50;
+    public const int GETPEERNAME   = 52;
+    public const int SETSOCKOPT    = 54;
+    public const int FORK          = 57;
+    public const int EXECVE        = 59;
     public const int EXIT          = 60;
+    public const int WAIT4         = 61;
+    public const int FCNTL         = 72;
     public const int GETCWD        = 79;
     public const int CHDIR         = 80;
+    public const int GETRLIMIT     = 97;
     public const int GETDENTS64    = 217;
     public const int CLOCK_GETTIME = 228;
     public const int EXIT_GROUP    = 231;
@@ -37,6 +53,8 @@ class LinuxSys {
     public const int UNLINKAT      = 263;
     public const int RENAMEAT      = 264;
     public const int FACCESSAT     = 269;
+    public const int ACCEPT4       = 288;
+    public const int PIPE2         = 293;
     public const int GETRANDOM     = 318;
 }
 
@@ -59,8 +77,25 @@ class LinuxFlags {
     public const int O_TRUNC              = 512;      // 0x200
     public const int O_APPEND             = 1024;     // 0x400
     public const int O_CLOEXEC            = 524288;   // 0x80000
+    public const int O_NONBLOCK           = 2048;     // 0x800
     public const int O_DIRECTORY          = 65536;    // 0x10000
     public const int AT_REMOVEDIR         = 512;      // 0x200
+    // sockets / fcntl / poll / rlimit
+    public const int AF_INET              = 2;
+    public const int SOCK_STREAM          = 1;
+    public const int SOCK_NONBLOCK        = 2048;
+    public const int SOCK_CLOEXEC         = 524288;
+    public const int SOL_SOCKET           = 1;
+    public const int SO_REUSEADDR         = 2;
+    public const int SO_SNDBUF            = 7;
+    public const int SO_RCVBUF            = 8;
+    public const int IPPROTO_TCP          = 6;
+    public const int TCP_NODELAY          = 1;
+    public const int F_GETFL              = 3;
+    public const int F_SETFL              = 4;
+    public const int RLIMIT_NOFILE        = 7;
+    public const int POLLIN               = 1;
+    public const int MSG_NOSIGNAL         = 16384;
     // lseek whence
     public const int SEEK_SET             = 0;
     public const int SEEK_CUR             = 1;
@@ -234,6 +269,108 @@ fn sys_getdents64(int $fd, int $dirp, int $count): int {
 fn sys_mkdirat(int $dirfd, int $path, int $mode): int {
     $r = 0;
     unsafe { $r = linux_syscall3(LinuxSys::MKDIRAT, $dirfd, $path, $mode); }
+    return $r;
+}
+
+fn sys_poll(int $fds, int $nfds, int $timeout): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::POLL, $fds, $nfds, $timeout); }
+    return $r;
+}
+
+fn sys_dup2(int $oldfd, int $newfd): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::DUP2, $oldfd, $newfd); }
+    return $r;
+}
+
+fn sys_socket(int $domain, int $type, int $proto): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::SOCKET, $domain, $type, $proto); }
+    return $r;
+}
+
+fn sys_connect(int $fd, int $addr, int $addrlen): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::CONNECT, $fd, $addr, $addrlen); }
+    return $r;
+}
+
+fn sys_accept4(int $fd, int $addr, int $addrlen_ptr, int $flags): int {
+    $r = 0;
+    unsafe { $r = linux_syscall4(LinuxSys::ACCEPT4, $fd, $addr, $addrlen_ptr, $flags); }
+    return $r;
+}
+
+fn sys_sendto(int $fd, int $buf, int $len, int $flags, int $addr, int $addrlen): int {
+    $r = 0;
+    unsafe { $r = linux_syscall6(LinuxSys::SENDTO, $fd, $buf, $len, $flags, $addr, $addrlen); }
+    return $r;
+}
+
+fn sys_recvfrom(int $fd, int $buf, int $len, int $flags, int $addr, int $addrlen_ptr): int {
+    $r = 0;
+    unsafe { $r = linux_syscall6(LinuxSys::RECVFROM, $fd, $buf, $len, $flags, $addr, $addrlen_ptr); }
+    return $r;
+}
+
+fn sys_bind(int $fd, int $addr, int $addrlen): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::BIND, $fd, $addr, $addrlen); }
+    return $r;
+}
+
+fn sys_listen(int $fd, int $backlog): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::LISTEN, $fd, $backlog); }
+    return $r;
+}
+
+fn sys_getpeername(int $fd, int $addr, int $addrlen_ptr): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::GETPEERNAME, $fd, $addr, $addrlen_ptr); }
+    return $r;
+}
+
+fn sys_setsockopt(int $fd, int $level, int $optname, int $optval, int $optlen): int {
+    $r = 0;
+    unsafe { $r = linux_syscall5(LinuxSys::SETSOCKOPT, $fd, $level, $optname, $optval, $optlen); }
+    return $r;
+}
+
+fn sys_fork(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::FORK); }
+    return $r;
+}
+
+fn sys_execve(int $path, int $argv_ptr, int $envp_ptr): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::EXECVE, $path, $argv_ptr, $envp_ptr); }
+    return $r;
+}
+
+fn sys_wait4(int $pid, int $wstatus, int $options, int $rusage): int {
+    $r = 0;
+    unsafe { $r = linux_syscall4(LinuxSys::WAIT4, $pid, $wstatus, $options, $rusage); }
+    return $r;
+}
+
+fn sys_fcntl(int $fd, int $cmd, int $arg): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::FCNTL, $fd, $cmd, $arg); }
+    return $r;
+}
+
+fn sys_getrlimit(int $resource, int $rlim): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::GETRLIMIT, $resource, $rlim); }
+    return $r;
+}
+
+fn sys_pipe2(int $fds, int $flags): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::PIPE2, $fds, $flags); }
     return $r;
 }
 

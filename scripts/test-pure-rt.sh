@@ -484,4 +484,15 @@ check_match "ownership_misc_unsafe" "$root/tests/positive/ownership_misc_unsafe.
 check_match "ownership_misc_runtime" "$root/tests/positive/ownership_misc_runtime.hphp"
 check_match "i128_basic" "$root/tests/positive/i128_basic.hphp"
 
+# Pure-rt Milestone 12: subprocesses (fork/pipe2/execve/wait4), pure-HolyPHP zlib/DEFLATE,
+# Cycle-GC + weak-refs, stream sockets, pure-syscall HTTP/1.1 client, mysql_escape.
+check_match "ownership_io_process" "$root/tests/positive/ownership_io_process.hphp"
+check_match "mini_app_task_engine" "$root/tests/positive/mini_app_task_engine.hphp"
+check_match "memory_weak_property" "$root/tests/positive/memory_weak_property.hphp"
+check_match "ownership_net_http" "$root/tests/positive/ownership_net_http.hphp"
+check_match "ownership_net_misc" "$root/tests/positive/ownership_net_misc.hphp"
+check_match "lib_http" "$root/tests/positive/lib_http.hphp"
+check_match "modern8" "$root/tests/positive/modern8.hphp"
+TZ=UTC check_match "modules" "$root/tests/positive/modules.hphp"
+
 echo "pure-rt tests passed"
