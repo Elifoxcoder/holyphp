@@ -3214,6 +3214,24 @@ fn lower_builtin_syscall(LowerCtx $c, string $name, array $args, AstType $ret): 
         lower_emit($c, $ins);
         return lower_val($dst, ir_ty_hval());
     }
+    if ($name === "call_try_fn" && $na == 4) {
+        global $g_lower_cur_fn;
+        $fv = lower_emit_to_type($c, $args[0], ast_ty_int());
+        $ev = lower_emit_to_type($c, $args[1], ast_ty_int());
+        $xt = lower_emit_to_type($c, $args[2], ast_ty_int());
+        $xv = lower_emit_to_type($c, $args[3], ast_ty_int());
+        $dst = ir_func_new_vreg($g_lower_cur_fn, ir_ty_hval());
+        $ins = ir_inst_new(ir_op_call_indirect(), ir_ty_hval(), $dst);
+        $ins->a = $fv->vreg;
+        array_push($ins->args, $ev->vreg);
+        array_push($ins->arg_types, ir_ty_ptr());
+        array_push($ins->args, $xt->vreg);
+        array_push($ins->arg_types, ir_ty_i64());
+        array_push($ins->args, $xv->vreg);
+        array_push($ins->arg_types, ir_ty_i64());
+        lower_emit($c, $ins);
+        return lower_val($dst, ir_ty_hval());
+    }
     $nsys = -1;
     for ($k = 0; $k <= 6; $k++) {
         if ($name === "linux_syscall" . $k) { $nsys = $k; }

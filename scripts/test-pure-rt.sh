@@ -301,5 +301,84 @@ println($d["nums"][1]);
 println(json_encode([1, 2], 1));
 PHP
 check_match "pure_splice_json" "$tmp/pure_splice_json.hphp"
+check_match "controlflow" "$root/tests/positive/controlflow.hphp"
+check_match "lib_testing" "$root/tests/positive/lib_testing.hphp"
+check_match "ownership_arrays_move" "$root/tests/positive/ownership_arrays_move.hphp"
+
+# Pure-rt Milestone 7: try/catch/finally/rethrow & catching runtime intdiv(1,0).
+cat > "$tmp/pure_exceptions.hphp" <<'PHP'
+<?php
+$log = [];
+try {
+    $log[] = "a";
+    throw "boom";
+    $log[] = "unreachable";
+} catch ($e) {
+    $log[] = "caught:" . $e;
+} finally {
+    $log[] = "fin1";
+}
+
+try {
+    try {
+        throw "inner";
+    } catch ($e1) {
+        $log[] = "inner:" . $e1;
+        throw "outer:" . $e1;
+    } finally {
+        $log[] = "fin_in";
+    }
+} catch ($e2) {
+    $log[] = "re:" . $e2;
+}
+
+try {
+    $x = intdiv(1, 0);
+    $log[] = "bad:" . $x;
+} catch ($e3) {
+    $log[] = "div0_caught";
+}
+
+println(implode("|", $log));
+PHP
+check_match "pure_exceptions" "$tmp/pure_exceptions.hphp"
+
+# Pure-rt Milestone 7: StringBuilder twins, base64/hex/dechex, gettype, str_split/pad, array_fill/unique/shift/unshift, date, fopen/fwrite/fread/fclose.
+cat > "$tmp/pure_m7.hphp" <<'PHP'
+<?php
+$sb = sb_new();
+sb_put($sb, "val=");
+sb_int($sb, 42);
+unsafe { println(sb_take($sb)); }
+
+$b64 = base64_encode("HolyPHP!");
+println($b64);
+println(base64_decode($b64));
+$hx = bin2hex("AB");
+println($hx . ":" . hex2bin($hx));
+println(dechex(255));
+println(gettype(null) . "," . gettype(1) . "," . gettype("s") . "," . gettype([1]) . "," . gettype(true));
+println(implode("-", str_split("abcdef", 2)));
+println("[" . str_pad("hi", 5, ".") . "]");
+println(implode(",", array_fill(0, 3, 7)));
+println(implode(",", array_unique([1, 2, 1, 3, 2])));
+
+$q = [10, 20, 30];
+println(array_shift($q));
+println(array_unshift($q, 5));
+println(implode(",", $q));
+
+println(date("Y-m-d H:i:s", 0));
+
+$p = "/tmp/hphp_pure_rt_m7_io.txt";
+$fh = fopen($p, "w");
+println(fwrite($fh, "stream-ok"));
+println(fclose($fh) ? "c1" : "e1");
+$fh2 = fopen($p, "r");
+println(fread($fh2, 64));
+println(fclose($fh2) ? "c2" : "e2");
+unlink($p);
+PHP
+TZ=UTC check_match "pure_m7" "$tmp/pure_m7.hphp"
 
 echo "pure-rt tests passed"

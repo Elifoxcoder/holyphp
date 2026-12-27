@@ -491,10 +491,77 @@ fn backend_compile_linux_bare(IrModule $mod, string $obj_path, int $opt_level): 
     return backend_compile_linux_bare_ex($mod, [], "hpu_kernel_main", $obj_path, $opt_level);
 }
 
+fn backend_maybe_add_setjmp_stubs(EncTextOut $out): void {
+    $need = false;
+    $nrel = count($out->relocs);
+    for ($i = 0; $i < $nrel; $i++) {
+        $rn = $out->relocs[$i]->sym;
+        if ($rn === "hp_setjmp" || $rn === "hp_longjmp") {
+            $need = true;
+            break;
+        }
+    }
+    if (!$need) { return; }
+    $nsym = count($out->func_syms);
+    for ($i = 0; $i < $nsym; $i++) {
+        if ($out->func_syms[$i]->name === "hp_setjmp") { return; }
+    }
+    // hp_setjmp(buf in rdi) -> 0
+    $out->code->align_to(16);
+    $sj_start = $out->code->len();
+    $sj = [
+        72, 137, 31,        // mov %rbx, 0(%rdi)
+        72, 137, 111, 8,    // mov %rbp, 8(%rdi)
+        76, 137, 103, 16,   // mov %r12, 16(%rdi)
+        76, 137, 111, 24,   // mov %r13, 24(%rdi)
+        76, 137, 119, 32,   // mov %r14, 32(%rdi)
+        76, 137, 127, 40,   // mov %r15, 40(%rdi)
+        72, 141, 68, 36, 8, // lea 8(%rsp), %rax
+        72, 137, 71, 48,    // mov %rax, 48(%rdi)
+        72, 139, 4, 36,     // mov (%rsp), %rax
+        72, 137, 71, 56,    // mov %rax, 56(%rdi)
+        49, 192,            // xor %eax, %eax
+        195                 // ret
+    ];
+    for ($i = 0; $i < count($sj); $i++) { $out->code->put_u8($sj[$i]); }
+    $sj_sym = new EncFuncSym();
+    $sj_sym->name = "hp_setjmp";
+    $sj_sym->offset = $sj_start;
+    $sj_sym->size = $out->code->len() - $sj_start;
+    $sj_sym->is_exported = true;
+    array_push($out->func_syms, $sj_sym);
+
+    // hp_longjmp(buf in rdi, val in esi) -> noreturn
+    $out->code->align_to(16);
+    $lj_start = $out->code->len();
+    $lj = [
+        72, 139, 31,        // mov 0(%rdi), %rbx
+        72, 139, 111, 8,    // mov 8(%rdi), %rbp
+        76, 139, 103, 16,   // mov 16(%rdi), %r12
+        76, 139, 111, 24,   // mov 24(%rdi), %r13
+        76, 139, 119, 32,   // mov 32(%rdi), %r14
+        76, 139, 127, 40,   // mov 40(%rdi), %r15
+        72, 139, 103, 48,   // mov 48(%rdi), %rsp
+        137, 240,           // mov %esi, %eax
+        133, 192,           // test %eax, %eax
+        117, 2,             // jne +2
+        255, 192,           // inc %eax
+        255, 103, 56        // jmp *56(%rdi)
+    ];
+    for ($i = 0; $i < count($lj); $i++) { $out->code->put_u8($lj[$i]); }
+    $lj_sym = new EncFuncSym();
+    $lj_sym->name = "hp_longjmp";
+    $lj_sym->offset = $lj_start;
+    $lj_sym->size = $out->code->len() - $lj_start;
+    $lj_sym->is_exported = true;
+    array_push($out->func_syms, $lj_sym);
+}
+
 fn backend_compile_freestanding_obj(IrModule $mod, array $extern_syms, string $obj_path, int $opt_level): bool {
     $xmod = isel_module($mod, $opt_level);
     ra_allocate_module($xmod, $opt_level);
     $out = enc_module($xmod);
+    backend_maybe_add_setjmp_stubs($out);
     $ok = backend_bare_symbols_ok_ex($xmod, $out, $extern_syms, "");
     if ($ok) { $ok = elf_write_object($xmod, $out, $obj_path); }
     $out->code->dispose();
