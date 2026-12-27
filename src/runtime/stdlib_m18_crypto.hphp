@@ -1,0 +1,373 @@
+// src/runtime/stdlib_m18_crypto.hphp — Milestone 18 FIPS-197 AES-128/192/256 & OpenSSL helpers (zero globals).
+//
+// Implements pure-HolyPHP AES block cipher (ECB, CBC, CTR, GCM-CTR stream) with PKCS#7 padding
+// and GF(2^8) S-box generation (zero giant literals), plus PEM wrapping helpers.
+//
+// All helpers are prefixed with `cr18_` to prevent name collisions.
+
+fn cr18_xtime(int $x): int {
+    $r = ($x << 1) & 255;
+    if (($x & 128) != 0) { $r = $r ^ 27; }
+    return $r;
+}
+
+fn cr18_gf_mul(int $a, int $b): int {
+    $p = 0;
+    $i = 0;
+    while ($i < 8) {
+        if (($b & 1) != 0) { $p = $p ^ $a; }
+        $a = cr18_xtime($a);
+        $b = $b >> 1;
+        $i = $i + 1;
+    }
+    return $p & 255;
+}
+
+fn cr18_gf_inv(int $a): int {
+    if ($a == 0) { return 0; }
+    // a^254 in GF(2^8)
+    $r = 1;
+    $base = $a;
+    $exp = 254;
+    while ($exp > 0) {
+        if (($exp & 1) != 0) { $r = cr18_gf_mul($r, $base); }
+        $base = cr18_gf_mul($base, $base);
+        $exp = $exp >> 1;
+    }
+    return $r;
+}
+
+fn cr18_rotl8(int $x, int $n): int {
+    return (($x << $n) | ($x >> (8 - $n))) & 255;
+}
+
+fn cr18_aes_build_sboxes(int $sbox, int $isbox): void {
+    $i = 0;
+    while ($i < 256) {
+        $inv = cr18_gf_inv($i);
+        $s = $inv ^ cr18_rotl8($inv, 1) ^ cr18_rotl8($inv, 2) ^ cr18_rotl8($inv, 3) ^ cr18_rotl8($inv, 4) ^ 99;
+        unsafe {
+            u8_set($sbox, $i, $s);
+            u8_set($isbox, $s, $i);
+        }
+        $i = $i + 1;
+    }
+}
+
+fn cr18_aes_key_expand(int $key, int $nk, int $nr, int $sbox, int $rk): void {
+    $nb = 4;
+    $total_words = $nb * ($nr + 1);
+    rt_memcpy($rk, $key, $nk * 4);
+    $rcon = 1;
+    $i = $nk;
+    while ($i < $total_words) {
+        $t0 = m17_byte($rk, ($i - 1) * 4);
+        $t1 = m17_byte($rk, ($i - 1) * 4 + 1);
+        $t2 = m17_byte($rk, ($i - 1) * 4 + 2);
+        $t3 = m17_byte($rk, ($i - 1) * 4 + 3);
+        if (($i % $nk) == 0) {
+            $tmp = $t0;
+            $t0 = m17_byte($sbox, $t1) ^ $rcon;
+            $t1 = m17_byte($sbox, $t2);
+            $t2 = m17_byte($sbox, $t3);
+            $t3 = m17_byte($sbox, $tmp);
+            $rcon = cr18_xtime($rcon);
+        } elseif ($nk > 6 && ($i % $nk) == 4) {
+            $t0 = m17_byte($sbox, $t0);
+            $t1 = m17_byte($sbox, $t1);
+            $t2 = m17_byte($sbox, $t2);
+            $t3 = m17_byte($sbox, $t3);
+        }
+        $p0 = m17_byte($rk, ($i - $nk) * 4);
+        $p1 = m17_byte($rk, ($i - $nk) * 4 + 1);
+        $p2 = m17_byte($rk, ($i - $nk) * 4 + 2);
+        $p3 = m17_byte($rk, ($i - $nk) * 4 + 3);
+        unsafe {
+            u8_set($rk, $i * 4, $p0 ^ $t0);
+            u8_set($rk, $i * 4 + 1, $p1 ^ $t1);
+            u8_set($rk, $i * 4 + 2, $p2 ^ $t2);
+            u8_set($rk, $i * 4 + 3, $p3 ^ $t3);
+        }
+        $i = $i + 1;
+    }
+}
+
+fn cr18_add_round_key(int $st, int $rk, int $round): void {
+    $off = $round * 16;
+    $i = 0;
+    while ($i < 16) {
+        $v = m17_byte($st, $i) ^ m17_byte($rk, $off + $i);
+        unsafe { u8_set($st, $i, $v); }
+        $i = $i + 1;
+    }
+}
+
+fn cr18_aes_enc_block(int $in16, int $out16, int $rk, int $nr, int $sbox): void {
+    $st = rt_alloc(16);
+    rt_memcpy($st, $in16, 16);
+    cr18_add_round_key($st, $rk, 0);
+    $r = 1;
+    while ($r <= $nr) {
+        // SubBytes
+        $i = 0;
+        while ($i < 16) {
+            unsafe { u8_set($st, $i, m17_byte($sbox, m17_byte($st, $i))); }
+            $i = $i + 1;
+        }
+        // ShiftRows
+        $t = m17_byte($st, 1);
+        unsafe {
+            u8_set($st, 1, m17_byte($st, 5));
+            u8_set($st, 5, m17_byte($st, 9));
+            u8_set($st, 9, m17_byte($st, 13));
+            u8_set($st, 13, $t);
+        }
+        $t = m17_byte($st, 2); $t2 = m17_byte($st, 6);
+        unsafe {
+            u8_set($st, 2, m17_byte($st, 10));
+            u8_set($st, 6, m17_byte($st, 14));
+            u8_set($st, 10, $t);
+            u8_set($st, 14, $t2);
+        }
+        $t = m17_byte($st, 15);
+        unsafe {
+            u8_set($st, 15, m17_byte($st, 11));
+            u8_set($st, 11, m17_byte($st, 7));
+            u8_set($st, 7, m17_byte($st, 3));
+            u8_set($st, 3, $t);
+        }
+        // MixColumns (except final round)
+        if ($r < $nr) {
+            $c = 0;
+            while ($c < 4) {
+                $o = $c * 4;
+                $a0 = m17_byte($st, $o); $a1 = m17_byte($st, $o + 1);
+                $a2 = m17_byte($st, $o + 2); $a3 = m17_byte($st, $o + 3);
+                $s0 = cr18_gf_mul(2, $a0) ^ cr18_gf_mul(3, $a1) ^ $a2 ^ $a3;
+                $s1 = $a0 ^ cr18_gf_mul(2, $a1) ^ cr18_gf_mul(3, $a2) ^ $a3;
+                $s2 = $a0 ^ $a1 ^ cr18_gf_mul(2, $a2) ^ cr18_gf_mul(3, $a3);
+                $s3 = cr18_gf_mul(3, $a0) ^ $a1 ^ $a2 ^ cr18_gf_mul(2, $a3);
+                unsafe {
+                    u8_set($st, $o, $s0); u8_set($st, $o + 1, $s1);
+                    u8_set($st, $o + 2, $s2); u8_set($st, $o + 3, $s3);
+                }
+                $c = $c + 1;
+            }
+        }
+        cr18_add_round_key($st, $rk, $r);
+        $r = $r + 1;
+    }
+    rt_memcpy($out16, $st, 16);
+    rt_free($st);
+}
+
+fn cr18_aes_dec_block(int $in16, int $out16, int $rk, int $nr, int $isbox): void {
+    $st = rt_alloc(16);
+    rt_memcpy($st, $in16, 16);
+    cr18_add_round_key($st, $rk, $nr);
+    $r = $nr - 1;
+    while ($r >= 0) {
+        // InvShiftRows
+        $t = m17_byte($st, 13);
+        unsafe {
+            u8_set($st, 13, m17_byte($st, 9));
+            u8_set($st, 9, m17_byte($st, 5));
+            u8_set($st, 5, m17_byte($st, 1));
+            u8_set($st, 1, $t);
+        }
+        $t = m17_byte($st, 2); $t2 = m17_byte($st, 6);
+        unsafe {
+            u8_set($st, 2, m17_byte($st, 10));
+            u8_set($st, 6, m17_byte($st, 14));
+            u8_set($st, 10, $t);
+            u8_set($st, 14, $t2);
+        }
+        $t = m17_byte($st, 3);
+        unsafe {
+            u8_set($st, 3, m17_byte($st, 7));
+            u8_set($st, 7, m17_byte($st, 11));
+            u8_set($st, 11, m17_byte($st, 15));
+            u8_set($st, 15, $t);
+        }
+        // InvSubBytes
+        $i = 0;
+        while ($i < 16) {
+            unsafe { u8_set($st, $i, m17_byte($isbox, m17_byte($st, $i))); }
+            $i = $i + 1;
+        }
+        cr18_add_round_key($st, $rk, $r);
+        // InvMixColumns (except round 0)
+        if ($r > 0) {
+            $c = 0;
+            while ($c < 4) {
+                $o = $c * 4;
+                $a0 = m17_byte($st, $o); $a1 = m17_byte($st, $o + 1);
+                $a2 = m17_byte($st, $o + 2); $a3 = m17_byte($st, $o + 3);
+                $s0 = cr18_gf_mul(14, $a0) ^ cr18_gf_mul(11, $a1) ^ cr18_gf_mul(13, $a2) ^ cr18_gf_mul(9, $a3);
+                $s1 = cr18_gf_mul(9, $a0) ^ cr18_gf_mul(14, $a1) ^ cr18_gf_mul(11, $a2) ^ cr18_gf_mul(13, $a3);
+                $s2 = cr18_gf_mul(13, $a0) ^ cr18_gf_mul(9, $a1) ^ cr18_gf_mul(14, $a2) ^ cr18_gf_mul(11, $a3);
+                $s3 = cr18_gf_mul(11, $a0) ^ cr18_gf_mul(13, $a1) ^ cr18_gf_mul(9, $a2) ^ cr18_gf_mul(14, $a3);
+                unsafe {
+                    u8_set($st, $o, $s0); u8_set($st, $o + 1, $s1);
+                    u8_set($st, $o + 2, $s2); u8_set($st, $o + 3, $s3);
+                }
+                $c = $c + 1;
+            }
+        }
+        $r = $r - 1;
+    }
+    rt_memcpy($out16, $st, 16);
+    rt_free($st);
+}
+
+fn cr18_cipher_info(int $method_s, int $out_klen, int $out_mode, int $out_ivlen): void {
+    $mp = rt_str_data($method_s); $ml = rt_str_len($method_s);
+    $klen = 32;
+    $mode = 1; // 0=ecb, 1=cbc, 2=ctr, 3=gcm
+    $ivlen = 16;
+    if (m16_starts_lit($mp, $ml, 0, "aes-128", 1) != 0) { $klen = 16; }
+    elseif (m16_starts_lit($mp, $ml, 0, "aes-192", 1) != 0) { $klen = 24; }
+    elseif (m16_starts_lit($mp, $ml, 0, "aes-256", 1) != 0) { $klen = 32; }
+    if ($ml >= 3) {
+        if (m16_starts_lit($mp, $ml, $ml - 3, "ecb", 1) != 0) { $mode = 0; $ivlen = 0; }
+        elseif (m16_starts_lit($mp, $ml, $ml - 3, "cbc", 1) != 0) { $mode = 1; $ivlen = 16; }
+        elseif (m16_starts_lit($mp, $ml, $ml - 3, "ctr", 1) != 0) { $mode = 2; $ivlen = 16; }
+        elseif (m16_starts_lit($mp, $ml, $ml - 3, "gcm", 1) != 0) { $mode = 3; $ivlen = 12; }
+    }
+    if ($out_klen != 0) { unsafe { u64_set($out_klen, 0, $klen); } }
+    if ($out_mode != 0) { unsafe { u64_set($out_mode, 0, $mode); } }
+    if ($out_ivlen != 0) { unsafe { u64_set($out_ivlen, 0, $ivlen); } }
+}
+
+fn cr18_ctr_inc(int $ctr16): void {
+    $i = 15;
+    while ($i >= 12) {
+        $v = (m17_byte($ctr16, $i) + 1) & 255;
+        unsafe { u8_set($ctr16, $i, $v); }
+        if ($v != 0) { break; }
+        $i = $i - 1;
+    }
+}
+
+fn cr18_aes_crypt_raw(int $in_ptr, int $in_len, int $k_ptr, int $k_len, int $iv_ptr, int $iv_len, int $key_size, int $mode, int $is_enc): mixed {
+    $nk = $key_size / 4;
+    $nr = $nk + 6;
+    $kbuf = rt_calloc(32);
+    $cp_k = ($k_len < $key_size) ? $k_len : $key_size;
+    if ($cp_k > 0) { rt_memcpy($kbuf, $k_ptr, $cp_k); }
+
+    $sbox = rt_alloc(256);
+    $isbox = rt_alloc(256);
+    cr18_aes_build_sboxes($sbox, $isbox);
+    $rk = rt_calloc(240);
+    cr18_aes_key_expand($kbuf, $nk, $nr, $sbox, $rk);
+    rt_free($kbuf);
+
+    $blk = rt_alloc(16);
+    $outb = rt_alloc(16);
+    $prev = rt_calloc(16);
+    if ($iv_len > 0) {
+        $cp_iv = ($iv_len < 16) ? $iv_len : 16;
+        rt_memcpy($prev, $iv_ptr, $cp_iv);
+    }
+    if ($mode == 3) {
+        unsafe { u8_set($prev, 12, 0); u8_set($prev, 13, 0); u8_set($prev, 14, 0); u8_set($prev, 15, 2); }
+    }
+
+    $res_s = 0;
+    if ($mode == 2 || $mode == 3) {
+        // CTR / GCM stream mode
+        $res_s = rt_str_alloc($in_len);
+        $rd = rt_str_data($res_s);
+        $off = 0;
+        while ($off < $in_len) {
+            cr18_aes_enc_block($prev, $outb, $rk, $nr, $sbox);
+            cr18_ctr_inc($prev);
+            $chunk = $in_len - $off;
+            if ($chunk > 16) { $chunk = 16; }
+            $i = 0;
+            while ($i < $chunk) {
+                unsafe { u8_set($rd, $off + $i, m17_byte($in_ptr, $off + $i) ^ m17_byte($outb, $i)); }
+                $i = $i + 1;
+            }
+            $off = $off + $chunk;
+        }
+        rt_str_set_len($res_s, $in_len);
+    } elseif ($is_enc != 0) {
+        // ECB / CBC encrypt with PKCS#7 padding
+        $pad = 16 - ($in_len % 16);
+        $total = $in_len + $pad;
+        $res_s = rt_str_alloc($total);
+        $rd = rt_str_data($res_s);
+        $off = 0;
+        while ($off < $total) {
+            $i = 0;
+            while ($i < 16) {
+                $b = ($off + $i < $in_len) ? m17_byte($in_ptr, $off + $i) : $pad;
+                if ($mode == 1) { $b = $b ^ m17_byte($prev, $i); }
+                unsafe { u8_set($blk, $i, $b); }
+                $i = $i + 1;
+            }
+            cr18_aes_enc_block($blk, $outb, $rk, $nr, $sbox);
+            rt_memcpy($rd + $off, $outb, 16);
+            if ($mode == 1) { rt_memcpy($prev, $outb, 16); }
+            $off = $off + 16;
+        }
+        rt_str_set_len($res_s, $total);
+    } else {
+        // ECB / CBC decrypt + PKCS#7 unpad
+        if ($in_len == 0 || ($in_len % 16) != 0) {
+            rt_free($blk); rt_free($outb); rt_free($prev);
+            rt_free($rk); rt_free($sbox); rt_free($isbox);
+            return hp_pack_hv(HpTag::BOOL_T, 0);
+        }
+        $res_s = rt_str_alloc($in_len);
+        $rd = rt_str_data($res_s);
+        $off = 0;
+        while ($off < $in_len) {
+            rt_memcpy($blk, $in_ptr + $off, 16);
+            cr18_aes_dec_block($blk, $outb, $rk, $nr, $isbox);
+            $i = 0;
+            while ($i < 16) {
+                $b = m17_byte($outb, $i);
+                if ($mode == 1) { $b = $b ^ m17_byte($prev, $i); }
+                unsafe { u8_set($rd, $off + $i, $b); }
+                $i = $i + 1;
+            }
+            if ($mode == 1) { rt_memcpy($prev, $blk, 16); }
+            $off = $off + 16;
+        }
+        $pad = m17_byte($rd, $in_len - 1);
+        $out_len = $in_len;
+        if ($pad >= 1 && $pad <= 16 && $pad <= $in_len) {
+            $ok = 1;
+            $k = 0;
+            while ($k < $pad) {
+                if (m17_byte($rd, $in_len - 1 - $k) != $pad) { $ok = 0; break; }
+                $k = $k + 1;
+            }
+            if ($ok != 0) { $out_len = $in_len - $pad; }
+        }
+        rt_str_set_len($res_s, $out_len);
+    }
+
+    rt_free($blk); rt_free($outb); rt_free($prev);
+    rt_free($rk); rt_free($sbox); rt_free($isbox);
+    return hp_pack_hv(HpTag::STR_T, $res_s);
+}
+
+fn cr18_pem_wrap(string $label, int $raw_ptr, int $raw_len): int {
+    $b64 = hp_b64_encode_ptr($raw_ptr, $raw_len);
+    $sb = rt_sb_new(rt_str_len($b64) + 128);
+    rt_sb_put_lit($sb, "-----BEGIN ");
+    rt_sb_put_lit($sb, $label);
+    rt_sb_put_lit($sb, "-----\n");
+    rt_sb_put_str($sb, $b64);
+    rt_sb_put_lit($sb, "\n-----END ");
+    rt_sb_put_lit($sb, $label);
+    rt_sb_put_lit($sb, "-----\n");
+    hp_val_rc_dec(HpTag::STR_T, $b64);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}

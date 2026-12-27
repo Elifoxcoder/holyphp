@@ -532,4 +532,9 @@ TZ=UTC check_match "php_stdlib_fs_ob_date_mb_posix" "$root/tests/positive/php_st
 check_match "php_stdlib_m3_standard_utils" "$root/tests/positive/php_stdlib_m3_standard_utils.hphp"
 check_match "php_stdlib_m4_curl_mysqli_pdo" "$root/tests/positive/php_stdlib_m4_curl_mysqli_pdo.hphp"
 
+# Pure-rt Milestone 18: iconv/mbstring/pcre callbacks, XML/SimpleXML/XMLWriter, OpenSSL FIPS-197 AES/PKI.
+check_match "php_stdlib_m2_iconv_mbstring_pcre" "$root/tests/positive/php_stdlib_m2_iconv_mbstring_pcre.hphp"
+check_match "php_stdlib_m3_xml" "$root/tests/positive/php_stdlib_m3_xml.hphp"
+check_match "php_stdlib_m4_openssl" "$root/tests/positive/php_stdlib_m4_openssl.hphp"
+
 echo "pure-rt tests passed"

@@ -1,0 +1,475 @@
+// src/runtime/stdlib_m18_iconv_mb.hphp — Milestone 18 iconv/mbstring/regex helpers (zero globals).
+//
+// All helpers are prefixed with `ic_` or `mb18_` to prevent name collisions.
+
+// Normalize charset name (strip //IGNORE, //TRANSLIT, return id:
+// 1=UTF-8, 2=ISO-8859-1, 3=ASCII, 4=UTF-16LE, 5=UTF-16BE, 6=UTF-32LE, 7=UTF-32BE, 0=unknown).
+fn ic_parse_charset(int $s, int $out_flags): int {
+    $ptr = rt_str_data($s); $len = rt_str_len($s);
+    $flags = 0;
+    $end = $len;
+    $i = 0;
+    while ($i + 1 < $len) {
+        if (m17_byte($ptr, $i) == 47 && m17_byte($ptr, $i + 1) == 47) {
+            if ($end == $len) { $end = $i; }
+            if (m16_starts_lit($ptr, $len, $i + 2, "IGNORE", 1) != 0) { $flags = $flags | 1; }
+            elseif (m16_starts_lit($ptr, $len, $i + 2, "TRANSLIT", 1) != 0) { $flags = $flags | 2; }
+        }
+        $i = $i + 1;
+    }
+    if ($out_flags != 0) { unsafe { u64_set($out_flags, 0, $flags); } }
+    if (m16_str_eq_lit_ci($ptr, $end, "UTF-8") != 0 || m16_str_eq_lit_ci($ptr, $end, "UTF8") != 0) { return 1; }
+    if (m16_str_eq_lit_ci($ptr, $end, "ISO-8859-1") != 0 || m16_str_eq_lit_ci($ptr, $end, "LATIN1") != 0 ||
+        m16_str_eq_lit_ci($ptr, $end, "WINDOWS-1252") != 0 || m16_str_eq_lit_ci($ptr, $end, "CP1252") != 0) { return 2; }
+    if (m16_str_eq_lit_ci($ptr, $end, "ASCII") != 0 || m16_str_eq_lit_ci($ptr, $end, "US-ASCII") != 0) { return 3; }
+    if (m16_str_eq_lit_ci($ptr, $end, "UTF-16LE") != 0) { return 4; }
+    if (m16_str_eq_lit_ci($ptr, $end, "UTF-16BE") != 0) { return 5; }
+    if (m16_str_eq_lit_ci($ptr, $end, "UTF-32LE") != 0) { return 6; }
+    if (m16_str_eq_lit_ci($ptr, $end, "UTF-32BE") != 0) { return 7; }
+    return 1; // default UTF-8
+}
+
+fn ic_convert_str(int $from_s, int $to_s, int $in_s): mixed {
+    $fl_p = rt_alloc(8);
+    $from = ic_parse_charset($from_s, 0);
+    $to = ic_parse_charset($to_s, $fl_p);
+    $flags = 0; unsafe { $flags = u64_at($fl_p, 0); }
+    rt_free($fl_p);
+    $ignore = ($flags & 1) != 0;
+    $translit = ($flags & 2) != 0;
+
+    $ptr = rt_str_data($in_s); $len = rt_str_len($in_s);
+    if ($from == $to && $flags == 0) {
+        return hp_pack_hv(HpTag::STR_T, rt_str_from_raw($ptr, $len));
+    }
+
+    // Decode into u32 codepoints buffer
+    $cps = rt_alloc(($len + 4) * 4);
+    $ncp = 0;
+    $tmp = rt_alloc(8);
+    if ($from == 1 || $from == 3) {
+        $i = 0;
+        while ($i < $len) {
+            $i = m17_utf8_next($ptr, $len, $i, $tmp);
+            $cp = 0; unsafe { $cp = u64_at($tmp, 0); }
+            unsafe { u32_set($cps, $ncp, $cp); }
+            $ncp = $ncp + 1;
+        }
+    } elseif ($from == 2) {
+        $i = 0;
+        while ($i < $len) {
+            unsafe { u32_set($cps, $ncp, m17_byte($ptr, $i)); }
+            $ncp = $ncp + 1; $i = $i + 1;
+        }
+    } elseif ($from == 4 || $from == 5) {
+        $be = ($from == 5) ? 1 : 0;
+        $i = 0;
+        while ($i + 1 < $len) {
+            $u1 = ($be != 0) ? m17_u16_be($ptr, $i) : m17_u16_le($ptr, $i);
+            $i = $i + 2;
+            if ($u1 >= 55296 && $u1 <= 56319 && $i + 1 < $len) {
+                $u2 = ($be != 0) ? m17_u16_be($ptr, $i) : m17_u16_le($ptr, $i);
+                if ($u2 >= 56320 && $u2 <= 57343) {
+                    $i = $i + 2;
+                    $cp = 65536 + (($u1 - 55296) << 10) + ($u2 - 56320);
+                    unsafe { u32_set($cps, $ncp, $cp); }
+                    $ncp = $ncp + 1;
+                    continue;
+                }
+            }
+            unsafe { u32_set($cps, $ncp, $u1); }
+            $ncp = $ncp + 1;
+        }
+    } elseif ($from == 6 || $from == 7) {
+        $be = ($from == 7) ? 1 : 0;
+        $i = 0;
+        while ($i + 3 < $len) {
+            $cp = ($be != 0) ? m17_u32_be($ptr, $i) : m17_u32_le($ptr, $i);
+            unsafe { u32_set($cps, $ncp, $cp); }
+            $ncp = $ncp + 1; $i = $i + 4;
+        }
+    }
+    rt_free($tmp);
+
+    // Encode from codepoints
+    $sb = rt_sb_new($ncp * 4 + 8);
+    $j = 0;
+    while ($j < $ncp) {
+        $cp = 0; unsafe { $cp = u32_at($cps, $j); }
+        if ($to == 1) {
+            m17_utf8_encode_cp($sb, $cp);
+        } elseif ($to == 2) {
+            if ($cp <= 255) { rt_sb_put_byte($sb, $cp); }
+            elseif (!$ignore) { rt_sb_put_byte($sb, 63); }
+        } elseif ($to == 3) {
+            if ($cp < 128) { rt_sb_put_byte($sb, $cp); }
+            elseif (!$ignore) {
+                if ($translit) { rt_sb_put_byte($sb, 63); }
+                else { rt_sb_put_byte($sb, 63); }
+            }
+        } elseif ($to == 4 || $to == 5) {
+            $be = ($to == 5) ? 1 : 0;
+            if ($cp < 65536) {
+                if ($be != 0) { rt_sb_put_byte($sb, ($cp >> 8) & 255); rt_sb_put_byte($sb, $cp & 255); }
+                else { rt_sb_put_byte($sb, $cp & 255); rt_sb_put_byte($sb, ($cp >> 8) & 255); }
+            } else {
+                $x = $cp - 65536;
+                $hi = 55296 + (($x >> 10) & 1023);
+                $lo = 56320 + ($x & 1023);
+                if ($be != 0) {
+                    rt_sb_put_byte($sb, ($hi >> 8) & 255); rt_sb_put_byte($sb, $hi & 255);
+                    rt_sb_put_byte($sb, ($lo >> 8) & 255); rt_sb_put_byte($sb, $lo & 255);
+                } else {
+                    rt_sb_put_byte($sb, $hi & 255); rt_sb_put_byte($sb, ($hi >> 8) & 255);
+                    rt_sb_put_byte($sb, $lo & 255); rt_sb_put_byte($sb, ($lo >> 8) & 255);
+                }
+            }
+        } elseif ($to == 6 || $to == 7) {
+            $be = ($to == 7) ? 1 : 0;
+            if ($be != 0) {
+                rt_sb_put_byte($sb, ($cp >> 24) & 255);
+                rt_sb_put_byte($sb, ($cp >> 16) & 255);
+                rt_sb_put_byte($sb, ($cp >> 8) & 255);
+                rt_sb_put_byte($sb, $cp & 255);
+            } else {
+                rt_sb_put_byte($sb, $cp & 255);
+                rt_sb_put_byte($sb, ($cp >> 8) & 255);
+                rt_sb_put_byte($sb, ($cp >> 16) & 255);
+                rt_sb_put_byte($sb, ($cp >> 24) & 255);
+            }
+        }
+        $j = $j + 1;
+    }
+    rt_free($cps);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return hp_pack_hv(HpTag::STR_T, $out);
+}
+
+fn ic_hex_val(int $c): int {
+    if ($c >= 48 && $c <= 57) { return $c - 48; }
+    if ($c >= 65 && $c <= 70) { return $c - 55; }
+    if ($c >= 97 && $c <= 102) { return $c - 87; }
+    return -1;
+}
+
+fn ic_mime_encode_word(int $field_name, int $val): int {
+    $b64 = hp_b64_encode_ptr(rt_str_data($val), rt_str_len($val));
+    $sb = rt_sb_new(rt_str_len($b64) + 64);
+    if ($field_name != 0 && rt_str_len($field_name) > 0) {
+        rt_sb_put_str($sb, $field_name);
+        rt_sb_put_lit($sb, ": ");
+    }
+    rt_sb_put_lit($sb, "=?UTF-8?B?");
+    rt_sb_put_str($sb, $b64);
+    rt_sb_put_lit($sb, "?=");
+    hp_val_rc_dec(HpTag::STR_T, $b64);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn ic_mime_decode(int $s): int {
+    $ptr = rt_str_data($s); $len = rt_str_len($s);
+    $sb = rt_sb_new($len + 16);
+    $i = 0;
+    while ($i < $len) {
+        if ($i + 4 < $len && m17_byte($ptr, $i) == 61 && m17_byte($ptr, $i + 1) == 63) {
+            $q1 = $i + 2;
+            while ($q1 < $len && m17_byte($ptr, $q1) != 63) { $q1 = $q1 + 1; }
+            if ($q1 + 2 < $len && m17_byte($ptr, $q1 + 2) == 63) {
+                $enc_ch = m17_lower_b(m17_byte($ptr, $q1 + 1));
+                $ds = $q1 + 3;
+                $de = $ds;
+                while ($de + 1 < $len && !(m17_byte($ptr, $de) == 63 && m17_byte($ptr, $de + 1) == 61)) {
+                    $de = $de + 1;
+                }
+                if ($de + 1 < $len) {
+                    $cs = rt_str_from_raw($ptr + $i + 2, $q1 - ($i + 2));
+                    $raw_data = 0;
+                    if ($enc_ch == 98) { // 'b'
+                        $b64s = rt_str_from_raw($ptr + $ds, $de - $ds);
+                        $dhv = hpbi_base64_decode(HpTag::STR_T, $b64s);
+                        hp_val_rc_dec(HpTag::STR_T, $b64s);
+                        $dt = 0; $dv = 0; unsafe { $dt = hval_tag($dhv); $dv = hval_val($dhv); }
+                        $raw_data = ($dt == HpTag::STR_T) ? $dv : rt_str_alloc(0);
+                    } else { // 'q'
+                        $qsb = rt_sb_new($de - $ds + 4);
+                        $k = $ds;
+                        while ($k < $de) {
+                            $c = m17_byte($ptr, $k);
+                            if ($c == 95) { rt_sb_put_byte($qsb, 32); $k = $k + 1; }
+                            elseif ($c == 61 && $k + 2 < $de) {
+                                $h1 = ic_hex_val(m17_byte($ptr, $k + 1));
+                                $h2 = ic_hex_val(m17_byte($ptr, $k + 2));
+                                if ($h1 >= 0 && $h2 >= 0) { rt_sb_put_byte($qsb, ($h1 << 4) | $h2); $k = $k + 3; }
+                                else { rt_sb_put_byte($qsb, $c); $k = $k + 1; }
+                            } else { rt_sb_put_byte($qsb, $c); $k = $k + 1; }
+                        }
+                        $raw_data = rt_sb_finish($qsb);
+                        rt_sb_free($qsb);
+                    }
+                    $utf8 = rt_str_from_lit("UTF-8");
+                    $chv = ic_convert_str($cs, $utf8, $raw_data);
+                    $cv = 0; unsafe { $cv = hval_val($chv); }
+                    rt_sb_put_str($sb, $cv);
+                    hp_val_rc_dec(HpTag::STR_T, $cv);
+                    hp_val_rc_dec(HpTag::STR_T, $utf8);
+                    hp_val_rc_dec(HpTag::STR_T, $raw_data);
+                    hp_val_rc_dec(HpTag::STR_T, $cs);
+                    $i = $de + 2;
+                    continue;
+                }
+            }
+        }
+        rt_sb_put_byte($sb, m17_byte($ptr, $i));
+        $i = $i + 1;
+    }
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn ic_mime_decode_headers(int $s): int {
+    $ptr = rt_str_data($s); $len = rt_str_len($s);
+    $res = hp_arr_new();
+    $ls = 0;
+    while ($ls < $len) {
+        $le = $ls;
+        while ($le < $len && m17_byte($ptr, $le) != 10 && m17_byte($ptr, $le) != 13) {
+            $le = $le + 1;
+        }
+        if ($le > $ls) {
+            $col = $ls;
+            while ($col < $le && m17_byte($ptr, $col) != 58) { $col = $col + 1; }
+            if ($col < $le) {
+                $ks = m17_trim_slice($ptr, $ls, $col);
+                $vs_raw = m17_trim_slice($ptr, $col + 1, $le);
+                $vs = ic_mime_decode($vs_raw);
+                hp_val_rc_dec(HpTag::STR_T, $vs_raw);
+                hp_arr_set_impl($res, HpTag::STR_T, $ks, HpTag::STR_T, $vs, 1);
+                hp_val_rc_dec(HpTag::STR_T, $ks);
+            }
+        }
+        $ls = $le;
+        while ($ls < $len && (m17_byte($ptr, $ls) == 10 || m17_byte($ptr, $ls) == 13)) { $ls = $ls + 1; }
+    }
+    return $res;
+}
+
+fn mb18_iconv_strrpos(int $hay, int $needle): int {
+    $hp = rt_str_data($hay); $hl = rt_str_len($hay);
+    $np = rt_str_data($needle); $nl = rt_str_len($needle);
+    if ($nl == 0) { return m17_mb_strlen_raw($hp, $hl); }
+    $last = -1;
+    $tmp = rt_alloc(8);
+    $i = 0; $ci = 0;
+    while ($i <= $hl - $nl) {
+        if (rt_memcmp($hp + $i, $np, $nl) == 0) { $last = $ci; }
+        $i = m17_utf8_next($hp, $hl, $i, $tmp);
+        $ci = $ci + 1;
+    }
+    rt_free($tmp);
+    return $last;
+}
+
+fn mb18_encode_numericentity(int $s, int $cmap): int {
+    $ptr = rt_str_data($s); $len = rt_str_len($s);
+    $clen = ($cmap != 0) ? hp_arr_get_len($cmap) : 0;
+    $sb = rt_sb_new($len * 2 + 8);
+    $tmp = rt_alloc(8);
+    $i = 0;
+    while ($i < $len) {
+        $i = m17_utf8_next($ptr, $len, $i, $tmp);
+        $cp = 0; unsafe { $cp = u64_at($tmp, 0); }
+        $done = 0;
+        $g = 0;
+        while ($g + 3 < $clen) {
+            $s0 = 0; $e0 = 0; $o0 = 0; $m0 = 0;
+            $vals = hp_arr_vals_ptr($cmap);
+            unsafe {
+                $s0 = u64_at($vals, $g * 2 + 1);
+                $e0 = u64_at($vals, ($g + 1) * 2 + 1);
+                $o0 = u64_at($vals, ($g + 2) * 2 + 1);
+                $m0 = u64_at($vals, ($g + 3) * 2 + 1);
+            }
+            if ($cp >= $s0 && $cp <= $e0) {
+                rt_sb_put_lit($sb, "&#");
+                rt_sb_put_int($sb, ($cp + $o0) & $m0);
+                rt_sb_put_byte($sb, 59);
+                $done = 1;
+                break;
+            }
+            $g = $g + 4;
+        }
+        if ($done == 0) { m17_utf8_encode_cp($sb, $cp); }
+    }
+    rt_free($tmp);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn mb18_decode_numericentity(int $s, int $cmap): int {
+    $ptr = rt_str_data($s); $len = rt_str_len($s);
+    $sb = rt_sb_new($len + 8);
+    $i = 0;
+    while ($i < $len) {
+        if (m17_byte($ptr, $i) == 38 && $i + 2 < $len && m17_byte($ptr, $i + 1) == 35) {
+            $j = $i + 2;
+            $is_hex = 0;
+            if ($j < $len && (m17_byte($ptr, $j) == 120 || m17_byte($ptr, $j) == 88)) {
+                $is_hex = 1; $j = $j + 1;
+            }
+            $val = 0; $digits = 0;
+            while ($j < $len && m17_byte($ptr, $j) != 59) {
+                $c = m17_byte($ptr, $j);
+                if ($is_hex != 0) {
+                    $hv = ic_hex_val($c);
+                    if ($hv < 0) { $digits = 0; break; }
+                    $val = $val * 16 + $hv;
+                } else {
+                    if (m17_is_digit($c) == 0) { $digits = 0; break; }
+                    $val = $val * 10 + ($c - 48);
+                }
+                $digits = $digits + 1; $j = $j + 1;
+            }
+            if ($digits > 0 && $j < $len && m17_byte($ptr, $j) == 59) {
+                m17_utf8_encode_cp($sb, $val);
+                $i = $j + 1;
+                continue;
+            }
+        }
+        rt_sb_put_byte($sb, m17_byte($ptr, $i));
+        $i = $i + 1;
+    }
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn mb18_convert_kana(int $s, int $opt): int {
+    $op = rt_str_data($opt); $ol = rt_str_len($opt);
+    $do_a = 0; $do_s = 0; $do_A = 0; $do_S = 0; $do_r = 0; $do_n = 0;
+    $k = 0;
+    while ($k < $ol) {
+        $c = m17_byte($op, $k);
+        if ($c == 97) { $do_a = 1; }
+        elseif ($c == 115) { $do_s = 1; }
+        elseif ($c == 65) { $do_A = 1; }
+        elseif ($c == 83) { $do_S = 1; }
+        elseif ($c == 114) { $do_r = 1; }
+        elseif ($c == 110) { $do_n = 1; }
+        $k = $k + 1;
+    }
+    $ptr = rt_str_data($s); $len = rt_str_len($s);
+    $sb = rt_sb_new($len + 8);
+    $tmp = rt_alloc(8);
+    $i = 0;
+    while ($i < $len) {
+        $i = m17_utf8_next($ptr, $len, $i, $tmp);
+        $cp = 0; unsafe { $cp = u64_at($tmp, 0); }
+        if ($do_a != 0 && $cp >= 65281 && $cp <= 65374) { $cp = $cp - 65248; }
+        if ($do_s != 0 && $cp == 12288) { $cp = 32; }
+        if ($do_A != 0 && $cp >= 33 && $cp <= 126) { $cp = $cp + 65248; }
+        if ($do_S != 0 && $cp == 32) { $cp = 12288; }
+        if ($do_r != 0 && (($cp >= 65313 && $cp <= 65338) || ($cp >= 65345 && $cp <= 65370))) { $cp = $cp - 65248; }
+        if ($do_n != 0 && $cp >= 65296 && $cp <= 65305) { $cp = $cp - 65248; }
+        m17_utf8_encode_cp($sb, $cp);
+    }
+    rt_free($tmp);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn mb18_strrichr(int $hay, int $needle): mixed {
+    $hl_s = m17_mb_case($hay, 0);
+    $nl_s = m17_mb_case($needle, 0);
+    $hp = rt_str_data($hay); $hl = rt_str_len($hay);
+    $lhp = rt_str_data($hl_s); $lhl = rt_str_len($hl_s);
+    $lnp = rt_str_data($nl_s); $lnl = rt_str_len($nl_s);
+    $last_cp_idx = -1;
+    $tmp = rt_alloc(8);
+    $i = 0; $ci = 0;
+    while ($lnl > 0 && $i <= $lhl - $lnl) {
+        if (rt_memcmp($lhp + $i, $lnp, $lnl) == 0) { $last_cp_idx = $ci; }
+        $i = m17_utf8_next($lhp, $lhl, $i, $tmp);
+        $ci = $ci + 1;
+    }
+    hp_val_rc_dec(HpTag::STR_T, $hl_s);
+    hp_val_rc_dec(HpTag::STR_T, $nl_s);
+    if ($last_cp_idx < 0) {
+        rt_free($tmp);
+        return hp_pack_hv(HpTag::BOOL_T, 0);
+    }
+    $j = 0; $cj = 0;
+    while ($j < $hl && $cj < $last_cp_idx) {
+        $j = m17_utf8_next($hp, $hl, $j, $tmp);
+        $cj = $cj + 1;
+    }
+    rt_free($tmp);
+    return hp_pack_hv(HpTag::STR_T, rt_str_from_raw($hp + $j, $hl - $j));
+}
+
+fn mb18_wrap_ereg_pat(int $pat, int $ci): int {
+    $pp = rt_str_data($pat); $pl = rt_str_len($pat);
+    $sb = rt_sb_new($pl + 8);
+    rt_sb_put_byte($sb, 47);
+    $i = 0;
+    while ($i < $pl) {
+        $c = m17_byte($pp, $i);
+        if ($c == 47) { rt_sb_put_byte($sb, 92); }
+        rt_sb_put_byte($sb, $c);
+        $i = $i + 1;
+    }
+    rt_sb_put_byte($sb, 47);
+    if ($ci != 0) { rt_sb_put_byte($sb, 105); }
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn mb18_preg_replace_cb_one(int $pat_str, int $cb_t, int $cb_v, int $subj_str, int $limit): int {
+    $prog = rx_compile($pat_str);
+    $sd = rt_str_data($subj_str); $sl = rt_str_len($subj_str);
+    if ($prog == 0) { return rt_str_from_raw($sd, $sl); }
+    $caps = rt_alloc(32 * 8);
+    $arg = rt_alloc(16);
+    $ng = rx_ngroups($prog);
+    $sb = rt_sb_new($sl + 32);
+    $off = 0; $done = 0;
+    while ($off <= $sl && ($limit < 0 || $done < $limit)) {
+        if (rx_search($prog, $sd, $sl, $off, $caps) == 0) { break; }
+        $ms = 0; $me = 0;
+        unsafe { $ms = u64_at($caps, 0); $me = u64_at($caps, 1); }
+        if ($ms > $off) { rt_sb_put_raw($sb, $sd + $off, $ms - $off); }
+        $matches = hp_arr_new();
+        $g = 0;
+        while ($g <= $ng) {
+            $gs = -1; $ge = -1;
+            unsafe { $gs = u64_at($caps, $g * 2); $ge = u64_at($caps, $g * 2 + 1); }
+            if ($gs >= 0 && $ge >= $gs) {
+                hp_arr_push_take($matches, HpTag::STR_T, rt_str_from_raw($sd + $gs, $ge - $gs));
+            } else {
+                hp_arr_push_take($matches, HpTag::STR_T, rt_str_alloc(0));
+            }
+            $g = $g + 1;
+        }
+        unsafe { u64_set($arg, 0, HpTag::ARR_T); u64_set($arg, 1, $matches); }
+        $rv = hp_call_value($cb_t, $cb_v, 1, $arg);
+        $rt = 0; $rvv = 0; unsafe { $rt = hval_tag($rv); $rvv = hval_val($rv); }
+        $rs = hp_val_to_str($rt, $rvv);
+        rt_sb_put_str($sb, $rs);
+        hp_val_rc_dec(HpTag::STR_T, $rs);
+        hp_val_rc_dec($rt, $rvv);
+        $done = $done + 1;
+        $off = ($me > $ms) ? $me : ($ms + 1);
+    }
+    if ($off < $sl) { rt_sb_put_raw($sb, $sd + $off, $sl - $off); }
+    rt_free($arg); rt_free($caps);
+    rx_prog_free($prog);
+    $res = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $res;
+}
