@@ -1,0 +1,201 @@
+// src/runtime/sha512.hphp — Pure-HolyPHP FIPS 180-4 SHA-512 & SHA-384.
+// Zero top-level globals (imported by src/runtime/hp_rt.hphp).
+
+fn sha512_shr(int $x, int $n): int {
+    if ($n <= 0) { return $x; }
+    if ($n >= 64) { return 0; }
+    $t = ($x >> 1) & 0x7FFFFFFFFFFFFFFF;
+    return $t >> ($n - 1);
+}
+
+fn sha512_rotr(int $x, int $n): int {
+    return sha512_shr($x, $n) | ($x << (64 - $n));
+}
+
+fn sha512_k_set(int $k, int $i, int $hi, int $lo): void {
+    $v = (($hi & 0xFFFFFFFF) << 32) | ($lo & 0xFFFFFFFF);
+    unsafe { u64_set($k, $i, $v); }
+}
+
+fn sha512_k_init(int $k): void {
+    sha512_k_set($k,  0, 0x428a2f98, 0xd728ae22); sha512_k_set($k,  1, 0x71374491, 0x23ef65cd);
+    sha512_k_set($k,  2, 0xb5c0fbcf, 0xec4d3b2f); sha512_k_set($k,  3, 0xe9b5dba5, 0x8189dbbc);
+    sha512_k_set($k,  4, 0x3956c25b, 0xf348b538); sha512_k_set($k,  5, 0x59f111f1, 0xb605d019);
+    sha512_k_set($k,  6, 0x923f82a4, 0xaf194f9b); sha512_k_set($k,  7, 0xab1c5ed5, 0xda6d8118);
+    sha512_k_set($k,  8, 0xd807aa98, 0xa3030242); sha512_k_set($k,  9, 0x12835b01, 0x45706fbe);
+    sha512_k_set($k, 10, 0x243185be, 0x4ee4b28c); sha512_k_set($k, 11, 0x550c7dc3, 0xd5ffb4e2);
+    sha512_k_set($k, 12, 0x72be5d74, 0xf27b896f); sha512_k_set($k, 13, 0x80deb1fe, 0x3b1696b1);
+    sha512_k_set($k, 14, 0x9bdc06a7, 0x25c71235); sha512_k_set($k, 15, 0xc19bf174, 0xcf692694);
+    sha512_k_set($k, 16, 0xe49b69c1, 0x9ef14ad2); sha512_k_set($k, 17, 0xefbe4786, 0x384f25e3);
+    sha512_k_set($k, 18, 0x0fc19dc6, 0x8b8cd5b5); sha512_k_set($k, 19, 0x240ca1cc, 0x77ac9c65);
+    sha512_k_set($k, 20, 0x2de92c6f, 0x592b0275); sha512_k_set($k, 21, 0x4a7484aa, 0x6ea6e483);
+    sha512_k_set($k, 22, 0x5cb0a9dc, 0xbd41fbd4); sha512_k_set($k, 23, 0x76f988da, 0x831153b5);
+    sha512_k_set($k, 24, 0x983e5152, 0xee66dfab); sha512_k_set($k, 25, 0xa831c66d, 0x2db43210);
+    sha512_k_set($k, 26, 0xb00327c8, 0x98fb213f); sha512_k_set($k, 27, 0xbf597fc7, 0xbeef0ee4);
+    sha512_k_set($k, 28, 0xc6e00bf3, 0x3da88fc2); sha512_k_set($k, 29, 0xd5a79147, 0x930aa725);
+    sha512_k_set($k, 30, 0x06ca6351, 0xe003826f); sha512_k_set($k, 31, 0x14292967, 0x0a0e6e70);
+    sha512_k_set($k, 32, 0x27b70a85, 0x46d22ffc); sha512_k_set($k, 33, 0x2e1b2138, 0x5c26c926);
+    sha512_k_set($k, 34, 0x4d2c6dfc, 0x5ac42aed); sha512_k_set($k, 35, 0x53380d13, 0x9d95b3df);
+    sha512_k_set($k, 36, 0x650a7354, 0x8baf63de); sha512_k_set($k, 37, 0x766a0abb, 0x3c77b2a8);
+    sha512_k_set($k, 38, 0x81c2c92e, 0x47edaee6); sha512_k_set($k, 39, 0x92722c85, 0x1482353b);
+    sha512_k_set($k, 40, 0xa2bfe8a1, 0x4cf10364); sha512_k_set($k, 41, 0xa81a664b, 0xbc423001);
+    sha512_k_set($k, 42, 0xc24b8b70, 0xd0f89791); sha512_k_set($k, 43, 0xc76c51a3, 0x0654be30);
+    sha512_k_set($k, 44, 0xd192e819, 0xd6ef5218); sha512_k_set($k, 45, 0xd6990624, 0x5565a910);
+    sha512_k_set($k, 46, 0xf40e3585, 0x5771202a); sha512_k_set($k, 47, 0x106aa070, 0x32bbd1b8);
+    sha512_k_set($k, 48, 0x19a4c116, 0xb8d2d0c8); sha512_k_set($k, 49, 0x1e376c08, 0x5141ab53);
+    sha512_k_set($k, 50, 0x2748774c, 0xdf8eeb99); sha512_k_set($k, 51, 0x34b0bcb5, 0xe19b48a8);
+    sha512_k_set($k, 52, 0x391c0cb3, 0xc5c95a63); sha512_k_set($k, 53, 0x4ed8aa4a, 0xe3418acb);
+    sha512_k_set($k, 54, 0x5b9cca4f, 0x7763e373); sha512_k_set($k, 55, 0x682e6ff3, 0xd6b2b8a3);
+    sha512_k_set($k, 56, 0x748f82ee, 0x5defb2fc); sha512_k_set($k, 57, 0x78a5636f, 0x43172f60);
+    sha512_k_set($k, 58, 0x84c87814, 0xa1f0ab72); sha512_k_set($k, 59, 0x8cc70208, 0x1a6439ec);
+    sha512_k_set($k, 60, 0x90befffa, 0x23631e28); sha512_k_set($k, 61, 0xa4506ceb, 0xde82bde9);
+    sha512_k_set($k, 62, 0xbef9a3f7, 0xb2c67915); sha512_k_set($k, 63, 0xc67178f2, 0xe372532b);
+    sha512_k_set($k, 64, 0xca273ece, 0xea26619c); sha512_k_set($k, 65, 0xd186b8c7, 0x21c0c207);
+    sha512_k_set($k, 66, 0xeada7dd6, 0xcde0eb1e); sha512_k_set($k, 67, 0xf57d4f7f, 0xee6ed178);
+    sha512_k_set($k, 68, 0x06f067aa, 0x72176fba); sha512_k_set($k, 69, 0x0a637dc5, 0xa2c898a6);
+    sha512_k_set($k, 70, 0x113f9804, 0xbef90dae); sha512_k_set($k, 71, 0x1b710b35, 0x131c471b);
+    sha512_k_set($k, 72, 0x28db77f5, 0x23047d84); sha512_k_set($k, 73, 0x32caab7b, 0x40c72493);
+    sha512_k_set($k, 74, 0x3c9ebe0a, 0x15c9bebc); sha512_k_set($k, 75, 0x431d67c4, 0x9c100d4c);
+    sha512_k_set($k, 76, 0x4cc5d4be, 0xcb3e42b6); sha512_k_set($k, 77, 0x597f299c, 0xfc657e2a);
+    sha512_k_set($k, 78, 0x5fcb6fab, 0x3ad6faec); sha512_k_set($k, 79, 0x6c44198c, 0x4a475817);
+}
+
+fn sha512_compress(int $st, int $blk, int $w, int $k): void {
+    $i = 0;
+    while ($i < 16) {
+        $v = 0;
+        $j = 0;
+        while ($j < 8) {
+            $b = 0;
+            unsafe { $b = u8_at($blk, $i * 8 + $j); }
+            $v = ($v << 8) | ($b & 255);
+            $j = $j + 1;
+        }
+        unsafe { u64_set($w, $i, $v); }
+        $i = $i + 1;
+    }
+    while ($i < 80) {
+        $w15 = 0; $w2 = 0; $w16 = 0; $w7 = 0;
+        unsafe {
+            $w15 = u64_at($w, $i - 15);
+            $w2  = u64_at($w, $i - 2);
+            $w16 = u64_at($w, $i - 16);
+            $w7  = u64_at($w, $i - 7);
+        }
+        $s0 = sha512_rotr($w15, 1) ^ sha512_rotr($w15, 8) ^ sha512_shr($w15, 7);
+        $s1 = sha512_rotr($w2, 19) ^ sha512_rotr($w2, 61) ^ sha512_shr($w2, 6);
+        unsafe { u64_set($w, $i, $w16 + $s0 + $w7 + $s1); }
+        $i = $i + 1;
+    }
+    $a = 0; $b = 0; $c = 0; $d = 0; $e = 0; $f = 0; $g = 0; $h = 0;
+    unsafe {
+        $a = u64_at($st, 0); $b = u64_at($st, 1); $c = u64_at($st, 2); $d = u64_at($st, 3);
+        $e = u64_at($st, 4); $f = u64_at($st, 5); $g = u64_at($st, 6); $h = u64_at($st, 7);
+    }
+    $r = 0;
+    while ($r < 80) {
+        $S1 = sha512_rotr($e, 14) ^ sha512_rotr($e, 18) ^ sha512_rotr($e, 41);
+        $ch = ($e & $f) ^ ((~$e) & $g);
+        $ki = 0; $wi = 0;
+        unsafe { $ki = u64_at($k, $r); $wi = u64_at($w, $r); }
+        $t1 = $h + $S1 + $ch + $ki + $wi;
+        $S0 = sha512_rotr($a, 28) ^ sha512_rotr($a, 34) ^ sha512_rotr($a, 39);
+        $maj = ($a & $b) ^ ($a & $c) ^ ($b & $c);
+        $t2 = $S0 + $maj;
+        $h = $g;
+        $g = $f;
+        $f = $e;
+        $e = $d + $t1;
+        $d = $c;
+        $c = $b;
+        $b = $a;
+        $a = $t1 + $t2;
+        $r = $r + 1;
+    }
+    unsafe {
+        u64_set($st, 0, u64_at($st, 0) + $a);
+        u64_set($st, 1, u64_at($st, 1) + $b);
+        u64_set($st, 2, u64_at($st, 2) + $c);
+        u64_set($st, 3, u64_at($st, 3) + $d);
+        u64_set($st, 4, u64_at($st, 4) + $e);
+        u64_set($st, 5, u64_at($st, 5) + $f);
+        u64_set($st, 6, u64_at($st, 6) + $g);
+        u64_set($st, 7, u64_at($st, 7) + $h);
+    }
+}
+
+fn sha512_digest(int $data, int $len, int $out, int $is384): void {
+    $st = rt_alloc(64);
+    $k = rt_alloc(640);
+    $w = rt_alloc(640);
+    $blk = rt_alloc(128);
+    if ($st == 0 || $k == 0 || $w == 0 || $blk == 0) {
+        if ($st != 0) { rt_free($st); }
+        if ($k != 0) { rt_free($k); }
+        if ($w != 0) { rt_free($w); }
+        if ($blk != 0) { rt_free($blk); }
+        return;
+    }
+    sha512_k_init($k);
+    if ($is384 != 0) {
+        sha512_k_set($st, 0, 0xcbbb9d5d, 0xc1059ed8);
+        sha512_k_set($st, 1, 0x629a292a, 0x367cd507);
+        sha512_k_set($st, 2, 0x9159015a, 0x3070dd17);
+        sha512_k_set($st, 3, 0x152fecd8, 0xf70e5939);
+        sha512_k_set($st, 4, 0x67332667, 0xffc00b31);
+        sha512_k_set($st, 5, 0x8eb44a87, 0x68581511);
+        sha512_k_set($st, 6, 0xdb0c2e0d, 0x64f98fa7);
+        sha512_k_set($st, 7, 0x47b5481d, 0xbefa4fa4);
+    } else {
+        sha512_k_set($st, 0, 0x6a09e667, 0xf3bcc908);
+        sha512_k_set($st, 1, 0xbb67ae85, 0x84caa73b);
+        sha512_k_set($st, 2, 0x3c6ef372, 0xfe94f82b);
+        sha512_k_set($st, 3, 0xa54ff53a, 0x5f1d36f1);
+        sha512_k_set($st, 4, 0x510e527f, 0xade682d1);
+        sha512_k_set($st, 5, 0x9b05688c, 0x2b3e6c1f);
+        sha512_k_set($st, 6, 0x1f83d9ab, 0xfb41bd6b);
+        sha512_k_set($st, 7, 0x5be0cd19, 0x137e2179);
+    }
+    $off = 0;
+    while ($off + 128 <= $len) {
+        sha512_compress($st, $data + $off, $w, $k);
+        $off = $off + 128;
+    }
+    $rem = $len - $off;
+    rt_memset($blk, 0, 128);
+    if ($rem > 0) {
+        rt_memcpy($blk, $data + $off, $rem);
+    }
+    unsafe { u8_set($blk, $rem, 128); }
+    if ($rem >= 112) {
+        sha512_compress($st, $blk, $w, $k);
+        rt_memset($blk, 0, 128);
+    }
+    $bit_lo = $len << 3;
+    $bit_hi = sha512_shr($len, 61);
+    $j = 0;
+    while ($j < 8) {
+        unsafe {
+            u8_set($blk, 112 + $j, sha512_shr($bit_hi, 56 - $j * 8) & 255);
+            u8_set($blk, 120 + $j, sha512_shr($bit_lo, 56 - $j * 8) & 255);
+        }
+        $j = $j + 1;
+    }
+    sha512_compress($st, $blk, $w, $k);
+    $nwords = ($is384 != 0) ? 6 : 8;
+    $i = 0;
+    while ($i < $nwords) {
+        $word = 0;
+        unsafe { $word = u64_at($st, $i); }
+        $b = 0;
+        while ($b < 8) {
+            unsafe { u8_set($out, $i * 8 + $b, sha512_shr($word, 56 - $b * 8) & 255); }
+            $b = $b + 1;
+        }
+        $i = $i + 1;
+    }
+    rt_free($st);
+    rt_free($k);
+    rt_free($w);
+    rt_free($blk);
+}

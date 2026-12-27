@@ -510,4 +510,10 @@ check_match "html_layout" "$root/tests/positive/html_layout.hphp"
 check_match "html_view_null_theme" "$root/tests/positive/html_view_null_theme.hphp"
 check_match "php_stdlib_config_mail" "$root/tests/positive/php_stdlib_config_mail.hphp"
 
+# Pure-rt Milestone 14: zero-libc self-hosted compiler support (iarr/sb/passthru),
+# clipboard (ide_editor), SHA-384/512 + filter + hash suite, LZ77/fixed-Huffman zlib + OB.
+check_match "ide_editor" "$root/tests/positive/ide_editor.hphp"
+check_match "php_stdlib_arrays_filter_hash" "$root/tests/positive/php_stdlib_arrays_filter_hash.hphp"
+check_match "php_stdlib_m2_zlib" "$root/tests/positive/php_stdlib_m2_zlib.hphp"
+
 echo "pure-rt tests passed"

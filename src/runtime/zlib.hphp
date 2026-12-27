@@ -305,22 +305,16 @@ fn z_decode_codes(int $br, int $ltbl, int $dtbl, int $sb, int $max_out): int {
 }
 
 fn z_uncompress(int $data, int $len, int $max_out): int {
-    if ($data == 0 || $len < 6) { return 0; }
-    $cmf = 0; $flg = 0;
-    unsafe {
-        $cmf = u8_at($data, 0);
-        $flg = u8_at($data, 1);
-    }
-    if (($cmf & 15) != 8) { return 0; }
-    if (($cmf >> 4) > 7) { return 0; }
-    if ((($cmf * 256 + $flg) % 31) != 0) { return 0; }
-    if (($flg & 32) != 0) { return 0; } // preset dict unsupported
+    return z_uncompress_raw($data, $len, $max_out, 0);
+}
 
+fn z_inflate_raw(int $data, int $len, int $max_out, int $out_consumed_ptr): int {
+    if ($data == 0 || $len < 0) { return 0; }
     $br = rt_alloc(40);
     if ($br == 0) { return 0; }
     unsafe {
-        u64_set($br, 0, $data + 2);
-        u64_set($br, 1, $len - 6);
+        u64_set($br, 0, $data);
+        u64_set($br, 1, $len);
         u64_set($br, 2, 0);
         u64_set($br, 3, 0);
         u64_set($br, 4, 0);
@@ -454,14 +448,333 @@ fn z_uncompress(int $data, int $len, int $max_out): int {
             $ok = 0;
         }
     }
+    $pos_end = 0;
+    $cnt_end = 0;
+    unsafe {
+        $pos_end = u64_at($br, 2);
+        $cnt_end = u64_at($br, 4);
+    }
     rt_free($br);
     if ($ok == 0) {
         rt_sb_free($sb);
         return 0;
     }
+    if ($out_consumed_ptr != 0) {
+        $consumed = $pos_end - ($cnt_end >> 3);
+        unsafe { u64_set($out_consumed_ptr, 0, $consumed); }
+    }
     $out = rt_sb_finish($sb);
     rt_sb_free($sb);
-    // Verify Adler-32 trailer (big-endian last 4 bytes)
+    return $out;
+}
+
+fn z_crc32(int $data, int $len): int {
+    $tbl = rt_alloc(1024);
+    if ($tbl == 0) { return 0; }
+    $n = 0;
+    while ($n < 256) {
+        $c = $n;
+        $k = 0;
+        while ($k < 8) {
+            if (($c & 1) != 0) {
+                $c = (($c >> 1) & 0x7FFFFFFF) ^ 0xEDB88320;
+            } else {
+                $c = ($c >> 1) & 0x7FFFFFFF;
+            }
+            $k = $k + 1;
+        }
+        unsafe { u32_set($tbl, $n, $c); }
+        $n = $n + 1;
+    }
+    $crc = 0xFFFFFFFF;
+    $i = 0;
+    while ($i < $len) {
+        $b = 0;
+        $t = 0;
+        unsafe {
+            $b = u8_at($data, $i);
+            $t = u32_at($tbl, ($crc ^ $b) & 255);
+        }
+        $crc = $t ^ (($crc >> 8) & 0xFFFFFF);
+        $i = $i + 1;
+    }
+    rt_free($tbl);
+    return ($crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+}
+
+// Bit writer struct (24 bytes): +0 sb, +8 bit_buf, +16 bit_cnt
+fn z_bw_put(int $bw, int $bits, int $nbits): void {
+    $sb = 0; $buf = 0; $cnt = 0;
+    unsafe {
+        $sb  = u64_at($bw, 0);
+        $buf = u64_at($bw, 1);
+        $cnt = u64_at($bw, 2);
+    }
+    $mask = (1 << $nbits) - 1;
+    $buf = $buf | (($bits & $mask) << $cnt);
+    $cnt = $cnt + $nbits;
+    while ($cnt >= 8) {
+        rt_sb_put_byte($sb, $buf & 255);
+        $buf = ($buf >> 8) & 0x00FFFFFFFFFFFFFF;
+        $cnt = $cnt - 8;
+    }
+    unsafe {
+        u64_set($bw, 1, $buf);
+        u64_set($bw, 2, $cnt);
+    }
+}
+
+fn z_bw_put_msb(int $bw, int $code, int $nbits): void {
+    $rev = 0;
+    $i = 0;
+    while ($i < $nbits) {
+        $rev = ($rev << 1) | (($code >> $i) & 1);
+        $i = $i + 1;
+    }
+    z_bw_put($bw, $rev, $nbits);
+}
+
+fn z_bw_flush(int $bw): void {
+    $sb = 0; $buf = 0; $cnt = 0;
+    unsafe {
+        $sb  = u64_at($bw, 0);
+        $buf = u64_at($bw, 1);
+        $cnt = u64_at($bw, 2);
+    }
+    if ($cnt > 0) {
+        rt_sb_put_byte($sb, $buf & 255);
+        unsafe {
+            u64_set($bw, 1, 0);
+            u64_set($bw, 2, 0);
+        }
+    }
+}
+
+fn z_emit_fixed_lit(int $bw, int $sym): void {
+    if ($sym <= 143) {
+        z_bw_put_msb($bw, 48 + $sym, 8);
+    } elseif ($sym <= 255) {
+        z_bw_put_msb($bw, 400 + ($sym - 144), 9);
+    } elseif ($sym <= 279) {
+        z_bw_put_msb($bw, $sym - 256, 7);
+    } else {
+        z_bw_put_msb($bw, 192 + ($sym - 280), 8);
+    }
+}
+
+fn z_emit_fixed_len(int $bw, int $mlen): void {
+    if ($mlen == 258) {
+        z_emit_fixed_lit($bw, 285);
+        return;
+    }
+    $sym = 257;
+    $base = 3;
+    $eb = 0;
+    while ($sym < 284) {
+        $eb = ($sym >= 265) ? (($sym - 261) >> 2) : 0;
+        $span = 1 << $eb;
+        if ($mlen < $base + $span) { break; }
+        $base = $base + $span;
+        $sym = $sym + 1;
+    }
+    $eb = ($sym >= 265) ? (($sym - 261) >> 2) : 0;
+    z_emit_fixed_lit($bw, $sym);
+    if ($eb > 0) {
+        z_bw_put($bw, $mlen - $base, $eb);
+    }
+}
+
+fn z_emit_fixed_dist(int $bw, int $dist): void {
+    $d = $dist - 1;
+    if ($d < 4) {
+        z_bw_put_msb($bw, $d, 5);
+        return;
+    }
+    $sym = 4;
+    $base = 4;
+    while ($sym < 29) {
+        $eb = ($sym - 2) >> 1;
+        $span = 1 << $eb;
+        if ($d < $base + $span) { break; }
+        $base = $base + $span;
+        $sym = $sym + 1;
+    }
+    $eb = ($sym - 2) >> 1;
+    z_bw_put_msb($bw, $sym, 5);
+    if ($eb > 0) {
+        z_bw_put($bw, $d - $base, $eb);
+    }
+}
+
+fn z_hash3(int $data, int $pos): int {
+    $b0 = 0; $b1 = 0; $b2 = 0;
+    unsafe {
+        $b0 = u8_at($data, $pos);
+        $b1 = u8_at($data, $pos + 1);
+        $b2 = u8_at($data, $pos + 2);
+    }
+    $h = ($b0 << 16) | ($b1 << 8) | $b2;
+    return (($h * 2654435761) >> 20) & 4095;
+}
+
+fn z_deflate_raw(int $data, int $len, int $level): int {
+    $sb = rt_sb_new($len + 32);
+    if ($level <= 0 || $len < 4) {
+        $off = 0;
+        if ($len == 0) {
+            rt_sb_put_byte($sb, 1);
+            rt_sb_put_byte($sb, 0); rt_sb_put_byte($sb, 0);
+            rt_sb_put_byte($sb, 255); rt_sb_put_byte($sb, 255);
+        } else {
+            while ($off < $len) {
+                $chunk = $len - $off;
+                if ($chunk > 65535) { $chunk = 65535; }
+                $bf = ($off + $chunk >= $len) ? 1 : 0;
+                $nc = $chunk ^ 65535;
+                rt_sb_put_byte($sb, $bf);
+                rt_sb_put_byte($sb, $chunk & 255);
+                rt_sb_put_byte($sb, ($chunk >> 8) & 255);
+                rt_sb_put_byte($sb, $nc & 255);
+                rt_sb_put_byte($sb, ($nc >> 8) & 255);
+                rt_sb_put_raw($sb, $data + $off, $chunk);
+                $off = $off + $chunk;
+            }
+        }
+        $out0 = rt_sb_finish($sb);
+        rt_sb_free($sb);
+        return $out0;
+    }
+    $bw = rt_calloc(24);
+    $head = rt_alloc(4096 * 8);
+    $prev = rt_alloc(($len + 1) * 8);
+    if ($bw == 0 || $head == 0 || $prev == 0) {
+        if ($bw != 0) { rt_free($bw); }
+        if ($head != 0) { rt_free($head); }
+        if ($prev != 0) { rt_free($prev); }
+        rt_sb_free($sb);
+        return 0;
+    }
+    unsafe { u64_set($bw, 0, $sb); }
+    $hi = 0;
+    while ($hi < 4096) { unsafe { u64_set($head, $hi, -1); } $hi = $hi + 1; }
+    $pi = 0;
+    while ($pi < $len) { unsafe { u64_set($prev, $pi, -1); } $pi = $pi + 1; }
+
+    // BFINAL = 1, BTYPE = 01 (fixed Huffman)
+    z_bw_put($bw, 1, 1);
+    z_bw_put($bw, 1, 2);
+
+    $pos = 0;
+    $max_chain = ($level >= 6) ? 32 : 8;
+    while ($pos < $len) {
+        $best_len = 0;
+        $best_dist = 0;
+        if ($pos + 3 <= $len) {
+            $h = z_hash3($data, $pos);
+            $cand = 0;
+            unsafe { $cand = u64_at($head, $h); }
+            unsafe {
+                u64_set($prev, $pos, $cand);
+                u64_set($head, $h, $pos);
+            }
+            $steps = 0;
+            $limit = $len - $pos;
+            if ($limit > 258) { $limit = 258; }
+            while ($cand >= 0 && $pos - $cand <= 32768 && $steps < $max_chain) {
+                $ml = 0;
+                while ($ml < $limit) {
+                    $c1 = 0; $c2 = 0;
+                    unsafe {
+                        $c1 = u8_at($data, $cand + $ml);
+                        $c2 = u8_at($data, $pos + $ml);
+                    }
+                    if ($c1 != $c2) { break; }
+                    $ml = $ml + 1;
+                }
+                if ($ml >= 3 && $ml > $best_len) {
+                    $best_len = $ml;
+                    $best_dist = $pos - $cand;
+                    if ($ml >= $limit) { break; }
+                }
+                unsafe { $cand = u64_at($prev, $cand); }
+                $steps = $steps + 1;
+            }
+        }
+        if ($best_len >= 3) {
+            z_emit_fixed_len($bw, $best_len);
+            z_emit_fixed_dist($bw, $best_dist);
+            $k = 1;
+            while ($k < $best_len && $pos + $k + 3 <= $len) {
+                $hk = z_hash3($data, $pos + $k);
+                $old = 0;
+                unsafe {
+                    $old = u64_at($head, $hk);
+                    u64_set($prev, $pos + $k, $old);
+                    u64_set($head, $hk, $pos + $k);
+                }
+                $k = $k + 1;
+            }
+            $pos = $pos + $best_len;
+        } else {
+            $lit = 0;
+            unsafe { $lit = u8_at($data, $pos); }
+            z_emit_fixed_lit($bw, $lit);
+            $pos = $pos + 1;
+        }
+    }
+    z_emit_fixed_lit($bw, 256); // end of block
+    z_bw_flush($bw);
+    rt_free($bw);
+    rt_free($head);
+    rt_free($prev);
+    $out = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $out;
+}
+
+fn z_compress_lvl(int $data, int $len, int $level): int {
+    $raw = z_deflate_raw($data, $len, $level);
+    if ($raw == 0) { return 0; }
+    $sb = rt_sb_new(rt_str_len($raw) + 8);
+    rt_sb_put_byte($sb, 120); // CMF=0x78
+    rt_sb_put_byte($sb, ($level <= 0) ? 1 : 156); // FLG=0x01 or 0x9c (both mod 31 == 0)
+    rt_sb_put_str($sb, $raw);
+    hp_val_rc_dec(HpTag::STR_T, $raw);
+    $ad = z_adler32($data, $len);
+    rt_sb_put_byte($sb, ($ad >> 24) & 255);
+    rt_sb_put_byte($sb, ($ad >> 16) & 255);
+    rt_sb_put_byte($sb, ($ad >> 8) & 255);
+    rt_sb_put_byte($sb, $ad & 255);
+    $res = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $res;
+}
+
+fn z_uncompress_raw(int $data, int $len, int $max_out, int $out_consumed_ptr): int {
+    if ($data == 0 || $len < 6) { return 0; }
+    $cmf = 0; $flg = 0;
+    unsafe {
+        $cmf = u8_at($data, 0);
+        $flg = u8_at($data, 1);
+    }
+    if (($cmf & 15) != 8) { return 0; }
+    if (($cmf >> 4) > 7) { return 0; }
+    if ((($cmf * 256 + $flg) % 31) != 0) { return 0; }
+    if (($flg & 32) != 0) { return 0; }
+    $cons_box = rt_calloc(8);
+    $out = z_inflate_raw($data + 2, $len - 6, $max_out, $cons_box);
+    if ($out == 0) {
+        if ($cons_box != 0) { rt_free($cons_box); }
+        return 0;
+    }
+    $c = 0;
+    if ($cons_box != 0) {
+        unsafe { $c = u64_at($cons_box, 0); }
+        rt_free($cons_box);
+    }
+    if ($out_consumed_ptr != 0) {
+        unsafe { u64_set($out_consumed_ptr, 0, $c + 6); }
+    }
     $a0 = 0; $a1 = 0; $a2 = 0; $a3 = 0;
     unsafe {
         $a0 = u8_at($data, $len - 4);
@@ -476,4 +789,106 @@ fn z_uncompress(int $data, int $len, int $max_out): int {
         return 0;
     }
     return $out;
+}
+
+fn z_gzip_encode(int $data, int $len, int $level): int {
+    $raw = z_deflate_raw($data, $len, $level);
+    if ($raw == 0) { return 0; }
+    $sb = rt_sb_new(rt_str_len($raw) + 20);
+    // RFC 1952 10-byte header
+    rt_sb_put_byte($sb, 31); rt_sb_put_byte($sb, 139); rt_sb_put_byte($sb, 8);
+    rt_sb_put_byte($sb, 0);
+    rt_sb_put_byte($sb, 0); rt_sb_put_byte($sb, 0); rt_sb_put_byte($sb, 0); rt_sb_put_byte($sb, 0);
+    rt_sb_put_byte($sb, 0); rt_sb_put_byte($sb, 3);
+    rt_sb_put_str($sb, $raw);
+    hp_val_rc_dec(HpTag::STR_T, $raw);
+    $crc = z_crc32($data, $len);
+    rt_sb_put_byte($sb, $crc & 255);
+    rt_sb_put_byte($sb, ($crc >> 8) & 255);
+    rt_sb_put_byte($sb, ($crc >> 16) & 255);
+    rt_sb_put_byte($sb, ($crc >> 24) & 255);
+    rt_sb_put_byte($sb, $len & 255);
+    rt_sb_put_byte($sb, ($len >> 8) & 255);
+    rt_sb_put_byte($sb, ($len >> 16) & 255);
+    rt_sb_put_byte($sb, ($len >> 24) & 255);
+    $res = rt_sb_finish($sb);
+    rt_sb_free($sb);
+    return $res;
+}
+
+fn z_gzip_decode(int $data, int $len, int $max_out, int $out_consumed_ptr): int {
+    if ($data == 0 || $len < 18) { return 0; }
+    $id1 = 0; $id2 = 0; $cm = 0; $flg = 0;
+    unsafe {
+        $id1 = u8_at($data, 0);
+        $id2 = u8_at($data, 1);
+        $cm  = u8_at($data, 2);
+        $flg = u8_at($data, 3);
+    }
+    if ($id1 != 31 || $id2 != 139 || $cm != 8) { return 0; }
+    $pos = 10;
+    if (($flg & 4) != 0) { // FEXTRA
+        if ($pos + 2 > $len) { return 0; }
+        $xl0 = 0; $xl1 = 0;
+        unsafe { $xl0 = u8_at($data, $pos); $xl1 = u8_at($data, $pos + 1); }
+        $pos = $pos + 2 + ($xl0 | ($xl1 << 8));
+    }
+    if (($flg & 8) != 0) { // FNAME
+        while ($pos < $len) {
+            $b = 0; unsafe { $b = u8_at($data, $pos); }
+            $pos = $pos + 1;
+            if ($b == 0) { break; }
+        }
+    }
+    if (($flg & 16) != 0) { // FCOMMENT
+        while ($pos < $len) {
+            $b = 0; unsafe { $b = u8_at($data, $pos); }
+            $pos = $pos + 1;
+            if ($b == 0) { break; }
+        }
+    }
+    if (($flg & 2) != 0) { $pos = $pos + 2; } // FHCRC
+    if ($pos + 8 > $len) { return 0; }
+    $cons_box = rt_calloc(8);
+    $out = z_inflate_raw($data + $pos, $len - $pos - 8, $max_out, $cons_box);
+    if ($out == 0) {
+        if ($cons_box != 0) { rt_free($cons_box); }
+        return 0;
+    }
+    $c = 0;
+    if ($cons_box != 0) {
+        unsafe { $c = u64_at($cons_box, 0); }
+        rt_free($cons_box);
+    }
+    if ($out_consumed_ptr != 0) {
+        unsafe { u64_set($out_consumed_ptr, 0, $pos + $c + 8); }
+    }
+    $c0 = 0; $c1 = 0; $c2 = 0; $c3 = 0;
+    unsafe {
+        $c0 = u8_at($data, $len - 8);
+        $c1 = u8_at($data, $len - 7);
+        $c2 = u8_at($data, $len - 6);
+        $c3 = u8_at($data, $len - 5);
+    }
+    $want_crc = ($c0 | ($c1 << 8) | ($c2 << 16) | ($c3 << 24)) & 0xFFFFFFFF;
+    $got_crc = z_crc32(rt_str_data($out), rt_str_len($out));
+    if ($want_crc != $got_crc) {
+        hp_val_rc_dec(HpTag::STR_T, $out);
+        return 0;
+    }
+    return $out;
+}
+
+fn z_auto_decode(int $data, int $len, int $max_out, int $out_consumed_ptr): int {
+    if ($len >= 2) {
+        $b0 = 0; $b1 = 0;
+        unsafe { $b0 = u8_at($data, 0); $b1 = u8_at($data, 1); }
+        if ($b0 == 31 && $b1 == 139) {
+            return z_gzip_decode($data, $len, $max_out, $out_consumed_ptr);
+        }
+        if (($b0 & 15) == 8 && ((($b0 * 256 + $b1) % 31) == 0)) {
+            return z_uncompress_raw($data, $len, $max_out, $out_consumed_ptr);
+        }
+    }
+    return z_inflate_raw($data, $len, $max_out, $out_consumed_ptr);
 }
