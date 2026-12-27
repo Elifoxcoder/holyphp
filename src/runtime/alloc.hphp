@@ -30,6 +30,9 @@
 import "./linux_x86_64.hphp";
 
 $g_rt_heap_state: int = 0;
+$g_rt_mt_enabled: int = 0;
+
+extern fn hp_atomic_xchg64(int $ptr, int $val): int;
 
 class RtHeap {
     public const int STATE_SIZE   = 4096;
@@ -40,6 +43,7 @@ class RtHeap {
     public const int SLOT_END     = 2;      // end of the current chunk
     public const int SLOT_MAPPED  = 3;      // bytes currently mapped by the heap
     public const int SLOT_LIVE    = 4;      // bytes (headers included) handed out
+    public const int SLOT_LOCK    = 5;      // 64-bit spinlock when MT is active
     public const int SLOT_CLASSES = 8;      // free-list heads, one slot per class
     public const int NCLASSES     = 134;    // classes 2..133 used
     public const int CHUNK        = 1048576;
@@ -80,6 +84,26 @@ fn rt_init(): int {
     $g_rt_heap_state = $r;
     rt_g_set(RtHeap::SLOT_MAGIC, RtHeap::MAGIC);
     return 0;
+}
+
+fn rt_enable_mt(): void {
+    global $g_rt_mt_enabled;
+    rt_init();
+    $g_rt_mt_enabled = 1;
+}
+
+fn rt_heap_lock(): void {
+    global $g_rt_mt_enabled, $g_rt_heap_state;
+    if ($g_rt_mt_enabled == 0 || $g_rt_heap_state == 0) { return; }
+    while (hp_atomic_xchg64($g_rt_heap_state + 40, 1) != 0) {
+        unsafe { asm("pause"); }
+    }
+}
+
+fn rt_heap_unlock(): void {
+    global $g_rt_mt_enabled, $g_rt_heap_state;
+    if ($g_rt_mt_enabled == 0 || $g_rt_heap_state == 0) { return; }
+    hp_atomic_xchg64($g_rt_heap_state + 40, 0);
 }
 
 fn rt_heap_mapped(): int {
@@ -201,8 +225,12 @@ fn rt_alloc(int $n): int {
     }
     $total = (($n + 31) >> 4) << 4;
     if ($total < 32) { $total = 32; }
+    rt_heap_lock();
+    $res = 0;
     if ($total > RtHeap::MMAP_MIN) {
-        return rt_alloc_direct($n);
+        $res = rt_alloc_direct($n);
+        rt_heap_unlock();
+        return $res;
     }
     $cls = rt_class_of($total);
     $size = rt_class_size($cls);
@@ -212,13 +240,16 @@ fn rt_alloc(int $n): int {
         $next = 0;
         unsafe { $next = u64_at($head, 2); }
         rt_g_set($slot, $next);
-        return rt_block_take($head, $size);
+        $res = rt_block_take($head, $size);
+        rt_heap_unlock();
+        return $res;
     }
     $blk = rt_carve($size);
-    if ($blk == 0) {
-        return 0;
+    if ($blk != 0) {
+        $res = rt_block_take($blk, $size);
     }
-    return rt_block_take($blk, $size);
+    rt_heap_unlock();
+    return $res;
 }
 
 // Allocate `n` zeroed bytes.
@@ -249,11 +280,13 @@ fn rt_free(int $p): int {
     $blk = $p - RtHeap::HDR;
     $w0 = 0;
     $w1 = 0;
+    rt_heap_lock();
     unsafe {
         $w0 = u64_at($blk, 0);
         $w1 = u64_at($blk, 1);
     }
     if ($w1 != RtHeap::COOKIE || ($w0 & 1) == 0) {
+        rt_heap_unlock();
         return -22;
     }
     $size = $w0 & ~15;
@@ -261,9 +294,11 @@ fn rt_free(int $p): int {
     if (($w0 & 2) != 0) {
         unsafe { u64_set($blk, 1, 0); }
         rt_g_set(RtHeap::SLOT_MAPPED, rt_g_get(RtHeap::SLOT_MAPPED) - $size);
+        rt_heap_unlock();
         return sys_munmap($blk, $size);
     }
     rt_free_push($blk, $size);
+    rt_heap_unlock();
     return 0;
 }
 

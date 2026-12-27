@@ -41,10 +41,20 @@ class LinuxSys {
     public const int EXECVE        = 59;
     public const int EXIT          = 60;
     public const int WAIT4         = 61;
+    public const int KILL          = 62;
     public const int FCNTL         = 72;
     public const int GETCWD        = 79;
     public const int CHDIR         = 80;
     public const int GETRLIMIT     = 97;
+    public const int GETUID        = 102;
+    public const int GETGID        = 104;
+    public const int GETEUID       = 107;
+    public const int GETEGID       = 108;
+    public const int GETPPID       = 110;
+    public const int ARCH_PRCTL    = 158;
+    public const int GETTID        = 186;
+    public const int FUTEX         = 202;
+    public const int SCHED_GETAFFINITY = 204;
     public const int GETDENTS64    = 217;
     public const int CLOCK_GETTIME = 228;
     public const int EXIT_GROUP    = 231;
@@ -109,6 +119,16 @@ class LinuxFlags {
     public const int STDIN                = 0;
     public const int STDOUT               = 1;
     public const int STDERR               = 2;
+    // threads / futex / signals / wait
+    public const int ARCH_SET_FS          = 0x1002;
+    public const int FUTEX_WAIT           = 0;
+    public const int FUTEX_WAKE           = 1;
+    public const int FUTEX_PRIVATE_FLAG   = 128;
+    public const int FUTEX_WAIT_PRIVATE   = 128;
+    public const int FUTEX_WAKE_PRIVATE   = 129;
+    public const int CLONE_THREAD_FLAGS   = 0x00390F00; // VM|FS|FILES|SIGHAND|THREAD|SETTLS|CHILD_CLEARTID|PARENT_SETTID
+    public const int SIGTERM              = 15;
+    public const int WNOHANG              = 1;
 }
 
 class LinuxErr {
@@ -378,4 +398,64 @@ fn sys_pipe2(int $fds, int $flags): int {
 fn sys_exit_group(int $code): int {
     unsafe { linux_syscall1(LinuxSys::EXIT_GROUP, $code); }
     return 0;
+}
+
+fn sys_getppid(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::GETPPID); }
+    return $r;
+}
+
+fn sys_getuid(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::GETUID); }
+    return $r;
+}
+
+fn sys_geteuid(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::GETEUID); }
+    return $r;
+}
+
+fn sys_getgid(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::GETGID); }
+    return $r;
+}
+
+fn sys_getegid(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::GETEGID); }
+    return $r;
+}
+
+fn sys_gettid(): int {
+    $r = 0;
+    unsafe { $r = linux_syscall0(LinuxSys::GETTID); }
+    return $r;
+}
+
+fn sys_kill(int $pid, int $sig): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::KILL, $pid, $sig); }
+    return $r;
+}
+
+fn sys_arch_prctl(int $code, int $addr): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::ARCH_PRCTL, $code, $addr); }
+    return $r;
+}
+
+fn sys_futex(int $uaddr, int $op, int $val, int $timeout, int $uaddr2, int $val3): int {
+    $r = 0;
+    unsafe { $r = linux_syscall6(LinuxSys::FUTEX, $uaddr, $op, $val, $timeout, $uaddr2, $val3); }
+    return $r;
+}
+
+fn sys_sched_getaffinity(int $pid, int $size, int $mask_ptr): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::SCHED_GETAFFINITY, $pid, $size, $mask_ptr); }
+    return $r;
 }

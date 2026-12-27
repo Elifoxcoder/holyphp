@@ -480,6 +480,7 @@ fn backend_compile_linux_bare_ex(IrModule $mod, array $extern_syms, string $entr
     $xmod = isel_module($mod, $opt_level);
     ra_allocate_module($xmod, $opt_level);
     $out = enc_module($xmod);
+    backend_maybe_add_thread_stubs($out);
     backend_add_linux_start_sym($out, $entry_sym);
     $ok = backend_bare_symbols_ok_ex($xmod, $out, $extern_syms, $entry_sym);
     if ($ok) { $ok = elf_write_object($xmod, $out, $obj_path); }
@@ -557,11 +558,114 @@ fn backend_maybe_add_setjmp_stubs(EncTextOut $out): void {
     array_push($out->func_syms, $lj_sym);
 }
 
+fn backend_emit_stub_bytes(EncTextOut $out, string $name, array $bytes): void {
+    $out->code->align_to(16);
+    $start = $out->code->len();
+    for ($i = 0; $i < count($bytes); $i++) {
+        $out->code->put_u8($bytes[$i]);
+    }
+    $sym = new EncFuncSym();
+    $sym->name = $name;
+    $sym->offset = $start;
+    $sym->size = $out->code->len() - $start;
+    $sym->is_exported = true;
+    array_push($out->func_syms, $sym);
+}
+
+fn backend_stub_needed(EncTextOut $out, string $name): bool {
+    $nrel = count($out->relocs);
+    $need = false;
+    for ($i = 0; $i < $nrel; $i++) {
+        if ($out->relocs[$i]->sym === $name) {
+            $need = true;
+            break;
+        }
+    }
+    if (!$need) { return false; }
+    $nsym = count($out->func_syms);
+    for ($i = 0; $i < $nsym; $i++) {
+        if ($out->func_syms[$i]->name === $name) { return false; }
+    }
+    return true;
+}
+
+fn backend_maybe_add_thread_stubs(EncTextOut $out): void {
+    if (backend_stub_needed($out, "hp_atomic_xchg64")) {
+        backend_emit_stub_bytes($out, "hp_atomic_xchg64", [
+            72, 137, 240,       // mov %rsi, %rax
+            72, 135, 7,         // xchg %rax, (%rdi)
+            195                 // ret
+        ]);
+    }
+    if (backend_stub_needed($out, "hp_atomic_xadd64")) {
+        backend_emit_stub_bytes($out, "hp_atomic_xadd64", [
+            72, 137, 240,       // mov %rsi, %rax
+            240, 72, 15, 193, 7,// lock xadd %rax, (%rdi)
+            195                 // ret
+        ]);
+    }
+    if (backend_stub_needed($out, "hp_atomic_xadd32")) {
+        backend_emit_stub_bytes($out, "hp_atomic_xadd32", [
+            137, 240,           // mov %esi, %eax
+            240, 15, 193, 7,    // lock xadd %eax, (%rdi)
+            195                 // ret
+        ]);
+    }
+    if (backend_stub_needed($out, "hp_atomic_cas64")) {
+        backend_emit_stub_bytes($out, "hp_atomic_cas64", [
+            72, 137, 240,           // mov %rsi, %rax
+            240, 72, 15, 177, 23,   // lock cmpxchg %rdx, (%rdi)
+            15, 148, 192,           // sete %al
+            72, 15, 182, 192,       // movzbq %al, %rax
+            195                     // ret
+        ]);
+    }
+    if (backend_stub_needed($out, "hp_tls_self")) {
+        backend_emit_stub_bytes($out, "hp_tls_self", [
+            100, 72, 139, 4, 37, 0, 0, 0, 0, // mov %fs:0, %rax
+            195                              // ret
+        ]);
+    }
+    if (backend_stub_needed($out, "hp_clone_thread")) {
+        $out->code->align_to(16);
+        $start = $out->code->len();
+        $prefix = [
+            73, 137, 202,           // mov %rcx, %r10
+            184, 56, 0, 0, 0,       // mov $56, %eax (SYS_clone)
+            15, 5,                  // syscall
+            72, 133, 192,           // test %rax, %rax
+            117, 27,                // jnz +27 (.parent)
+            49, 237,                // xor %rbp, %rbp
+            72, 139, 60, 36,        // mov (%rsp), %rdi
+            72, 131, 196, 16,       // add $16, %rsp
+            232                     // call rel32
+        ];
+        for ($i = 0; $i < count($prefix); $i++) { $out->code->put_u8($prefix[$i]); }
+        enc_add_reloc($out->relocs, $out->code->len(), "hp_thr_trampoline", x86_rel_plt32(), -4);
+        $out->code->put_u32_le(0);
+        $suffix = [
+            72, 137, 199,           // mov %rax, %rdi
+            184, 60, 0, 0, 0,       // mov $60, %eax (SYS_exit)
+            15, 5,                  // syscall
+            15, 11,                 // ud2
+            195                     // .parent: ret
+        ];
+        for ($i = 0; $i < count($suffix); $i++) { $out->code->put_u8($suffix[$i]); }
+        $sym = new EncFuncSym();
+        $sym->name = "hp_clone_thread";
+        $sym->offset = $start;
+        $sym->size = $out->code->len() - $start;
+        $sym->is_exported = true;
+        array_push($out->func_syms, $sym);
+    }
+}
+
 fn backend_compile_freestanding_obj(IrModule $mod, array $extern_syms, string $obj_path, int $opt_level): bool {
     $xmod = isel_module($mod, $opt_level);
     ra_allocate_module($xmod, $opt_level);
     $out = enc_module($xmod);
     backend_maybe_add_setjmp_stubs($out);
+    backend_maybe_add_thread_stubs($out);
     $ok = backend_bare_symbols_ok_ex($xmod, $out, $extern_syms, "");
     if ($ok) { $ok = elf_write_object($xmod, $out, $obj_path); }
     $out->code->dispose();

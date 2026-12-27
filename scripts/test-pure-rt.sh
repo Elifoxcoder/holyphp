@@ -495,4 +495,19 @@ check_match "lib_http" "$root/tests/positive/lib_http.hphp"
 check_match "modern8" "$root/tests/positive/modern8.hphp"
 TZ=UTC check_match "modules" "$root/tests/positive/modules.hphp"
 
+# Pure-rt Milestone 13: genuine zero-libc multithreading (clone/futex/atomics/TLS),
+# challenge_runtime helpers, headless UI/HTML canvas & CSS, POSIX/pkg_config/proc/mail.
+check_match "ownership_misc_threads" "$root/tests/positive/ownership_misc_threads.hphp"
+check_match "thread_capture_move_array" "$root/tests/positive/thread_capture_move_array.hphp"
+check_match "thread_indirect_callback" "$root/tests/positive/thread_indirect_callback.hphp"
+check_match "thread_capture_sync" "$root/tests/positive/thread_capture_sync.hphp"
+check_match "thread_channel_wrapper_move" "$root/tests/positive/thread_channel_wrapper_move.hphp"
+check_match "thread_parallel_map" "$root/tests/positive/thread_parallel_map.hphp"
+check_match "challenge_runtime" "$root/tests/positive/challenge_runtime.hphp"
+check_match "ui_css_cursor" "$root/tests/positive/ui_css_cursor.hphp"
+check_match "html_css" "$root/tests/positive/html_css.hphp"
+check_match "html_layout" "$root/tests/positive/html_layout.hphp"
+check_match "html_view_null_theme" "$root/tests/positive/html_view_null_theme.hphp"
+check_match "php_stdlib_config_mail" "$root/tests/positive/php_stdlib_config_mail.hphp"
+
 echo "pure-rt tests passed"
