@@ -9,7 +9,7 @@
 # Checks:
 #   1. versions     every place in scripts/set-version.sh agrees
 #   2. vps host     no server address outside scripts/vps.env
-#   3. builtin docs every builtin in src/hphpc/builtins.c has a description in
+#   3. builtin docs every builtin in src/hphp/frontend/builtins.hphp has a description in
 #                   scripts/builtin-docs.js and an entry in scripts/builtin-examples.js
 #   3b. unsafe      every *_ptr/*_fast builtin carries the unsafe flag, and every
 #                   unsafe builtin's description says so
@@ -37,7 +37,7 @@ if out=$(bash scripts/set-version.sh --check 2>&1); then
   VERSION=$(echo "$out" | awk '{print $NF}')
 else
   bad "versions disagree"; echo "$out" | sed 's/^/        /'
-  VERSION=$(sed -n 's/^#define HPHP_VERSION "\(.*\)"$/\1/p' src/hphpc/main.c)
+  VERSION=$(sed -n '/^fn cli_version()/,/^}/s/^[[:space:]]*return "\(.*\)";/\1/p' src/hphp/driver/cli.hphp)
 fi
 
 # 2. vps host: an IPv4 after user@ anywhere but vps.env is a stale copy
@@ -51,8 +51,8 @@ else bad "server address hard-coded outside scripts/vps.env:"; echo "$hits" | se
 if command -v node >/dev/null 2>&1; then
   missing=$(node -e '
     const fs = require("fs");
-    const src = fs.readFileSync("src/hphpc/builtins.c", "utf8");
-    const re = /add\(\s*"([^"]+)"\s*,\s*(B_[A-Z0-9_]+)/g;
+    const src = fs.readFileSync("src/hphp/frontend/builtins.hphp", "utf8");
+    const re = /bi_add\(\s*\$r\s*,\s*"([^"]+)"\s*,\s*BI_[A-Z0-9_]+/g;
     const docs = require("./scripts/builtin-docs.js");
     const ex = require("./scripts/builtin-examples.js");
     const todoFile = "scripts/builtin-examples-todo.txt";
@@ -85,15 +85,15 @@ fi
 if command -v node >/dev/null 2>&1; then
   unsafe_out=$(node -e '
     const fs = require("fs");
-    const src = fs.readFileSync("src/hphpc/builtins.c", "utf8");
-    const re = /add\(\s*"([^"]+)"\s*,\s*(B_[A-Z0-9_]+)\s*,\s*[^,]+,\s*(true|false)/g;
+    const src = fs.readFileSync("src/hphp/frontend/builtins.hphp", "utf8");
+    const re = /bi_add\(\s*\$r\s*,\s*"([^"]+)"\s*,\s*BI_[A-Z0-9_]+(?:\(\))?\s*,\s*[^,]+,\s*(true|false)/g;
     const docs = require("./scripts/builtin-docs.js");
     const unsafe = new Set();
     let m, n = 0;
     while ((m = re.exec(src))) {
       n++;
-      if (m[3] === "true") unsafe.add(m[1]);
-      if (/_(ptr|fast)$/.test(m[1]) && m[3] !== "true") console.log("not marked unsafe: " + m[1]);
+      if (m[2] === "true") unsafe.add(m[1]);
+      if (/_(ptr|fast)$/.test(m[1]) && m[2] !== "true") console.log("not marked unsafe: " + m[1]);
     }
     if (n < 50) console.log("REGEX: only " + n + " builtins scanned");
     for (const name of unsafe) {

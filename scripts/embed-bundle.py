@@ -314,27 +314,15 @@ def build_payload(
     all_libs: bool = False,
     include_docs: bool = True,
     pure_rt_obj: Path | None = None,
-    pure_only: bool = False,
+    pure_only: bool = True,
 ) -> tuple[bytes, int, int, int]:
     entries: list[tuple[int, str, bytes]] = []
 
-    # 1. Runtime objects: bundle pure-rt object when available + legacy C archives unless pure_only
+    # 1. Pure-HolyPHP runtime object (zero C11, zero libc / zero msvcrt)
     has_pure = pure_rt_obj is not None and pure_rt_obj.is_file()
-    if has_pure:
-        entries.append((KIND_RT, pure_rt_obj.name, pure_rt_obj.read_bytes()))
-    if not pure_only:
-        all_c_present = all((rt_dir / name).is_file() for name in REQUIRED_RT_ARCHIVES)
-        if all_c_present:
-            for name in sorted(REQUIRED_RT_ARCHIVES):
-                p = rt_dir / name
-                entries.append((KIND_RT, name, p.read_bytes()))
-        elif not has_pure:
-            for name in sorted(REQUIRED_RT_ARCHIVES):
-                p = rt_dir / name
-                if not p.is_file():
-                    raise FileNotFoundError(f"missing runtime archive: {p}")
-    elif not has_pure:
+    if not has_pure:
         raise FileNotFoundError(f"missing pure runtime object: {pure_rt_obj}")
+    entries.append((KIND_RT, pure_rt_obj.name, pure_rt_obj.read_bytes()))
     rt_count = len(entries)
 
     # 2. Standard library .hphp files (lean CORE_LIBS closure by default, or --all-libs)

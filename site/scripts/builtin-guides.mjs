@@ -1154,8 +1154,8 @@ export const BUILTIN_GUIDES = {
     examples: [
       {
         title: 'Encoding an associative map',
-        code: `<?php\n$data = ["name" => "HolyPHP", "version" => "2.5.0", "ok" => true];\necho json_encode($data);`,
-        output: '{"name":"HolyPHP","version":"2.5.0","ok":true}',
+        code: `<?php\n$data = ["name" => "HolyPHP", "version" => "3.0.0", "ok" => true];\necho json_encode($data);`,
+        output: '{"name":"HolyPHP","version":"3.0.0","ok":true}',
         runnable: true,
       },
       {
@@ -1278,7 +1278,7 @@ export const BUILTIN_GUIDES = {
     examples: [
       {
         title: 'Capturing a version number',
-        code: `<?php\n$m = [];\nif (preg_match("/v([0-9]+\\.[0-9]+)/", "HolyPHP v2.5.0", $m) === 1) {\n    echo $m[1];\n}`,
+        code: `<?php\n$m = [];\nif (preg_match("/v([0-9]+\\.[0-9]+)/", "HolyPHP v3.0.0", $m) === 1) {\n    echo $m[1];\n}`,
         output: '2.5',
         runnable: true,
       },

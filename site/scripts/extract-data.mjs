@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Deep documentation data extractor for HolyPHP 2.5.0 (hphp.ch).
+ * Deep documentation data extractor for HolyPHP 3.0.0 (hphp.ch).
  * Reads ONLY raw repository sources + curated guides:
  *   - packages/extension/hphp/data/builtins.json (595 builtins)
  *   - site/scripts/builtin-guides.mjs (curated deep docs for everyday builtins)

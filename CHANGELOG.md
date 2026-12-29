@@ -9,6 +9,24 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 3.0.0 — 2026-12-29
+
+- **Built-in Native Linkers (Zero External `ld`, Zero `binutils`, Zero MinGW):**
+  - Added the built-in static W^X **ELF64 x86-64 linker** (`src/hphp/backend/elf_link.hphp`) for Linux executables (no GNU `ld`, no `binutils`, no `libc6-dev` required).
+  - Added the built-in **PE32+ x86-64 linker** (`src/hphp/backend/pe_link.hphp`) for Windows executables (no MinGW, no GCC, no external linker required).
+- **Pure-HolyPHP Zero-C11 Runtimes on Linux & Windows:**
+  - Pure-HolyPHP zero-C11 / zero-`libc` Linux runtime (`src/runtime/linux_x86_64.hphp`, `src/runtime/hp_rt.hphp`) is the sole runtime on Linux.
+  - Pure-HolyPHP zero-C11 / zero-`msvcrt` Windows x86-64 runtime (`src/runtime/win64_x86_64.hphp`) is the sole runtime on Windows, importing strictly `KERNEL32.dll`, `ADVAPI32.dll`, and `WS2_32.dll`.
+  - Both Linux (3-stage) and Windows (2-stage under Wine) achieve bit-for-bit deterministic self-hosting fixed points.
+- **Complete Removal of Legacy C11 Compiler & Runtime:**
+  - Deleted `src/hphpc/`, `third_party/`, `src/hp_btree.c`, `build-runtime*.sh`, `build-asan.sh`, `genembed.c`, and `genext.js` — zero `.c`/`.h` files remain under `src/`.
+  - Removed `--c-rt` / `--legacy-c-rt` (now exits with a clear removal message), `HPHP_C_RT`, `HPHP_RT_DIR`, `HPHP_LD`, and `--asan` from `tests/run.sh`.
+- **Native `chmod` Syscall & `round()` Precision Fix:**
+  - Replaced the `/bin/chmod` subprocess in `cache_chmod_exec()` with the native `chmod` syscall (`hpbi_chmod` / `LinuxSys::CHMOD = 90`).
+  - Fixed `hpbi_round()` IEEE-754 decimal halfway rounding (e.g. `round(2.345, 2) === 2.35`) and sign preservation for negative values.
+- **Full Stock PHP Standard Library Parity (Milestones 1–4) & Layered Config:**
+  - Includes all Milestones 1–4 standard library additions (procedural stock PHP parity across all 27 loaded extensions) and the layered YAML package config system (`hphp config init|path`, bundled `mail` core library).
+
 - **Native Freestanding & Pure-HolyPHP Runtime:**
   - The self-hosted compiler can build restricted Linux x86-64 programs with `build --freestanding` without linking the C runtime or libc, including `linux_syscall0..6`, `str_data_ptr`, bare-metal MMIO/port/CPU ops, `#[packed]` structs, and a pure-HolyPHP runtime foundation under `src/runtime/`.
   - The C freestanding backend checks supported integer `//@ in` and `//@ out` contracts and rejects unproved obligations.

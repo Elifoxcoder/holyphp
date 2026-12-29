@@ -1,0 +1,692 @@
+<?php
+/* backend/pe_link.hphp — Built-in PE32+ x86-64 linker (zero mingw32-ld, zero binutils).
+ *
+ * Prefix: pel_
+ * Links one or more COFF64 object files emitted by coff64.hphp into a
+ * deterministic PE32+ x86-64 executable importing ONLY Win32 system DLLs
+ * (ADVAPI32.dll, KERNEL32.dll, WS2_32.dll) with zero C runtime / zero msvcrt.
+ */
+
+class PeLinkObj {
+    public string $path;
+    public string $raw;
+    public int $text_sec;
+    public int $text_off;
+    public int $text_sz;
+    public int $text_base;
+    public int $text_rel_off;
+    public int $text_rel_cnt;
+    public int $rdata_sec;
+    public int $rdata_off;
+    public int $rdata_sz;
+    public int $rdata_base;
+    public int $data_sec;
+    public int $data_off;
+    public int $data_sz;
+    public int $data_base;
+    public int $data_rel_off;
+    public int $data_rel_cnt;
+    public int $bss_sec;
+    public int $bss_sz;
+    public int $bss_base;
+    public int $symtab_off;
+    public int $nsyms;
+    public int $strtab_off;
+    public IntVec $sym_kind;   /* 0=undef/other, 1=.text, 2=.rdata, 3=.data, 4=.bss, 5=abs */
+    public IntVec $sym_off;    /* merged section-relative offset */
+}
+
+class PeLinkState {
+    public [PeLinkObj] $objs;
+    public ByteBuf $text;
+    public ByteBuf $rdata;
+    public ByteBuf $data;
+    public int $bss_sz;
+    public array $global_kind;
+    public array $global_off;
+    public array $import_thunk_off;
+    public [string] $imp_advapi;
+    public [string] $imp_kernel;
+    public [string] $imp_ws2;
+    public IntVec $reloc_rvas;
+    public int $text_rva;
+    public int $rdata_rva;
+    public int $data_rva;
+    public int $bss_rva;
+    public int $idata_rva;
+    public int $reloc_rva;
+}
+
+fn pel_u16(string $s, int $off): int {
+    return str_u8_at($s, $off) | (str_u8_at($s, $off + 1) << 8);
+}
+
+fn pel_u32(string $s, int $off): int {
+    return str_u8_at($s, $off)
+        | (str_u8_at($s, $off + 1) << 8)
+        | (str_u8_at($s, $off + 2) << 16)
+        | (str_u8_at($s, $off + 3) << 24);
+}
+
+fn pel_i32(string $s, int $off): int {
+    $v = pel_u32($s, $off);
+    if (($v & 2147483648) != 0) {
+        return $v - 4294967296;
+    }
+    return $v;
+}
+
+fn pel_u64(string $s, int $off): int {
+    $lo = pel_u32($s, $off);
+    $hi = pel_u32($s, $off + 4);
+    return ($lo & 4294967295) | ($hi << 32);
+}
+
+fn pel_align_up(int $val, int $align): int {
+    if ($align <= 1) { return $val; }
+    $rem = $val % $align;
+    if ($rem == 0) { return $val; }
+    return $val + ($align - $rem);
+}
+
+fn pel_cstr_fixed(string $s, int $off, int $max_len): string {
+    $end = $off;
+    $lim = $off + $max_len;
+    while ($end < $lim && str_u8_at($s, $end) != 0) {
+        $end = $end + 1;
+    }
+    return substr($s, $off, $end - $off);
+}
+
+fn pel_cstr(string $s, int $off): string {
+    $n = strlen($s);
+    if ($off < 0 || $off >= $n) { return ""; }
+    $end = $off;
+    while ($end < $n && str_u8_at($s, $end) != 0) {
+        $end = $end + 1;
+    }
+    return substr($s, $off, $end - $off);
+}
+
+fn pel_sym_name(PeLinkObj $obj, int $ep): string {
+    $raw = $obj->raw;
+    if (pel_u32($raw, $ep) == 0) {
+        $soff = pel_u32($raw, $ep + 4);
+        return pel_cstr($raw, $obj->strtab_off + $soff);
+    }
+    return pel_cstr_fixed($raw, $ep, 8);
+}
+
+fn pel_dll_for_sym(string $sym): string {
+    if ($sym === "SystemFunction036") { return "ADVAPI32.dll"; }
+    if ($sym === "WSAStartup" || $sym === "WSAGetLastError" || $sym === "WSAPoll" ||
+        $sym === "socket" || $sym === "connect" || $sym === "bind" || $sym === "listen" ||
+        $sym === "accept" || $sym === "send" || $sym === "recv" || $sym === "sendto" ||
+        $sym === "recvfrom" || $sym === "closesocket" || $sym === "shutdown" ||
+        $sym === "setsockopt" || $sym === "ioctlsocket" || $sym === "getpeername" ||
+        $sym === "getsockname") {
+        return "WS2_32.dll";
+    }
+    if ($sym === "ExitProcess" || $sym === "GetLastError" || $sym === "VirtualAlloc" ||
+        $sym === "VirtualFree" || $sym === "GetStdHandle" || $sym === "CreateFileA" ||
+        $sym === "ReadFile" || $sym === "WriteFile" || $sym === "CloseHandle" ||
+        $sym === "SetFilePointerEx" || $sym === "GetFileSizeEx" ||
+        $sym === "GetFileInformationByHandle" || $sym === "GetFileAttributesA" ||
+        $sym === "DeleteFileA" || $sym === "RemoveDirectoryA" || $sym === "MoveFileExA" ||
+        $sym === "CreateDirectoryA" || $sym === "GetCurrentDirectoryA" ||
+        $sym === "SetCurrentDirectoryA" || $sym === "GetFullPathNameA" ||
+        $sym === "GetModuleFileNameA" || $sym === "GetTempPathA" ||
+        $sym === "FindFirstFileA" || $sym === "FindNextFileA" || $sym === "FindClose" ||
+        $sym === "FlushFileBuffers" || $sym === "LockFileEx" || $sym === "UnlockFileEx" ||
+        $sym === "GetDiskFreeSpaceExA" || $sym === "GetCommandLineA" ||
+        $sym === "GetEnvironmentStringsA" || $sym === "FreeEnvironmentStringsA" ||
+        $sym === "GetCurrentProcessId" || $sym === "GetCurrentThreadId" ||
+        $sym === "GetCurrentProcess" || $sym === "GetProcessTimes" ||
+        $sym === "GetSystemTimeAsFileTime" || $sym === "QueryPerformanceCounter" ||
+        $sym === "QueryPerformanceFrequency" || $sym === "Sleep" || $sym === "SwitchToThread" ||
+        $sym === "GetSystemInfo" || $sym === "CreatePipe" || $sym === "SetHandleInformation" ||
+        $sym === "PeekNamedPipe" || $sym === "CreateProcessA" || $sym === "WaitForSingleObject" ||
+        $sym === "GetExitCodeProcess" || $sym === "TerminateProcess" ||
+        $sym === "CreateThread" || $sym === "TlsAlloc" || $sym === "TlsGetValue" ||
+        $sym === "TlsSetValue") {
+        return "KERNEL32.dll";
+    }
+    return "";
+}
+
+fn pel_new_obj(string $path, string $raw): PeLinkObj {
+    $o = new PeLinkObj();
+    $o->path = $path; $o->raw = $raw;
+    $o->text_sec = 0; $o->text_off = 0; $o->text_sz = 0; $o->text_base = 0;
+    $o->text_rel_off = 0; $o->text_rel_cnt = 0;
+    $o->rdata_sec = 0; $o->rdata_off = 0; $o->rdata_sz = 0; $o->rdata_base = 0;
+    $o->data_sec = 0; $o->data_off = 0; $o->data_sz = 0; $o->data_base = 0;
+    $o->data_rel_off = 0; $o->data_rel_cnt = 0;
+    $o->bss_sec = 0; $o->bss_sz = 0; $o->bss_base = 0;
+    $o->symtab_off = 0; $o->nsyms = 0; $o->strtab_off = 0;
+    $o->sym_kind = new IntVec(64);
+    $o->sym_off = new IntVec(64);
+    return $o;
+}
+
+fn pel_parse_obj(string $path): PeLinkObj {
+    $raw_opt = util_read_file_soft($path);
+    if ($raw_opt === null) {
+        util_eprintln("hphp pe-link: cannot open " . $path);
+        return null;
+    }
+    $raw = strval($raw_opt);
+    if (strlen($raw) < 20) {
+        util_eprintln("hphp pe-link: truncated COFF header in " . $path);
+        return null;
+    }
+    if (pel_u16($raw, 0) != 34404) { /* IMAGE_FILE_MACHINE_AMD64 */
+        util_eprintln("hphp pe-link: expected AMD64 COFF object: " . $path);
+        return null;
+    }
+    $nsec = pel_u16($raw, 2);
+    $symtab_off = pel_u32($raw, 8);
+    $nsyms = pel_u32($raw, 12);
+    $opt_sz = pel_u16($raw, 16);
+    $sh_base = 20 + $opt_sz;
+    $obj = pel_new_obj($path, $raw);
+    $obj->symtab_off = $symtab_off;
+    $obj->nsyms = $nsyms;
+    $obj->strtab_off = $symtab_off + $nsyms * 18;
+
+    $si = 0;
+    while ($si < $nsec) {
+        $sh = $sh_base + $si * 40;
+        $nm = pel_cstr_fixed($raw, $sh, 8);
+        $raw_sz = pel_u32($raw, $sh + 16);
+        $raw_ptr = pel_u32($raw, $sh + 20);
+        $rel_ptr = pel_u32($raw, $sh + 24);
+        $nrel = pel_u16($raw, $sh + 32);
+        $chars = pel_u32($raw, $sh + 36);
+        if ($nrel == 65535 && ($chars & 16777216) != 0) {
+            $nrel = pel_u32($raw, $rel_ptr) - 1;
+            $rel_ptr = $rel_ptr + 10;
+        }
+        $sec_num = $si + 1;
+        if ($nm === ".text") {
+            $obj->text_sec = $sec_num; $obj->text_off = $raw_ptr; $obj->text_sz = $raw_sz;
+            $obj->text_rel_off = $rel_ptr; $obj->text_rel_cnt = $nrel;
+        } else if ($nm === ".rdata") {
+            $obj->rdata_sec = $sec_num; $obj->rdata_off = $raw_ptr; $obj->rdata_sz = $raw_sz;
+        } else if ($nm === ".data") {
+            $obj->data_sec = $sec_num; $obj->data_off = $raw_ptr; $obj->data_sz = $raw_sz;
+            $obj->data_rel_off = $rel_ptr; $obj->data_rel_cnt = $nrel;
+        } else if ($nm === ".bss") {
+            $obj->bss_sec = $sec_num; $obj->bss_sz = $raw_sz;
+        }
+        $si = $si + 1;
+    }
+    return $obj;
+}
+
+fn pel_collect_symbols(PeLinkState $st): void {
+    $oi = 0;
+    while ($oi < count($st->objs)) {
+        $obj = $st->objs[$oi];
+        $raw = $obj->raw;
+        $si = 0;
+        while ($si < $obj->nsyms) {
+            $ep = $obj->symtab_off + $si * 18;
+            $val = pel_u32($raw, $ep + 8);
+            $sec = pel_u16($raw, $ep + 12);
+            $sclass = str_u8_at($raw, $ep + 16);
+            $aux = str_u8_at($raw, $ep + 17);
+            $kind = 0;
+            $moff = 0;
+            if ($sec == 65535) { /* IMAGE_SYM_ABSOLUTE */
+                $kind = 5; $moff = $val;
+            } else if ($sec == $obj->text_sec) {
+                $kind = 1; $moff = $obj->text_base + $val;
+            } else if ($sec == $obj->rdata_sec) {
+                $kind = 2; $moff = $obj->rdata_base + $val;
+            } else if ($sec == $obj->data_sec) {
+                $kind = 3; $moff = $obj->data_base + $val;
+            } else if ($sec == $obj->bss_sec) {
+                $kind = 4; $moff = $obj->bss_base + $val;
+            }
+            $obj->sym_kind->push($kind);
+            $obj->sym_off->push($moff);
+            if ($kind > 0 && $sclass == 2) {
+                $nm = pel_sym_name($obj, $ep);
+                if (strlen($nm) > 0) {
+                    $st->global_kind["s:" . $nm] = $kind;
+                    $st->global_off["s:" . $nm] = $moff;
+                }
+            }
+            $ai = 0;
+            while ($ai < $aux) {
+                $obj->sym_kind->push(0);
+                $obj->sym_off->push(0);
+                $ai = $ai + 1;
+            }
+            $si = $si + 1 + $aux;
+        }
+        $oi = $oi + 1;
+    }
+}
+
+fn pel_scan_imports_sec(PeLinkState $st, PeLinkObj $obj, int $rel_off, int $rel_cnt): bool {
+    $raw = $obj->raw;
+    $ri = 0;
+    while ($ri < $rel_cnt) {
+        $rp = $rel_off + $ri * 10;
+        $sidx = pel_u32($raw, $rp + 4);
+        if ($obj->sym_kind->get($sidx) == 0) {
+            $nm = pel_sym_name($obj, $obj->symtab_off + $sidx * 18);
+            $key = "s:" . $nm;
+            if (!array_key_exists($key, $st->global_kind)) {
+                $dll = pel_dll_for_sym($nm);
+                if (strlen($dll) == 0) {
+                    util_eprintln("hphp pe-link: undefined symbol '" . $nm . "' in " . $obj->path);
+                    return false;
+                }
+                $toff = $st->text->len();
+                $st->text->put_u8(255); $st->text->put_u8(37); /* jmp *disp32(%rip) */
+                $st->text->put_u32_le(0);
+                $st->import_thunk_off[$key] = $toff;
+                $st->global_kind[$key] = 1;
+                $st->global_off[$key] = $toff;
+                if ($dll === "ADVAPI32.dll") { array_push($st->imp_advapi, $nm); }
+                else if ($dll === "KERNEL32.dll") { array_push($st->imp_kernel, $nm); }
+                else { array_push($st->imp_ws2, $nm); }
+            }
+        }
+        $ri = $ri + 1;
+    }
+    return true;
+}
+
+fn pel_kind_rva(PeLinkState $st, int $kind, int $off): int {
+    if ($kind == 1) { return $st->text_rva + $off; }
+    if ($kind == 2) { return $st->rdata_rva + $off; }
+    if ($kind == 3) { return $st->data_rva + $off; }
+    if ($kind == 4) { return $st->bss_rva + $off; }
+    return $off;
+}
+
+fn pel_apply_relocs_sec(PeLinkState $st, PeLinkObj $obj, int $rel_off, int $rel_cnt, ByteBuf $sec_buf, int $sec_base, int $sec_rva, int $image_base): bool {
+    $raw = $obj->raw;
+    $sec_str = $sec_buf->to_string();
+    $ri = 0;
+    while ($ri < $rel_cnt) {
+        $rp = $rel_off + $ri * 10;
+        $roff = pel_u32($raw, $rp);
+        $sidx = pel_u32($raw, $rp + 4);
+        $rtype = pel_u16($raw, $rp + 8);
+        $sk = $obj->sym_kind->get($sidx);
+        $so = $obj->sym_off->get($sidx);
+        if ($sk == 0) {
+            $nm = pel_sym_name($obj, $obj->symtab_off + $sidx * 18);
+            $key = "s:" . $nm;
+            $sk = intval($st->global_kind[$key]);
+            $so = intval($st->global_off[$key]);
+        }
+        $s_rva = pel_kind_rva($st, $sk, $so);
+        $dst_off = $sec_base + $roff;
+        $p_rva = $sec_rva + $dst_off;
+        if ($rtype == 1) { /* IMAGE_REL_AMD64_ADDR64 */
+            $addend = pel_u64($sec_str, $dst_off);
+            $va = ($sk == 5) ? ($so + $addend) : ($image_base + $s_rva + $addend);
+            $sec_buf->patch_u64_le($dst_off, $va);
+            if ($sk != 5) {
+                $st->reloc_rvas->push($p_rva);
+            }
+        } else if ($rtype >= 4 && $rtype <= 9) { /* REL32 .. REL32_5 */
+            $diff = $rtype - 4;
+            $addend = pel_i32($sec_str, $dst_off);
+            $disp = $s_rva + $addend - ($p_rva + 4 + $diff);
+            $sec_buf->patch_u32_le($dst_off, $disp & 4294967295);
+        } else if ($rtype != 0) {
+            util_eprintln("hphp pe-link: unsupported COFF reloc type " . $rtype . " in " . $obj->path);
+            return false;
+        }
+        $ri = $ri + 1;
+    }
+    return true;
+}
+
+fn pel_build_idata(PeLinkState $st, ByteBuf $idata, int $idata_rva): IntVec {
+    $dll_names = [];
+    $dll_syms = [];
+    if (count($st->imp_advapi) > 0) { array_push($dll_names, "ADVAPI32.dll"); array_push($dll_syms, $st->imp_advapi); }
+    if (count($st->imp_kernel) > 0) { array_push($dll_names, "KERNEL32.dll"); array_push($dll_syms, $st->imp_kernel); }
+    if (count($st->imp_ws2) > 0)    { array_push($dll_names, "WS2_32.dll");   array_push($dll_syms, $st->imp_ws2); }
+
+    $ndll = count($dll_names);
+    $idt_sz = ($ndll + 1) * 20;
+    $total_slots = 0;
+    $di = 0;
+    while ($di < $ndll) {
+        $total_slots = $total_slots + count($dll_syms[$di]) + 1;
+        $di = $di + 1;
+    }
+    $ilt_off = $idt_sz;
+    $iat_off = $ilt_off + $total_slots * 8;
+    $iat_sz = $total_slots * 8;
+    $str_off = $iat_off + $iat_sz;
+
+    $idata->put_zeros($str_off);
+
+    $slot_cur = 0;
+    $di = 0;
+    while ($di < $ndll) {
+        $dname = strval($dll_names[$di]);
+        $syms = $dll_syms[$di];
+        $ns = count($syms);
+
+        $dname_off = $idata->len();
+        $idata->put_cstr($dname);
+        if (($idata->len() & 1) != 0) { $idata->put_u8(0); }
+
+        $ilt_rva_d = $idata_rva + $ilt_off + $slot_cur * 8;
+        $iat_rva_d = $idata_rva + $iat_off + $slot_cur * 8;
+        $idt_e = $di * 20;
+        $idata->patch_u32_le($idt_e,      $ilt_rva_d);
+        $idata->patch_u32_le($idt_e + 12, $idata_rva + $dname_off);
+        $idata->patch_u32_le($idt_e + 16, $iat_rva_d);
+
+        $si = 0;
+        while ($si < $ns) {
+            $sn = strval($syms[$si]);
+            $hn_off = $idata->len();
+            $idata->put_u16_le(0); /* Hint = 0 */
+            $idata->put_cstr($sn);
+            if (($idata->len() & 1) != 0) { $idata->put_u8(0); }
+            $hn_rva = $idata_rva + $hn_off;
+
+            $slot_ilt_off = $ilt_off + ($slot_cur + $si) * 8;
+            $slot_iat_off = $iat_off + ($slot_cur + $si) * 8;
+            $idata->patch_u64_le($slot_ilt_off, $hn_rva);
+            $idata->patch_u64_le($slot_iat_off, $hn_rva);
+
+            $thunk_off = intval($st->import_thunk_off["s:" . $sn]);
+            $thunk_rva = $st->text_rva + $thunk_off;
+            $slot_iat_rva = $idata_rva + $slot_iat_off;
+            $disp = $slot_iat_rva - ($thunk_rva + 6);
+            $st->text->patch_u32_le($thunk_off + 2, $disp & 4294967295);
+            $si = $si + 1;
+        }
+        $slot_cur = $slot_cur + $ns + 1;
+        $di = $di + 1;
+    }
+
+    $info = new IntVec(4);
+    $info->push($idt_sz);
+    $info->push($idata_rva + $iat_off);
+    $info->push($iat_sz);
+    return $info;
+}
+
+fn pel_sort_intvec(IntVec $v): void {
+    $n = $v->size();
+    $gap = intdiv($n, 2);
+    while ($gap > 0) {
+        $i = $gap;
+        while ($i < $n) {
+            $tmp = $v->get($i);
+            $j = $i;
+            while ($j >= $gap && $v->get($j - $gap) > $tmp) {
+                $v->set($j, $v->get($j - $gap));
+                $j = $j - $gap;
+            }
+            $v->set($j, $tmp);
+            $i = $i + 1;
+        }
+        $gap = intdiv($gap, 2);
+    }
+}
+
+fn pel_build_reloc(IntVec $rvas, ByteBuf $reloc): void {
+    pel_sort_intvec($rvas);
+    $n = $rvas->size();
+    $i = 0;
+    while ($i < $n) {
+        $page = $rvas->get($i) & -4096;
+        $j = $i;
+        while ($j < $n && ($rvas->get($j) & -4096) == $page) {
+            $j = $j + 1;
+        }
+        $cnt = $j - $i;
+        $pad = (($cnt & 1) != 0) ? 1 : 0;
+        $blk_sz = 8 + ($cnt + $pad) * 2;
+        $reloc->put_u32_le($page);
+        $reloc->put_u32_le($blk_sz);
+        $k = $i;
+        while ($k < $j) {
+            $off12 = $rvas->get($k) & 4095;
+            $reloc->put_u16_le(40960 | $off12); /* IMAGE_REL_BASED_DIR64 (0xA000) */
+            $k = $k + 1;
+        }
+        if ($pad != 0) { $reloc->put_u16_le(0); }
+        $i = $j;
+    }
+}
+
+fn pel_put_pe_shdr(ByteBuf $out, string $name, int $vsize, int $vaddr, int $raw_sz, int $raw_ptr, int $chars): void {
+    $n = strlen($name);
+    if ($n > 8) { $n = 8; }
+    $i = 0;
+    while ($i < $n) {
+        $out->put_u8(ord($name[$i]));
+        $i = $i + 1;
+    }
+    if ($n < 8) { $out->put_zeros(8 - $n); }
+    $out->put_u32_le($vsize);
+    $out->put_u32_le($vaddr);
+    $out->put_u32_le($raw_sz);
+    $out->put_u32_le($raw_ptr);
+    $out->put_u32_le(0);
+    $out->put_u32_le(0);
+    $out->put_u16_le(0);
+    $out->put_u16_le(0);
+    $out->put_u32_le($chars);
+}
+
+fn pel_dispose_state(PeLinkState $st): void {
+    $st->text->dispose();
+    $st->rdata->dispose();
+    $st->data->dispose();
+    $st->reloc_rvas->dispose();
+    $i = 0;
+    while ($i < count($st->objs)) {
+        $st->objs[$i]->sym_kind->dispose();
+        $st->objs[$i]->sym_off->dispose();
+        $i = $i + 1;
+    }
+}
+
+fn pel_link_exe([string] $obj_paths, string $exe_path, string $entry_sym, bool $is_gui): bool {
+    $st = new PeLinkState();
+    $st->objs = [];
+    $st->text = util_bytebuf_new(65536);
+    $st->rdata = util_bytebuf_new(65536);
+    $st->data = util_bytebuf_new(16384);
+    $st->bss_sz = 0;
+    $st->global_kind = [];
+    $st->global_off = [];
+    $st->import_thunk_off = [];
+    $st->imp_advapi = [];
+    $st->imp_kernel = [];
+    $st->imp_ws2 = [];
+    $st->reloc_rvas = new IntVec(256);
+
+    $i = 0;
+    while ($i < count($obj_paths)) {
+        $obj = pel_parse_obj(strval($obj_paths[$i]));
+        if ($obj == null) { pel_dispose_state($st); return false; }
+        $st->text->align_to(16);
+        $obj->text_base = $st->text->len();
+        if ($obj->text_sz > 0) {
+            $st->text->put_bytes(substr($obj->raw, $obj->text_off, $obj->text_sz));
+        }
+        $st->rdata->align_to(16);
+        $obj->rdata_base = $st->rdata->len();
+        if ($obj->rdata_sz > 0) {
+            $st->rdata->put_bytes(substr($obj->raw, $obj->rdata_off, $obj->rdata_sz));
+        }
+        $st->data->align_to(8);
+        $obj->data_base = $st->data->len();
+        if ($obj->data_sz > 0) {
+            $st->data->put_bytes(substr($obj->raw, $obj->data_off, $obj->data_sz));
+        }
+        $st->bss_sz = pel_align_up($st->bss_sz, 8);
+        $obj->bss_base = $st->bss_sz;
+        $st->bss_sz = $st->bss_sz + $obj->bss_sz;
+        array_push($st->objs, $obj);
+        $i = $i + 1;
+    }
+
+    pel_collect_symbols($st);
+    $st->text->align_to(16);
+    $oi = 0;
+    while ($oi < count($st->objs)) {
+        $obj = $st->objs[$oi];
+        if (!pel_scan_imports_sec($st, $obj, $obj->text_rel_off, $obj->text_rel_cnt)) {
+            pel_dispose_state($st); return false;
+        }
+        if (!pel_scan_imports_sec($st, $obj, $obj->data_rel_off, $obj->data_rel_cnt)) {
+            pel_dispose_state($st); return false;
+        }
+        $oi = $oi + 1;
+    }
+
+    $ekey = "s:" . $entry_sym;
+    if (!array_key_exists($ekey, $st->global_kind)) {
+        util_eprintln("hphp pe-link: entry symbol '" . $entry_sym . "' not found");
+        pel_dispose_state($st); return false;
+    }
+
+    $image_base = 5368709120; /* 0x140000000 */
+    $text_sz = $st->text->len();
+    $rdata_sz = $st->rdata->len();
+    $data_sz = $st->data->len();
+    $data_bss_pad = pel_align_up($data_sz, 8) - $data_sz;
+    $data_vsz = $data_sz + $data_bss_pad + $st->bss_sz;
+
+    $st->text_rva  = 4096;
+    $st->rdata_rva = pel_align_up($st->text_rva + (($text_sz > 0) ? $text_sz : 1), 4096);
+    $st->data_rva  = pel_align_up($st->rdata_rva + (($rdata_sz > 0) ? $rdata_sz : 1), 4096);
+    $st->bss_rva   = $st->data_rva + $data_sz + $data_bss_pad;
+    $st->idata_rva = pel_align_up($st->data_rva + (($data_vsz > 0) ? $data_vsz : 1), 4096);
+
+    $idata = util_bytebuf_new(4096);
+    $imp_info = pel_build_idata($st, $idata, $st->idata_rva);
+    $idt_sz = $imp_info->get(0);
+    $iat_rva = $imp_info->get(1);
+    $iat_sz = $imp_info->get(2);
+    $imp_info->dispose();
+    $idata_sz = $idata->len();
+
+    $oi = 0;
+    while ($oi < count($st->objs)) {
+        $obj = $st->objs[$oi];
+        if (!pel_apply_relocs_sec($st, $obj, $obj->text_rel_off, $obj->text_rel_cnt, $st->text, $obj->text_base, $st->text_rva, $image_base)) {
+            $idata->dispose(); pel_dispose_state($st); return false;
+        }
+        if (!pel_apply_relocs_sec($st, $obj, $obj->data_rel_off, $obj->data_rel_cnt, $st->data, $obj->data_base, $st->data_rva, $image_base)) {
+            $idata->dispose(); pel_dispose_state($st); return false;
+        }
+        $oi = $oi + 1;
+    }
+
+    $st->reloc_rva = pel_align_up($st->idata_rva + (($idata_sz > 0) ? $idata_sz : 1), 4096);
+    $reloc = util_bytebuf_new(1024);
+    pel_build_reloc($st->reloc_rvas, $reloc);
+    $reloc_sz = $reloc->len();
+    $size_of_image = pel_align_up($st->reloc_rva + (($reloc_sz > 0) ? $reloc_sz : 1), 4096);
+
+    $text_raw_sz  = pel_align_up($text_sz, 512);
+    $rdata_raw_sz = pel_align_up($rdata_sz, 512);
+    $data_raw_sz  = pel_align_up($data_sz, 512);
+    $idata_raw_sz = pel_align_up($idata_sz, 512);
+    $reloc_raw_sz = pel_align_up($reloc_sz, 512);
+
+    $text_fptr  = 1024;
+    $rdata_fptr = $text_fptr + $text_raw_sz;
+    $data_fptr  = $rdata_fptr + $rdata_raw_sz;
+    $idata_fptr = $data_fptr + $data_raw_sz;
+    $reloc_fptr = $idata_fptr + $idata_raw_sz;
+    $entry_rva  = pel_kind_rva($st, intval($st->global_kind[$ekey]), intval($st->global_off[$ekey]));
+
+    $out = util_bytebuf_new($reloc_fptr + $reloc_raw_sz + 64);
+    // DOS header (64B)
+    $out->put_u8(77); $out->put_u8(90);
+    $out->put_zeros(58);
+    $out->put_u32_le(64);
+    // PE signature (4B)
+    $out->put_u8(80); $out->put_u8(69); $out->put_u8(0); $out->put_u8(0);
+    // COFF header (20B)
+    $out->put_u16_le(34404); /* AMD64 */
+    $out->put_u16_le(5);     /* 5 sections */
+    $out->put_u32_le(0);     /* TimeDateStamp */
+    $out->put_u32_le(0);
+    $out->put_u32_le(0);
+    $out->put_u16_le(240);   /* SizeOfOptionalHeader */
+    $out->put_u16_le(34);    /* EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE */
+    // PE32+ optional header (240B)
+    $out->put_u16_le(523);   /* 0x020B */
+    $out->put_u8(14); $out->put_u8(0);
+    $out->put_u32_le($text_raw_sz);
+    $out->put_u32_le($rdata_raw_sz + $data_raw_sz + $idata_raw_sz + $reloc_raw_sz);
+    $out->put_u32_le($st->bss_sz);
+    $out->put_u32_le($entry_rva);
+    $out->put_u32_le($st->text_rva);
+    $out->put_u64_le($image_base);
+    $out->put_u32_le(4096);
+    $out->put_u32_le(512);
+    $out->put_u16_le(6); $out->put_u16_le(0);
+    $out->put_u16_le(0); $out->put_u16_le(0);
+    $out->put_u16_le(6); $out->put_u16_le(0);
+    $out->put_u32_le(0);
+    $out->put_u32_le($size_of_image);
+    $out->put_u32_le(1024);
+    $out->put_u32_le(0);
+    $out->put_u16_le($is_gui ? 2 : 3);
+    $out->put_u16_le(33120); /* 0x8160 */
+    $out->put_u64_le(8388608);
+    $out->put_u64_le(65536);
+    $out->put_u64_le(1048576);
+    $out->put_u64_le(4096);
+    $out->put_u32_le(0);
+    $out->put_u32_le(16);
+    // Data directories (16 * 8 = 128B)
+    $out->put_u32_le(0); $out->put_u32_le(0);                       /* 0 Export */
+    $out->put_u32_le($st->idata_rva); $out->put_u32_le($idt_sz);    /* 1 Import */
+    $out->put_zeros(24);                                            /* 2..4 */
+    $out->put_u32_le($reloc_sz > 0 ? $st->reloc_rva : 0);
+    $out->put_u32_le($reloc_sz);                                    /* 5 BaseReloc */
+    $out->put_zeros(48);                                            /* 6..11 */
+    $out->put_u32_le($iat_rva); $out->put_u32_le($iat_sz);          /* 12 IAT */
+    $out->put_zeros(24);                                            /* 13..15 */
+
+    // 5 section headers (200B)
+    pel_put_pe_shdr($out, ".text",  $text_sz,  $st->text_rva,  $text_raw_sz,  $text_raw_sz  > 0 ? $text_fptr  : 0, 1610612768);
+    pel_put_pe_shdr($out, ".rdata", $rdata_sz, $st->rdata_rva, $rdata_raw_sz, $rdata_raw_sz > 0 ? $rdata_fptr : 0, 1073741888);
+    pel_put_pe_shdr($out, ".data",  $data_vsz, $st->data_rva,  $data_raw_sz,  $data_raw_sz  > 0 ? $data_fptr  : 0, 3221225536);
+    pel_put_pe_shdr($out, ".idata", $idata_sz, $st->idata_rva, $idata_raw_sz, $idata_raw_sz > 0 ? $idata_fptr : 0, 3221225536);
+    pel_put_pe_shdr($out, ".reloc", $reloc_sz, $st->reloc_rva, $reloc_raw_sz, $reloc_raw_sz > 0 ? $reloc_fptr : 0, 1107296320);
+
+    $out->put_zeros(1024 - $out->len());
+    $out->put_bytes($st->text->to_string());
+    if ($text_raw_sz > $text_sz) { $out->put_zeros($text_raw_sz - $text_sz); }
+    $out->put_bytes($st->rdata->to_string());
+    if ($rdata_raw_sz > $rdata_sz) { $out->put_zeros($rdata_raw_sz - $rdata_sz); }
+    $out->put_bytes($st->data->to_string());
+    if ($data_raw_sz > $data_sz) { $out->put_zeros($data_raw_sz - $data_sz); }
+    $out->put_bytes($idata->to_string());
+    if ($idata_raw_sz > $idata_sz) { $out->put_zeros($idata_raw_sz - $idata_sz); }
+    $out->put_bytes($reloc->to_string());
+    if ($reloc_raw_sz > $reloc_sz) { $out->put_zeros($reloc_raw_sz - $reloc_sz); }
+
+    $ok = $out->write_file($exe_path);
+    $out->dispose();
+    $idata->dispose();
+    $reloc->dispose();
+    pel_dispose_state($st);
+    return $ok;
+}

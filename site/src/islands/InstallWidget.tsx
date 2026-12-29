@@ -5,29 +5,29 @@ const COMMANDS = {
   linux: {
     deb: {
       label: '.deb',
-      cmd: 'curl -LO https://github.com/Elifoxcoder/holyphp/releases/download/v2.5.0/holyphp_2.5.0_amd64.deb && sudo apt install ./holyphp_2.5.0_amd64.deb',
-      note: 'Debian / Ubuntu x86-64. Self-hosted native ELF64 compiler — zero GCC required.',
-      url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v2.5.0/holyphp_2.5.0_amd64.deb',
+      cmd: 'curl -LO https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/holyphp_3.0.0_amd64.deb && sudo apt install ./holyphp_3.0.0_amd64.deb',
+      note: 'Debian / Ubuntu x86-64. Built-in ELF64 linker & zero-libc runtime — zero external dependencies.',
+      url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/holyphp_3.0.0_amd64.deb',
     },
-    appimage: {
-      label: 'AppImage',
-      cmd: 'curl -LO https://github.com/Elifoxcoder/holyphp/releases/download/v2.5.0/HolyPHP-2.5.0-x86_64.AppImage && chmod +x HolyPHP-2.5.0-x86_64.AppImage',
-      note: 'Portable single executable containing runtime, core libraries, and offline docs.',
-      url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v2.5.0/HolyPHP-2.5.0-x86_64.AppImage',
+    standalone: {
+      label: 'Standalone',
+      cmd: 'curl -LO https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/hphp-linux-x86_64 && chmod +x hphp-linux-x86_64',
+      note: 'Portable single static binary containing compiler, built-in ELF64 linker, pure-HolyPHP runtime, core libraries, and offline docs.',
+      url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/hphp-linux-x86_64',
     },
   },
   windows: {
+    exe: {
+      label: 'Standalone .exe',
+      cmd: 'curl.exe -LO https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/hphp-windows-x86_64.exe',
+      note: 'Portable Windows x64 binary with built-in PE32+ linker & zero-msvcrt runtime — zero MinGW, zero GCC, zero external linker required.',
+      url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/hphp-windows-x86_64.exe',
+    },
     winget: {
       label: 'winget',
       cmd: 'winget install hphp',
       note: 'Installs per-user on Windows x64 without admin rights.',
-      url: 'https://github.com/Elifoxcoder/holyphp/releases/tag/v2.5.0',
-    },
-    exe: {
-      label: '.exe setup',
-      cmd: 'start https://github.com/Elifoxcoder/holyphp/releases/download/v2.5.0/HolyPHP-2.5.0-x64-setup.exe',
-      note: 'Windows x64 installer with optional PATH setup and uninstaller.',
-      url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v2.5.0/HolyPHP-2.5.0-x64-setup.exe',
+      url: 'https://github.com/Elifoxcoder/holyphp/releases/tag/v3.0.0',
     },
   },
 };
@@ -43,7 +43,7 @@ export default function InstallWidget() {
 
   function switchOs(next: 'linux' | 'windows') {
     setOs(next);
-    setFmt(next === 'linux' ? 'deb' : 'winget');
+    setFmt(next === 'linux' ? 'deb' : 'exe');
   }
 
   function copy() {
@@ -67,7 +67,7 @@ export default function InstallWidget() {
             className="font-code text-xs px-2.5 py-1 rounded-full border"
             style={{ background: 'var(--raised)', borderColor: 'var(--border)', color: 'var(--secondary)' }}
           >
-            Version 2.5.0
+            Version 3.0.0
           </span>
         </div>
 
@@ -131,7 +131,7 @@ export default function InstallWidget() {
           <a href={current.url} target="_blank" rel="noopener" className="inline-flex items-center gap-1 no-underline hover:underline" style={{ color: 'var(--cyan)' }}>
             Direct download <ExternalLink size={11} />
           </a>
-          <a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.5.0" target="_blank" rel="noopener" className="inline-flex items-center gap-1 no-underline hover:underline" style={{ color: 'var(--secondary)' }}>
+          <a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v3.0.0" target="_blank" rel="noopener" className="inline-flex items-center gap-1 no-underline hover:underline" style={{ color: 'var(--secondary)' }}>
             All release assets &amp; checksums <ExternalLink size={11} />
           </a>
           <a href="/reference/#cli" className="no-underline hover:underline" style={{ color: 'var(--secondary)' }}>

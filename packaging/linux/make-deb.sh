@@ -14,12 +14,12 @@
 #   /usr/share/doc/holyphp/README
 #   /usr/share/man/man1/hphp.1.gz               manpage
 #
-# No GCC is required at install or compile time — only binutils (ld) and
-# libc6-dev (crt*.o, libc, libm).
+# Zero external dependencies are required at install or compile time (no GCC,
+# no binutils/ld, no libc6-dev) — pure self-hosted ELF64 linker & runtime.
 set -euo pipefail
 cd "$(dirname "$0")/../.."          # repo root
 
-VERSION=2.5.0
+VERSION=3.0.0
 STAGE=build/holyphp-deb-stage
 OUT=packaging/linux/out/holyphp_${VERSION}_amd64.deb
 
@@ -65,5 +65,5 @@ dpkg-deb --build --root-owner-group "$STAGE" "$OUT"
 echo ""
 echo "built: $OUT"
 echo "install it with:   sudo apt install ./$(basename "$OUT")"
-echo "  (pulls binutils + libc6-dev automatically; no GCC required)"
+echo "  (zero external dependencies: no GCC, no binutils/ld, no libc6-dev)"
 echo "then:              hphp run hello.hphp"

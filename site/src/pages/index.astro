@@ -36,7 +36,7 @@ import packages from '@/generated/packages-summary.json';
         </div>
         <div class="flex flex-wrap gap-5 text-xs">
           <a href="#install" class="no-underline hover:underline" style="color:var(--muted);">Installation ↓</a>
-          <a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v2.5.0" target="_blank" rel="noopener" class="no-underline hover:underline" style="color:var(--muted);">Release notes ↗</a>
+          <a href="https://github.com/Elifoxcoder/holyphp/releases/tag/v3.0.0" target="_blank" rel="noopener" class="no-underline hover:underline" style="color:var(--muted);">Release notes ↗</a>
         </div>
       </div>
 
@@ -57,16 +57,16 @@ import packages from '@/generated/packages-summary.json';
         class="md:col-span-7 rounded-[var(--radius-lg)] border p-6 no-underline transition-colors hover:border-[var(--border-high)] dot-grid"
         style="background:var(--surface);border-color:var(--border);color:var(--text);"
       >
-        <h3 class="text-lg font-semibold m-0 mb-2">Source to ELF64 without GCC</h3>
+        <h3 class="text-lg font-semibold m-0 mb-2">Native ELF64 &amp; PE32+ without GCC or external linkers</h3>
         <p class="text-sm m-0 mb-5 max-w-lg" style="color:var(--secondary);">
-          On Linux x86-64, the self-hosted compiler runs lexing, type checking, borrow checking, IR lowering, and native machine-code emission inside one binary.
+          On both Linux and Windows x86-64, the self-hosted compiler runs lexing, type checking, borrow checking, IR lowering, machine-code emission, and linking inside one binary — zero C11, zero GCC, zero external linker.
         </p>
         <div class="flex flex-wrap items-center gap-2 font-code text-xs">
           <span class="px-2.5 py-1 rounded border" style="background:var(--bg);border-color:var(--border);">main.hphp</span>
           <span style="color:var(--muted);">→</span>
           <span class="px-2.5 py-1 rounded border" style="background:var(--bg);border-color:var(--border-high);color:var(--cyan);">check</span>
           <span style="color:var(--muted);">→</span>
-          <span class="px-2.5 py-1 rounded border" style="background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent);">ELF64 binary</span>
+          <span class="px-2.5 py-1 rounded border" style="background:var(--accent-soft);border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--accent);">ELF64 / PE32+</span>
         </div>
       </a>
 

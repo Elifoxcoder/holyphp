@@ -1,0 +1,421 @@
+<?php
+/* backend/elf_link.hphp — Built-in static ELF64 x86-64 linker (zero ld, zero binutils).
+ *
+ * Prefix: elfl_
+ * Links one or more ET_REL ELF64 x86-64 object files emitted by elf64.hphp
+ * into a deterministic W^X static zero-libc ET_EXEC binary at 0x400000.
+ */
+
+class ElfLinkObj {
+    public string $path;
+    public string $raw;
+    public int $text_shndx;
+    public int $text_off;
+    public int $text_sz;
+    public int $text_base;
+    public int $rodata_shndx;
+    public int $rodata_off;
+    public int $rodata_sz;
+    public int $rodata_base;
+    public int $data_shndx;
+    public int $data_off;
+    public int $data_sz;
+    public int $data_base;
+    public int $bss_shndx;
+    public int $bss_sz;
+    public int $bss_base;
+    public int $symtab_off;
+    public int $symtab_sz;
+    public int $strtab_off;
+    public int $strtab_sz;
+    public int $rela_text_off;
+    public int $rela_text_sz;
+    public int $rela_data_off;
+    public int $rela_data_sz;
+    public IntVec $sym_vaddr;
+    public IntVec $sym_ok;
+}
+
+class ElfLinkState {
+    public [ElfLinkObj] $objs;
+    public ByteBuf $text;
+    public ByteBuf $rodata;
+    public ByteBuf $data;
+    public int $bss_sz;
+    public int $rodata_vaddr;
+    public int $text_vaddr;
+    public int $data_vaddr;
+    public int $bss_vaddr;
+    public array $globals;
+}
+
+fn elfl_u16(string $s, int $off): int {
+    return str_u8_at($s, $off) | (str_u8_at($s, $off + 1) << 8);
+}
+
+fn elfl_u32(string $s, int $off): int {
+    return str_u8_at($s, $off)
+        | (str_u8_at($s, $off + 1) << 8)
+        | (str_u8_at($s, $off + 2) << 16)
+        | (str_u8_at($s, $off + 3) << 24);
+}
+
+fn elfl_u64(string $s, int $off): int {
+    $lo = elfl_u32($s, $off);
+    $hi = elfl_u32($s, $off + 4);
+    return ($lo & 4294967295) | ($hi << 32);
+}
+
+fn elfl_cstr(string $s, int $off, int $max_len): string {
+    $n = strlen($s);
+    if ($off < 0 || $off >= $n) { return ""; }
+    $end = $off;
+    $lim = $off + $max_len;
+    if ($lim > $n) { $lim = $n; }
+    while ($end < $lim && str_u8_at($s, $end) != 0) {
+        $end = $end + 1;
+    }
+    return substr($s, $off, $end - $off);
+}
+
+fn elfl_align_up(int $val, int $align): int {
+    if ($align <= 1) { return $val; }
+    $rem = $val % $align;
+    if ($rem == 0) { return $val; }
+    return $val + ($align - $rem);
+}
+
+fn elfl_put_phdr(ByteBuf $out, int $flags, int $offset, int $vaddr, int $filesz, int $memsz): void {
+    $out->put_u32_le(1);       /* PT_LOAD */
+    $out->put_u32_le($flags);  /* PF_R=4, PF_W=2, PF_X=1 */
+    $out->put_u64_le($offset);
+    $out->put_u64_le($vaddr);
+    $out->put_u64_le($vaddr);
+    $out->put_u64_le($filesz);
+    $out->put_u64_le($memsz);
+    $out->put_u64_le(4096);
+}
+
+fn elfl_new_obj(string $path, string $raw): ElfLinkObj {
+    $o = new ElfLinkObj();
+    $o->path = $path;
+    $o->raw = $raw;
+    $o->text_shndx = -1;   $o->text_off = 0;   $o->text_sz = 0;   $o->text_base = 0;
+    $o->rodata_shndx = -1; $o->rodata_off = 0; $o->rodata_sz = 0; $o->rodata_base = 0;
+    $o->data_shndx = -1;   $o->data_off = 0;   $o->data_sz = 0;   $o->data_base = 0;
+    $o->bss_shndx = -1;    $o->bss_sz = 0;     $o->bss_base = 0;
+    $o->symtab_off = 0;    $o->symtab_sz = 0;
+    $o->strtab_off = 0;    $o->strtab_sz = 0;
+    $o->rela_text_off = 0; $o->rela_text_sz = 0;
+    $o->rela_data_off = 0; $o->rela_data_sz = 0;
+    $o->sym_vaddr = new IntVec(64);
+    $o->sym_ok = new IntVec(64);
+    return $o;
+}
+
+fn elfl_parse_obj(string $path): ElfLinkObj {
+    $raw_opt = util_read_file_soft($path);
+    if ($raw_opt === null) {
+        util_eprintln("hphp elf-link: cannot open " . $path);
+        return null;
+    }
+    $raw = strval($raw_opt);
+    $rlen = strlen($raw);
+    if ($rlen < 64) {
+        util_eprintln("hphp elf-link: truncated ELF header in " . $path);
+        return null;
+    }
+    if (str_u8_at($raw, 0) != 127 || str_u8_at($raw, 1) != 69 ||
+        str_u8_at($raw, 2) != 76 || str_u8_at($raw, 3) != 70) {
+        util_eprintln("hphp elf-link: not an ELF file: " . $path);
+        return null;
+    }
+    if (str_u8_at($raw, 4) != 2 || elfl_u16($raw, 16) != 1 || elfl_u16($raw, 18) != 62) {
+        util_eprintln("hphp elf-link: expected ELF64 x86-64 ET_REL: " . $path);
+        return null;
+    }
+    $shoff = elfl_u64($raw, 40);
+    $shentsize = elfl_u16($raw, 58);
+    $shnum = elfl_u16($raw, 60);
+    $shstrndx = elfl_u16($raw, 62);
+    if ($shentsize < 64 || $shstrndx >= $shnum || $shoff + $shnum * $shentsize > $rlen) {
+        util_eprintln("hphp elf-link: invalid section headers in " . $path);
+        return null;
+    }
+    $shstr_base = $shoff + $shstrndx * $shentsize;
+    $shstr_off = elfl_u64($raw, $shstr_base + 24);
+    $shstr_sz = elfl_u64($raw, $shstr_base + 32);
+
+    $obj = elfl_new_obj($path, $raw);
+    $si = 0;
+    while ($si < $shnum) {
+        $sh = $shoff + $si * $shentsize;
+        $nm_off = elfl_u32($raw, $sh);
+        $sh_type = elfl_u32($raw, $sh + 4);
+        $s_off = elfl_u64($raw, $sh + 24);
+        $s_sz = elfl_u64($raw, $sh + 32);
+        $s_link = elfl_u32($raw, $sh + 40);
+        $s_info = elfl_u32($raw, $sh + 44);
+        $name = elfl_cstr($raw, $shstr_off + $nm_off, $shstr_sz);
+        if ($sh_type == 1 && $name === ".text") {
+            $obj->text_shndx = $si; $obj->text_off = $s_off; $obj->text_sz = $s_sz;
+        } else if ($sh_type == 1 && $name === ".rodata") {
+            $obj->rodata_shndx = $si; $obj->rodata_off = $s_off; $obj->rodata_sz = $s_sz;
+        } else if ($sh_type == 1 && $name === ".data") {
+            $obj->data_shndx = $si; $obj->data_off = $s_off; $obj->data_sz = $s_sz;
+        } else if ($sh_type == 8 && $name === ".bss") {
+            $obj->bss_shndx = $si; $obj->bss_sz = $s_sz;
+        } else if ($sh_type == 2) {
+            $obj->symtab_off = $s_off;
+            $obj->symtab_sz = $s_sz;
+            if ($s_link < $shnum) {
+                $lsh = $shoff + $s_link * $shentsize;
+                $obj->strtab_off = elfl_u64($raw, $lsh + 24);
+                $obj->strtab_sz = elfl_u64($raw, $lsh + 32);
+            }
+        }
+        $si = $si + 1;
+    }
+
+    $ri = 0;
+    while ($ri < $shnum) {
+        $sh2 = $shoff + $ri * $shentsize;
+        if (elfl_u32($raw, $sh2 + 4) == 4) { /* SHT_RELA */
+            $info = elfl_u32($raw, $sh2 + 44);
+            $roff = elfl_u64($raw, $sh2 + 24);
+            $rsz = elfl_u64($raw, $sh2 + 32);
+            if ($info == $obj->text_shndx) {
+                $obj->rela_text_off = $roff;
+                $obj->rela_text_sz = $rsz;
+            } else if ($info == $obj->data_shndx) {
+                $obj->rela_data_off = $roff;
+                $obj->rela_data_sz = $rsz;
+            }
+        }
+        $ri = $ri + 1;
+    }
+    return $obj;
+}
+
+fn elfl_resolve_syms(ElfLinkState $st): bool {
+    $no = count($st->objs);
+    $oi = 0;
+    while ($oi < $no) {
+        $obj = $st->objs[$oi];
+        $raw = $obj->raw;
+        $nsym = intdiv($obj->symtab_sz, 24);
+        $si = 0;
+        while ($si < $nsym) {
+            $ep = $obj->symtab_off + $si * 24;
+            $nm_off = elfl_u32($raw, $ep);
+            $st_info = str_u8_at($raw, $ep + 4);
+            $bind = $st_info >> 4;
+            $shndx = elfl_u16($raw, $ep + 6);
+            $val = elfl_u64($raw, $ep + 8);
+            $ok = 0;
+            $vaddr = 0;
+            if ($shndx == 65521) { /* SHN_ABS */
+                $ok = 1; $vaddr = $val;
+            } else if ($shndx == $obj->text_shndx) {
+                $ok = 1; $vaddr = $st->text_vaddr + $obj->text_base + $val;
+            } else if ($shndx == $obj->rodata_shndx) {
+                $ok = 1; $vaddr = $st->rodata_vaddr + $obj->rodata_base + $val;
+            } else if ($shndx == $obj->data_shndx) {
+                $ok = 1; $vaddr = $st->data_vaddr + $obj->data_base + $val;
+            } else if ($shndx == $obj->bss_shndx) {
+                $ok = 1; $vaddr = $st->bss_vaddr + $obj->bss_base + $val;
+            }
+            $obj->sym_ok->push($ok);
+            $obj->sym_vaddr->push($vaddr);
+            if ($ok != 0 && $bind == 1 && $nm_off != 0) {
+                $name = elfl_cstr($raw, $obj->strtab_off + $nm_off, $obj->strtab_sz);
+                if (strlen($name) > 0) {
+                    $st->globals["s:" . $name] = $vaddr;
+                }
+            }
+            $si = $si + 1;
+        }
+        $oi = $oi + 1;
+    }
+    return true;
+}
+
+fn elfl_apply_rela_sec(ElfLinkState $st, ElfLinkObj $obj, int $rela_off, int $rela_sz, ByteBuf $sec_buf, int $sec_base, int $sec_vaddr): bool {
+    $raw = $obj->raw;
+    $nrel = intdiv($rela_sz, 24);
+    $ri = 0;
+    while ($ri < $nrel) {
+        $rp = $rela_off + $ri * 24;
+        $off = elfl_u64($raw, $rp);
+        $info = elfl_u64($raw, $rp + 8);
+        $addend = elfl_u64($raw, $rp + 16);
+        $r_sym = ($info >> 32) & 4294967295;
+        $r_type = $info & 4294967295;
+        $s_addr = 0;
+        if ($obj->sym_ok->get($r_sym) != 0) {
+            $s_addr = $obj->sym_vaddr->get($r_sym);
+        } else {
+            $ep = $obj->symtab_off + $r_sym * 24;
+            $nm_off = elfl_u32($raw, $ep);
+            $name = elfl_cstr($raw, $obj->strtab_off + $nm_off, $obj->strtab_sz);
+            $key = "s:" . $name;
+            if (!array_key_exists($key, $st->globals)) {
+                util_eprintln("hphp elf-link: undefined symbol '" . $name . "' in " . $obj->path);
+                return false;
+            }
+            $s_addr = intval($st->globals[$key]);
+        }
+        $dst_off = $sec_base + $off;
+        if ($r_type == 1) { /* R_X86_64_64 */
+            $sec_buf->patch_u64_le($dst_off, $s_addr + $addend);
+        } else if ($r_type == 2 || $r_type == 4) { /* PC32 / PLT32 */
+            $p_addr = $sec_vaddr + $dst_off;
+            $sec_buf->patch_u32_le($dst_off, ($s_addr + $addend - $p_addr) & 4294967295);
+        } else if ($r_type != 0) {
+            util_eprintln("hphp elf-link: unsupported relocation type " . $r_type . " in " . $obj->path);
+            return false;
+        }
+        $ri = $ri + 1;
+    }
+    return true;
+}
+
+fn elfl_dispose_state(ElfLinkState $st): void {
+    $st->text->dispose();
+    $st->rodata->dispose();
+    $st->data->dispose();
+    $i = 0;
+    while ($i < count($st->objs)) {
+        $st->objs[$i]->sym_vaddr->dispose();
+        $st->objs[$i]->sym_ok->dispose();
+        $i = $i + 1;
+    }
+}
+
+fn elfl_link_exe([string] $obj_paths, string $exe_path, string $entry_sym): bool {
+    $st = new ElfLinkState();
+    $st->objs = [];
+    $st->text = util_bytebuf_new(65536);
+    $st->rodata = util_bytebuf_new(65536);
+    $st->data = util_bytebuf_new(16384);
+    $st->bss_sz = 0;
+    $st->rodata_vaddr = 0;
+    $st->text_vaddr = 0;
+    $st->data_vaddr = 0;
+    $st->bss_vaddr = 0;
+    $st->globals = [];
+
+    $np = count($obj_paths);
+    $i = 0;
+    while ($i < $np) {
+        $obj = elfl_parse_obj(strval($obj_paths[$i]));
+        if ($obj == null) {
+            elfl_dispose_state($st);
+            return false;
+        }
+        $st->text->align_to(16);
+        $obj->text_base = $st->text->len();
+        if ($obj->text_sz > 0) {
+            $st->text->put_bytes(substr($obj->raw, $obj->text_off, $obj->text_sz));
+        }
+        $st->rodata->align_to(16);
+        $obj->rodata_base = $st->rodata->len();
+        if ($obj->rodata_sz > 0) {
+            $st->rodata->put_bytes(substr($obj->raw, $obj->rodata_off, $obj->rodata_sz));
+        }
+        $st->data->align_to(8);
+        $obj->data_base = $st->data->len();
+        if ($obj->data_sz > 0) {
+            $st->data->put_bytes(substr($obj->raw, $obj->data_off, $obj->data_sz));
+        }
+        $st->bss_sz = elfl_align_up($st->bss_sz, 8);
+        $obj->bss_base = $st->bss_sz;
+        $st->bss_sz = $st->bss_sz + $obj->bss_sz;
+        array_push($st->objs, $obj);
+        $i = $i + 1;
+    }
+
+    // W^X 3-segment static ELF64 layout at 0x400000
+    $base = 4194304;
+    $rodata_off = 240; // ehdr(64) + 3*phdr(168) = 232 -> align 16
+    $rodata_sz = $st->rodata->len();
+    $seg0_filesz = $rodata_off + $rodata_sz;
+    $text_off = elfl_align_up($seg0_filesz, 4096);
+    $text_sz = $st->text->len();
+    $data_off = elfl_align_up($text_off + $text_sz, 4096);
+    $data_sz = $st->data->len();
+    $data_bss_pad = elfl_align_up($data_sz, 8) - $data_sz;
+
+    $st->rodata_vaddr = $base + $rodata_off;
+    $st->text_vaddr = $base + $text_off;
+    $st->data_vaddr = $base + $data_off;
+    $st->bss_vaddr = $st->data_vaddr + $data_sz + $data_bss_pad;
+
+    elfl_resolve_syms($st);
+    $ekey = "s:" . $entry_sym;
+    if (!array_key_exists($ekey, $st->globals)) {
+        util_eprintln("hphp elf-link: entry symbol '" . $entry_sym . "' not found");
+        elfl_dispose_state($st);
+        return false;
+    }
+    $entry_vaddr = intval($st->globals[$ekey]);
+
+    $oi = 0;
+    while ($oi < count($st->objs)) {
+        $obj = $st->objs[$oi];
+        if ($obj->rela_text_sz > 0) {
+            if (!elfl_apply_rela_sec($st, $obj, $obj->rela_text_off, $obj->rela_text_sz, $st->text, $obj->text_base, $st->text_vaddr)) {
+                elfl_dispose_state($st);
+                return false;
+            }
+        }
+        if ($obj->rela_data_sz > 0) {
+            if (!elfl_apply_rela_sec($st, $obj, $obj->rela_data_off, $obj->rela_data_sz, $st->data, $obj->data_base, $st->data_vaddr)) {
+                elfl_dispose_state($st);
+                return false;
+            }
+        }
+        $oi = $oi + 1;
+    }
+
+    $out = util_bytebuf_new($data_off + $data_sz + 64);
+    // ELF64 header (64 bytes)
+    $out->put_u8(127); $out->put_u8(69); $out->put_u8(76); $out->put_u8(70);
+    $out->put_u8(2); $out->put_u8(1); $out->put_u8(1); $out->put_u8(0);
+    $out->put_zeros(8);
+    $out->put_u16_le(2);            /* ET_EXEC */
+    $out->put_u16_le(62);           /* EM_X86_64 */
+    $out->put_u32_le(1);            /* EV_CURRENT */
+    $out->put_u64_le($entry_vaddr); /* e_entry */
+    $out->put_u64_le(64);           /* e_phoff */
+    $out->put_u64_le(0);            /* e_shoff */
+    $out->put_u32_le(0);            /* e_flags */
+    $out->put_u16_le(64);           /* e_ehsize */
+    $out->put_u16_le(56);           /* e_phentsize */
+    $out->put_u16_le(3);            /* e_phnum */
+    $out->put_u16_le(64);           /* e_shentsize */
+    $out->put_u16_le(0);            /* e_shnum */
+    $out->put_u16_le(0);            /* e_shstrndx */
+
+    // 3 W^X PT_LOAD headers (168 bytes)
+    $seg2_memsz = $data_sz + $data_bss_pad + $st->bss_sz;
+    elfl_put_phdr($out, 4, 0,         $base,            $seg0_filesz, $seg0_filesz);
+    elfl_put_phdr($out, 5, $text_off, $st->text_vaddr,  $text_sz,     $text_sz);
+    elfl_put_phdr($out, 6, $data_off, $st->data_vaddr,  $data_sz,     $seg2_memsz);
+
+    // Pad to rodata_off (240)
+    $out->put_zeros($rodata_off - $out->len());
+    $out->put_bytes($st->rodata->to_string());
+    $out->put_zeros($text_off - $out->len());
+    $out->put_bytes($st->text->to_string());
+    $out->put_zeros($data_off - $out->len());
+    $out->put_bytes($st->data->to_string());
+
+    $ok = $out->write_file($exe_path);
+    $out->dispose();
+    elfl_dispose_state($st);
+    if ($ok) {
+        cache_chmod_exec($exe_path);
+    }
+    return $ok;
+}

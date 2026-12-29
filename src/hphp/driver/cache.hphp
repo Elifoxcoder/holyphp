@@ -5,7 +5,7 @@
 // <40 locals per function, use intdiv(), no param reassignment.
 
 fn cache_compiler_version(): string {
-    return "2.5.0";
+    return "3.0.0";
 }
 
 fn cache_is_disabled(): bool {
@@ -101,15 +101,7 @@ fn cache_chmod_exec(string $path): void {
     if (util_is_windows()) {
         return;
     }
-    $q = util_shell_quote($path);
-    $bin = "/bin/chmod";
-    if (!file_exists($bin)) {
-        $bin = "/usr/bin/chmod";
-    }
-    if (!file_exists($bin)) {
-        $bin = "chmod";
-    }
-    util_exec_capture($bin . " 0755 " . $q, ".");
+    chmod($path, 493); // 0755 via native syscall 90
 }
 
 fn cache_hash_file_entry(string $path): string {

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # build-selfhost-win64.sh — Cross-bootstrap the native self-hosted Windows
 # compiler (build/hphp.exe) using the pure-HolyPHP zero-C11 / zero-msvcrt Win64
-# runtime, attach its standalone HPHPRT01 PE32+ bundle (build/hphp-standalone.exe),
-# and verify Windows-on-Windows self-compilation (build/hphp-win-stage2.exe) under Wine.
+# runtime AND built-in PE32+ linker (strictly zero-GCC, zero-as, zero-ld).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -12,7 +11,6 @@ if [[ ! -x "$STAGE2" ]]; then
     STAGE2="$ROOT/build/hphp-stage2"
 fi
 PURE_WIN="$ROOT/build/runtime-pure/hphp_rt_pure_win64.obj"
-RT_WIN="$ROOT/build/runtime-lib-win64"
 OUT_EXE="$ROOT/build/hphp.exe"
 STANDALONE_EXE="$ROOT/build/hphp-standalone.exe"
 WIN_STAGE2_EXE="$ROOT/build/hphp-win-stage2.exe"
@@ -33,10 +31,6 @@ done
 
 if [[ ! -x "$STAGE2" ]]; then
     echo "build-selfhost-win64: missing $STAGE2 (run scripts/build-selfhost.sh first)" >&2
-    exit 1
-fi
-if [[ ! -x /usr/bin/x86_64-w64-mingw32-ld ]]; then
-    echo "build-selfhost-win64: missing /usr/bin/x86_64-w64-mingw32-ld" >&2
     exit 1
 fi
 
@@ -73,7 +67,7 @@ fi
 TMP="$(mktemp -d /tmp/hphp_win_selfhost.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
-# Strict zero-GCC, zero-as PATH containing only POSIX essentials + mingw ld
+# Strict zero-GCC, zero-as, zero-ld PATH (built-in PE32+ linker only!)
 CLEAN="$TMP/bin"
 mkdir -p "$CLEAN"
 for tool in sh bash cat cp mv rm mkdir rmdir chmod ln dirname basename realpath uname env printf echo grep sed awk tr wc head tail cut sort uniq touch stat mktemp find ls which id; do
@@ -81,16 +75,15 @@ for tool in sh bash cat cp mv rm mkdir rmdir chmod ln dirname basename realpath 
         ln -sf "$p" "$CLEAN/$tool"
     fi
 done
-ln -sf /usr/bin/x86_64-w64-mingw32-ld "$CLEAN/x86_64-w64-mingw32-ld"
 
-if PATH="$CLEAN" command -v gcc >/dev/null 2>&1 || \
-   PATH="$CLEAN" command -v as >/dev/null 2>&1 || \
-   PATH="$CLEAN" command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1; then
-    echo "build-selfhost-win64: ERROR: CLEAN PATH leaked gcc/as" >&2
-    exit 1
-fi
+for bad in gcc as ld ld.bfd ld.lld x86_64-w64-mingw32-gcc x86_64-w64-mingw32-ld; do
+    if PATH="$CLEAN" command -v "$bad" >/dev/null 2>&1; then
+        echo "build-selfhost-win64: ERROR: CLEAN PATH leaked $bad" >&2
+        exit 1
+    fi
+done
 
-echo "=== [1/3] Cross-compile src/hphp/main.hphp -> build/hphp.exe (pure-rt zero-C11/zero-msvcrt, HPHP_OPT=$HPHP_OPT) ==="
+echo "=== [1/3] Cross-compile src/hphp/main.hphp -> build/hphp.exe (strict zero-GCC/as/ld PATH, HPHP_OPT=$HPHP_OPT) ==="
 t0=$(date +%s%3N)
 PATH="$CLEAN" HPHP_NO_CACHE=1 HPHP_OPT="$HPHP_OPT" HPHP_WIN64_PURE_RT_OBJ="$PURE_WIN" \
     "$STAGE2" build "src/hphp/main.hphp" --target=windows -o "$OUT_EXE"
@@ -105,21 +98,14 @@ file "$OUT_EXE" | grep -q "PE32+ executable.*x86-64.*MS Windows" || {
 check_win64_imports "$OUT_EXE"
 printf "  OK build/hphp.exe (%d bytes, %d ms, sha256=%s)\n" "$sz1" "$ms1" "$sha1"
 
-echo "=== [2/3] Attach HPHPRT01 Win64 standalone bundle -> build/hphp-standalone.exe ==="
-EMBED_ARGS=("$OUT_EXE" --pure-rt-obj "$PURE_WIN" --out "$STANDALONE_EXE")
-if [[ -d "$RT_WIN" && -f "$RT_WIN/libhphp_std.a" ]]; then
-    EMBED_ARGS+=(--rt-dir "$RT_WIN")
-else
-    EMBED_ARGS+=(--pure-only)
-fi
-python3 "$ROOT/scripts/embed-bundle.py" "${EMBED_ARGS[@]}"
+echo "=== [2/3] Attach pure-only HPHPRT01 Win64 standalone bundle -> build/hphp-standalone.exe ==="
+python3 "$ROOT/scripts/embed-bundle.py" "$OUT_EXE" --pure-rt-obj "$PURE_WIN" --pure-only --out "$STANDALONE_EXE"
 python3 "$ROOT/scripts/embed-bundle.py" "$STANDALONE_EXE" --check
 
-echo "=== [3/3] Win-on-Win self-compile under Wine: build/hphp.exe -> build/hphp-win-stage2.exe ==="
+echo "=== [3/3] Win-on-Win self-compile under Wine (built-in PE32+ linker, zero external ld): build/hphp.exe -> build/hphp-win-stage2.exe ==="
 t2=$(date +%s%3N)
 WINEDEBUG=-all HPHP_NO_CACHE=1 HPHP_OPT="$HPHP_OPT" HPHP_WORK_DIR="$TMP/work" \
     HPHP_WIN64_PURE_RT_OBJ="$PURE_WIN" \
-    HPHP_WIN_LD=/usr/bin/x86_64-w64-mingw32-ld \
     "$WINE_BIN" "$OUT_EXE" build "src/hphp/main.hphp" --target=windows -o "$WIN_STAGE2_EXE"
 t3=$(date +%s%3N)
 ms2=$((t3 - t2))
@@ -137,7 +123,7 @@ echo "=== Windows Self-Hosting Bootstrap Summary ==="
 printf "  hphp.exe:             %10d bytes  %6d ms  sha256=%s\n" "$sz1" "$ms1" "$sha1"
 printf "  hphp-win-stage2.exe:  %10d bytes  %6d ms  sha256=%s\n" "$sz2" "$ms2" "$sha2"
 if [[ "$sha1" == "$sha2" ]]; then
-    echo "PASS: Bit-for-bit Windows self-host fixed-point verified (zero-C11, zero-msvcrt, sha256(hphp.exe) == sha256(hphp-win-stage2.exe))"
+    echo "PASS: Bit-for-bit Windows self-host fixed-point verified (zero-C11, zero-msvcrt, zero-ld, sha256=$sha1)"
 else
     echo "DIFF: sha256(hphp.exe) != sha256(hphp-win-stage2.exe)" >&2
     exit 1

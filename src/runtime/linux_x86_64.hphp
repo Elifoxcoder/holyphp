@@ -51,6 +51,7 @@ class LinuxSys {
     public const int FDATASYNC     = 75;
     public const int GETCWD        = 79;
     public const int CHDIR         = 80;
+    public const int CHMOD         = 90;
     public const int GETRLIMIT     = 97;
     public const int GETRUSAGE     = 98;
     public const int GETUID        = 102;
@@ -290,6 +291,12 @@ fn sys_getrandom(int $buf, int $len, int $flags): int {
 fn sys_chdir(int $path): int {
     $r = 0;
     unsafe { $r = linux_syscall1(LinuxSys::CHDIR, $path); }
+    return $r;
+}
+
+fn sys_chmod(int $path, int $mode): int {
+    $r = 0;
+    unsafe { $r = linux_syscall2(LinuxSys::CHMOD, $path, $mode); }
     return $r;
 }
 

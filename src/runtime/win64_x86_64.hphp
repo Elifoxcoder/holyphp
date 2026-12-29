@@ -777,6 +777,10 @@ fn sys_chdir(int $path): int {
     return ($ok != 0) ? 0 : win_err_to_errno(GetLastError());
 }
 
+fn sys_chmod(int $path, int $mode): int {
+    return 0;
+}
+
 fn win_is_proc_self_exe(int $p): int {
     $ref = "/proc/self/exe";
     $rp = 0;

@@ -465,7 +465,7 @@ if readelf -lW "$tmp/p4_test" | grep -Eq 'INTERP|DYNAMIC'; then
     exit 1
 fi
 test -z "$(nm -u "$tmp/p4_test")"
-objdump -d "$tmp/p4_test" > "$tmp/p4_test.dis"
+objdump -D -b binary -m i386:x86-64 "$tmp/p4_test" > "$tmp/p4_test.dis"
 for pat in 'mfence' 'lfence' 'sfence' 'pause'; do
     if ! grep -q "$pat" "$tmp/p4_test.dis"; then
         echo "missing expected barrier instruction '$pat' in p4_test.dis" >&2

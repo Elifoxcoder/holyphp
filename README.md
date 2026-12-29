@@ -22,7 +22,7 @@ Website, language guide, built-in reference, and online playground: **[hphp.ch](
 - **Familiar PHP-style syntax.** `$variables`, `echo`, `foreach`, associative arrays, string interpolation, classes, inheritance, interfaces, traits, closures, exceptions (`try`/`catch`/`finally`), and optional `<?hphp` / `<?php` opening tags.
 - **Compile-time memory safety.** A borrow checker enforces multiple shared borrows xor one mutable borrow and rejects use-after-move. Ownership is explicit with `own<T>`, managed values use reference counting with cycle collection and weak references, scoped memory regions are supported, and raw pointers / FFI live strictly inside `unsafe { }`.
 - **Gradual static typing.** Type inference handles quick scripts (`$x = 5`), while explicit annotations (`int`, `float`, `string`, `bool`, typed arrays `[T]`, nullable types, typed function and method signatures) catch errors early and enable tighter native codegen.
-- **Self-hosted native x86-64 compiler.** Written in HolyPHP (`src/hphp/`), it compiles `.hphp` source directly to standalone native ELF64 x86-64 executables without C transpilation, GCC, or GNU `as` at user compile time. Distributed as a single binary with the runtime, core libraries, and offline docs embedded. *(Windows builds via MinGW and an optional `--freestanding` bare-metal mode are also supported.)*
+- **Self-hosted native x86-64 compiler.** Written in HolyPHP (`src/hphp/`), it compiles `.hphp` source directly to standalone native ELF64 (Linux) or PE32+ (Windows) x86-64 executables with **built-in linkers and pure-HolyPHP runtimes** — zero C11, zero GCC, zero `as`, zero external `ld`, zero `libc` on Linux, and zero MinGW/`msvcrt` on Windows (imports strictly `KERNEL32.dll`, `ADVAPI32.dll`, `WS2_32.dll`). Distributed as a single binary with the runtime, core libraries, and offline docs embedded. *(An optional `--freestanding` bare-metal mode is also supported.)*
 - **Built-ins & package ecosystem.**
   - **595** PHP-style built-in functions available globally without imports (strings, arrays, math, JSON, regex, files, time, sockets, SQLite, interactive terminal I/O) — [reference](https://hphp.ch/builtins.html).
   - **9 bundled core libraries** (`http`, `async`, `testing`, `cli`, `thread`, `dotenv`, `websocket`, `html`, `ide`) plus built-in SQLite runtime support, alongside **50+ additional official libraries** in [`packages/lib/`](packages/lib/) installable via `hphp install` from the public HolyPHP registry (itself written in HolyPHP).
@@ -35,8 +35,8 @@ Website, language guide, built-in reference, and online playground: **[hphp.ch](
 
 | Platform | How | External compiler required? |
 |---|---|---|
-| **Linux x86-64** | Standalone binary, `.deb` (`sudo apt install ./holyphp_<version>_amd64.deb`), or AppImage from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) | **No** — self-hosted ELF64 backend (zero GCC; needs `binutils`/libc dev files) |
-| **Windows** | `winget install hphp`, or the installer from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) (no admin rights required) | **Yes** — MinGW with GCC, e.g., via MSYS2 (the installer checks and guides setup) |
+| **Linux x86-64** | Standalone `hphp-linux-x86_64` or `.deb` (`sudo apt install ./holyphp_3.0.0_amd64.deb`) from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) | **No** — built-in ELF64 linker & pure-HolyPHP zero-`libc` runtime (zero GCC, zero `binutils`, zero `libc6-dev`) |
+| **Windows x64** | Standalone `hphp-windows-x86_64.exe` from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) (no admin rights required) | **No** — built-in PE32+ linker & pure-HolyPHP zero-`msvcrt` runtime (zero MinGW, zero GCC, zero external linker) |
 
 ---
 
@@ -106,14 +106,13 @@ More examples are in [`examples/`](examples/). The full language reference is at
 
 ## Building from Source & Testing
 
-### Self-hosted Linux x86-64 compiler (`src/hphp/`)
+### Self-hosted native compiler (`src/hphp/` + `src/runtime/`)
 
 ```bash
-bash scripts/build-runtime.sh     # build runtime static archives
-bash scripts/build-selfhost.sh    # bootstrap stage 1 -> stage 2 -> stage 3 & bundle
+bash scripts/build-pure-runtime.sh --all   # emit pure-HolyPHP Linux & Win64 runtimes
+bash scripts/build-selfhost.sh             # Linux 3-stage bootstrap (zero GCC/as/ld)
+bash scripts/build-selfhost-win64.sh       # Win64 2-stage bootstrap under Wine (zero MinGW/ld)
 ```
-
-For Windows builds or stage-0 bootstrap, use `bash scripts/build.sh`.
 
 ### Test suites
 
@@ -131,15 +130,14 @@ cd packages/extension/hphp && npm test      # VS Code extension tests
 
 The self-hosted HolyPHP compiler (`src/hphp/`) compiles directly to native x86-64 machine code:
 
-`lexer` → `parser` → `sema` → `borrow checker` → `SSA IR` → `optimizer` → `x86-64 MIR` → `register allocator` → `ELF64 encoder` → `linker`
+`lexer` → `parser` → `sema` → `borrow checker` → `SSA IR` → `optimizer` → `x86-64 MIR` → `register allocator` → `ELF64 / COFF encoder` → `built-in ELF64 / PE32+ linker`
 
-The runtime (`src/hphpc/runtime/`) provides values, strings, copy-on-write and typed arrays, hash maps, sorting, exceptions, cycle-collecting reference counting, threads/channels, sockets, `io_uring`, and SQLite.
+The pure-HolyPHP runtime (`src/runtime/`) provides values, strings, copy-on-write and typed arrays, hash maps, sorting, exceptions, cycle-collecting reference counting, threads/channels, sockets, `io_uring`, SQLite, and direct Linux syscall / Win32 API bindings — with **zero C11** and zero `libc`/`msvcrt`.
 
 | Path | Contents |
 |---|---|
-| `src/hphp/` | Self-hosted native compiler (core, frontend, SSA IR/optimizer, x86-64 backend, CLI/LSP/formatter/package driver) |
-| `src/hphpc/` | Windows bootstrap & optional `--freestanding` target |
-| `src/hphpc/runtime/` | Embedded runtime library (`hphp_rt`, `hphp_std`, `hphp_sort`, `hphp_thr`, `hphp_uring`, `hphp_sqlite`) |
+| `src/hphp/` | Self-hosted native compiler (core, frontend, SSA IR/optimizer, x86-64 backend, built-in `elf_link.hphp` & `pe_link.hphp` linkers, CLI/LSP/formatter/package driver) |
+| `src/runtime/` | Pure-HolyPHP zero-C11 runtime (`hp_rt.hphp`, `linux_x86_64.hphp`, `win64_x86_64.hphp`, `sqlite_bt.hphp`, etc.) |
 | `packages/lib/` | Official libraries (9 core bundled + 50+ registry packages) |
 | `packages/extension/hphp/` | VS Code extension (`holyphp` v0.5.1) backed by `hphp lsp` |
 | `docs/` | Website, tutorial, guides, and documentation ([hphp.ch](https://hphp.ch)) |

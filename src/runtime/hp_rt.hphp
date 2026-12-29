@@ -1089,12 +1089,22 @@ fn hp_parse_float_raw(int $ptr, int $len): float {
             elseif ($c0 == 43) { $i = $i + 1; }
         }
     }
-    $val: float = 0.0;
+    $mant = 0;
+    $sig = 0;
+    $dec_exp = 0;
     while ($i < $len) {
         $d = 0;
         unsafe { $d = u8_at($ptr, $i); }
         if ($d < 48 || $d > 57) { break; }
-        $val = $val * 10.0 + (float)($d - 48);
+        $dv = $d - 48;
+        if ($mant != 0 || $dv != 0) {
+            if ($sig < 18) {
+                $mant = $mant * 10 + $dv;
+                $sig = $sig + 1;
+            } else {
+                $dec_exp = $dec_exp + 1;
+            }
+        }
         $i = $i + 1;
     }
     if ($i < $len) {
@@ -1102,13 +1112,20 @@ fn hp_parse_float_raw(int $ptr, int $len): float {
         unsafe { $dot = u8_at($ptr, $i); }
         if ($dot == 46) {
             $i = $i + 1;
-            $scale: float = 0.1;
             while ($i < $len) {
                 $d = 0;
                 unsafe { $d = u8_at($ptr, $i); }
                 if ($d < 48 || $d > 57) { break; }
-                $val = $val + (float)($d - 48) * $scale;
-                $scale = $scale * 0.1;
+                $dv = $d - 48;
+                if ($mant != 0 || $dv != 0) {
+                    if ($sig < 18) {
+                        $mant = $mant * 10 + $dv;
+                        $sig = $sig + 1;
+                        $dec_exp = $dec_exp - 1;
+                    }
+                } else {
+                    $dec_exp = $dec_exp - 1;
+                }
                 $i = $i + 1;
             }
         }
@@ -1130,17 +1147,43 @@ fn hp_parse_float_raw(int $ptr, int $len): float {
                 $d = 0;
                 unsafe { $d = u8_at($ptr, $i); }
                 if ($d < 48 || $d > 57) { break; }
-                $exp = $exp * 10 + ($d - 48);
+                if ($exp < 1000) {
+                    $exp = $exp * 10 + ($d - 48);
+                }
                 $i = $i + 1;
             }
+            if ($eneg != 0) { $dec_exp = $dec_exp - $exp; }
+            else { $dec_exp = $dec_exp + $exp; }
+        }
+    }
+    if ($mant == 0) {
+        return ($neg != 0) ? (0.0 - 0.0) : 0.0;
+    }
+    $val: float = (float)$mant;
+    if ($dec_exp > 0) {
+        while ($dec_exp > 0) {
+            $step = ($dec_exp > 22) ? 22 : $dec_exp;
             $p: float = 1.0;
             $k = 0;
-            while ($k < $exp && $k < 350) {
+            while ($k < $step) {
                 $p = $p * 10.0;
                 $k = $k + 1;
             }
-            if ($eneg != 0) { $val = $val / $p; }
-            else { $val = $val * $p; }
+            $val = $val * $p;
+            $dec_exp = $dec_exp - $step;
+        }
+    } elseif ($dec_exp < 0) {
+        $rem = 0 - $dec_exp;
+        while ($rem > 0) {
+            $step = ($rem > 22) ? 22 : $rem;
+            $p: float = 1.0;
+            $k = 0;
+            while ($k < $step) {
+                $p = $p * 10.0;
+                $k = $k + 1;
+            }
+            $val = $val / $p;
+            $rem = $rem - $step;
         }
     }
     return ($neg != 0) ? (0.0 - $val) : $val;
@@ -3381,6 +3424,13 @@ export fn hpbi_file_put_contents(int $pt, int $pv, int $dt, int $dv, int $ft, in
 export fn hpbi_unlink(int $pt, int $pv): mixed {
     $p = hp_val_to_str($pt, $pv);
     $r = sys_unlinkat(LinuxFlags::AT_FDCWD, rt_str_data($p), 0);
+    hp_val_rc_dec(HpTag::STR_T, $p);
+    return hp_pack_hv(HpTag::BOOL_T, ($r == 0) ? 1 : 0);
+}
+
+export fn hpbi_chmod(int $pt, int $pv, int $mt, int $mv): mixed {
+    $p = hp_val_to_str($pt, $pv);
+    $r = sys_chmod(rt_str_data($p), hp_val_to_int_rt($mt, $mv));
     hp_val_rc_dec(HpTag::STR_T, $p);
     return hp_pack_hv(HpTag::BOOL_T, ($r == 0) ? 1 : 0);
 }
@@ -7032,20 +7082,26 @@ export fn hpbi_round(int $vt, int $vv, int $pt, int $pv, int $mt, int $mv): mixe
     }
     $prec = hp_val_to_int_rt($pt, $pv);
     $p = hp_f64_pow10($prec);
-    $y = $x * $p;
+    $neg = $x < 0.0;
+    $ax = $neg ? (0.0 - $x) : $x;
+    $y = $ax * $p;
     $fly = hp_f64_floor_f($y);
     $diffy = $y - $fly;
+    // Compensate for IEEE-754 decimal representation error (e.g. 2.345 * 100 = 234.49999999999997).
+    $fuzz = (($y > 1.0) ? $y : 1.0) * 0.0000000000001;
     if ($m == 0) {
-        $y = ($diffy >= 0.5) ? ($fly + 1.0) : $fly;
+        $y = ($diffy + $fuzz >= 0.5) ? ($fly + 1.0) : $fly;
     } else {
-        if ($diffy > 0.5) { $y = $fly + 1.0; }
-        elseif ($diffy < 0.5) { $y = $fly; }
+        if ($diffy > 0.5 + $fuzz) { $y = $fly + 1.0; }
+        elseif ($diffy < 0.5 - $fuzz) { $y = $fly; }
         elseif ($m == 2) { $y = (hp_f64_is_even($fly) != 0) ? $fly : ($fly + 1.0); }
         elseif ($m == 3) { $y = (hp_f64_is_even($fly) == 0) ? $fly : ($fly + 1.0); }
         elseif ($m == 1) { $y = $fly; }
         else { $y = $fly + 1.0; }
     }
-    return hp_pack_hv(HpTag::FLOAT_T, hp_f64_to_bits($y / $p));
+    $out = $y / $p;
+    if ($neg) { $out = 0.0 - $out; }
+    return hp_pack_hv(HpTag::FLOAT_T, hp_f64_to_bits($out));
 }
 
 export fn hpbi_fmod(int $at, int $av, int $bt, int $bv): mixed {

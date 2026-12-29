@@ -1,22 +1,8 @@
 #!/usr/bin/env bash
 # set-version.sh — set the HolyPHP version everywhere it is written down.
 #
-#   bash scripts/set-version.sh 1.0.3     # write it
+#   bash scripts/set-version.sh 3.0.0     # write it
 #   bash scripts/set-version.sh --check   # only report; exit 1 if the places disagree
-#
-# Places (keep this list complete — check-repo.sh relies on it):
-#   src/hphpc/main.c                       #define HPHP_VERSION   (hphp --version, C bootstrap)
-#   src/hphpc/runtime/hphp_std.c           #define HPHP_VERSION   (phpversion() in programs)
-#   src/hphp/driver/cli.hphp               cli_version()          (hphp --version, self-hosted)
-#   src/hphp/driver/cache.hphp             cache_compiler_version() (build cache salt)
-#   packaging/windows/holyphp.iss          #define AppVersion     (Windows installer)
-#   packaging/linux/make-deb.sh            VERSION=
-#   packaging/linux/make-appimage.sh       VERSION=
-#   packaging/linux/debian/DEBIAN/control  Version:
-#   packaging/linux/README.md              file names in the examples
-#
-# The VS Code extension (packages/extension/hphp/package.json) has its own
-# version line and is not touched here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,8 +10,6 @@ die() { echo "set-version: $*" >&2; exit 1; }
 
 read_all() {
   printf '%s\t%s\n' \
-    "src/hphpc/main.c"                      "$(sed -n 's/^#define HPHP_VERSION "\(.*\)"$/\1/p' src/hphpc/main.c)" \
-    "src/hphpc/runtime/hphp_std.c"          "$(sed -n 's/^#define HPHP_VERSION "\(.*\)"$/\1/p' src/hphpc/runtime/hphp_std.c)" \
     "src/hphp/driver/cli.hphp"              "$(sed -n '/^fn cli_version()/,/^}/s/^[[:space:]]*return "\(.*\)";/\1/p' src/hphp/driver/cli.hphp)" \
     "src/hphp/driver/cache.hphp"            "$(sed -n '/^fn cache_compiler_version()/,/^}/s/^[[:space:]]*return "\(.*\)";/\1/p' src/hphp/driver/cache.hphp)" \
     "packaging/windows/holyphp.iss"         "$(sed -n 's/^[[:space:]]*#define AppVersion "\(.*\)"$/\1/p' packaging/windows/holyphp.iss)" \
@@ -52,9 +36,8 @@ fi
 
 NEW="${1:-}"
 [[ "$NEW" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: set-version.sh <x.y.z> | --check"
-OLD=$(sed -n 's/^#define HPHP_VERSION "\(.*\)"$/\1/p' src/hphpc/main.c)
+OLD=$(sed -n '/^fn cli_version()/,/^}/s/^[[:space:]]*return "\(.*\)";/\1/p' src/hphp/driver/cli.hphp)
 
-sed -i "s/^#define HPHP_VERSION \".*\"$/#define HPHP_VERSION \"$NEW\"/" src/hphpc/main.c src/hphpc/runtime/hphp_std.c
 sed -i "/^fn cli_version()/,/^}/s/return \".*\";/return \"$NEW\";/" src/hphp/driver/cli.hphp
 sed -i "/^fn cache_compiler_version()/,/^}/s/return \".*\";/return \"$NEW\";/" src/hphp/driver/cache.hphp
 sed -i "s/^\([[:space:]]*#define AppVersion \).*/\1\"$NEW\"/" packaging/windows/holyphp.iss
