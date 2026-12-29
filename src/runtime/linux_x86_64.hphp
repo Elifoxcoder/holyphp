@@ -534,3 +534,241 @@ fn sys_statfs(int $path, int $buf): int {
     unsafe { $r = linux_syscall2(LinuxSys::STATFS, $path, $buf); }
     return $r;
 }
+
+// ---------------------------------------------------------------- portable OS hooks (Linux)
+
+extern fn hp_tls_self(): int;
+
+fn sys_is_win64(): int { return 0; }
+fn sys_realpath(int $path, int $out_buf, int $cap): int { return -1; }
+fn sys_temp_dir(int $out_buf, int $cap): int { return -1; }
+
+fn sys_tls_init(int $main_tls): int {
+    return sys_arch_prctl(LinuxFlags::ARCH_SET_FS, $main_tls);
+}
+
+fn sys_tls_get(): int {
+    return hp_tls_self();
+}
+
+fn sys_tls_set(int $tls): void {
+}
+
+fn sys_thread_spawn_win64(int $rec, int $boot, int $wtls, int $entry): int {
+    return -1;
+}
+
+fn sys_thread_join(int $rec): void {
+    while (true) {
+        $cur = 0;
+        unsafe { $cur = u32_at($rec + 8, 0); }
+        if ($cur == 0) { break; }
+        sys_futex($rec + 8, LinuxFlags::FUTEX_WAIT, $cur, 0, 0, 0);
+    }
+    $sb = 0; $ss = 0;
+    unsafe {
+        $sb = u64_at($rec, 2);
+        $ss = u64_at($rec, 3);
+    }
+    if ($sb != 0) { sys_munmap($sb, $ss); }
+}
+
+// out4: [pid, in_w, out_r, err_r] (4 u64s). scratch: >= 64 bytes.
+fn sys_proc_spawn(int $cmd, int $cwd, int $is_shell, int $envp, int $out4, int $scratch): int {
+    $p_in = $scratch;
+    $p_out = $scratch + 8;
+    $p_err = $scratch + 16;
+    if (sys_pipe2($p_in, LinuxFlags::O_CLOEXEC) != 0) { return -1; }
+    if (sys_pipe2($p_out, LinuxFlags::O_CLOEXEC) != 0) {
+        $ir0 = 0; $iw0 = 0;
+        unsafe { $ir0 = u32_at($p_in, 0); $iw0 = u32_at($p_in, 1); }
+        sys_close($ir0); sys_close($iw0);
+        return -1;
+    }
+    if (sys_pipe2($p_err, LinuxFlags::O_CLOEXEC) != 0) {
+        $ir1 = 0; $iw1 = 0; $or1 = 0; $ow1 = 0;
+        unsafe {
+            $ir1 = u32_at($p_in, 0); $iw1 = u32_at($p_in, 1);
+            $or1 = u32_at($p_out, 0); $ow1 = u32_at($p_out, 1);
+        }
+        sys_close($ir1); sys_close($iw1); sys_close($or1); sys_close($ow1);
+        return -1;
+    }
+    $in_r = 0; $in_w = 0; $out_r = 0; $out_w = 0; $err_r = 0; $err_w = 0;
+    unsafe {
+        $in_r = u32_at($p_in, 0); $in_w = u32_at($p_in, 1);
+        $out_r = u32_at($p_out, 0); $out_w = u32_at($p_out, 1);
+        $err_r = u32_at($p_err, 0); $err_w = u32_at($p_err, 1);
+    }
+    $pid = sys_fork();
+    if ($pid < 0) {
+        sys_close($in_r); sys_close($in_w);
+        sys_close($out_r); sys_close($out_w);
+        sys_close($err_r); sys_close($err_w);
+        return -1;
+    }
+    if ($pid == 0) {
+        sys_dup2($in_r, 0);
+        sys_dup2($out_w, 1);
+        sys_dup2($err_w, 2);
+        sys_close($in_r); sys_close($in_w);
+        sys_close($out_r); sys_close($out_w);
+        sys_close($err_r); sys_close($err_w);
+        if ($cwd != 0) {
+            $c0 = 0;
+            unsafe { $c0 = u8_at($cwd, 0); }
+            if ($c0 != 0) { sys_chdir($cwd); }
+        }
+        $sh_str = "/bin/sh";
+        $cf_str = "-c";
+        $sh = 0; $dashc = 0;
+        unsafe { $sh = str_data_ptr($sh_str); $dashc = str_data_ptr($cf_str); }
+        $av = $scratch;
+        $empty_env = $scratch + 32;
+        unsafe {
+            u64_set($av, 0, $sh);
+            u64_set($av, 1, $dashc);
+            u64_set($av, 2, $cmd);
+            u64_set($av, 3, 0);
+            u64_set($empty_env, 0, 0);
+        }
+        $ep = ($envp != 0) ? $envp : $empty_env;
+        sys_execve($sh, $av, $ep);
+        sys_exit_group(127);
+    }
+    sys_close($in_r);
+    sys_close($out_w);
+    sys_close($err_w);
+    unsafe {
+        u64_set($out4, 0, $pid);
+        u64_set($out4, 1, $in_w);
+        u64_set($out4, 2, $out_r);
+        u64_set($out4, 3, $err_r);
+    }
+    return 0;
+}
+
+// Returns 1 if exited (exit code written to u32 at $out_code), 0 if still running.
+fn sys_proc_try_wait(int $hproc, int $out_code, int $scratch): int {
+    $r = sys_wait4($hproc, $scratch, LinuxFlags::WNOHANG, 0);
+    if ($r == $hproc) {
+        $ws = 0;
+        unsafe { $ws = u32_at($scratch, 0); }
+        $sig = $ws & 127;
+        $code = ($sig == 0) ? (($ws >> 8) & 255) : (128 + $sig);
+        unsafe { u32_set($out_code, 0, $code); }
+        return 1;
+    }
+    return 0;
+}
+
+fn sys_proc_wait(int $hproc, int $out_code, int $scratch): int {
+    while (sys_wait4($hproc, $scratch, 0, 0) == -4) {}
+    $ws = 0;
+    unsafe { $ws = u32_at($scratch, 0); }
+    $sig = $ws & 127;
+    $code = ($sig == 0) ? (($ws >> 8) & 255) : (128 + $sig);
+    unsafe { u32_set($out_code, 0, $code); }
+    return 0;
+}
+
+fn sys_proc_kill(int $hproc): int {
+    return (sys_kill($hproc, LinuxFlags::SIGTERM) == 0) ? 1 : 0;
+}
+
+fn sys_proc_close_handle(int $hproc): void {
+}
+
+fn sys_pipe_read_nb(int $fd, int $buf, int $max, int $scratch): int {
+    unsafe {
+        u32_set($scratch, 0, $fd);
+        u8_set($scratch, 4, LinuxFlags::POLLIN);
+        u8_set($scratch, 5, 0);
+        u8_set($scratch, 6, 0);
+        u8_set($scratch, 7, 0);
+    }
+    $pr = sys_poll($scratch, 1, 0);
+    if ($pr <= 0) { return 0; }
+    $r = sys_read($fd, $buf, $max);
+    return ($r > 0) ? $r : 0;
+}
+
+fn sys_passthru_run(int $cmd, int $envp, int $scratch): int {
+    $pid = sys_fork();
+    if ($pid < 0) { return -1; }
+    if ($pid == 0) {
+        $sh_str = "/bin/sh";
+        $cf_str = "-c";
+        $sh = 0; $dashc = 0;
+        unsafe { $sh = str_data_ptr($sh_str); $dashc = str_data_ptr($cf_str); }
+        $av = $scratch;
+        $empty_env = $scratch + 32;
+        unsafe {
+            u64_set($av, 0, $sh);
+            u64_set($av, 1, $dashc);
+            u64_set($av, 2, $cmd);
+            u64_set($av, 3, 0);
+            u64_set($empty_env, 0, 0);
+        }
+        $ep = ($envp != 0) ? $envp : $empty_env;
+        sys_execve($sh, $av, $ep);
+        sys_exit_group(127);
+    }
+    while (sys_wait4($pid, $scratch, 0, 0) == -4) {}
+    $ws = 0;
+    unsafe { $ws = u32_at($scratch, 0); }
+    $sig = $ws & 127;
+    return ($sig == 0) ? (($ws >> 8) & 255) : (128 + $sig);
+}
+
+// out2: [pid, keep_fd] (2 u64s). scratch: >= 64 bytes.
+fn sys_popen_spawn(int $cmd, int $is_write, int $envp, int $out2, int $scratch): int {
+    if (sys_pipe2($scratch, LinuxFlags::O_CLOEXEC) != 0) { return -1; }
+    $rfd = 0; $wfd = 0;
+    unsafe { $rfd = u32_at($scratch, 0); $wfd = u32_at($scratch, 1); }
+    $pid = sys_fork();
+    if ($pid < 0) {
+        sys_close($rfd); sys_close($wfd);
+        return -1;
+    }
+    if ($pid == 0) {
+        if ($is_write != 0) {
+            sys_close($wfd);
+            sys_dup2($rfd, 0);
+            sys_close($rfd);
+        } else {
+            sys_close($rfd);
+            sys_dup2($wfd, 1);
+            sys_close($wfd);
+        }
+        $sh_str = "/bin/sh";
+        $cf_str = "-c";
+        $sh = 0; $dashc = 0;
+        unsafe { $sh = str_data_ptr($sh_str); $dashc = str_data_ptr($cf_str); }
+        $av = $scratch;
+        $empty_env = $scratch + 32;
+        unsafe {
+            u64_set($av, 0, $sh);
+            u64_set($av, 1, $dashc);
+            u64_set($av, 2, $cmd);
+            u64_set($av, 3, 0);
+            u64_set($empty_env, 0, 0);
+        }
+        $ep = ($envp != 0) ? $envp : $empty_env;
+        sys_execve($sh, $av, $ep);
+        sys_exit_group(127);
+    }
+    $keep = 0;
+    if ($is_write != 0) {
+        sys_close($rfd);
+        $keep = $wfd;
+    } else {
+        sys_close($wfd);
+        $keep = $rfd;
+    }
+    unsafe {
+        u64_set($out2, 0, $pid);
+        u64_set($out2, 1, $keep);
+    }
+    return 0;
+}

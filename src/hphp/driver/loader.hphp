@@ -198,6 +198,9 @@ fn load_search_compiler_libs(string $spec, string $rel): string {
 // Returns the resolved file path, or "" if not found.
 fn load_resolve_spec(string $importer, string $raw_spec): string {
     $spec = load_normalize_spec($raw_spec);
+    if (x86_target_is_win64() && $spec === "./linux_x86_64.hphp") {
+        $spec = "./win64_x86_64.hphp";
+    }
     $idir = util_path_dirname($importer);
     $is_rel = str_starts_with($spec, ".") || str_starts_with($spec, "/");
     if ($is_rel) {

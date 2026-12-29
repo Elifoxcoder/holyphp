@@ -1,0 +1,1548 @@
+// src/runtime/win64_x86_64.hphp — Windows x86-64 Layer-0 OS interface (zero C11, zero msvcrt).
+//
+// Calls ONLY kernel32.dll, ws2_32.dll, and advapi32.dll (SystemFunction036).
+// Exports the exact same LinuxFlags / LinuxErr / sys_* surface as linux_x86_64.hphp
+// so alloc.hphp, str.hphp, io.hphp, and hp_rt.hphp compile unchanged on Win64.
+//
+// Include graph: leaf (imports nothing).
+
+extern fn hp_atomic_xchg64(int $ptr, int $val): int;
+
+// ---------------- kernel32.dll
+extern fn ExitProcess(int $code): void;
+extern fn GetLastError(): int;
+extern fn VirtualAlloc(int $addr, int $size, int $alloc_type, int $protect): int;
+extern fn VirtualFree(int $addr, int $size, int $free_type): int;
+extern fn GetStdHandle(int $which): int;
+extern fn CreateFileA(int $name, int $access, int $share, int $sa, int $disp, int $attrs, int $tmpl): int;
+extern fn ReadFile(int $h, int $buf, int $len, int $got_ptr, int $ov): int;
+extern fn WriteFile(int $h, int $buf, int $len, int $wrote_ptr, int $ov): int;
+extern fn CloseHandle(int $h): int;
+extern fn SetFilePointerEx(int $h, int $dist, int $newpos_ptr, int $method): int;
+extern fn GetFileSizeEx(int $h, int $sz_ptr): int;
+extern fn GetFileInformationByHandle(int $h, int $info_ptr): int;
+extern fn GetFileAttributesA(int $path): int;
+extern fn DeleteFileA(int $path): int;
+extern fn RemoveDirectoryA(int $path): int;
+extern fn MoveFileExA(int $oldp, int $newp, int $flags): int;
+extern fn CreateDirectoryA(int $path, int $sa): int;
+extern fn GetCurrentDirectoryA(int $len, int $buf): int;
+extern fn SetCurrentDirectoryA(int $path): int;
+extern fn GetFullPathNameA(int $name, int $len, int $buf, int $filepart): int;
+extern fn GetModuleFileNameA(int $hmod, int $buf, int $size): int;
+extern fn GetTempPathA(int $len, int $buf): int;
+extern fn FindFirstFileA(int $pat, int $data): int;
+extern fn FindNextFileA(int $h, int $data): int;
+extern fn FindClose(int $h): int;
+extern fn FlushFileBuffers(int $h): int;
+extern fn LockFileEx(int $h, int $flags, int $res, int $lo, int $hi, int $ov): int;
+extern fn UnlockFileEx(int $h, int $res, int $lo, int $hi, int $ov): int;
+extern fn GetDiskFreeSpaceExA(int $dir, int $avail, int $total, int $free): int;
+extern fn GetCommandLineA(): int;
+extern fn GetEnvironmentStringsA(): int;
+extern fn FreeEnvironmentStringsA(int $env): int;
+extern fn GetCurrentProcessId(): int;
+extern fn GetCurrentThreadId(): int;
+extern fn GetCurrentProcess(): int;
+extern fn GetProcessTimes(int $h, int $ct, int $et, int $kt, int $ut): int;
+extern fn GetSystemTimeAsFileTime(int $ft_ptr): void;
+extern fn QueryPerformanceCounter(int $pc_ptr): int;
+extern fn QueryPerformanceFrequency(int $pf_ptr): int;
+extern fn Sleep(int $ms): void;
+extern fn SwitchToThread(): int;
+extern fn GetSystemInfo(int $si_ptr): void;
+extern fn CreatePipe(int $rd_ptr, int $wr_ptr, int $sa, int $sz): int;
+extern fn SetHandleInformation(int $h, int $mask, int $flags): int;
+extern fn PeekNamedPipe(int $h, int $buf, int $sz, int $rd_ptr, int $avail_ptr, int $left_ptr): int;
+extern fn CreateProcessA(int $app, int $cmd, int $psa, int $tsa, int $inherit, int $flags, int $env, int $cwd, int $si, int $pi): int;
+extern fn WaitForSingleObject(int $h, int $ms): int;
+extern fn GetExitCodeProcess(int $h, int $code_ptr): int;
+extern fn TerminateProcess(int $h, int $code): int;
+extern fn CreateThread(int $sa, int $stack_sz, int $start, int $param, int $flags, int $tid_ptr): int;
+extern fn TlsAlloc(): int;
+extern fn TlsGetValue(int $idx): int;
+extern fn TlsSetValue(int $idx, int $val): int;
+
+// ---------------- ws2_32.dll
+extern fn WSAStartup(int $ver, int $data): int;
+extern fn WSAGetLastError(): int;
+extern fn socket(int $af, int $type, int $proto): int;
+extern fn connect(int $s, int $addr, int $len): int;
+extern fn bind(int $s, int $addr, int $len): int;
+extern fn listen(int $s, int $backlog): int;
+extern fn accept(int $s, int $addr, int $len_ptr): int;
+extern fn send(int $s, int $buf, int $len, int $flags): int;
+extern fn recv(int $s, int $buf, int $len, int $flags): int;
+extern fn sendto(int $s, int $buf, int $len, int $flags, int $to, int $tolen): int;
+extern fn recvfrom(int $s, int $buf, int $len, int $flags, int $from, int $fromlen): int;
+extern fn closesocket(int $s): int;
+extern fn shutdown(int $s, int $how): int;
+extern fn setsockopt(int $s, int $level, int $optname, int $optval, int $optlen): int;
+extern fn ioctlsocket(int $s, int $cmd, int $arg_ptr): int;
+extern fn getpeername(int $s, int $addr, int $len_ptr): int;
+extern fn getsockname(int $s, int $addr, int $len_ptr): int;
+extern fn WSAPoll(int $fds, int $nfds, int $timeout): int;
+
+// ---------------- advapi32.dll
+extern fn SystemFunction036(int $buf, int $len): int;
+
+// ---------------- Imported .bss globals (const-initialized)
+$g_win_fds: int = 0;        // +0: spinlock, +8: wsa_ok, +16: tls_slot, +24: qpf, +32: argc, +40: argv, +64: 4096 * 32B FD slots
+$g_win_fd_next: int = 3;
+
+class LinuxFlags {
+    public const int PROT_NONE            = 0;
+    public const int PROT_READ            = 1;
+    public const int PROT_WRITE           = 2;
+    public const int PROT_RW              = 3;
+    public const int MAP_PRIVATE          = 2;
+    public const int MAP_ANONYMOUS        = 32;
+    public const int MAP_ANON_PRIVATE     = 34;
+    public const int MAP_FIXED_NOREPLACE  = 1048576;
+    public const int AT_FDCWD             = -100;
+    public const int O_RDONLY             = 0;
+    public const int O_WRONLY             = 1;
+    public const int O_RDWR               = 2;
+    public const int O_CREAT              = 64;
+    public const int O_EXCL               = 128;
+    public const int O_TRUNC              = 512;
+    public const int O_APPEND             = 1024;
+    public const int O_CLOEXEC            = 524288;
+    public const int O_NONBLOCK           = 2048;
+    public const int O_DIRECTORY          = 65536;
+    public const int AT_REMOVEDIR         = 512;
+    public const int AF_UNIX              = 1;
+    public const int AF_INET              = 2;
+    public const int SOCK_STREAM          = 1;
+    public const int SOCK_NONBLOCK        = 2048;
+    public const int SOCK_CLOEXEC         = 524288;
+    public const int SOL_SOCKET           = 1;
+    public const int SO_REUSEADDR         = 2;
+    public const int SO_SNDBUF            = 7;
+    public const int SO_RCVBUF            = 8;
+    public const int IPPROTO_TCP          = 6;
+    public const int TCP_NODELAY          = 1;
+    public const int F_GETFL              = 3;
+    public const int F_SETFL              = 4;
+    public const int RLIMIT_NOFILE        = 7;
+    public const int POLLIN               = 1;
+    public const int POLLOUT              = 4;
+    public const int POLLERR              = 8;
+    public const int POLLHUP              = 16;
+    public const int MSG_NOSIGNAL         = 16384;
+    public const int SEEK_SET             = 0;
+    public const int SEEK_CUR             = 1;
+    public const int SEEK_END             = 2;
+    public const int F_OK                 = 0;
+    public const int X_OK                 = 1;
+    public const int W_OK                 = 2;
+    public const int R_OK                 = 4;
+    public const int STDIN                = 0;
+    public const int STDOUT               = 1;
+    public const int STDERR               = 2;
+    public const int ARCH_SET_FS          = 0x1002;
+    public const int FUTEX_WAIT           = 0;
+    public const int FUTEX_WAKE           = 1;
+    public const int FUTEX_PRIVATE_FLAG   = 128;
+    public const int FUTEX_WAIT_PRIVATE   = 128;
+    public const int FUTEX_WAKE_PRIVATE   = 129;
+    public const int CLONE_THREAD_FLAGS   = 0x00390F00;
+    public const int SIGTERM              = 15;
+    public const int WNOHANG              = 1;
+}
+
+class LinuxErr {
+    public const int EPERM  = 1;
+    public const int ENOENT = 2;
+    public const int EINTR  = 4;
+    public const int EIO    = 5;
+    public const int EBADF  = 9;
+    public const int EAGAIN = 11;
+    public const int ENOMEM = 12;
+    public const int EACCES = 13;
+    public const int EEXIST = 17;
+    public const int EINVAL = 22;
+}
+
+// ---------------------------------------------------------------- helpers
+
+fn sys_is_win64(): int { return 1; }
+
+fn sys_is_err(int $r): bool {
+    return $r < 0 && $r > -4096;
+}
+
+fn sys_errno(int $r): int {
+    if ($r < 0 && $r > -4096) { return 0 - $r; }
+    return 0;
+}
+
+fn win_err_to_errno(int $e): int {
+    if ($e == 2 || $e == 3) { return -2; }   // ENOENT
+    if ($e == 5) { return -13; }             // EACCES
+    if ($e == 6) { return -9; }              // EBADF
+    if ($e == 8 || $e == 14) { return -12; } // ENOMEM
+    if ($e == 80 || $e == 183) { return -17; } // EEXIST
+    if ($e == 87) { return -22; }            // EINVAL
+    if ($e == 145) { return -39; }           // ENOTEMPTY
+    if ($e == 18) { return 0; }
+    return -5;                               // EIO
+}
+
+fn win_va_alloc(int $sz): int {
+    if ($sz <= 0) { return 0; }
+    return VirtualAlloc(0, $sz, 0x3000, 0x04); // MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE
+}
+
+fn win_va_free(int $ptr): void {
+    if ($ptr != 0) { VirtualFree($ptr, 0, 0x8000); } // MEM_RELEASE
+}
+
+fn win_cstr_len(int $p): int {
+    if ($p == 0) { return 0; }
+    $n = 0;
+    while (true) {
+        $b = 0;
+        unsafe { $b = u8_at($p, $n); }
+        if ($b == 0) { break; }
+        $n = $n + 1;
+    }
+    return $n;
+}
+
+fn win_copy_bytes(int $dst, int $src, int $n): void {
+    $i = 0;
+    while ($i < $n) {
+        $b = 0;
+        unsafe {
+            $b = u8_at($src, $i);
+            u8_set($dst, $i, $b);
+        }
+        $i = $i + 1;
+    }
+}
+
+fn win_zero_bytes(int $dst, int $n): void {
+    $i = 0;
+    while ($i < $n) {
+        unsafe { u8_set($dst, $i, 0); }
+        $i = $i + 1;
+    }
+}
+
+// ---------------------------------------------------------------- FD table
+// Header at $g_win_fds: +0 lock, +8 wsa_ok, +16 tls_slot_plus1, +24 qpf, +32 argc, +40 argv
+// 4096 slots starting at +64, each 32 bytes: +0 handle, +8 kind (0=free,1=file,2=sock,3=dir), +16 flags, +24 aux
+
+fn win_fds_ensure(): int {
+    global $g_win_fds;
+    if ($g_win_fds != 0) { return $g_win_fds; }
+    $tbl = win_va_alloc(64 + 4096 * 32);
+    if ($tbl == 0) { return 0; }
+    $g_win_fds = $tbl;
+    $h_in = GetStdHandle(-10);
+    $h_out = GetStdHandle(-11);
+    $h_err = GetStdHandle(-12);
+    unsafe {
+        if ($h_in != 0 && $h_in != -1) { u64_set($tbl + 64, 0, $h_in); u64_set($tbl + 64, 1, 1); }
+        if ($h_out != 0 && $h_out != -1) { u64_set($tbl + 96, 0, $h_out); u64_set($tbl + 96, 1, 1); }
+        if ($h_err != 0 && $h_err != -1) { u64_set($tbl + 128, 0, $h_err); u64_set($tbl + 128, 1, 1); }
+    }
+    return $tbl;
+}
+
+fn win_fd_lock(int $tbl): void {
+    while (hp_atomic_xchg64($tbl, 1) != 0) {
+        unsafe { asm("pause"); }
+    }
+}
+
+fn win_fd_unlock(int $tbl): void {
+    hp_atomic_xchg64($tbl, 0);
+}
+
+fn win_fd_slot(int $fd): int {
+    if ($fd < 0 || $fd >= 4096) { return 0; }
+    $tbl = win_fds_ensure();
+    if ($tbl == 0) { return 0; }
+    return $tbl + 64 + $fd * 32;
+}
+
+fn win_fd_alloc(int $handle, int $kind, int $flags, int $aux): int {
+    global $g_win_fd_next;
+    $tbl = win_fds_ensure();
+    if ($tbl == 0) { return -12; }
+    win_fd_lock($tbl);
+    $start = $g_win_fd_next;
+    if ($start < 3 || $start >= 4096) { $start = 3; }
+    $i = 0;
+    while ($i < 4093) {
+        $fd = $start + $i;
+        if ($fd >= 4096) { $fd = $fd - 4093; }
+        $sl = $tbl + 64 + $fd * 32;
+        $k = 0;
+        unsafe { $k = u64_at($sl, 1); }
+        if ($k == 0) {
+            unsafe {
+                u64_set($sl, 0, $handle);
+                u64_set($sl, 1, $kind);
+                u64_set($sl, 2, $flags);
+                u64_set($sl, 3, $aux);
+            }
+            $g_win_fd_next = ($fd + 1 < 4096) ? ($fd + 1) : 3;
+            win_fd_unlock($tbl);
+            return $fd;
+        }
+        $i = $i + 1;
+    }
+    win_fd_unlock($tbl);
+    return -24; // EMFILE
+}
+
+fn win_wsa_ensure(): int {
+    $tbl = win_fds_ensure();
+    if ($tbl == 0) { return -12; }
+    $ok = 0;
+    unsafe { $ok = u64_at($tbl, 1); }
+    if ($ok != 0) { return 0; }
+    $ws = win_va_alloc(512);
+    if ($ws == 0) { return -12; }
+    $r = WSAStartup(0x0202, $ws);
+    win_va_free($ws);
+    if ($r != 0) { return -5; }
+    unsafe { u64_set($tbl, 1, 1); }
+    return 0;
+}
+
+// ---------------------------------------------------------------- process boot (argv + envp)
+
+fn win_parse_cmdline_into(int $cmdline, int $str_out, int $argv_ptrs, int $max_args): int {
+    $pos = 0;
+    $out = 0;
+    $n_args = 0;
+    while ($n_args < $max_args) {
+        $c = 0;
+        unsafe { $c = u8_at($cmdline, $pos); }
+        while ($c == 32 || $c == 9) {
+            $pos = $pos + 1;
+            unsafe { $c = u8_at($cmdline, $pos); }
+        }
+        if ($c == 0) { break; }
+        unsafe { u64_set($argv_ptrs, $n_args, $str_out + $out); }
+        $n_args = $n_args + 1;
+        $in_q = 0;
+        while (true) {
+            unsafe { $c = u8_at($cmdline, $pos); }
+            if ($c == 0) { break; }
+            if ($in_q == 0 && ($c == 32 || $c == 9)) { break; }
+            if ($c == 92) { // backslash
+                $nb = 0;
+                $j = $pos;
+                while (true) {
+                    $cc = 0;
+                    unsafe { $cc = u8_at($cmdline, $j); }
+                    if ($cc != 92) { break; }
+                    $nb = $nb + 1;
+                    $j = $j + 1;
+                }
+                $after = 0;
+                unsafe { $after = u8_at($cmdline, $j); }
+                if ($after == 34) {
+                    $half = intdiv($nb, 2);
+                    $k = 0;
+                    while ($k < $half) {
+                        unsafe { u8_set($str_out, $out, 92); }
+                        $out = $out + 1;
+                        $k = $k + 1;
+                    }
+                    $pos = $j;
+                    if (($nb & 1) != 0) {
+                        unsafe { u8_set($str_out, $out, 34); }
+                        $out = $out + 1;
+                        $pos = $pos + 1;
+                    }
+                    continue;
+                }
+                $k2 = 0;
+                while ($k2 < $nb) {
+                    unsafe { u8_set($str_out, $out, 92); }
+                    $out = $out + 1;
+                    $k2 = $k2 + 1;
+                }
+                $pos = $j;
+                continue;
+            }
+            if ($c == 34) { // '"'
+                if ($in_q != 0) {
+                    $nx = 0;
+                    unsafe { $nx = u8_at($cmdline, $pos + 1); }
+                    if ($nx == 34) {
+                        unsafe { u8_set($str_out, $out, 34); }
+                        $out = $out + 1;
+                        $pos = $pos + 2;
+                        continue;
+                    }
+                    $in_q = 0;
+                } else {
+                    $in_q = 1;
+                }
+                $pos = $pos + 1;
+                continue;
+            }
+            unsafe { u8_set($str_out, $out, $c); }
+            $out = $out + 1;
+            $pos = $pos + 1;
+        }
+        unsafe { u8_set($str_out, $out, 0); }
+        $out = $out + 1;
+    }
+    return $n_args;
+}
+
+export fn hp_win64_boot(int $argc_out, int $argv_out): void {
+    $tbl = win_fds_ensure();
+    $cmdline = GetCommandLineA();
+    $clen = win_cstr_len($cmdline);
+    $env_raw = GetEnvironmentStringsA();
+    $envc = 0;
+    $env_bytes = 0;
+    if ($env_raw != 0) {
+        $p = 0;
+        while (true) {
+            $b = 0;
+            unsafe { $b = u8_at($env_raw, $p); }
+            if ($b == 0) { break; }
+            $el = win_cstr_len($env_raw + $p);
+            $envc = $envc + 1;
+            $p = $p + $el + 1;
+        }
+        $env_bytes = $p + 1;
+    }
+    $max_args = 2048;
+    $ptr_bytes = ($max_args + 1 + $envc + 1) * 8;
+    $mem = win_va_alloc($ptr_bytes + $clen + 64 + $env_bytes + 64);
+    if ($mem == 0) {
+        if ($env_raw != 0) { FreeEnvironmentStringsA($env_raw); }
+        unsafe { u64_set($argc_out, 0, 0); u64_set($argv_out, 0, 0); }
+        return;
+    }
+    $ptrs = $mem;
+    $arg_strs = $mem + $ptr_bytes;
+    $n_args = win_parse_cmdline_into($cmdline, $arg_strs, $ptrs, $max_args);
+    unsafe { u64_set($ptrs, $n_args, 0); }
+    $env_dst = $arg_strs + $clen + 64;
+    if ($env_raw != 0 && $env_bytes > 0) {
+        win_copy_bytes($env_dst, $env_raw, $env_bytes);
+        FreeEnvironmentStringsA($env_raw);
+        $ep = 0;
+        $ei = 0;
+        while ($ei < $envc) {
+            unsafe { u64_set($ptrs, $n_args + 1 + $ei, $env_dst + $ep); }
+            $el2 = win_cstr_len($env_dst + $ep);
+            $ep = $ep + $el2 + 1;
+            $ei = $ei + 1;
+        }
+    }
+    unsafe {
+        u64_set($ptrs, $n_args + 1 + $envc, 0);
+        if ($tbl != 0) {
+            u64_set($tbl, 4, $n_args);
+            u64_set($tbl, 5, $ptrs);
+        }
+        u64_set($argc_out, 0, $n_args);
+        u64_set($argv_out, 0, $ptrs);
+    }
+}
+
+// ---------------------------------------------------------------- memory
+
+fn sys_mmap(int $addr, int $len, int $prot, int $flags, int $fd, int $off): int {
+    $sz = ($len <= 0) ? 4096 : $len;
+    $p = VirtualAlloc(0, $sz, 0x3000, 0x04);
+    if ($p == 0) { return -12; }
+    return $p;
+}
+
+fn sys_munmap(int $addr, int $len): int {
+    if ($addr == 0) { return 0; }
+    $ok = VirtualFree($addr, 0, 0x8000);
+    return ($ok != 0) ? 0 : -22;
+}
+
+// ---------------------------------------------------------------- files & directories
+
+fn sys_openat(int $dirfd, int $path, int $flags, int $mode): int {
+    if ($path == 0) { return -22; }
+    if (($flags & LinuxFlags::O_DIRECTORY) != 0) {
+        $attr = GetFileAttributesA($path);
+        if ($attr == 0xFFFFFFFF || $attr == -1) { return -2; }
+        if (($attr & 16) == 0) { return -20; } // ENOTDIR
+        $plen = win_cstr_len($path);
+        $aux = win_va_alloc(320 + $plen + 4);
+        if ($aux == 0) { return -12; }
+        $pat = $aux + 320;
+        win_copy_bytes($pat, $path, $plen);
+        $ppos = $plen;
+        if ($ppos > 0) {
+            $lc = 0;
+            unsafe { $lc = u8_at($pat, $ppos - 1); }
+            if ($lc != 92 && $lc != 47) {
+                unsafe { u8_set($pat, $ppos, 92); }
+                $ppos = $ppos + 1;
+            }
+        }
+        unsafe {
+            u8_set($pat, $ppos, 42); // '*'
+            u8_set($pat, $ppos + 1, 0);
+        }
+        $fd = win_fd_alloc(0, 3, 0, $aux);
+        if ($fd < 0) { win_va_free($aux); return $fd; }
+        return $fd;
+    }
+    $amode = $flags & 3;
+    $access = 0x80000000; // GENERIC_READ
+    if ($amode == 1) { $access = 0x40000000; } // GENERIC_WRITE
+    else if ($amode == 2) { $access = 0xC0000000; } // RW
+    $disp = 3; // OPEN_EXISTING
+    $has_c = ($flags & LinuxFlags::O_CREAT) != 0;
+    $has_e = ($flags & LinuxFlags::O_EXCL) != 0;
+    $has_t = ($flags & LinuxFlags::O_TRUNC) != 0;
+    if ($has_c && $has_e) { $disp = 1; }      // CREATE_NEW
+    else if ($has_c && $has_t) { $disp = 2; } // CREATE_ALWAYS
+    else if ($has_c) { $disp = 4; }           // OPEN_ALWAYS
+    else if ($has_t) { $disp = 5; }           // TRUNCATE_EXISTING
+    $attrs = 0x02000080; // FILE_FLAG_BACKUP_SEMANTICS | FILE_ATTRIBUTE_NORMAL
+    $h = CreateFileA($path, $access, 7, 0, $disp, $attrs, 0);
+    if ($h == -1 || $h == 0) { return win_err_to_errno(GetLastError()); }
+    if (($flags & LinuxFlags::O_APPEND) != 0) {
+        $np = win_va_alloc(8);
+        if ($np != 0) { SetFilePointerEx($h, 0, $np, 2); win_va_free($np); }
+    }
+    $fd = win_fd_alloc($h, 1, $flags & (LinuxFlags::O_APPEND | LinuxFlags::O_NONBLOCK), 0);
+    if ($fd < 0) { CloseHandle($h); return $fd; }
+    return $fd;
+}
+
+fn sys_read(int $fd, int $buf, int $count): int {
+    if ($count <= 0) { return 0; }
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k == 2) {
+        $r = recv($h, $buf, $count, 0);
+        if ($r < 0) {
+            $we = WSAGetLastError();
+            if ($we == 10035) { return -11; } // WSAEWOULDBLOCK -> EAGAIN
+            return -5;
+        }
+        return $r;
+    }
+    if ($k != 1) { return -9; }
+    $got_p = win_va_alloc(8);
+    if ($got_p == 0) { return -12; }
+    unsafe { u32_set($got_p, 0, 0); }
+    $ok = ReadFile($h, $buf, $count, $got_p, 0);
+    $got = 0;
+    unsafe { $got = u32_at($got_p, 0); }
+    win_va_free($got_p);
+    if ($ok == 0) {
+        $le = GetLastError();
+        if ($le == 109) { return 0; } // ERROR_BROKEN_PIPE -> EOF
+        return win_err_to_errno($le);
+    }
+    return $got;
+}
+
+fn sys_write(int $fd, int $buf, int $count): int {
+    if ($count <= 0) { return 0; }
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0; $fl = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); $fl = u64_at($sl, 2); }
+    if ($k == 2) {
+        $r = send($h, $buf, $count, 0);
+        if ($r < 0) {
+            $we = WSAGetLastError();
+            if ($we == 10035) { return -11; }
+            return -5;
+        }
+        return $r;
+    }
+    if ($k != 1) { return -9; }
+    $wr_p = win_va_alloc(8);
+    if ($wr_p == 0) { return -12; }
+    if (($fl & LinuxFlags::O_APPEND) != 0) {
+        SetFilePointerEx($h, 0, $wr_p, 2);
+    }
+    unsafe { u32_set($wr_p, 0, 0); }
+    $ok = WriteFile($h, $buf, $count, $wr_p, 0);
+    $wr = 0;
+    unsafe { $wr = u32_at($wr_p, 0); }
+    win_va_free($wr_p);
+    if ($ok == 0) { return win_err_to_errno(GetLastError()); }
+    return $wr;
+}
+
+fn sys_close(int $fd): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0; $aux = 0;
+    unsafe {
+        $h = u64_at($sl, 0);
+        $k = u64_at($sl, 1);
+        $aux = u64_at($sl, 3);
+        u64_set($sl, 0, 0);
+        u64_set($sl, 1, 0);
+        u64_set($sl, 2, 0);
+        u64_set($sl, 3, 0);
+    }
+    if ($k == 0) { return -9; }
+    if ($k == 1 && $h != 0) { CloseHandle($h); }
+    else if ($k == 2) { closesocket($h); }
+    else if ($k == 3) {
+        if ($h != 0 && $h != -1) { FindClose($h); }
+        if ($aux != 0) { win_va_free($aux); }
+    }
+    return 0;
+}
+
+fn sys_lseek(int $fd, int $offset, int $whence): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 1) { return -29; }
+    $np = win_va_alloc(8);
+    if ($np == 0) { return -12; }
+    $ok = SetFilePointerEx($h, $offset, $np, $whence);
+    $res = 0;
+    unsafe { $res = u64_at($np, 0); }
+    win_va_free($np);
+    if ($ok == 0) { return win_err_to_errno(GetLastError()); }
+    return $res;
+}
+
+fn win_ft_to_unix(int $ft): int {
+    if ($ft <= 0) { return 0; }
+    $sec = intdiv($ft, 10000000) - 11644473600;
+    return ($sec > 0) ? $sec : 0;
+}
+
+fn sys_fstat(int $fd, int $statbuf): int {
+    win_zero_bytes($statbuf, 144);
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k == 3) {
+        unsafe { u32_set($statbuf, 6, 0x41FF); u64_set($statbuf, 7, 4096); }
+        return 0;
+    }
+    if ($k != 1) { return -9; }
+    $info = win_va_alloc(64);
+    if ($info == 0) { return -12; }
+    $ok = GetFileInformationByHandle($h, $info);
+    if ($ok == 0) {
+        win_va_free($info);
+        // Pipes / console handles
+        unsafe { u32_set($statbuf, 6, 0x21B6); u64_set($statbuf, 7, 4096); }
+        return 0;
+    }
+    $attr = 0; $ct = 0; $at = 0; $wt = 0; $vol = 0; $sz_hi = 0; $sz_lo = 0;
+    $nlink = 0; $idx_hi = 0; $idx_lo = 0;
+    unsafe {
+        $attr = u32_at($info, 0);
+        $ct = u32_at($info, 1) | (u32_at($info, 2) << 32);
+        $at = u32_at($info, 3) | (u32_at($info, 4) << 32);
+        $wt = u32_at($info, 5) | (u32_at($info, 6) << 32);
+        $vol = u32_at($info, 7);
+        $sz_hi = u32_at($info, 8);
+        $sz_lo = u32_at($info, 9);
+        $nlink = u32_at($info, 10);
+        $idx_hi = u32_at($info, 11);
+        $idx_lo = u32_at($info, 12);
+    }
+    win_va_free($info);
+    $sz = ($sz_hi << 32) | $sz_lo;
+    $mode = (($attr & 16) != 0) ? 0x41FF : ((($attr & 1) != 0) ? 0x8124 : 0x81B6);
+    unsafe {
+        u64_set($statbuf, 0, $vol);
+        u64_set($statbuf, 1, ($idx_hi << 32) | $idx_lo);
+        u64_set($statbuf, 2, ($nlink > 0) ? $nlink : 1);
+        u32_set($statbuf, 6, $mode);
+        u64_set($statbuf, 6, $sz);
+        u64_set($statbuf, 7, 4096);
+        u64_set($statbuf, 8, intdiv($sz + 511, 512));
+        u64_set($statbuf, 9, win_ft_to_unix($at));
+        u64_set($statbuf, 11, win_ft_to_unix($wt));
+        u64_set($statbuf, 13, win_ft_to_unix($ct));
+    }
+    return 0;
+}
+
+fn sys_getdents64(int $fd, int $dirp, int $count): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0; $fl = 0; $aux = 0;
+    unsafe {
+        $h = u64_at($sl, 0);
+        $k = u64_at($sl, 1);
+        $fl = u64_at($sl, 2);
+        $aux = u64_at($sl, 3);
+    }
+    if ($k != 3 || $aux == 0) { return -20; }
+    if (($fl & 4) != 0) { return 0; } // done
+    $pos = 0;
+    while (true) {
+        if (($fl & 8) == 0) { // no pending entry
+            if (($fl & 2) == 0) {
+                $h = FindFirstFileA($aux + 320, $aux);
+                $fl = $fl | 2;
+                if ($h == -1 || $h == 0) {
+                    $fl = $fl | 4;
+                    unsafe { u64_set($sl, 0, 0); u64_set($sl, 2, $fl); }
+                    return $pos;
+                }
+                unsafe { u64_set($sl, 0, $h); }
+            } else {
+                if (FindNextFileA($h, $aux) == 0) {
+                    $fl = $fl | 4;
+                    unsafe { u64_set($sl, 2, $fl); }
+                    return $pos;
+                }
+            }
+            $fl = $fl | 8;
+        }
+        $name_ptr = $aux + 44;
+        $nlen = win_cstr_len($name_ptr);
+        $reclen = (19 + $nlen + 1 + 7) & -8;
+        if ($pos + $reclen > $count) {
+            unsafe { u64_set($sl, 2, $fl); }
+            return ($pos > 0) ? $pos : -22;
+        }
+        $attr = 0;
+        unsafe { $attr = u32_at($aux, 0); }
+        $dtype = (($attr & 16) != 0) ? 4 : 8; // DT_DIR=4, DT_REG=8
+        unsafe {
+            u64_set($dirp + $pos, 0, 1);
+            u64_set($dirp + $pos, 1, $pos + $reclen);
+            u8_set($dirp + $pos, 16, $reclen & 255);
+            u8_set($dirp + $pos, 17, ($reclen >> 8) & 255);
+            u8_set($dirp + $pos, 18, $dtype);
+        }
+        win_copy_bytes($dirp + $pos + 19, $name_ptr, $nlen);
+        unsafe { u8_set($dirp + $pos + 19 + $nlen, 0, 0); }
+        $pos = $pos + $reclen;
+        $fl = $fl & -9; // clear pending
+    }
+    return $pos;
+}
+
+fn sys_faccessat(int $dirfd, int $path, int $mode, int $flags): int {
+    $attr = GetFileAttributesA($path);
+    if ($attr == 0xFFFFFFFF || $attr == -1) { return -2; }
+    if (($mode & LinuxFlags::W_OK) != 0 && ($attr & 1) != 0 && ($attr & 16) == 0) {
+        return -13;
+    }
+    return 0;
+}
+
+fn sys_unlinkat(int $dirfd, int $path, int $flags): int {
+    $ok = (($flags & LinuxFlags::AT_REMOVEDIR) != 0)
+        ? RemoveDirectoryA($path)
+        : DeleteFileA($path);
+    return ($ok != 0) ? 0 : win_err_to_errno(GetLastError());
+}
+
+fn sys_renameat(int $olddirfd, int $oldpath, int $newdirfd, int $newpath): int {
+    $ok = MoveFileExA($oldpath, $newpath, 1); // MOVEFILE_REPLACE_EXISTING
+    return ($ok != 0) ? 0 : win_err_to_errno(GetLastError());
+}
+
+fn sys_mkdirat(int $dirfd, int $path, int $mode): int {
+    $ok = CreateDirectoryA($path, 0);
+    if ($ok != 0) { return 0; }
+    return win_err_to_errno(GetLastError());
+}
+
+fn sys_getcwd(int $buf, int $size): int {
+    $n = GetCurrentDirectoryA($size, $buf);
+    if ($n == 0 || $n >= $size) { return -34; }
+    return $n + 1; // incl. NUL (matches Linux getcwd)
+}
+
+fn sys_chdir(int $path): int {
+    $ok = SetCurrentDirectoryA($path);
+    return ($ok != 0) ? 0 : win_err_to_errno(GetLastError());
+}
+
+fn win_is_proc_self_exe(int $p): int {
+    $ref = "/proc/self/exe";
+    $rp = 0;
+    unsafe { $rp = str_data_ptr($ref); }
+    $i = 0;
+    while ($i < 14) {
+        $a = 0; $b = 0;
+        unsafe { $a = u8_at($p, $i); $b = u8_at($rp, $i); }
+        if ($a != $b) { return 0; }
+        $i = $i + 1;
+    }
+    $end = 0;
+    unsafe { $end = u8_at($p, 14); }
+    return ($end == 0) ? 1 : 0;
+}
+
+fn sys_realpath(int $path, int $out_buf, int $cap): int {
+    if (win_is_proc_self_exe($path) != 0) {
+        $mn = GetModuleFileNameA(0, $out_buf, $cap);
+        if ($mn > 0 && $mn < $cap) { return $mn; }
+    }
+    $attr = GetFileAttributesA($path);
+    if ($attr == 0xFFFFFFFF || $attr == -1) { return -2; }
+    $n = GetFullPathNameA($path, $cap, $out_buf, 0);
+    if ($n == 0 || $n >= $cap) { return -2; }
+    return $n;
+}
+
+fn sys_temp_dir(int $out_buf, int $cap): int {
+    $n = GetTempPathA($cap, $out_buf);
+    if ($n == 0 || $n >= $cap) { return -1; }
+    if ($n > 3) {
+        $last = 0;
+        unsafe { $last = u8_at($out_buf, $n - 1); }
+        if ($last == 92 || $last == 47) { $n = $n - 1; }
+    }
+    unsafe { u8_set($out_buf, $n, 0); }
+    return $n;
+}
+
+fn sys_fsync(int $fd): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 1) { return -22; }
+    return (FlushFileBuffers($h) != 0) ? 0 : win_err_to_errno(GetLastError());
+}
+
+fn sys_fdatasync(int $fd): int {
+    return sys_fsync($fd);
+}
+
+fn sys_flock(int $fd, int $op): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 1) { return -9; }
+    $ov = win_va_alloc(32);
+    if ($ov == 0) { return -12; }
+    $base = $op & 3;
+    $nb = (($op & 4) != 0) ? 1 : 0;
+    $ok = 0;
+    if ($op == 8 || $base == 3) { // LOCK_UN
+        $ok = UnlockFileEx($h, 0, 0xFFFFFFFF, 0xFFFFFFFF, $ov);
+    } else {
+        $wf = $nb | (($base == 2) ? 2 : 0);
+        $ok = LockFileEx($h, $wf, 0, 0xFFFFFFFF, 0xFFFFFFFF, $ov);
+    }
+    win_va_free($ov);
+    return ($ok != 0) ? 0 : -11;
+}
+
+fn sys_statfs(int $path, int $buf): int {
+    win_zero_bytes($buf, 120);
+    $mem = win_va_alloc(32);
+    if ($mem == 0) { return -12; }
+    $ok = GetDiskFreeSpaceExA($path, $mem, $mem + 8, $mem + 16);
+    if ($ok == 0) {
+        win_va_free($mem);
+        return win_err_to_errno(GetLastError());
+    }
+    $avail = 0; $total = 0;
+    unsafe { $avail = u64_at($mem, 0); $total = u64_at($mem, 1); }
+    win_va_free($mem);
+    unsafe {
+        u64_set($buf, 1, 4096);
+        u64_set($buf, 2, intdiv($total, 4096));
+        u64_set($buf, 4, intdiv($avail, 4096));
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- time, random, process info
+
+fn sys_getpid(): int {
+    return GetCurrentProcessId();
+}
+
+fn sys_gettid(): int {
+    return GetCurrentThreadId();
+}
+
+fn sys_getppid(): int { return 0; }
+fn sys_getuid(): int { return 0; }
+fn sys_geteuid(): int { return 0; }
+fn sys_getgid(): int { return 0; }
+fn sys_getegid(): int { return 0; }
+fn sys_getgroups(int $size, int $list): int { return 0; }
+fn sys_getpgid(int $pid): int { return GetCurrentProcessId(); }
+
+fn sys_clock_gettime(int $clk, int $ts): int {
+    $mem = win_va_alloc(16);
+    if ($mem == 0) { return -12; }
+    if ($clk == 0) {
+        GetSystemTimeAsFileTime($mem);
+        $ft = 0;
+        unsafe { $ft = u64_at($mem, 0); }
+        win_va_free($mem);
+        $sec = intdiv($ft, 10000000) - 11644473600;
+        $rem = $ft % 10000000;
+        unsafe {
+            u64_set($ts, 0, ($sec > 0) ? $sec : 0);
+            u64_set($ts, 1, $rem * 100);
+        }
+        return 0;
+    }
+    $tbl = win_fds_ensure();
+    $qpf = 0;
+    if ($tbl != 0) { unsafe { $qpf = u64_at($tbl, 3); } }
+    if ($qpf == 0) {
+        QueryPerformanceFrequency($mem);
+        unsafe { $qpf = u64_at($mem, 0); }
+        if ($qpf <= 0) { $qpf = 10000000; }
+        if ($tbl != 0) { unsafe { u64_set($tbl, 3, $qpf); } }
+    }
+    QueryPerformanceCounter($mem);
+    $qpc = 0;
+    unsafe { $qpc = u64_at($mem, 0); }
+    win_va_free($mem);
+    $sec2 = intdiv($qpc, $qpf);
+    $rem2 = $qpc % $qpf;
+    $nsec2 = intdiv($rem2 * 1000000000, $qpf);
+    unsafe {
+        u64_set($ts, 0, $sec2);
+        u64_set($ts, 1, $nsec2);
+    }
+    return 0;
+}
+
+fn sys_nanosleep(int $req, int $rem): int {
+    $sec = 0; $nsec = 0;
+    unsafe { $sec = u64_at($req, 0); $nsec = u64_at($req, 1); }
+    $ms = $sec * 1000 + intdiv($nsec + 999999, 1000000);
+    if ($ms < 0) { $ms = 0; }
+    if ($ms == 0 && $nsec > 0) {
+        SwitchToThread();
+    } else {
+        Sleep($ms);
+    }
+    return 0;
+}
+
+fn sys_getrandom(int $buf, int $len, int $flags): int {
+    if ($len <= 0) { return 0; }
+    $ok = SystemFunction036($buf, $len);
+    return ($ok != 0) ? $len : -5;
+}
+
+fn sys_exit_group(int $code): int {
+    ExitProcess($code);
+    return 0;
+}
+
+fn sys_uname(int $buf): int {
+    win_zero_bytes($buf, 390);
+    $sysn = "Windows_NT";
+    $mach = "x86_64";
+    $sp = 0; $mp = 0;
+    unsafe { $sp = str_data_ptr($sysn); $mp = str_data_ptr($mach); }
+    win_copy_bytes($buf, $sp, 10);
+    win_copy_bytes($buf + 260, $mp, 6);
+    return 0;
+}
+
+fn sys_sched_getaffinity(int $pid, int $size, int $mask_ptr): int {
+    win_zero_bytes($mask_ptr, $size);
+    $si = win_va_alloc(64);
+    $ncpu = 1;
+    if ($si != 0) {
+        GetSystemInfo($si);
+        unsafe { $ncpu = u32_at($si, 8); }
+        win_va_free($si);
+    }
+    if ($ncpu < 1) { $ncpu = 1; }
+    if ($ncpu > 64) { $ncpu = 64; }
+    $i = 0;
+    while ($i < $ncpu) {
+        $bi = intdiv($i, 8);
+        if ($bi < $size) {
+            $old = 0;
+            unsafe { $old = u8_at($mask_ptr, $bi); }
+            unsafe { u8_set($mask_ptr, $bi, $old | (1 << ($i & 7))); }
+        }
+        $i = $i + 1;
+    }
+    return $size;
+}
+
+fn sys_getrlimit(int $resource, int $rlim): int {
+    unsafe {
+        u64_set($rlim, 0, 4096);
+        u64_set($rlim, 1, 4096);
+    }
+    return 0;
+}
+
+fn sys_getrusage(int $who, int $buf): int {
+    win_zero_bytes($buf, 144);
+    $t = win_va_alloc(32);
+    if ($t != 0) {
+        if (GetProcessTimes(GetCurrentProcess(), $t, $t + 8, $t + 16, $t + 24) != 0) {
+            $kt = 0; $ut = 0;
+            unsafe { $kt = u64_at($t, 2); $ut = u64_at($t, 3); }
+            unsafe {
+                u64_set($buf, 0, intdiv($ut, 10000000));
+                u64_set($buf, 1, intdiv($ut % 10000000, 10));
+                u64_set($buf, 2, intdiv($kt, 10000000));
+                u64_set($buf, 3, intdiv($kt % 10000000, 10));
+            }
+        }
+        win_va_free($t);
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- Winsock2
+
+fn sys_socket(int $domain, int $type, int $proto): int {
+    if (win_wsa_ensure() != 0) { return -5; }
+    $stype = $type & 15;
+    $nb = ($type & LinuxFlags::SOCK_NONBLOCK) != 0;
+    $s = socket($domain, $stype, $proto);
+    if ($s == -1) { return -5; }
+    if ($nb) {
+        $p = win_va_alloc(8);
+        if ($p != 0) {
+            unsafe { u32_set($p, 0, 1); }
+            ioctlsocket($s, 0x8004667E, $p);
+            win_va_free($p);
+        }
+    }
+    $fl = $nb ? LinuxFlags::O_NONBLOCK : 0;
+    $fd = win_fd_alloc($s, 2, $fl, 0);
+    if ($fd < 0) { closesocket($s); return $fd; }
+    return $fd;
+}
+
+fn sys_bind(int $fd, int $addr, int $addrlen): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    return (bind($h, $addr, $addrlen) == 0) ? 0 : -98;
+}
+
+fn sys_listen(int $fd, int $backlog): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    return (listen($h, $backlog) == 0) ? 0 : -5;
+}
+
+fn sys_connect(int $fd, int $addr, int $addrlen): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    $r = connect($h, $addr, $addrlen);
+    if ($r == 0) { return 0; }
+    $we = WSAGetLastError();
+    if ($we == 10035) { return -115; } // EINPROGRESS
+    return -111; // ECONNREFUSED
+}
+
+fn sys_accept4(int $fd, int $addr, int $addrlen_ptr, int $flags): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    $cs = accept($h, $addr, $addrlen_ptr);
+    if ($cs == -1) {
+        if (WSAGetLastError() == 10035) { return -11; }
+        return -5;
+    }
+    $fl = 0;
+    if (($flags & LinuxFlags::SOCK_NONBLOCK) != 0) {
+        $p = win_va_alloc(8);
+        if ($p != 0) {
+            unsafe { u32_set($p, 0, 1); }
+            ioctlsocket($cs, 0x8004667E, $p);
+            win_va_free($p);
+        }
+        $fl = LinuxFlags::O_NONBLOCK;
+    }
+    $cfd = win_fd_alloc($cs, 2, $fl, 0);
+    if ($cfd < 0) { closesocket($cs); return $cfd; }
+    return $cfd;
+}
+
+fn sys_sendto(int $fd, int $buf, int $len, int $flags, int $addr, int $addrlen): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    $r = ($addr == 0) ? send($h, $buf, $len, 0) : sendto($h, $buf, $len, 0, $addr, $addrlen);
+    if ($r < 0) {
+        if (WSAGetLastError() == 10035) { return -11; }
+        return -32;
+    }
+    return $r;
+}
+
+fn sys_recvfrom(int $fd, int $buf, int $len, int $flags, int $addr, int $addrlen_ptr): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    $r = ($addr == 0) ? recv($h, $buf, $len, 0) : recvfrom($h, $buf, $len, 0, $addr, $addrlen_ptr);
+    if ($r < 0) {
+        if (WSAGetLastError() == 10035) { return -11; }
+        return -5;
+    }
+    return $r;
+}
+
+fn sys_setsockopt(int $fd, int $level, int $optname, int $optval, int $optlen): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    $wlvl = $level;
+    $wopt = $optname;
+    if ($level == LinuxFlags::SOL_SOCKET) {
+        $wlvl = 0xFFFF;
+        if ($optname == LinuxFlags::SO_REUSEADDR) { $wopt = 4; }
+        else if ($optname == LinuxFlags::SO_SNDBUF) { $wopt = 0x1001; }
+        else if ($optname == LinuxFlags::SO_RCVBUF) { $wopt = 0x1002; }
+    }
+    return (setsockopt($h, $wlvl, $wopt, $optval, $optlen) == 0) ? 0 : -22;
+}
+
+fn sys_getpeername(int $fd, int $addr, int $addrlen_ptr): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    return (getpeername($h, $addr, $addrlen_ptr) == 0) ? 0 : -107;
+}
+
+fn sys_shutdown(int $fd, int $how): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 2) { return -88; }
+    return (shutdown($h, $how) == 0) ? 0 : -5;
+}
+
+fn sys_fcntl(int $fd, int $cmd, int $arg): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return -9; }
+    $h = 0; $k = 0; $fl = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); $fl = u64_at($sl, 2); }
+    if ($cmd == LinuxFlags::F_GETFL) { return $fl; }
+    if ($cmd == LinuxFlags::F_SETFL) {
+        $nb = (($arg & LinuxFlags::O_NONBLOCK) != 0) ? 1 : 0;
+        if ($k == 2) {
+            $p = win_va_alloc(8);
+            if ($p != 0) {
+                unsafe { u32_set($p, 0, $nb); }
+                ioctlsocket($h, 0x8004667E, $p);
+                win_va_free($p);
+            }
+        }
+        unsafe { u64_set($sl, 2, $arg); }
+        return 0;
+    }
+    return 0;
+}
+
+fn sys_poll(int $fds, int $nfds, int $timeout): int {
+    if ($nfds <= 0) {
+        if ($timeout > 0) { Sleep($timeout); }
+        return 0;
+    }
+    $wfds = win_va_alloc($nfds * 16);
+    if ($wfds == 0) { return -12; }
+    $i = 0;
+    while ($i < $nfds) {
+        $fd = 0; $ev = 0;
+        unsafe {
+            $fd = u32_at($fds + $i * 8, 0);
+            $ev = u8_at($fds + $i * 8, 4) | (u8_at($fds + $i * 8, 5) << 8);
+        }
+        $h = -1;
+        $sl = win_fd_slot($fd);
+        if ($sl != 0) {
+            $k = 0;
+            unsafe { $k = u64_at($sl, 1); }
+            if ($k == 2) { unsafe { $h = u64_at($sl, 0); } }
+        }
+        $wev = 0;
+        if (($ev & LinuxFlags::POLLIN) != 0) { $wev = $wev | 0x0100; }  // POLLRDNORM
+        if (($ev & LinuxFlags::POLLOUT) != 0) { $wev = $wev | 0x0010; } // POLLWRNORM
+        unsafe {
+            u64_set($wfds + $i * 16, 0, $h);
+            u8_set($wfds + $i * 16, 8, $wev & 255);
+            u8_set($wfds + $i * 16, 9, ($wev >> 8) & 255);
+            u8_set($wfds + $i * 16, 10, 0);
+            u8_set($wfds + $i * 16, 11, 0);
+        }
+        $i = $i + 1;
+    }
+    $r = WSAPoll($wfds, $nfds, $timeout);
+    $j = 0;
+    while ($j < $nfds) {
+        $rev = 0;
+        unsafe { $rev = u8_at($wfds + $j * 16, 10) | (u8_at($wfds + $j * 16, 11) << 8); }
+        $lrev = 0;
+        if (($rev & 0x0100) != 0) { $lrev = $lrev | LinuxFlags::POLLIN; }
+        if (($rev & 0x0010) != 0) { $lrev = $lrev | LinuxFlags::POLLOUT; }
+        if (($rev & 0x0001) != 0) { $lrev = $lrev | LinuxFlags::POLLERR; }
+        if (($rev & 0x0002) != 0) { $lrev = $lrev | LinuxFlags::POLLHUP; }
+        unsafe {
+            u8_set($fds + $j * 8, 6, $lrev & 255);
+            u8_set($fds + $j * 8, 7, ($lrev >> 8) & 255);
+        }
+        $j = $j + 1;
+    }
+    win_va_free($wfds);
+    return $r;
+}
+
+fn sys_socketpair(int $domain, int $type, int $proto, int $sv): int {
+    if (win_wsa_ensure() != 0) { return -5; }
+    $lst = socket(2, 1, 0);
+    if ($lst == -1) { return -5; }
+    $sa = win_va_alloc(32);
+    if ($sa == 0) { closesocket($lst); return -12; }
+    unsafe {
+        u8_set($sa, 0, 2); u8_set($sa, 1, 0);
+        u8_set($sa, 4, 127); u8_set($sa, 7, 1);
+        u32_set($sa + 16, 0, 16);
+    }
+    if (bind($lst, $sa, 16) != 0 || listen($lst, 1) != 0 || getsockname($lst, $sa, $sa + 16) != 0) {
+        win_va_free($sa); closesocket($lst); return -5;
+    }
+    $c = socket(2, 1, 0);
+    if ($c == -1 || connect($c, $sa, 16) != 0) {
+        if ($c != -1) { closesocket($c); }
+        win_va_free($sa); closesocket($lst); return -5;
+    }
+    $a = accept($lst, 0, 0);
+    closesocket($lst);
+    win_va_free($sa);
+    if ($a == -1) { closesocket($c); return -5; }
+    $f0 = win_fd_alloc($a, 2, 0, 0);
+    $f1 = win_fd_alloc($c, 2, 0, 0);
+    if ($f0 < 0 || $f1 < 0) {
+        if ($f0 >= 0) { sys_close($f0); } else { closesocket($a); }
+        if ($f1 >= 0) { sys_close($f1); } else { closesocket($c); }
+        return -24;
+    }
+    unsafe { u32_set($sv, 0, $f0); u32_set($sv, 1, $f1); }
+    return 0;
+}
+
+// ---------------------------------------------------------------- TLS, threads, futex
+
+fn sys_tls_init(int $main_tls): int {
+    $tbl = win_fds_ensure();
+    if ($tbl == 0) { return -12; }
+    $slot = TlsAlloc();
+    if ($slot == 0xFFFFFFFF || $slot == -1) { return -11; }
+    unsafe { u64_set($tbl, 2, $slot + 1); }
+    TlsSetValue($slot, $main_tls);
+    return 0;
+}
+
+fn sys_tls_get(): int {
+    $tbl = win_fds_ensure();
+    if ($tbl == 0) { return 0; }
+    $sp1 = 0;
+    unsafe { $sp1 = u64_at($tbl, 2); }
+    if ($sp1 == 0) { return 0; }
+    return TlsGetValue($sp1 - 1);
+}
+
+fn sys_tls_set(int $tls): void {
+    $tbl = win_fds_ensure();
+    if ($tbl == 0) { return; }
+    $sp1 = 0;
+    unsafe { $sp1 = u64_at($tbl, 2); }
+    if ($sp1 == 0) { return; }
+    TlsSetValue($sp1 - 1, $tls);
+}
+
+fn sys_futex(int $uaddr, int $op, int $val, int $timeout, int $uaddr2, int $val3): int {
+    $base = $op & 127;
+    if ($base == LinuxFlags::FUTEX_WAKE) { return 0; }
+    $cur = 0;
+    unsafe { $cur = u32_at($uaddr, 0); }
+    if ($cur != $val) { return -11; }
+    $i = 0;
+    while ($i < 64) {
+        SwitchToThread();
+        unsafe { $cur = u32_at($uaddr, 0); }
+        if ($cur != $val) { return 0; }
+        $i = $i + 1;
+    }
+    Sleep(1);
+    return 0;
+}
+
+fn sys_thread_spawn_win64(int $rec, int $boot, int $wtls, int $entry): int {
+    $pack = win_va_alloc(16);
+    if ($pack == 0) { return -12; }
+    unsafe {
+        u64_set($pack, 0, $boot);
+        u64_set($pack, 1, $wtls);
+    }
+    $h = CreateThread(0, 0, $entry, $pack, 0, 0);
+    if ($h == 0) {
+        win_va_free($pack);
+        return -1;
+    }
+    unsafe { u64_set($rec, 2, $h); u64_set($rec, 3, 0); }
+    return 0;
+}
+
+fn sys_thread_join(int $rec): void {
+    $h = 0;
+    unsafe { $h = u64_at($rec, 2); }
+    if ($h != 0) {
+        WaitForSingleObject($h, 0xFFFFFFFF);
+        CloseHandle($h);
+        unsafe { u64_set($rec, 2, 0); }
+    }
+}
+
+// ---------------------------------------------------------------- subprocesses (CreateProcessA)
+
+fn win_build_cmdline(int $cmd, int $is_shell): int {
+    $clen = win_cstr_len($cmd);
+    if ($is_shell == 0) {
+        $buf = win_va_alloc($clen + 4);
+        if ($buf == 0) { return 0; }
+        win_copy_bytes($buf, $cmd, $clen);
+        unsafe { u8_set($buf, $clen, 0); }
+        return $buf;
+    }
+    $pfx = "cmd.exe /d /c ";
+    $pp = 0;
+    unsafe { $pp = str_data_ptr($pfx); }
+    $plen = 14;
+    $buf2 = win_va_alloc($plen + $clen + 4);
+    if ($buf2 == 0) { return 0; }
+    win_copy_bytes($buf2, $pp, $plen);
+    win_copy_bytes($buf2 + $plen, $cmd, $clen);
+    unsafe { u8_set($buf2, $plen + $clen, 0); }
+    return $buf2;
+}
+
+// out4: [hProcess, in_w_fd, out_r_fd, err_r_fd]
+fn sys_proc_spawn(int $cmd, int $cwd, int $is_shell, int $envp, int $out4, int $scratch): int {
+    $mem = win_va_alloc(256);
+    if ($mem == 0) { return -12; }
+    $sa = $mem;         // 24 bytes
+    $si = $mem + 32;    // 104 bytes
+    $pi = $mem + 144;   // 24 bytes
+    $hbuf = $mem + 176; // 6 u64s
+    unsafe {
+        u32_set($sa, 0, 24);
+        u64_set($sa, 1, 0);
+        u32_set($sa, 4, 1); // bInheritHandle = TRUE
+    }
+    $ok = CreatePipe($hbuf, $hbuf + 8, $sa, 0);
+    if ($ok != 0) { $ok = CreatePipe($hbuf + 16, $hbuf + 24, $sa, 0); }
+    if ($ok != 0) { $ok = CreatePipe($hbuf + 32, $hbuf + 40, $sa, 0); }
+    $ci = 0; $pi_w = 0; $po_r = 0; $co = 0; $pe_r = 0; $ce = 0;
+    unsafe {
+        $ci = u64_at($hbuf, 0); $pi_w = u64_at($hbuf, 1);
+        $po_r = u64_at($hbuf, 2); $co = u64_at($hbuf, 3);
+        $pe_r = u64_at($hbuf, 4); $ce = u64_at($hbuf, 5);
+    }
+    if ($ok == 0) {
+        if ($ci != 0) { CloseHandle($ci); }
+        if ($pi_w != 0) { CloseHandle($pi_w); }
+        if ($po_r != 0) { CloseHandle($po_r); }
+        if ($co != 0) { CloseHandle($co); }
+        if ($pe_r != 0) { CloseHandle($pe_r); }
+        if ($ce != 0) { CloseHandle($ce); }
+        win_va_free($mem);
+        return -1;
+    }
+    SetHandleInformation($pi_w, 1, 0);
+    SetHandleInformation($po_r, 1, 0);
+    SetHandleInformation($pe_r, 1, 0);
+    unsafe {
+        u32_set($si, 0, 104);
+        u32_set($si, 15, 0x100); // STARTF_USESTDHANDLES
+        u64_set($si, 10, $ci);
+        u64_set($si, 11, $co);
+        u64_set($si, 12, $ce);
+    }
+    $line = win_build_cmdline($cmd, $is_shell);
+    if ($line == 0) {
+        CloseHandle($ci); CloseHandle($pi_w);
+        CloseHandle($po_r); CloseHandle($co);
+        CloseHandle($pe_r); CloseHandle($ce);
+        win_va_free($mem);
+        return -12;
+    }
+    $cwd_arg = 0;
+    if ($cwd != 0) {
+        $c0 = 0;
+        unsafe { $c0 = u8_at($cwd, 0); }
+        if ($c0 != 0) { $cwd_arg = $cwd; }
+    }
+    $cp = CreateProcessA(0, $line, 0, 0, 1, 0x08000000, 0, $cwd_arg, $si, $pi);
+    win_va_free($line);
+    CloseHandle($ci);
+    CloseHandle($co);
+    CloseHandle($ce);
+    $hp = 0; $ht = 0;
+    unsafe { $hp = u64_at($pi, 0); $ht = u64_at($pi, 1); }
+    win_va_free($mem);
+    if ($cp == 0) {
+        CloseHandle($pi_w); CloseHandle($po_r); CloseHandle($pe_r);
+        return -1;
+    }
+    if ($ht != 0) { CloseHandle($ht); }
+    $f_in = win_fd_alloc($pi_w, 1, 0, 0);
+    $f_out = win_fd_alloc($po_r, 1, 0, 0);
+    $f_err = win_fd_alloc($pe_r, 1, 0, 0);
+    if ($f_in < 0 || $f_out < 0 || $f_err < 0) {
+        if ($f_in >= 0) { sys_close($f_in); } else { CloseHandle($pi_w); }
+        if ($f_out >= 0) { sys_close($f_out); } else { CloseHandle($po_r); }
+        if ($f_err >= 0) { sys_close($f_err); } else { CloseHandle($pe_r); }
+        CloseHandle($hp);
+        return -24;
+    }
+    unsafe {
+        u64_set($out4, 0, $hp);
+        u64_set($out4, 1, $f_in);
+        u64_set($out4, 2, $f_out);
+        u64_set($out4, 3, $f_err);
+    }
+    return 0;
+}
+
+fn sys_proc_try_wait(int $hproc, int $out_code, int $scratch): int {
+    if ($hproc == 0) { unsafe { u32_set($out_code, 0, 0); } return 1; }
+    $w = WaitForSingleObject($hproc, 0);
+    if ($w == 0) {
+        GetExitCodeProcess($hproc, $out_code);
+        return 1;
+    }
+    if ($w == 0xFFFFFFFF || $w == -1) {
+        unsafe { u32_set($out_code, 0, 0); }
+        return 1;
+    }
+    return 0;
+}
+
+fn sys_proc_wait(int $hproc, int $out_code, int $scratch): int {
+    if ($hproc == 0) { unsafe { u32_set($out_code, 0, 0); } return 0; }
+    WaitForSingleObject($hproc, 0xFFFFFFFF);
+    GetExitCodeProcess($hproc, $out_code);
+    return 0;
+}
+
+fn sys_proc_kill(int $hproc): int {
+    if ($hproc == 0) { return 0; }
+    return (TerminateProcess($hproc, 143) != 0) ? 1 : 0;
+}
+
+fn sys_proc_close_handle(int $hproc): void {
+    if ($hproc != 0) { CloseHandle($hproc); }
+}
+
+fn sys_pipe_read_nb(int $fd, int $buf, int $max, int $scratch): int {
+    $sl = win_fd_slot($fd);
+    if ($sl == 0) { return 0; }
+    $h = 0; $k = 0;
+    unsafe { $h = u64_at($sl, 0); $k = u64_at($sl, 1); }
+    if ($k != 1 || $h == 0) { return 0; }
+    unsafe { u32_set($scratch, 0, 0); }
+    if (PeekNamedPipe($h, 0, 0, 0, $scratch, 0) == 0) { return 0; }
+    $avail = 0;
+    unsafe { $avail = u32_at($scratch, 0); }
+    if ($avail == 0) { return 0; }
+    $want = ($max < $avail) ? $max : $avail;
+    return sys_read($fd, $buf, $want);
+}
+
+fn sys_passthru_run(int $cmd, int $envp, int $scratch): int {
+    $mem = win_va_alloc(160);
+    if ($mem == 0) { return -12; }
+    $si = $mem;
+    $pi = $mem + 112;
+    unsafe { u32_set($si, 0, 104); }
+    $line = win_build_cmdline($cmd, 1);
+    if ($line == 0) { win_va_free($mem); return -12; }
+    $ok = CreateProcessA(0, $line, 0, 0, 1, 0, 0, 0, $si, $pi);
+    win_va_free($line);
+    if ($ok == 0) { win_va_free($mem); return -1; }
+    $hp = 0; $ht = 0;
+    unsafe { $hp = u64_at($pi, 0); $ht = u64_at($pi, 1); }
+    if ($ht != 0) { CloseHandle($ht); }
+    WaitForSingleObject($hp, 0xFFFFFFFF);
+    GetExitCodeProcess($hp, $mem + 144);
+    $code = 0;
+    unsafe { $code = u32_at($mem + 144, 0); }
+    CloseHandle($hp);
+    win_va_free($mem);
+    return $code;
+}
+
+fn sys_popen_spawn(int $cmd, int $is_write, int $envp, int $out2, int $scratch): int {
+    $out4 = win_va_alloc(32);
+    if ($out4 == 0) { return -12; }
+    $rc = sys_proc_spawn($cmd, 0, 1, $envp, $out4, $scratch);
+    if ($rc != 0) { win_va_free($out4); return $rc; }
+    $hp = 0; $fi = 0; $fo = 0; $fe = 0;
+    unsafe {
+        $hp = u64_at($out4, 0);
+        $fi = u64_at($out4, 1);
+        $fo = u64_at($out4, 2);
+        $fe = u64_at($out4, 3);
+    }
+    win_va_free($out4);
+    sys_close($fe);
+    $keep = 0;
+    if ($is_write != 0) { sys_close($fo); $keep = $fi; }
+    else { sys_close($fi); $keep = $fo; }
+    unsafe { u64_set($out2, 0, $hp); u64_set($out2, 1, $keep); }
+    return 0;
+}
+
+// ---------------------------------------------------------------- Linux-only stubs
+fn sys_fork(): int { return -38; }
+fn sys_execve(int $path, int $argv_ptr, int $envp_ptr): int { return -38; }
+fn sys_wait4(int $pid, int $wstatus, int $options, int $rusage): int { return -38; }
+fn sys_pipe2(int $fds, int $flags): int { return -38; }
+fn sys_dup2(int $oldfd, int $newfd): int { return -38; }
+fn sys_kill(int $pid, int $sig): int { return -38; }
+fn sys_arch_prctl(int $code, int $addr): int { return -38; }

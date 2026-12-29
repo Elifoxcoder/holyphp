@@ -318,10 +318,10 @@ def build_payload(
 ) -> tuple[bytes, int, int, int]:
     entries: list[tuple[int, str, bytes]] = []
 
-    # 1. Runtime objects: bundle hphp_rt_pure.o when available + legacy C archives unless pure_only
+    # 1. Runtime objects: bundle pure-rt object when available + legacy C archives unless pure_only
     has_pure = pure_rt_obj is not None and pure_rt_obj.is_file()
     if has_pure:
-        entries.append((KIND_RT, "hphp_rt_pure.o", pure_rt_obj.read_bytes()))
+        entries.append((KIND_RT, pure_rt_obj.name, pure_rt_obj.read_bytes()))
     if not pure_only:
         all_c_present = all((rt_dir / name).is_file() for name in REQUIRED_RT_ARCHIVES)
         if all_c_present:

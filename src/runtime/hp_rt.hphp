@@ -187,13 +187,13 @@ extern fn hp_atomic_xchg64(int $ptr, int $val): int;
 extern fn hp_atomic_xadd64(int $ptr, int $delta): int;
 extern fn hp_atomic_xadd32(int $ptr, int $delta): int;
 extern fn hp_atomic_cas64(int $ptr, int $expect, int $desired): int;
-extern fn hp_tls_self(): int;
 extern fn hp_clone_thread(int $flags, int $child_sp, int $ptid, int $ctid, int $newtls): int;
+extern fn hp_win64_thr_entry_addr(): int;
 
 // HpTls layout (64 bytes = 8 qwords):
 //   0: self, 1: cur_env, 2: cln_buf, 3: cln_len, 4: cln_cap, 5: cur_try, 6: exc_tag, 7: exc_val
 fn hp_tls_get_slot(int $slot): int {
-    $t = hp_tls_self();
+    $t = sys_tls_get();
     if ($t == 0) { return 0; }
     $v = 0;
     unsafe { $v = u64_at($t, $slot); }
@@ -201,7 +201,7 @@ fn hp_tls_get_slot(int $slot): int {
 }
 
 fn hp_tls_set_slot(int $slot, int $val): void {
-    $t = hp_tls_self();
+    $t = sys_tls_get();
     if ($t == 0) { return; }
     unsafe { u64_set($t, $slot, $val); }
 }
@@ -307,7 +307,7 @@ fn hp_mt_init(): void {
         u64_set($tls, 6, $g_hp_exc_tag);
         u64_set($tls, 7, $g_hp_exc_val);
     }
-    if (sys_arch_prctl(LinuxFlags::ARCH_SET_FS, $tls) != 0) {
+    if (sys_tls_init($tls) != 0) {
         rt_free($tls);
         return;
     }
@@ -1494,7 +1494,7 @@ export fn hp_throw(int $tag, int $val): void {
     $cur_try = hp_get_cur_try();
     if ($cur_try != 0) {
         $mark = 0;
-        unsafe { $mark = u64_at($cur_try, 9); }
+        unsafe { $mark = u64_at($cur_try, 31); }
         hp_cleanup_pop_to_slow($mark);
         hp_longjmp($cur_try, 1);
         return;
@@ -1517,17 +1517,17 @@ export fn hp_exception_msg(): int {
     return hp_val_to_str(hp_get_exc_tag(), hp_get_exc_val());
 }
 
-// hp_try_frame (80 bytes): +0..+63 jmp_buf (8 u64s), +64 prev, +72 cleanup_mark
+// hp_try_frame (256 bytes): +0..+239 jmp_buf (Win64 needs 8 GP + 10 XMM = 240B), +240 prev (slot 30), +248 cleanup_mark (slot 31)
 export fn hp_try_run(int $body_fn, int $catch_fn, int $env): mixed {
-    $fr = rt_alloc(80);
+    $fr = rt_alloc(256);
     if ($fr == 0) {
         return hp_pack_hv(HpTag::NULL_T, 0);
     }
-    rt_memset($fr, 0, 80);
+    rt_memset($fr, 0, 256);
     $mark = hp_cleanup_mark_rt();
     unsafe {
-        u64_set($fr, 8, hp_get_cur_try());
-        u64_set($fr, 9, $mark);
+        u64_set($fr, 30, hp_get_cur_try());
+        u64_set($fr, 31, $mark);
     }
     hp_set_cur_try($fr);
     if (hp_setjmp($fr) == 0) {
@@ -1535,18 +1535,18 @@ export fn hp_try_run(int $body_fn, int $catch_fn, int $env): mixed {
         unsafe { $res = call_try_fn($body_fn, $env, 0, 0); }
         $f = hp_get_cur_try();
         $prev = 0;
-        unsafe { $prev = u64_at($f, 8); }
+        unsafe { $prev = u64_at($f, 30); }
         hp_set_cur_try($prev);
         rt_free($f);
         return $res;
     }
     $f2 = hp_get_cur_try();
     $prev2 = 0;
-    unsafe { $prev2 = u64_at($f2, 8); }
+    unsafe { $prev2 = u64_at($f2, 30); }
     hp_set_cur_try($prev2);
     rt_free($f2);
 
-    $hfr = rt_alloc(80);
+    $hfr = rt_alloc(256);
     if ($hfr == 0) {
         $et0 = hp_get_exc_tag();
         $ev0 = hp_get_exc_val();
@@ -1554,11 +1554,11 @@ export fn hp_try_run(int $body_fn, int $catch_fn, int $env): mixed {
         hp_set_exc_val(0);
         return hp_pack_hv($et0, $ev0);
     }
-    rt_memset($hfr, 0, 80);
+    rt_memset($hfr, 0, 256);
     $hmark = hp_cleanup_mark_rt();
     unsafe {
-        u64_set($hfr, 8, hp_get_cur_try());
-        u64_set($hfr, 9, $hmark);
+        u64_set($hfr, 30, hp_get_cur_try());
+        u64_set($hfr, 31, $hmark);
     }
     hp_set_cur_try($hfr);
     if (hp_setjmp($hfr) == 0) {
@@ -1568,7 +1568,7 @@ export fn hp_try_run(int $body_fn, int $catch_fn, int $env): mixed {
         unsafe { $hres = call_try_fn($catch_fn, $env, $et, $ev); }
         $hf = hp_get_cur_try();
         $hprev = 0;
-        unsafe { $hprev = u64_at($hf, 8); }
+        unsafe { $hprev = u64_at($hf, 30); }
         hp_set_cur_try($hprev);
         rt_free($hf);
         if ($hres === null) {
@@ -1584,7 +1584,7 @@ export fn hp_try_run(int $body_fn, int $catch_fn, int $env): mixed {
     }
     $hf2 = hp_get_cur_try();
     $hprev2 = 0;
-    unsafe { $hprev2 = u64_at($hf2, 8); }
+    unsafe { $hprev2 = u64_at($hf2, 30); }
     hp_set_cur_try($hprev2);
     rt_free($hf2);
     $ret_t = hp_get_exc_tag();
@@ -4425,6 +4425,16 @@ export fn hpbi_array_splice(int $at, int $av, int $ot, int $ov, int $lt, int $lv
 }
 
 export fn hpbi_sys_get_temp_dir(): mixed {
+    $buf = rt_alloc(4096);
+    if ($buf != 0) {
+        $n = sys_temp_dir($buf, 4096);
+        if ($n > 0) {
+            $s = rt_str_from_raw($buf, $n);
+            rt_free($buf);
+            return hp_pack_hv(HpTag::STR_T, $s);
+        }
+        rt_free($buf);
+    }
     return hp_pack_hv(HpTag::STR_T, rt_str_from_lit("/tmp"));
 }
 
@@ -6361,6 +6371,37 @@ export fn hpbi_getenv(int $nt, int $nv): mixed {
             }
         }
         $i = $i + 1;
+    }
+    if (sys_is_win64() != 0) {
+        $j = 0;
+        while (true) {
+            $entry2 = 0;
+            unsafe { $entry2 = u64_at($envp, $j); }
+            if ($entry2 == 0) { break; }
+            $elen2 = rt_cstr_len($entry2);
+            if ($elen2 > $nlen) {
+                $eq2 = 0;
+                unsafe { $eq2 = u8_at($entry2, $nlen); }
+                if ($eq2 == 61) {
+                    $k = 0;
+                    $match = 1;
+                    while ($k < $nlen) {
+                        $a = 0; $b = 0;
+                        unsafe { $a = u8_at($entry2, $k); $b = u8_at($ndata, $k); }
+                        if ($a >= 65 && $a <= 90) { $a = $a + 32; }
+                        if ($b >= 65 && $b <= 90) { $b = $b + 32; }
+                        if ($a != $b) { $match = 0; break; }
+                        $k = $k + 1;
+                    }
+                    if ($match != 0) {
+                        $val2 = rt_str_from_raw($entry2 + $nlen + 1, $elen2 - $nlen - 1);
+                        hp_val_rc_dec(HpTag::STR_T, $name);
+                        return hp_pack_hv(HpTag::STR_T, $val2);
+                    }
+                }
+            }
+            $j = $j + 1;
+        }
     }
     hp_val_rc_dec(HpTag::STR_T, $name);
     return hp_pack_hv(HpTag::STR_T, rt_str_alloc(0));
@@ -8365,6 +8406,21 @@ export fn hpbi_realpath(int $pt, int $pv): mixed {
         hp_val_rc_dec(HpTag::STR_T, $p);
         return hp_pack_hv(HpTag::BOOL_T, 0);
     }
+    $rpbuf = rt_alloc(4096);
+    if ($rpbuf != 0) {
+        $rpn = sys_realpath($pd, $rpbuf, 4096);
+        if ($rpn >= 0) {
+            $rps = rt_str_from_raw($rpbuf, $rpn);
+            rt_free($rpbuf);
+            hp_val_rc_dec(HpTag::STR_T, $p);
+            return hp_pack_hv(HpTag::STR_T, $rps);
+        }
+        rt_free($rpbuf);
+        if ($rpn == -2) {
+            hp_val_rc_dec(HpTag::STR_T, $p);
+            return hp_pack_hv(HpTag::BOOL_T, 0);
+        }
+    }
     if (sys_is_err(sys_faccessat(LinuxFlags::AT_FDCWD, $pd, LinuxFlags::F_OK, 0))) {
         hp_val_rc_dec(HpTag::STR_T, $p);
         return hp_pack_hv(HpTag::BOOL_T, 0);
@@ -10153,13 +10209,18 @@ export fn hpbi_mkdir(int $pt, int $pv, int $rt, int $rv, int $mt, int $mv): mixe
     rt_memcpy($tmp, $pd, $pl);
     unsafe { u8_set($tmp, $pl, 0); }
     $i = 1;
+    if ($pl >= 2) {
+        $c1 = 0;
+        unsafe { $c1 = u8_at($tmp, 1); }
+        if ($c1 == 58) { $i = 3; } // Skip drive root "C:\" or "Z:/"
+    }
     while ($i < $pl) {
         $c = 0;
         unsafe { $c = u8_at($tmp, $i); }
-        if ($c == 47) {
+        if ($c == 47 || $c == 92) {
             unsafe { u8_set($tmp, $i, 0); }
             sys_mkdirat(LinuxFlags::AT_FDCWD, $tmp, 511);
-            unsafe { u8_set($tmp, $i, 47); }
+            unsafe { u8_set($tmp, $i, $c); }
         }
         $i = $i + 1;
     }
@@ -12041,69 +12102,47 @@ export fn hpbi_gzuncompress(int $dt, int $dv, int $mt, int $mv): mixed {
 export fn hpbi_shell_exec(int $ct, int $cv): mixed {
     global $g_hp_argc, $g_hp_argv;
     $cmd = hp_val_to_str($ct, $cv);
-    $fds = rt_alloc(8);
-    if ($fds == 0) {
+    $out4 = rt_calloc(32);
+    $scratch = rt_calloc(64);
+    if ($out4 == 0 || $scratch == 0) {
+        if ($out4 != 0) { rt_free($out4); }
+        if ($scratch != 0) { rt_free($scratch); }
         hp_val_rc_dec(HpTag::STR_T, $cmd);
         return hp_pack_hv(HpTag::BOOL_T, 0);
     }
-    if (sys_pipe2($fds, LinuxFlags::O_CLOEXEC) != 0) {
-        rt_free($fds);
-        hp_val_rc_dec(HpTag::STR_T, $cmd);
-        return hp_pack_hv(HpTag::BOOL_T, 0);
-    }
-    $rfd = 0; $wfd = 0;
-    unsafe {
-        $rfd = u32_at($fds, 0);
-        $wfd = u32_at($fds, 1);
-    }
-    rt_free($fds);
-    $pid = sys_fork();
-    if ($pid < 0) {
-        sys_close($rfd);
-        sys_close($wfd);
-        hp_val_rc_dec(HpTag::STR_T, $cmd);
-        return hp_pack_hv(HpTag::BOOL_T, 0);
-    }
-    if ($pid == 0) {
-        sys_dup2($wfd, 1);
-        sys_close($rfd);
-        sys_close($wfd);
-        $sh = rt_lit_cstr("/bin/sh");
-        $dashc = rt_lit_cstr("-c");
-        $av = rt_alloc(32);
-        $empty_env = rt_alloc(8);
-        if ($av != 0 && $empty_env != 0) {
-            unsafe {
-                u64_set($av, 0, $sh);
-                u64_set($av, 1, $dashc);
-                u64_set($av, 2, rt_str_data($cmd));
-                u64_set($av, 3, 0);
-                u64_set($empty_env, 0, 0);
-            }
-            $envp = ($g_hp_argv != 0) ? ($g_hp_argv + ($g_hp_argc + 1) * 8) : $empty_env;
-            sys_execve($sh, $av, $envp);
-        }
-        sys_exit_group(127);
-    }
-    sys_close($wfd);
+    $envp = ($g_hp_argv != 0) ? ($g_hp_argv + ($g_hp_argc + 1) * 8) : 0;
+    $rc = sys_proc_spawn(rt_str_data($cmd), 0, 1, $envp, $out4, $scratch);
     hp_val_rc_dec(HpTag::STR_T, $cmd);
+    if ($rc != 0) {
+        rt_free($out4);
+        rt_free($scratch);
+        return hp_pack_hv(HpTag::BOOL_T, 0);
+    }
+    $hproc = 0; $in_w = 0; $out_r = 0; $err_r = 0;
+    unsafe {
+        $hproc = u64_at($out4, 0);
+        $in_w = u64_at($out4, 1);
+        $out_r = u64_at($out4, 2);
+        $err_r = u64_at($out4, 3);
+    }
+    rt_free($out4);
+    if ($in_w >= 0) { sys_close($in_w); }
     $sb = rt_sb_new(256);
     $buf = rt_alloc(4096);
     if ($buf != 0) {
         while (true) {
-            $r = sys_read($rfd, $buf, 4096);
+            $r = sys_read($out_r, $buf, 4096);
             if ($r == -4) { continue; }
             if ($r <= 0) { break; }
             rt_sb_put_raw($sb, $buf, $r);
         }
         rt_free($buf);
     }
-    sys_close($rfd);
-    $st = rt_alloc(8);
-    if ($st != 0) {
-        while (sys_wait4($pid, $st, 0, 0) == -4) {}
-        rt_free($st);
-    }
+    if ($out_r >= 0) { sys_close($out_r); }
+    if ($err_r >= 0) { sys_close($err_r); }
+    sys_proc_wait($hproc, $scratch, $scratch + 8);
+    sys_proc_close_handle($hproc);
+    rt_free($scratch);
     $res = rt_sb_finish($sb);
     rt_sb_free($sb);
     return hp_pack_hv(HpTag::STR_T, $res);
@@ -13252,31 +13291,55 @@ export fn hp_thr_trampoline(int $boot): int {
     return 0;
 }
 
+export fn hp_win64_thr_entry(int $pack): int {
+    $boot = 0; $wtls = 0;
+    unsafe {
+        $boot = u64_at($pack, 0);
+        $wtls = u64_at($pack, 1);
+    }
+    sys_tls_set($wtls);
+    rt_free($pack);
+    return hp_thr_trampoline($boot);
+}
+
 fn hp_spawn_boot(int $boot, int $clo): int {
     $st = hp_thr_state_ensure();
     if ($st == 0) { return 0; }
-    $stack_sz = 524288; // 512 KiB
-    $stack_base = sys_mmap(0, $stack_sz, LinuxFlags::PROT_RW, LinuxFlags::MAP_ANON_PRIVATE, -1, 0);
-    if (sys_is_err($stack_base)) { return 0; }
     $wtls = rt_calloc(64);
     $rec = rt_calloc(64);
     if ($wtls == 0 || $rec == 0) {
-        sys_munmap($stack_base, $stack_sz);
         if ($wtls != 0) { rt_free($wtls); }
         if ($rec != 0) { rt_free($rec); }
         return 0;
     }
     unsafe {
         u64_set($wtls, 0, $wtls);
-        u32_set($rec + 8, 0, 1); // non-zero until child clears it via CLONE_CHILD_CLEARTID
-        u64_set($rec, 2, $stack_base);
-        u64_set($rec, 3, $stack_sz);
         u64_set($rec, 4, $wtls);
         u64_set($rec, 5, $clo);
     }
+    $id = hp_htab_push($st, 0, $rec);
+    if (sys_is_win64() != 0) {
+        if (sys_thread_spawn_win64($rec, $boot, $wtls, hp_win64_thr_entry_addr()) != 0) {
+            unsafe { u64_set($rec, 0, 1); }
+            rt_free($wtls);
+            return 0;
+        }
+        return $id;
+    }
+    $stack_sz = 524288; // 512 KiB
+    $stack_base = sys_mmap(0, $stack_sz, LinuxFlags::PROT_RW, LinuxFlags::MAP_ANON_PRIVATE, -1, 0);
+    if (sys_is_err($stack_base)) {
+        unsafe { u64_set($rec, 0, 1); }
+        rt_free($wtls);
+        return 0;
+    }
+    unsafe {
+        u32_set($rec + 8, 0, 1); // non-zero until child clears it via CLONE_CHILD_CLEARTID
+        u64_set($rec, 2, $stack_base);
+        u64_set($rec, 3, $stack_sz);
+    }
     $child_sp = $stack_base + $stack_sz - 16;
     unsafe { u64_set($child_sp, 0, $boot); }
-    $id = hp_htab_push($st, 0, $rec);
     $tid = hp_clone_thread(LinuxFlags::CLONE_THREAD_FLAGS, $child_sp, $rec + 8, $rec + 8, $wtls);
     if ($tid < 0) {
         unsafe { u64_set($rec, 0, 1); }
@@ -13345,21 +13408,13 @@ export fn hpbi_thr_join(int $tt, int $tv): mixed {
     $joined = 0;
     unsafe { $joined = u64_at($rec, 0); }
     if ($joined != 0) { return hp_pack_hv(HpTag::BOOL_T, 0); }
-    while (true) {
-        $cur = 0;
-        unsafe { $cur = u32_at($rec + 8, 0); }
-        if ($cur == 0) { break; }
-        sys_futex($rec + 8, LinuxFlags::FUTEX_WAIT, $cur, 0, 0, 0);
-    }
-    $sb = 0; $ss = 0; $wtls = 0; $clo = 0;
+    sys_thread_join($rec);
+    $wtls = 0; $clo = 0;
     unsafe {
         u64_set($rec, 0, 1);
-        $sb = u64_at($rec, 2);
-        $ss = u64_at($rec, 3);
         $wtls = u64_at($rec, 4);
         $clo = u64_at($rec, 5);
     }
-    if ($sb != 0) { sys_munmap($sb, $ss); }
     if ($wtls != 0) { rt_free($wtls); }
     if ($clo != 0) { hp_val_rc_dec(HpTag::CLO_T, $clo); }
     return hp_pack_hv(HpTag::BOOL_T, 1);
@@ -13783,72 +13838,40 @@ export fn hpbi_proc_start(int $ct, int $cv, int $wt, int $wv): mixed {
         $i = $i + 1;
     }
     if ($slot_idx < 0) { return hp_pack_hv(HpTag::INT_T, 0); }
+    global $g_hp_argc, $g_hp_argv;
     $cmd = hp_val_to_str($ct, $cv);
     $cwd = ($wt == HpTag::NULL_T) ? rt_str_alloc(0) : hp_val_to_str($wt, $wv);
-    $p_in = rt_alloc(8);
-    $p_out = rt_alloc(8);
-    $p_err = rt_alloc(8);
-    if ($p_in == 0 || $p_out == 0 || $p_err == 0 ||
-        sys_pipe2($p_in, LinuxFlags::O_CLOEXEC) != 0 ||
-        sys_pipe2($p_out, LinuxFlags::O_CLOEXEC) != 0 ||
-        sys_pipe2($p_err, LinuxFlags::O_CLOEXEC) != 0) {
-        if ($p_in != 0) { rt_free($p_in); }
-        if ($p_out != 0) { rt_free($p_out); }
-        if ($p_err != 0) { rt_free($p_err); }
+    $out4 = rt_calloc(32);
+    $scratch = rt_calloc(64);
+    if ($out4 == 0 || $scratch == 0) {
+        if ($out4 != 0) { rt_free($out4); }
+        if ($scratch != 0) { rt_free($scratch); }
         hp_val_rc_dec(HpTag::STR_T, $cmd);
         hp_val_rc_dec(HpTag::STR_T, $cwd);
         return hp_pack_hv(HpTag::INT_T, 0);
     }
-    $in_r = 0; $in_w = 0; $out_r = 0; $out_w = 0; $err_r = 0; $err_w = 0;
-    unsafe {
-        $in_r = u32_at($p_in, 0); $in_w = u32_at($p_in, 1);
-        $out_r = u32_at($p_out, 0); $out_w = u32_at($p_out, 1);
-        $err_r = u32_at($p_err, 0); $err_w = u32_at($p_err, 1);
-    }
-    rt_free($p_in); rt_free($p_out); rt_free($p_err);
-    $pid = sys_fork();
-    if ($pid < 0) {
-        sys_close($in_r); sys_close($in_w);
-        sys_close($out_r); sys_close($out_w);
-        sys_close($err_r); sys_close($err_w);
-        hp_val_rc_dec(HpTag::STR_T, $cmd);
-        hp_val_rc_dec(HpTag::STR_T, $cwd);
-        return hp_pack_hv(HpTag::INT_T, 0);
-    }
-    if ($pid == 0) {
-        sys_dup2($in_r, 0);
-        sys_dup2($out_w, 1);
-        sys_dup2($err_w, 2);
-        sys_close($in_r); sys_close($in_w);
-        sys_close($out_r); sys_close($out_w);
-        sys_close($err_r); sys_close($err_w);
-        if (rt_str_len($cwd) > 0) { sys_chdir(rt_str_data($cwd)); }
-        $sh = rt_lit_cstr("/bin/sh");
-        $dashc = rt_lit_cstr("-c");
-        $av = rt_alloc(32);
-        $empty_env = rt_alloc(8);
-        if ($av != 0 && $empty_env != 0) {
-            unsafe {
-                u64_set($av, 0, $sh);
-                u64_set($av, 1, $dashc);
-                u64_set($av, 2, rt_str_data($cmd));
-                u64_set($av, 3, 0);
-                u64_set($empty_env, 0, 0);
-            }
-            $envp = ($g_hp_argv != 0) ? ($g_hp_argv + ($g_hp_argc + 1) * 8) : $empty_env;
-            sys_execve($sh, $av, $envp);
-        }
-        sys_exit_group(127);
-    }
-    sys_close($in_r);
-    sys_close($out_w);
-    sys_close($err_w);
+    $envp = ($g_hp_argv != 0) ? ($g_hp_argv + ($g_hp_argc + 1) * 8) : 0;
+    $cwd_ptr = (rt_str_len($cwd) > 0) ? rt_str_data($cwd) : 0;
+    $rc = sys_proc_spawn(rt_str_data($cmd), $cwd_ptr, 0, $envp, $out4, $scratch);
     hp_val_rc_dec(HpTag::STR_T, $cmd);
     hp_val_rc_dec(HpTag::STR_T, $cwd);
+    rt_free($scratch);
+    if ($rc != 0) {
+        rt_free($out4);
+        return hp_pack_hv(HpTag::INT_T, 0);
+    }
+    $hproc = 0; $in_w = 0; $out_r = 0; $err_r = 0;
+    unsafe {
+        $hproc = u64_at($out4, 0);
+        $in_w = u64_at($out4, 1);
+        $out_r = u64_at($out4, 2);
+        $err_r = u64_at($out4, 3);
+    }
+    rt_free($out4);
     $slot = $tbl + $slot_idx * 48;
     unsafe {
         u64_set($slot, 0, 1);
-        u64_set($slot, 1, $pid);
+        u64_set($slot, 1, $hproc);
         u64_set($slot, 2, $in_w);
         u64_set($slot, 3, $out_r);
         u64_set($slot, 4, $err_r);
@@ -13875,18 +13898,16 @@ export fn hpbi_proc_write(int $ht, int $hv, int $dt, int $dv): mixed {
 
 fn hp_proc_poll(int $p): int {
     if ($p == 0) { return 0; }
-    $ex = 0; $pid = 0;
-    unsafe { $ex = u32_at($p + 40, 0); $pid = u64_at($p, 1); }
+    $ex = 0; $hproc = 0;
+    unsafe { $ex = u32_at($p + 40, 0); $hproc = u64_at($p, 1); }
     if ($ex != 0) { return 0; }
-    $st = rt_alloc(8);
+    $st = rt_alloc(16);
     if ($st == 0) { return 1; }
-    $r = sys_wait4($pid, $st, LinuxFlags::WNOHANG, 0);
-    $ws = 0;
-    unsafe { $ws = u32_at($st, 0); }
+    $done = sys_proc_try_wait($hproc, $st, $st + 8);
+    $code = 0;
+    unsafe { $code = u32_at($st, 0); }
     rt_free($st);
-    if ($r == $pid) {
-        $sig = $ws & 127;
-        $code = ($sig == 0) ? (($ws >> 8) & 255) : (128 + $sig);
+    if ($done != 0) {
         unsafe {
             u32_set($p + 40, 0, 1);
             u32_set($p + 40, 1, $code);
@@ -13905,8 +13926,14 @@ fn hp_proc_read_impl(int $ht, int $hv, int $mt, int $mv, int $is_err): mixed {
     if ($maxn <= 0) { $maxn = 4096; }
     if ($maxn > 65536) { $maxn = 65536; }
     $buf = rt_alloc($maxn);
-    if ($buf == 0) { return hp_pack_hv(HpTag::STR_T, rt_str_alloc(0)); }
-    $r = sys_read($fd, $buf, $maxn);
+    $scratch = rt_alloc(16);
+    if ($buf == 0 || $scratch == 0) {
+        if ($buf != 0) { rt_free($buf); }
+        if ($scratch != 0) { rt_free($scratch); }
+        return hp_pack_hv(HpTag::STR_T, rt_str_alloc(0));
+    }
+    $r = sys_pipe_read_nb($fd, $buf, $maxn, $scratch);
+    rt_free($scratch);
     if ($r <= 0) {
         rt_free($buf);
         return hp_pack_hv(HpTag::STR_T, rt_str_alloc(0));
@@ -13943,11 +13970,11 @@ export fn hpbi_proc_kill(int $ht, int $hv): mixed {
     $ex = 0; $pid = 0;
     unsafe { $ex = u32_at($p + 40, 0); $pid = u64_at($p, 1); }
     if ($ex != 0) { return hp_pack_hv(HpTag::INT_T, 0); }
-    $ok = (sys_kill($pid, LinuxFlags::SIGTERM) == 0) ? 1 : 0;
+    $ok = sys_proc_kill($pid);
     if ($ok != 0) {
-        $st = rt_alloc(8);
+        $st = rt_alloc(16);
         if ($st != 0) {
-            while (sys_wait4($pid, $st, 0, 0) == -4) {}
+            sys_proc_wait($pid, $st, $st + 8);
             rt_free($st);
         }
         unsafe {
@@ -13971,12 +13998,13 @@ export fn hpbi_proc_close(int $ht, int $hv): mixed {
     }
     if ($fi >= 0) { sys_close($fi); }
     if ($ex == 0) {
-        $st = rt_alloc(8);
+        $st = rt_alloc(16);
         if ($st != 0) {
-            while (sys_wait4($pid, $st, 0, 0) == -4) {}
+            sys_proc_wait($pid, $st, $st + 8);
             rt_free($st);
         }
     }
+    sys_proc_close_handle($pid);
     if ($fo >= 0) { sys_close($fo); }
     if ($fe >= 0) { sys_close($fe); }
     rt_memset($p, 0, 48);
@@ -14584,35 +14612,13 @@ export fn hpbi_str_u8_at(int $st, int $sv, int $ot, int $ov): mixed {
 export fn hpbi_passthru(int $ct, int $cv): mixed {
     global $g_hp_argc, $g_hp_argv;
     $cmd = hp_val_to_str($ct, $cv);
-    $pid = sys_fork();
-    if ($pid < 0) {
-        hp_val_rc_dec(HpTag::STR_T, $cmd);
-        return hp_pack_hv(HpTag::NULL_T, 0);
-    }
-    if ($pid == 0) {
-        $sh = rt_lit_cstr("/bin/sh");
-        $dashc = rt_lit_cstr("-c");
-        $av = rt_alloc(32);
-        $empty_env = rt_alloc(8);
-        if ($av != 0 && $empty_env != 0) {
-            unsafe {
-                u64_set($av, 0, $sh);
-                u64_set($av, 1, $dashc);
-                u64_set($av, 2, rt_str_data($cmd));
-                u64_set($av, 3, 0);
-                u64_set($empty_env, 0, 0);
-            }
-            $envp = ($g_hp_argv != 0) ? ($g_hp_argv + ($g_hp_argc + 1) * 8) : $empty_env;
-            sys_execve($sh, $av, $envp);
-        }
-        sys_exit_group(127);
+    $scratch = rt_calloc(64);
+    if ($scratch != 0) {
+        $envp = ($g_hp_argv != 0) ? ($g_hp_argv + ($g_hp_argc + 1) * 8) : 0;
+        sys_passthru_run(rt_str_data($cmd), $envp, $scratch);
+        rt_free($scratch);
     }
     hp_val_rc_dec(HpTag::STR_T, $cmd);
-    $st = rt_alloc(8);
-    if ($st != 0) {
-        while (sys_wait4($pid, $st, 0, 0) == -4) {}
-        rt_free($st);
-    }
     return hp_pack_hv(HpTag::NULL_T, 0);
 }
 
@@ -20084,60 +20090,31 @@ export fn hpbi_highlight_string(int $st, int $sv, int $rt, int $rv): mixed {
 }
 
 export fn hpbi_popen(int $ct, int $cv, int $mt, int $mv): mixed {
-    global $g_hp_popen_pids;
+    global $g_hp_popen_pids, $g_hp_argc, $g_hp_argv;
     if ($g_hp_popen_pids == 0) { $g_hp_popen_pids = hp_arr_new(); }
     $cmd = hp_val_to_str($ct, $cv);
     $mode = hp_val_to_str($mt, $mv);
     $is_write = (rt_str_len($mode) > 0 && m17_byte(rt_str_data($mode), 0) == 119) ? 1 : 0;
     hp_val_rc_dec(HpTag::STR_T, $mode);
-    $fds = rt_calloc(16);
-    if (sys_pipe2($fds, LinuxFlags::O_CLOEXEC) != 0) {
-        rt_free($fds);
+    $out2 = rt_calloc(16);
+    $scratch = rt_calloc(64);
+    if ($out2 == 0 || $scratch == 0) {
+        if ($out2 != 0) { rt_free($out2); }
+        if ($scratch != 0) { rt_free($scratch); }
         hp_val_rc_dec(HpTag::STR_T, $cmd);
         return hp_pack_hv(HpTag::BOOL_T, 0);
     }
-    $rfd = 0; $wfd = 0;
-    unsafe { $rfd = u32_at($fds, 0); $wfd = u32_at($fds, 1); }
-    rt_free($fds);
-    $pid = sys_fork();
-    if ($pid < 0) {
-        sys_close($rfd); sys_close($wfd);
-        hp_val_rc_dec(HpTag::STR_T, $cmd);
-        return hp_pack_hv(HpTag::BOOL_T, 0);
-    }
-    if ($pid == 0) {
-        if ($is_write != 0) {
-            sys_close($wfd);
-            sys_dup2($rfd, 0);
-            sys_close($rfd);
-        } else {
-            sys_close($rfd);
-            sys_dup2($wfd, 1);
-            sys_close($wfd);
-        }
-        $args_p = rt_calloc(32);
-        $env_p = rt_calloc(8);
-        $sh = rt_lit_cstr("/bin/sh");
-        $cf = rt_lit_cstr("-c");
-        unsafe {
-            u64_set($args_p, 0, $sh);
-            u64_set($args_p, 1, $cf);
-            u64_set($args_p, 2, rt_str_data($cmd));
-            u64_set($args_p, 3, 0);
-            u64_set($env_p, 0, 0);
-        }
-        sys_execve($sh, $args_p, $env_p);
-        sys_exit_group(127);
-    }
+    $envp = ($g_hp_argv != 0) ? ($g_hp_argv + ($g_hp_argc + 1) * 8) : 0;
+    $rc = sys_popen_spawn(rt_str_data($cmd), $is_write, $envp, $out2, $scratch);
     hp_val_rc_dec(HpTag::STR_T, $cmd);
-    $keep = 0;
-    if ($is_write != 0) {
-        sys_close($rfd);
-        $keep = $wfd;
-    } else {
-        sys_close($wfd);
-        $keep = $rfd;
+    rt_free($scratch);
+    if ($rc != 0) {
+        rt_free($out2);
+        return hp_pack_hv(HpTag::BOOL_T, 0);
     }
+    $pid = 0; $keep = 0;
+    unsafe { $pid = u64_at($out2, 0); $keep = u64_at($out2, 1); }
+    rt_free($out2);
     hp_fd_eof_set($keep, 0);
     hp_arr_set_impl($g_hp_popen_pids, HpTag::INT_T, $keep + 1, HpTag::INT_T, $pid, 0);
     return hp_pack_hv(HpTag::INT_T, $keep + 1);
@@ -20156,11 +20133,12 @@ export fn hpbi_pclose(int $ft, int $fv): mixed {
         hp_arr_unset($g_hp_popen_pids, HpTag::INT_T, $fv);
     }
     if ($pid <= 0) { return hp_pack_hv(HpTag::INT_T, 0); }
-    $wst = rt_calloc(8);
-    sys_wait4($pid, $wst, 0, 0);
-    $status = 0; unsafe { $status = u32_at($wst, 0); }
+    $wst = rt_calloc(16);
+    sys_proc_wait($pid, $wst, $wst + 8);
+    sys_proc_close_handle($pid);
+    $code = 0; unsafe { $code = u32_at($wst, 0); }
     rt_free($wst);
-    return hp_pack_hv(HpTag::INT_T, ($status >> 8) & 255);
+    return hp_pack_hv(HpTag::INT_T, $code);
 }
 
 export fn hpbi_fsync(int $ft, int $fv): mixed {

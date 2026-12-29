@@ -74,6 +74,18 @@ fn x86_target_is_win64(): bool {
     return $g_x86_win64 !== null && intval($g_x86_win64) != 0;
 }
 
+$g_x86_win64_pure_abi: int = 0;
+
+fn x86_set_win64_pure_abi(bool $v): void {
+    global $g_x86_win64_pure_abi;
+    $g_x86_win64_pure_abi = $v ? 1 : 0;
+}
+
+fn x86_win64_pure_abi(): bool {
+    global $g_x86_win64_pure_abi;
+    return $g_x86_win64_pure_abi != 0;
+}
+
 fn x86_win_gp_arg_reg(int $slot): int {
     if ($slot == 0) { return 1; } /* rcx */
     if ($slot == 1) { return 2; } /* rdx */

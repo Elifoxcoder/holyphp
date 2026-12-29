@@ -139,6 +139,18 @@ fn backend_win_ld_arg_path(string $p, bool $ld_is_unix): string {
                     $wp = util_path_join($h, ".wine");
                 }
             }
+            if (strlen($wp) == 0) {
+                $un = getenv("USERNAME");
+                if (strlen($un) == 0) {
+                    $un = getenv("USER");
+                }
+                if (strlen($un) > 0) {
+                    $cand_wp = util_path_join(util_path_join("/home", $un), ".wine");
+                    if (is_dir("Z:" . $cand_wp)) {
+                        $wp = $cand_wp;
+                    }
+                }
+            }
             if (strlen($wp) > 0) {
                 $wp_u = str_contains($wp, "\\") ? str_replace("\\", "/", $wp) : $wp;
                 if (strlen($wp_u) >= 3 && str_u8_at($wp_u, 1) == 58 && str_u8_at($wp_u, 2) == 47) {
@@ -507,6 +519,63 @@ fn backend_maybe_add_setjmp_stubs(EncTextOut $out): void {
     for ($i = 0; $i < $nsym; $i++) {
         if ($out->func_syms[$i]->name === "hp_setjmp") { return; }
     }
+    if (x86_target_is_win64()) {
+        // Win64 hp_setjmp(buf in rcx) -> 0 (240B jmp_buf: 8 GP + rsp + rip + xmm6..xmm15)
+        backend_emit_stub_bytes($out, "hp_setjmp", [
+            72, 137, 25,                               // mov %rbx, 0(%rcx)
+            72, 137, 105, 8,                           // mov %rbp, 8(%rcx)
+            72, 137, 113, 16,                          // mov %rsi, 16(%rcx)
+            72, 137, 121, 24,                          // mov %rdi, 24(%rcx)
+            76, 137, 97, 32,                           // mov %r12, 32(%rcx)
+            76, 137, 105, 40,                          // mov %r13, 40(%rcx)
+            76, 137, 113, 48,                          // mov %r14, 48(%rcx)
+            76, 137, 121, 56,                          // mov %r15, 56(%rcx)
+            72, 141, 68, 36, 8,                        // lea 8(%rsp), %rax
+            72, 137, 65, 64,                           // mov %rax, 64(%rcx)
+            72, 139, 4, 36,                            // mov (%rsp), %rax
+            72, 137, 65, 72,                           // mov %rax, 72(%rcx)
+            15, 17, 113, 80,                           // movups %xmm6, 80(%rcx)
+            15, 17, 121, 96,                           // movups %xmm7, 96(%rcx)
+            68, 15, 17, 65, 112,                       // movups %xmm8, 112(%rcx)
+            68, 15, 17, 137, 128, 0, 0, 0,             // movups %xmm9, 128(%rcx)
+            68, 15, 17, 145, 144, 0, 0, 0,             // movups %xmm10, 144(%rcx)
+            68, 15, 17, 153, 160, 0, 0, 0,             // movups %xmm11, 160(%rcx)
+            68, 15, 17, 161, 176, 0, 0, 0,             // movups %xmm12, 176(%rcx)
+            68, 15, 17, 169, 192, 0, 0, 0,             // movups %xmm13, 192(%rcx)
+            68, 15, 17, 177, 208, 0, 0, 0,             // movups %xmm14, 208(%rcx)
+            68, 15, 17, 185, 224, 0, 0, 0,             // movups %xmm15, 224(%rcx)
+            49, 192,                                   // xor %eax, %eax
+            195                                        // ret
+        ]);
+        // Win64 hp_longjmp(buf in rcx, val in edx) -> noreturn
+        backend_emit_stub_bytes($out, "hp_longjmp", [
+            72, 139, 25,                               // mov 0(%rcx), %rbx
+            72, 139, 105, 8,                           // mov 8(%rcx), %rbp
+            72, 139, 113, 16,                          // mov 16(%rcx), %rsi
+            72, 139, 121, 24,                          // mov 24(%rcx), %rdi
+            76, 139, 97, 32,                           // mov 32(%rcx), %r12
+            76, 139, 105, 40,                          // mov 40(%rcx), %r13
+            76, 139, 113, 48,                          // mov 48(%rcx), %r14
+            76, 139, 121, 56,                          // mov 56(%rcx), %r15
+            15, 16, 113, 80,                           // movups 80(%rcx), %xmm6
+            15, 16, 121, 96,                           // movups 96(%rcx), %xmm7
+            68, 15, 16, 65, 112,                       // movups 112(%rcx), %xmm8
+            68, 15, 16, 137, 128, 0, 0, 0,             // movups 128(%rcx), %xmm9
+            68, 15, 16, 145, 144, 0, 0, 0,             // movups 144(%rcx), %xmm10
+            68, 15, 16, 153, 160, 0, 0, 0,             // movups 160(%rcx), %xmm11
+            68, 15, 16, 161, 176, 0, 0, 0,             // movups 176(%rcx), %xmm12
+            68, 15, 16, 169, 192, 0, 0, 0,             // movups 192(%rcx), %xmm13
+            68, 15, 16, 177, 208, 0, 0, 0,             // movups 208(%rcx), %xmm14
+            68, 15, 16, 185, 224, 0, 0, 0,             // movups 224(%rcx), %xmm15
+            72, 139, 97, 64,                           // mov 64(%rcx), %rsp
+            137, 208,                                  // mov %edx, %eax
+            133, 192,                                  // test %eax, %eax
+            117, 2,                                    // jne +2
+            255, 192,                                  // inc %eax
+            255, 97, 72                                // jmp *72(%rcx)
+        ]);
+        return;
+    }
     // hp_setjmp(buf in rdi) -> 0
     $out->code->align_to(16);
     $sj_start = $out->code->len();
@@ -590,6 +659,79 @@ fn backend_stub_needed(EncTextOut $out, string $name): bool {
 }
 
 fn backend_maybe_add_thread_stubs(EncTextOut $out): void {
+    if (x86_target_is_win64()) {
+        if (backend_stub_needed($out, "hp_atomic_xchg64")) {
+            backend_emit_stub_bytes($out, "hp_atomic_xchg64", [
+                72, 137, 208,       // mov %rdx, %rax
+                72, 135, 1,         // xchg %rax, (%rcx)
+                195                 // ret
+            ]);
+        }
+        if (backend_stub_needed($out, "hp_atomic_xadd64")) {
+            backend_emit_stub_bytes($out, "hp_atomic_xadd64", [
+                72, 137, 208,       // mov %rdx, %rax
+                240, 72, 15, 193, 1,// lock xadd %rax, (%rcx)
+                195                 // ret
+            ]);
+        }
+        if (backend_stub_needed($out, "hp_atomic_xadd32")) {
+            backend_emit_stub_bytes($out, "hp_atomic_xadd32", [
+                137, 208,           // mov %edx, %eax
+                240, 15, 193, 1,    // lock xadd %eax, (%rcx)
+                195                 // ret
+            ]);
+        }
+        if (backend_stub_needed($out, "hp_atomic_cas64")) {
+            backend_emit_stub_bytes($out, "hp_atomic_cas64", [
+                72, 137, 208,           // mov %rdx, %rax
+                240, 76, 15, 177, 1,    // lock cmpxchg %r8, (%rcx)
+                15, 148, 192,           // sete %al
+                72, 15, 182, 192,       // movzbq %al, %rax
+                195                     // ret
+            ]);
+        }
+        if (backend_stub_needed($out, "hp_win64_thr_entry_addr")) {
+            $out->code->align_to(16);
+            $st = $out->code->len();
+            $out->code->put_u8(72); $out->code->put_u8(141); $out->code->put_u8(5); // lea rel32(%rip), %rax
+            enc_add_reloc($out->relocs, $out->code->len(), "hp_win64_thr_entry", x86_rel_plt32(), -4);
+            $out->code->put_u32_le(0);
+            $out->code->put_u8(195); // ret
+            $esym = new EncFuncSym();
+            $esym->name = "hp_win64_thr_entry_addr";
+            $esym->offset = $st;
+            $esym->size = $out->code->len() - $st;
+            $esym->is_exported = true;
+            array_push($out->func_syms, $esym);
+        }
+        $has_hp_init = false;
+        $has_chkstk = false;
+        for ($i = 0; $i < count($out->func_syms); $i++) {
+            $sn = $out->func_syms[$i]->name;
+            if ($sn === "hp_init") { $has_hp_init = true; }
+            if ($sn === "___chkstk_ms") { $has_chkstk = true; }
+        }
+        if (!$has_chkstk && ($has_hp_init || backend_stub_needed($out, "___chkstk_ms"))) {
+            backend_emit_stub_bytes($out, "___chkstk_ms", [
+                81,                         // push %rcx
+                80,                         // push %rax
+                72, 61, 0, 16, 0, 0,        // cmp $0x1000, %rax
+                72, 141, 76, 36, 24,        // lea 24(%rsp), %rcx
+                114, 25,                    // jb +25 (.done)
+                72, 129, 233, 0, 16, 0, 0,  // .loop: sub $0x1000, %rcx (7B)
+                72, 131, 9, 0,              // orq $0, (%rcx)          (4B)
+                72, 45, 0, 16, 0, 0,        // sub $0x1000, %rax       (6B)
+                72, 61, 0, 16, 0, 0,        // cmp $0x1000, %rax       (6B)
+                119, 231,                   // ja -25 (.loop)          (2B)
+                72, 41, 193,                // .done: sub %rax, %rcx
+                72, 131, 9, 0,              // orq $0, (%rcx)
+                88,                         // pop %rax
+                89,                         // pop %rcx
+                195                         // ret
+            ]);
+        }
+        return;
+    }
     if (backend_stub_needed($out, "hp_atomic_xchg64")) {
         backend_emit_stub_bytes($out, "hp_atomic_xchg64", [
             72, 137, 240,       // mov %rsi, %rax
@@ -661,13 +803,23 @@ fn backend_maybe_add_thread_stubs(EncTextOut $out): void {
 }
 
 fn backend_compile_freestanding_obj(IrModule $mod, array $extern_syms, string $obj_path, int $opt_level): bool {
+    if (x86_target_is_win64()) {
+        x86_set_win64_pure_abi(true);
+    }
     $xmod = isel_module($mod, $opt_level);
+    if (x86_target_is_win64()) {
+        x86_set_win64_pure_abi(false);
+    }
     ra_allocate_module($xmod, $opt_level);
     $out = enc_module($xmod);
     backend_maybe_add_setjmp_stubs($out);
     backend_maybe_add_thread_stubs($out);
     $ok = backend_bare_symbols_ok_ex($xmod, $out, $extern_syms, "");
-    if ($ok) { $ok = elf_write_object($xmod, $out, $obj_path); }
+    if ($ok) {
+        $ok = x86_target_is_win64()
+            ? coff_write_object($xmod, $out, $obj_path)
+            : elf_write_object($xmod, $out, $obj_path);
+    }
     $out->code->dispose();
     return $ok;
 }
@@ -685,6 +837,38 @@ fn backend_emit_freestanding_asm(IrModule $mod, array $extern_syms, int $opt_lev
 }
 
 fn backend_find_pure_rt_obj(string $argv0): string {
+    if (x86_target_is_win64()) {
+        $wenv = getenv("HPHP_WIN64_PURE_RT_OBJ");
+        if (strlen($wenv) > 0 && file_exists($wenv)) {
+            return $wenv;
+        }
+        $wexe = util_path_dirname($argv0);
+        $wcands = [
+            util_path_join($wexe, "runtime-pure/hphp_rt_pure_win64.obj"),
+            util_path_join($wexe, "build/runtime-pure/hphp_rt_pure_win64.obj"),
+            util_path_join(util_path_dirname($wexe), "runtime-pure/hphp_rt_pure_win64.obj"),
+            util_path_join(util_path_dirname($wexe), "build/runtime-pure/hphp_rt_pure_win64.obj"),
+            "build/runtime-pure/hphp_rt_pure_win64.obj",
+        ];
+        for ($wi = 0; $wi < count($wcands); $wi++) {
+            $wp = strval($wcands[$wi]);
+            if (file_exists($wp)) {
+                return $wp;
+            }
+        }
+        $wbdir = cache_ensure_bundle_dir();
+        if (strlen($wbdir) > 0) {
+            $wbpure = util_path_join(util_path_join($wbdir, "runtime-lib"), "hphp_rt_pure_win64.obj");
+            if (file_exists($wbpure)) {
+                return $wbpure;
+            }
+            $wbpure2 = util_path_join(util_path_join($wbdir, "runtime-lib-win64"), "hphp_rt_pure_win64.obj");
+            if (file_exists($wbpure2)) {
+                return $wbpure2;
+            }
+        }
+        return "build/runtime-pure/hphp_rt_pure_win64.obj";
+    }
     $env_obj = getenv("HPHP_PURE_RT_OBJ");
     if (strlen($env_obj) > 0 && file_exists($env_obj)) {
         return $env_obj;
@@ -713,6 +897,35 @@ fn backend_find_pure_rt_obj(string $argv0): string {
     return "build/runtime-pure/hphp_rt_pure.o";
 }
 
+// Win64 hosted entry point for zero-C11 / zero-msvcrt --pure-rt builds.
+fn backend_add_win64_hosted_start(EncTextOut $out): void {
+    $out->code->align_to(16);
+    $start = $out->code->len();
+    $out->code->put_u8(72); $out->code->put_u8(131); $out->code->put_u8(228); $out->code->put_u8(240); // and $-16, %rsp
+    $out->code->put_u8(72); $out->code->put_u8(131); $out->code->put_u8(236); $out->code->put_u8(48);  // sub $48, %rsp
+    $out->code->put_u8(72); $out->code->put_u8(141); $out->code->put_u8(76);  $out->code->put_u8(36); $out->code->put_u8(32); // lea 32(%rsp), %rcx
+    $out->code->put_u8(72); $out->code->put_u8(141); $out->code->put_u8(84);  $out->code->put_u8(36); $out->code->put_u8(40); // lea 40(%rsp), %rdx
+    $out->code->put_u8(232); // call hp_win64_boot
+    enc_add_reloc($out->relocs, $out->code->len(), "hp_win64_boot", x86_rel_plt32(), -4);
+    $out->code->put_u32_le(0);
+    $out->code->put_u8(72); $out->code->put_u8(139); $out->code->put_u8(76);  $out->code->put_u8(36); $out->code->put_u8(32); // mov 32(%rsp), %rcx
+    $out->code->put_u8(72); $out->code->put_u8(139); $out->code->put_u8(84);  $out->code->put_u8(36); $out->code->put_u8(40); // mov 40(%rsp), %rdx
+    $out->code->put_u8(232); // call main
+    enc_add_reloc($out->relocs, $out->code->len(), "main", x86_rel_plt32(), -4);
+    $out->code->put_u32_le(0);
+    $out->code->put_u8(137); $out->code->put_u8(193); // mov %eax, %ecx
+    $out->code->put_u8(232); // call ExitProcess
+    enc_add_reloc($out->relocs, $out->code->len(), "ExitProcess", x86_rel_plt32(), -4);
+    $out->code->put_u32_le(0);
+    $out->code->put_u8(15); $out->code->put_u8(11); // ud2
+    $sym = new EncFuncSym();
+    $sym->name = "_start";
+    $sym->offset = $start;
+    $sym->size = $out->code->len() - $start;
+    $sym->is_exported = true;
+    array_push($out->func_syms, $sym);
+}
+
 // Linux x86-64 hosted entry point for zero-libc --pure-rt builds.
 // Reads argc/argv from initial kernel stack, aligns rsp to 16 bytes, calls main(argc, argv).
 fn backend_add_linux_hosted_start(EncTextOut $out): void {
@@ -738,17 +951,60 @@ fn backend_add_linux_hosted_start(EncTextOut $out): void {
 
 fn backend_compile_to_obj_hosted_pure(IrModule $mod, string $obj_path, int $opt_level): bool {
     x86_set_no_tls(true);
+    if (x86_target_is_win64()) {
+        x86_set_win64_pure_abi(true);
+    }
     $xmod = isel_module($mod, $opt_level);
     x86_set_no_tls(false);
+    if (x86_target_is_win64()) {
+        x86_set_win64_pure_abi(false);
+    }
     ra_allocate_module($xmod, $opt_level);
     $text_out = enc_module($xmod);
-    backend_add_linux_hosted_start($text_out);
-    $ok = elf_write_object($xmod, $text_out, $obj_path);
+    if (x86_target_is_win64()) {
+        backend_add_win64_hosted_start($text_out);
+        $ok = coff_write_object($xmod, $text_out, $obj_path);
+    } else {
+        backend_add_linux_hosted_start($text_out);
+        $ok = elf_write_object($xmod, $text_out, $obj_path);
+    }
     $text_out->code->dispose();
     return $ok;
 }
 
+fn backend_link_pure_rt_win64(string $obj_path, string $rt_obj_path, string $exe_path): bool {
+    $ld = backend_find_win_ld();
+    $ld_is_unix = strlen($ld) > 0 && str_u8_at($ld, 0) == 47;
+    $dirs = backend_find_win_crt_dirs($ld);
+    $crtdir = backend_win_ld_arg_path($dirs[1], $ld_is_unix);
+    $obj_arg = backend_win_ld_arg_path($obj_path, $ld_is_unix);
+    $rt_arg = backend_win_ld_arg_path($rt_obj_path, $ld_is_unix);
+    $exe_arg = backend_win_ld_arg_path($exe_path, $ld_is_unix);
+    $cmd = util_shell_quote($ld)
+        . " -m i386pep --subsystem console --gc-sections --no-insert-timestamp -e _start"
+        . " -o " . util_shell_quote($exe_arg)
+        . " " . util_shell_quote($obj_arg)
+        . " " . util_shell_quote($rt_arg)
+        . " -L" . util_shell_quote($crtdir)
+        . " -lkernel32 -lws2_32 -ladvapi32";
+    if (strlen(getenv("HPHP_VERBOSE")) > 0) {
+        util_eprintln("[hphp win-ld pure-rt] " . $cmd);
+    }
+    $res = backend_exec_win_ld($cmd, $ld_is_unix);
+    if (intval($res["code"]) != 0) {
+        $err = strval($res["stderr"]);
+        if (strlen($err) > 0) {
+            util_eprint($err);
+        }
+        return false;
+    }
+    return file_exists($exe_path);
+}
+
 fn backend_link_pure_rt(string $obj_path, string $rt_obj_path, string $exe_path): bool {
+    if (x86_target_is_win64()) {
+        return backend_link_pure_rt_win64($obj_path, $rt_obj_path, $exe_path);
+    }
     $cmd = util_shell_quote(backend_find_ld()) . " -m elf_x86_64 -static --no-undefined -e _start -o "
         . util_shell_quote($exe_path) . " " . util_shell_quote($obj_path) . " " . util_shell_quote($rt_obj_path);
     $verbose = strlen(getenv("HPHP_VERBOSE")) > 0;
