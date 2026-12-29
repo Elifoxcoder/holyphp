@@ -1729,6 +1729,23 @@ fn lower_class_find_ctor(AstClass $cls): AstFn {
     return null;
 }
 
+fn lower_class_find_method(AstClass $cls, string $name): AstFn {
+    $cur = $cls;
+    $depth = 0;
+    while ($cur != null && $depth < 64) {
+        $nm = count($cur->methods);
+        for ($i = 0; $i < $nm; $i++) {
+            $m: AstFn = $cur->methods[$i];
+            if ($m->name === $name) {
+                return $m;
+            }
+        }
+        $cur = $cur->base;
+        $depth = $depth + 1;
+    }
+    return null;
+}
+
 fn lower_class_derives_from(AstClass $sub, AstClass $base): bool {
     $p = $sub->base;
     $depth = 0;
@@ -3661,9 +3678,74 @@ fn lower_builtin_special_fast(LowerCtx $c, string $name, array $args, AstType $r
         }
     }
     if ($name === "exception_get_message") {
-        $ms = lower_emit_call($c, ir_ty_ptr(), "hp_exception_msg", [], []);
-        $hv = lower_emit_box($c, ir_hv_str(), $ms);
-        return lower_project_hval($c, $hv, $ret);
+        $hv = ($na >= 1) ? lower_to_hval_expr($c, $args[0]) : lower_emit_const_null($c, ir_ty_hval());
+        if ($na >= 1 && lower_class_has("c:__HphpExceptionBase")) {
+            $ebi = lower_class_get("c:__HphpExceptionBase");
+            $gm = lower_class_find_method($ebi->cls, "getMessage");
+            $is_exc_obj = lower_emit_is_class_or_sub($c, $hv, $ebi->cls);
+            $slot = lower_emit_alloca($c, 8);
+            $obj_bb = lower_new_blk($c, "exc_msg_obj");
+            $str_bb = lower_new_blk($c, "exc_msg_str");
+            $done_bb = lower_new_blk($c, "exc_msg_done");
+            lower_emit_br_cond($c, $is_exc_obj, $obj_bb->id, $str_bb->id);
+
+            lower_set_blk($c, $obj_bb);
+            $objp = lower_emit_unbox($c, ir_ty_ptr(), $hv);
+            $sym = lower_mangle_method($ebi->cls->name, "getMessage");
+            if ($gm != null && lower_method_overridden($c, $ebi->cls, $gm)) {
+                $sym = $sym . "_virt";
+            }
+            $oms = lower_emit_call($c, ir_ty_ptr(), $sym, [$objp], [ir_ty_ptr()]);
+            lower_emit_store($c, ir_ty_ptr(), $slot, 0, $oms);
+            lower_emit_br($c, $done_bb->id);
+
+            lower_set_blk($c, $str_bb);
+            $sms = lower_emit_call($c, ir_ty_ptr(), "hp_val_to_str", [$hv], [ir_ty_hval()]);
+            lower_emit_store($c, ir_ty_ptr(), $slot, 0, $sms);
+            lower_emit_br($c, $done_bb->id);
+
+            lower_set_blk($c, $done_bb);
+            $ms = lower_emit_load($c, ir_ty_ptr(), $slot, 0);
+            $rhv = lower_emit_box($c, ir_hv_str(), $ms);
+            return lower_project_hval($c, $rhv, $ret);
+        }
+        $ms = ($na >= 1)
+            ? lower_emit_call($c, ir_ty_ptr(), "hp_val_to_str", [$hv], [ir_ty_hval()])
+            : lower_emit_call($c, ir_ty_ptr(), "hp_exception_msg", [], []);
+        $rhv = lower_emit_box($c, ir_hv_str(), $ms);
+        return lower_project_hval($c, $rhv, $ret);
+    }
+    if ($name === "exception_get_code") {
+        if ($na >= 1 && lower_class_has("c:__HphpExceptionBase")) {
+            $hv = lower_to_hval_expr($c, $args[0]);
+            $ebi = lower_class_get("c:__HphpExceptionBase");
+            $gc = lower_class_find_method($ebi->cls, "getCode");
+            $is_exc_obj = lower_emit_is_class_or_sub($c, $hv, $ebi->cls);
+            $slot = lower_emit_alloca($c, 8);
+            $obj_bb = lower_new_blk($c, "exc_code_obj");
+            $zero_bb = lower_new_blk($c, "exc_code_zero");
+            $done_bb = lower_new_blk($c, "exc_code_done");
+            lower_emit_br_cond($c, $is_exc_obj, $obj_bb->id, $zero_bb->id);
+
+            lower_set_blk($c, $obj_bb);
+            $objp = lower_emit_unbox($c, ir_ty_ptr(), $hv);
+            $sym = lower_mangle_method($ebi->cls->name, "getCode");
+            if ($gc != null && lower_method_overridden($c, $ebi->cls, $gc)) {
+                $sym = $sym . "_virt";
+            }
+            $oc = lower_emit_call($c, ir_ty_i64(), $sym, [$objp], [ir_ty_ptr()]);
+            lower_emit_store($c, ir_ty_i64(), $slot, 0, $oc);
+            lower_emit_br($c, $done_bb->id);
+
+            lower_set_blk($c, $zero_bb);
+            lower_emit_store($c, ir_ty_i64(), $slot, 0, lower_emit_const_i64($c, 0));
+            lower_emit_br($c, $done_bb->id);
+
+            lower_set_blk($c, $done_bb);
+            $cv = lower_emit_load($c, ir_ty_i64(), $slot, 0);
+            return lower_coerce_val($c, lower_val($cv, ir_ty_i64()), ast_ty_int(), $ret);
+        }
+        return lower_coerce_val($c, lower_val(lower_emit_const_i64($c, 0), ir_ty_i64()), ast_ty_int(), $ret);
     }
     return lower_builtin_syscall($c, $name, $args, $ret);
 }

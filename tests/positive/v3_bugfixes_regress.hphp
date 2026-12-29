@@ -39,7 +39,18 @@ class BfOtherErr {
 class BfMyException extends Exception {
     public int $status;
     public function __construct(string $msg, int $status) {
+        parent::__construct($msg, $status);
         $this->status = $status;
+    }
+}
+
+class BfSimpleExc extends Exception {}
+
+class BfDeepExc extends BfSimpleExc {}
+
+class BfOverrideExc extends Exception {
+    public function getMessage(): string {
+        return "override:" . $this->message;
     }
 }
 
@@ -117,10 +128,68 @@ bf_check($sub_obj is BfBaseErr, "sub is base");
 bf_check(!($base_obj is BfSubErr), "base is not sub");
 bf_check(!($sub_obj is BfOtherErr), "sub is not other");
 
-// 3. class Sub extends Exception
+// 3. class Sub extends Exception (inherited ctor, properties, getMessage/getCode, parent::__construct, overrides)
 $my_exc = new BfMyException("oops", 404);
 bf_check($my_exc->status == 404, "BfMyException field");
+bf_check($my_exc->getMessage() === "oops", "BfMyException inherited getMessage via parent::__construct");
+bf_check($my_exc->getCode() == 404, "BfMyException inherited getCode via parent::__construct");
 bf_check($my_exc is BfMyException, "BfMyException is check");
+
+$simple0 = new BfSimpleExc();
+bf_check($simple0->getMessage() === "", "BfSimpleExc default message");
+bf_check($simple0->getCode() == 0, "BfSimpleExc default code");
+
+$simple1 = new BfSimpleExc("ok");
+bf_check($simple1->getMessage() === "ok", "BfSimpleExc 1-arg message");
+bf_check($simple1->getCode() == 0, "BfSimpleExc 1-arg default code");
+
+$simple2 = new BfSimpleExc("bad", 422);
+bf_check($simple2->getMessage() === "bad", "BfSimpleExc 2-arg message");
+bf_check($simple2->getCode() == 422, "BfSimpleExc 2-arg code");
+
+$s_caught = "";
+try {
+    throw new BfSimpleExc("thrown-simple", 418);
+} catch (BfSimpleExc $e) {
+    $s_caught = $e->getMessage() . ":" . strval($e->getCode());
+}
+bf_check($s_caught === "thrown-simple:418", "catch BfSimpleExc failed: " . $s_caught);
+
+$s_as_base = "";
+try {
+    throw new BfSimpleExc("as-exc", 500);
+} catch (Exception $e) {
+    $s_as_base = $e->getMessage() . ":" . strval($e->getCode());
+}
+bf_check($s_as_base === "as-exc:500", "catch BfSimpleExc as Exception failed: " . $s_as_base);
+
+$d_as_mid = "";
+try {
+    throw new BfDeepExc("deep", 503);
+} catch (BfSimpleExc $e) {
+    $d_as_mid = $e->getMessage() . ":" . strval($e->getCode());
+}
+bf_check($d_as_mid === "deep:503", "catch BfDeepExc as BfSimpleExc failed: " . $d_as_mid);
+
+$d_as_exc = "";
+try {
+    throw new BfDeepExc("deep2", 504);
+} catch (Exception $e) {
+    $d_as_exc = $e->getMessage() . ":" . strval($e->getCode());
+}
+bf_check($d_as_exc === "deep2:504", "catch BfDeepExc as Exception failed: " . $d_as_exc);
+
+$ov_msg = "";
+try {
+    throw new BfOverrideExc("boom", 502);
+} catch (Exception $e) {
+    $ov_msg = $e->getMessage() . ":" . strval($e->getCode());
+}
+bf_check($ov_msg === "override:boom:502", "polymorphic getMessage override via Exception failed: " . $ov_msg);
+
+$plain_exc = new Exception("plain");
+bf_check($plain_exc->getMessage() === "plain", "unthrown Exception::getMessage failed: " . $plain_exc->getMessage());
+bf_check($plain_exc->getCode() == 0, "unthrown Exception::getCode failed");
 
 // 4. Map-index ??= (no addition bug + short-circuit) and field ??=
 $m = ["keep_int" => 42, "keep_str" => "hi", "is_null" => null];

@@ -2397,6 +2397,7 @@ fn sema_declare_decls(SemaCtx $ctx, AstProgram $prog): void {
     }
     // 4. Resolve base class inheritance links
     global $g_sema_has_sub;
+    $exc_base: AstClass = null;
     $nc = count($g_sema_cls_list);
     for ($i = 0; $i < $nc; $i++) {
         $c: AstClass = $g_sema_cls_list[$i];
@@ -2405,7 +2406,37 @@ fn sema_declare_decls(SemaCtx $ctx, AstProgram $prog): void {
             if ($b != null) {
                 $c->base = $b;
                 $g_sema_has_sub["hs:" . $b->class_id] = 1;
-            } elseif ($c->extends_name !== "Exception") {
+            } elseif ($c->extends_name === "Exception") {
+                if ($exc_base == null) {
+                    $ep = parse_source(
+                        "<?php\nclass __HphpExceptionBase {\n" .
+                        "    public string \$message = \"\";\n" .
+                        "    public int \$code = 0;\n" .
+                        "    public function __construct(string \$message = \"\", int \$code = 0) {\n" .
+                        "        \$this->message = \$message;\n" .
+                        "        \$this->code = \$code;\n" .
+                        "    }\n" .
+                        "    public function getMessage(): string {\n" .
+                        "        return \$this->message;\n" .
+                        "    }\n" .
+                        "    public function getCode(): int {\n" .
+                        "        return \$this->code;\n" .
+                        "    }\n" .
+                        "}\n",
+                        "<builtin:Exception>"
+                    );
+                    $ed: AstDecl = $ep->decls[0];
+                    $exc_base = $ed->cls_decl;
+                    array_push($prog->decls, $ed);
+                    $exc_base->class_id = $ctx->next_class_id;
+                    $ctx->next_class_id = $ctx->next_class_id + 1;
+                    $eidx = count($g_sema_cls_list);
+                    array_push($g_sema_cls_list, $exc_base);
+                    $g_sema_cls_map["c:__HphpExceptionBase"] = $eidx;
+                }
+                $c->base = $exc_base;
+                $g_sema_has_sub["hs:" . $exc_base->class_id] = 1;
+            } else {
                 sema_error($ctx, $c->name_tok, "unknown base class '" . $c->extends_name . "'");
             }
         }
@@ -4364,20 +4395,15 @@ fn sema_check_method_call(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
            $rb->kind == TY_OWN() || $rb->kind == TY_RC())) {
         $rb = $rb->elem;
     }
-    if ($rb != null && $rb->kind == TY_CLASS() && $e->name === "getMessage") {
-        $is_exc = ($rb->name === "Exception");
-        if (!$is_exc && $rb->decl != null && sema_class_find_method($rb->decl, "getMessage") == null) {
-            $ec = $rb->decl;
-            $esteps = 0;
-            while ($ec != null && $esteps < 64) {
-                if ($ec->extends_name === "Exception") { $is_exc = true; break; }
-                $ec = $ec->base;
-                $esteps = $esteps + 1;
-            }
-        }
-        if ($is_exc) {
+    if ($rb != null && $rb->kind == TY_CLASS() && $rb->name === "Exception") {
+        if ($e->name === "getMessage") {
             $e->builtin = "exception_get_message";
             $e->type = ast_ty_string();
+            return $e->type;
+        }
+        if ($e->name === "getCode") {
+            $e->builtin = "exception_get_code";
+            $e->type = ast_ty_int();
             return $e->type;
         }
     }
