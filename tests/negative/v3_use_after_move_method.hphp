@@ -1,0 +1,19 @@
+// v3_use_after_move_method.hphp — calling a method on an owned object after moving it must fail borrow check.
+class TokenHandle {
+    pub int $id = 1;
+    pub function inspect(): int {
+        return $this->id;
+    }
+}
+
+function consume_handle($h: own TokenHandle): int {
+    return $h->inspect();
+}
+
+function run_bad(): int {
+    let $handle: own TokenHandle = new TokenHandle();
+    $x = consume_handle($handle);
+    return $x + $handle->inspect(); // error: use of $handle after move
+}
+
+echo run_bad();

@@ -1,0 +1,668 @@
+// v3_algorithms_collections.hphp — HolyPHP 3.0.0 data structures & algorithms stress test.
+// Covers: custom merge-sort & binary search, graph BFS/DFS shortest path,
+// LRU cache class using associative arrays, matrix multiplication,
+// string-builder HTML/CSV generator, and deep nested map COW mutations
+// across thousands of iterations with zero corruption.
+
+$v3_alg_pass = 0;
+$v3_alg_fail = 0;
+
+function ck(bool $cond, string $what): void {
+    global $v3_alg_pass;
+    global $v3_alg_fail;
+    if ($cond) {
+        $v3_alg_pass = $v3_alg_pass + 1;
+    } else {
+        echo "FAIL: " . $what . "\n";
+        $v3_alg_fail = $v3_alg_fail + 1;
+    }
+}
+
+// =========================================================================
+// 1. Custom Merge-Sort & Binary Search
+// =========================================================================
+
+function merge_halves(array $left, array $right): array {
+    $out = [];
+    $nl = count($left);
+    $nr = count($right);
+    $i = 0;
+    $j = 0;
+    while ($i < $nl && $j < $nr) {
+        if ($left[$i] <= $right[$j]) {
+            $out[] = $left[$i];
+            $i = $i + 1;
+        } else {
+            $out[] = $right[$j];
+            $j = $j + 1;
+        }
+    }
+    while ($i < $nl) {
+        $out[] = $left[$i];
+        $i = $i + 1;
+    }
+    while ($j < $nr) {
+        $out[] = $right[$j];
+        $j = $j + 1;
+    }
+    return $out;
+}
+
+function merge_sort(array $arr): array {
+    $n = count($arr);
+    if ($n <= 1) {
+        return $arr;
+    }
+    $mid = intdiv($n, 2);
+    $left = [];
+    $right = [];
+    for ($i = 0; $i < $mid; $i++) {
+        $left[] = $arr[$i];
+    }
+    for ($i = $mid; $i < $n; $i++) {
+        $right[] = $arr[$i];
+    }
+    return merge_halves(merge_sort($left), merge_sort($right));
+}
+
+function binary_search(array $sorted, int $target): int {
+    $lo = 0;
+    $hi = count($sorted) - 1;
+    while ($lo <= $hi) {
+        $mid = $lo + intdiv($hi - $lo, 2);
+        $v = $sorted[$mid];
+        if ($v === $target) {
+            return $mid;
+        }
+        if ($v < $target) {
+            $lo = $mid + 1;
+        } else {
+            $hi = $mid - 1;
+        }
+    }
+    return -1;
+}
+
+function lower_bound(array $sorted, int $target): int {
+    $lo = 0;
+    $hi = count($sorted);
+    while ($lo < $hi) {
+        $mid = $lo + intdiv($hi - $lo, 2);
+        if ($sorted[$mid] < $target) {
+            $lo = $mid + 1;
+        } else {
+            $hi = $mid;
+        }
+    }
+    return $lo;
+}
+
+// Generate 256 deterministic pseudo-random integers (including negatives & duplicates)
+$raw_nums = [];
+$seed = 1234567;
+$orig_sum = 0;
+$orig_xor = 0;
+for ($i = 0; $i < 256; $i++) {
+    $seed = ($seed * 1103515245 + 12345) % 2147483647;
+    $val = ($seed % 201) - 100; // range [-100, 100]
+    $raw_nums[] = $val;
+    $orig_sum = $orig_sum + $val;
+    $orig_xor = $orig_xor ^ $val;
+}
+
+$sorted_nums = merge_sort($raw_nums);
+ck(count($sorted_nums) === 256, "merge_sort preserves length 256");
+
+$is_sorted = true;
+$sorted_sum = 0;
+$sorted_xor = 0;
+for ($i = 0; $i < 256; $i++) {
+    $si = intval($sorted_nums[$i]);
+    $sorted_sum = $sorted_sum + $si;
+    $sorted_xor = $sorted_xor ^ $si;
+    if ($i > 0 && intval($sorted_nums[$i - 1]) > $si) {
+        $is_sorted = false;
+    }
+}
+ck($is_sorted, "merge_sort output is monotonically non-decreasing");
+ck($sorted_sum === $orig_sum && $sorted_xor === $orig_xor, "merge_sort preserves exact element multiset checksums");
+
+// Edge cases for merge_sort
+ck(count(merge_sort([])) === 0, "merge_sort handles empty array");
+$single = merge_sort([42]);
+ck(count($single) === 1 && $single[0] === 42, "merge_sort handles 1-element array");
+
+// Verify binary search on every element + misses
+$bs_all_ok = true;
+for ($i = 0; $i < 256; $i++) {
+    $target = $raw_nums[$i];
+    $pos = binary_search($sorted_nums, $target);
+    if ($pos < 0 || $sorted_nums[$pos] !== $target) {
+        $bs_all_ok = false;
+    }
+}
+ck($bs_all_ok, "binary_search finds all 256 elements in sorted array");
+ck(binary_search($sorted_nums, -999) === -1, "binary_search returns -1 below min");
+ck(binary_search($sorted_nums, 999) === -1, "binary_search returns -1 above max");
+
+$dup_arr = [1, 3, 3, 3, 7, 9, 12];
+ck(lower_bound($dup_arr, 3) === 1, "lower_bound finds first duplicate index");
+ck(lower_bound($dup_arr, 5) === 4, "lower_bound finds insertion point for missing middle value");
+ck(lower_bound($dup_arr, 99) === 7, "lower_bound returns length past end");
+
+// =========================================================================
+// 2. Graph BFS & DFS Shortest Path
+// =========================================================================
+
+$graph = [
+    "A" => ["B", "C"],
+    "B" => ["A", "D", "E"],
+    "C" => ["A", "F"],
+    "D" => ["B", "G"],
+    "E" => ["B", "F", "H"],
+    "F" => ["C", "E", "I"],
+    "G" => ["D", "J"],
+    "H" => ["E", "J"],
+    "I" => ["F", "J"],
+    "J" => ["G", "H", "I"],
+    "X" => ["Y"],
+    "Y" => ["X"],
+];
+
+function bfs_shortest_path($adj, string $start, string $goal): array {
+    if ($start === $goal) {
+        return [$start];
+    }
+    $queue = [$start];
+    $head = 0;
+    $visited = [$start => true];
+    $parent = [];
+
+    while ($head < count($queue)) {
+        $curr = $queue[$head];
+        $head = $head + 1;
+        if (!isset($adj[$curr])) {
+            continue;
+        }
+        $neighbors = $adj[$curr];
+        $nn = count($neighbors);
+        for ($i = 0; $i < $nn; $i++) {
+            $nxt = $neighbors[$i];
+            if (!isset($visited[$nxt])) {
+                $visited[$nxt] = true;
+                $parent[$nxt] = $curr;
+                if ($nxt === $goal) {
+                    $rev = [];
+                    $node = $goal;
+                    while ($node !== $start) {
+                        $rev[] = $node;
+                        $node = $parent[$node];
+                    }
+                    $rev[] = $start;
+                    $path = [];
+                    for ($k = count($rev) - 1; $k >= 0; $k--) {
+                        $path[] = $rev[$k];
+                    }
+                    return $path;
+                }
+                $queue[] = $nxt;
+            }
+        }
+    }
+    return [];
+}
+
+function dfs_shortest_helper($adj, string $curr, string $goal, $visited, array $path, array &$best): void {
+    if (count($best) > 0 && count($path) >= count($best)) {
+        return;
+    }
+    if ($curr === $goal) {
+        $best = $path;
+        return;
+    }
+    if (!isset($adj[$curr])) {
+        return;
+    }
+    $neighbors = $adj[$curr];
+    $nn = count($neighbors);
+    for ($i = 0; $i < $nn; $i++) {
+        $nxt = $neighbors[$i];
+        if (!isset($visited[$nxt])) {
+            $next_vis = $visited;
+            $next_vis[$nxt] = true;
+            $next_path = $path;
+            $next_path[] = $nxt;
+            dfs_shortest_helper($adj, $nxt, $goal, $next_vis, $next_path, $best);
+        }
+    }
+}
+
+function dfs_shortest_path($adj, string $start, string $goal): array {
+    $best = [];
+    $vis = [$start => true];
+    dfs_shortest_helper($adj, $start, $goal, $vis, [$start], $best);
+    return $best;
+}
+
+function dfs_reachable_count($adj, string $start): int {
+    $stack = [$start];
+    $visited = [];
+    $cnt = 0;
+    while (count($stack) > 0) {
+        $node = array_pop($stack);
+        if (isset($visited[$node])) {
+            continue;
+        }
+        $visited[$node] = true;
+        $cnt = $cnt + 1;
+        if (isset($adj[$node])) {
+            $nbrs = $adj[$node];
+            for ($i = 0; $i < count($nbrs); $i++) {
+                if (!isset($visited[$nbrs[$i]])) {
+                    $stack[] = $nbrs[$i];
+                }
+            }
+        }
+    }
+    return $cnt;
+}
+
+$bfs_aj = bfs_shortest_path($graph, "A", "J");
+$dfs_aj = dfs_shortest_path($graph, "A", "J");
+ck(count($bfs_aj) === 5, "BFS shortest path A->J has 5 nodes (4 hops)");
+ck($bfs_aj[0] === "A" && $bfs_aj[4] === "J", "BFS path endpoints A..J");
+ck(implode("->", $bfs_aj) === "A->B->D->G->J", "BFS deterministic shortest path A->B->D->G->J");
+ck(count($dfs_aj) === 5, "DFS shortest path A->J matches BFS optimal length 5");
+ck($dfs_aj[0] === "A" && $dfs_aj[4] === "J", "DFS path endpoints A..J");
+
+$bfs_ag = bfs_shortest_path($graph, "A", "G");
+$dfs_ag = dfs_shortest_path($graph, "A", "G");
+ck(implode("->", $bfs_ag) === "A->B->D->G", "BFS shortest path A->G is A->B->D->G");
+ck(count($dfs_ag) === 4 && $dfs_ag[0] === "A" && $dfs_ag[3] === "G", "DFS shortest path A->G matches 4 nodes");
+
+$bfs_same = bfs_shortest_path($graph, "E", "E");
+ck(count($bfs_same) === 1 && $bfs_same[0] === "E", "BFS trivial self path");
+ck(count(bfs_shortest_path($graph, "A", "X")) === 0, "BFS unreachable island returns empty");
+ck(count(dfs_shortest_path($graph, "A", "X")) === 0, "DFS unreachable island returns empty");
+ck(dfs_reachable_count($graph, "A") === 10, "DFS reachable count from A is 10");
+ck(dfs_reachable_count($graph, "X") === 2, "DFS reachable count from island X is 2");
+
+// =========================================================================
+// 3. LRU Cache Class Using Associative Arrays
+// =========================================================================
+
+class LruCache {
+    public int $cap = 1;
+    public array $store = [];
+    public int $hits = 0;
+    public int $misses = 0;
+    public int $evictions = 0;
+
+    public function __construct(int $cap) {
+        $this->cap = $cap;
+        $this->store = [];
+    }
+
+    public function get(string $key): ?string {
+        if (!isset($this->store[$key])) {
+            $this->misses = $this->misses + 1;
+            return null;
+        }
+        $val = strval($this->store[$key]);
+        unset($this->store[$key]);
+        $this->store[$key] = $val;
+        $this->hits = $this->hits + 1;
+        return $val;
+    }
+
+    public function put(string $key, string $val): void {
+        if (isset($this->store[$key])) {
+            unset($this->store[$key]);
+            $this->store[$key] = $val;
+            return;
+        }
+        if (count($this->store) >= $this->cap) {
+            $oldest = strval(array_key_first($this->store));
+            unset($this->store[$oldest]);
+            $this->evictions = $this->evictions + 1;
+        }
+        $this->store[$key] = $val;
+    }
+
+    public function size(): int {
+        return count($this->store);
+    }
+
+    public function key_order(): string {
+        return implode(",", array_keys($this->store));
+    }
+}
+
+$lru = new LruCache(3);
+$lru->put("a", "1");
+$lru->put("b", "2");
+$lru->put("c", "3");
+ck($lru->key_order() === "a,b,c", "LRU initial insertion order a,b,c");
+ck($lru->get("a") === "1", "LRU get('a') hits and promotes 'a'");
+ck($lru->key_order() === "b,c,a", "LRU order after promoting 'a' is b,c,a");
+$lru->put("d", "4"); // evicts 'b'
+ck($lru->get("b") === null, "LRU evicted least-recently-used key 'b'");
+ck($lru->key_order() === "c,a,d", "LRU order after eviction is c,a,d");
+$lru->put("c", "30"); // update promotes 'c' without evicting
+ck($lru->evictions === 1, "LRU update of existing key does not evict");
+ck($lru->key_order() === "a,d,c", "LRU update promotes 'c' to MRU");
+ck($lru->get("c") === "30", "LRU returns updated value '30'");
+
+// Stress LRU cache across 1500 mixed operations with truth-table tracking
+$stress_lru = new LruCache(16);
+$truth = [];
+$lru_seed = 98765;
+$lru_ok = true;
+$total_gets = 0;
+for ($step = 0; $step < 1500; $step++) {
+    $lru_seed = ($lru_seed * 1103515245 + 12345) % 2147483647;
+    $k_id = $lru_seed % 40;
+    $key = "k" . strval($k_id);
+    if (($step % 3) === 0) {
+        $lru_val = "v" . strval($step);
+        $stress_lru->put($key, $lru_val);
+        $truth[$key] = $lru_val;
+    } else {
+        $total_gets = $total_gets + 1;
+        $got = $stress_lru->get($key);
+        if ($got !== null) {
+            if (!isset($truth[$key]) || $truth[$key] !== $got) {
+                $lru_ok = false;
+            }
+        }
+    }
+    if ($stress_lru->size() > 16) {
+        $lru_ok = false;
+    }
+}
+ck($lru_ok, "LRU stress 1500 ops maintained capacity<=16 and value consistency");
+ck($stress_lru->hits + $stress_lru->misses === $total_gets, "LRU hits + misses equals total gets");
+ck($stress_lru->hits > 0 && $stress_lru->evictions > 0, "LRU exercised both hits and evictions under stress");
+
+// =========================================================================
+// 4. Matrix Multiplication
+// =========================================================================
+
+function mat_mul(array $A, array $B): array {
+    $rows = count($A);
+    $inner = count($B);
+    $cols = count($B[0]);
+    $C = [];
+    for ($i = 0; $i < $rows; $i++) {
+        $row = [];
+        for ($j = 0; $j < $cols; $j++) {
+            $sum = 0;
+            for ($k = 0; $k < $inner; $k++) {
+                $sum = $sum + ($A[$i][$k] * $B[$k][$j]);
+            }
+            $row[] = $sum;
+        }
+        $C[] = $row;
+    }
+    return $C;
+}
+
+function mat_identity(int $n): array {
+    $I = [];
+    for ($i = 0; $i < $n; $i++) {
+        $row = [];
+        for ($j = 0; $j < $n; $j++) {
+            $row[] = ($i === $j) ? 1 : 0;
+        }
+        $I[] = $row;
+    }
+    return $I;
+}
+
+function mat_eq(array $X, array $Y): bool {
+    if (count($X) !== count($Y)) { return false; }
+    for ($i = 0; $i < count($X); $i++) {
+        if (count($X[$i]) !== count($Y[$i])) { return false; }
+        for ($j = 0; $j < count($X[$i]); $j++) {
+            if ($X[$i][$j] !== $Y[$i][$j]) { return false; }
+        }
+    }
+    return true;
+}
+
+// Rectangular 2x3 * 3x2
+$mA = [[1, 2, 3], [4, 5, 6]];
+$mB = [[7, 8], [9, 10], [11, 12]];
+$mAB = mat_mul($mA, $mB);
+$mWant = [[58, 64], [139, 154]];
+ck(mat_eq($mAB, $mWant), "2x3 * 3x2 matrix multiplication exact result");
+
+// 6x6 identity and associativity (P*Q)*R == P*(Q*R)
+$mP = [];
+$mQ = [];
+$mR = [];
+for ($i = 0; $i < 6; $i++) {
+    $rp = []; $rq = []; $rr = [];
+    for ($j = 0; $j < 6; $j++) {
+        $rp[] = (($i * 7 + $j * 3) % 11) - 5;
+        $rq[] = (($i * 5 + $j * 11) % 9) - 4;
+        $rr[] = (($i * 13 + $j * 2) % 7) - 3;
+    }
+    $mP[] = $rp; $mQ[] = $rq; $mR[] = $rr;
+}
+$I6 = mat_identity(6);
+ck(mat_eq(mat_mul($mP, $I6), $mP), "6x6 right identity P * I == P");
+ck(mat_eq(mat_mul($I6, $mP), $mP), "6x6 left identity I * P == P");
+ck(mat_eq(mat_mul(mat_mul($mP, $mQ), $mR), mat_mul($mP, mat_mul($mQ, $mR))),
+   "6x6 matrix multiplication is associative (P*Q)*R == P*(Q*R)");
+
+// Matrix exponentiation for Fibonacci F(20)=6765, F(21)=10946
+$fib_base = [[1, 1], [1, 0]];
+$fib_res = mat_identity(2);
+for ($e = 0; $e < 20; $e++) {
+    $fib_res = mat_mul($fib_res, $fib_base);
+}
+ck($fib_res[0][1] === 6765 && $fib_res[0][0] === 10946, "2x2 matrix power gives exact Fib(20)=6765, Fib(21)=10946");
+
+// =========================================================================
+// 5. String-Builder HTML & CSV Generator
+// =========================================================================
+
+function sb_put_html_escaped(int $sb, string $s): void {
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $ch = substr($s, $i, 1);
+        if ($ch === "&") { sb_put($sb, "&amp;"); }
+        elseif ($ch === "<") { sb_put($sb, "&lt;"); }
+        elseif ($ch === ">") { sb_put($sb, "&gt;"); }
+        elseif ($ch === "\"") { sb_put($sb, "&quot;"); }
+        elseif ($ch === "'") { sb_put($sb, "&#39;"); }
+        else { sb_put($sb, $ch); }
+    }
+}
+
+function build_html_table(array $headers, array $rows): string {
+    $sb = sb_new();
+    sb_reserve($sb, 4096);
+    sb_put($sb, "<table><thead><tr>");
+    for ($i = 0; $i < count($headers); $i++) {
+        sb_put($sb, "<th>");
+        sb_put_html_escaped($sb, strval($headers[$i]));
+        sb_put($sb, "</th>");
+    }
+    sb_put($sb, "</tr></thead><tbody>");
+    for ($r = 0; $r < count($rows); $r++) {
+        sb_put($sb, "<tr>");
+        $row = $rows[$r];
+        for ($c = 0; $c < count($row); $c++) {
+            sb_put($sb, "<td>");
+            sb_put_html_escaped($sb, strval($row[$c]));
+            sb_put($sb, "</td>");
+        }
+        sb_put($sb, "</tr>");
+    }
+    sb_put($sb, "</tbody></table>");
+    return sb_take_safe($sb);
+}
+
+function sb_put_csv_cell(int $sb, string $s): void {
+    $needs_quote = (strpos($s, ",") !== false) ||
+                   (strpos($s, "\"") !== false) ||
+                   (strpos($s, "\n") !== false);
+    if (!$needs_quote) {
+        sb_put($sb, $s);
+        return;
+    }
+    sb_put($sb, "\"");
+    $n = strlen($s);
+    for ($i = 0; $i < $n; $i++) {
+        $ch = substr($s, $i, 1);
+        if ($ch === "\"") {
+            sb_put($sb, "\"\"");
+        } else {
+            sb_put($sb, $ch);
+        }
+    }
+    sb_put($sb, "\"");
+}
+
+function build_csv(array $headers, array $rows): string {
+    $sb = sb_new();
+    sb_reserve($sb, 4096);
+    for ($i = 0; $i < count($headers); $i++) {
+        if ($i > 0) { sb_put($sb, ","); }
+        sb_put_csv_cell($sb, strval($headers[$i]));
+    }
+    sb_put($sb, "\n");
+    for ($r = 0; $r < count($rows); $r++) {
+        $row = $rows[$r];
+        for ($c = 0; $c < count($row); $c++) {
+            if ($c > 0) { sb_put($sb, ","); }
+            sb_put_csv_cell($sb, strval($row[$c]));
+        }
+        sb_put($sb, "\n");
+    }
+    return sb_take_safe($sb);
+}
+
+$small_hdr = ["ID", "Label", "Note"];
+$small_rows = [
+    ["1", "<script>&\"x\"</script>", "plain"],
+    ["2", "O'Brien", "a, \"quoted\" val"],
+];
+$html_small = build_html_table($small_hdr, $small_rows);
+ck(strpos($html_small, "<table><thead><tr><th>ID</th><th>Label</th><th>Note</th></tr></thead><tbody>") === 0,
+   "HTML generator header structure");
+ck(strpos($html_small, "<td>&lt;script&gt;&amp;&quot;x&quot;&lt;/script&gt;</td>") !== false,
+   "HTML generator escapes <, >, &, and double quotes");
+ck(strpos($html_small, "<td>O&#39;Brien</td>") !== false,
+   "HTML generator escapes single quotes");
+
+$csv_small = build_csv($small_hdr, $small_rows);
+$csv_want = "ID,Label,Note\n1,\"<script>&\"\"x\"\"</script>\",plain\n2,O'Brien,\"a, \"\"quoted\"\" val\"\n";
+ck($csv_small === $csv_want, "CSV generator RFC-4180 quoting & escaping exact match");
+
+// Stress HTML & CSV builders with 200 rows
+$big_rows = [];
+for ($i = 0; $i < 200; $i++) {
+    $big_rows[] = [strval($i), "Item <" . strval($i) . "> & \"tag\"", "val," . strval($i * 3)];
+}
+$html_big = build_html_table(["Id", "Name", "Meta"], $big_rows);
+$csv_big = build_csv(["Id", "Name", "Meta"], $big_rows);
+ck(substr_count($html_big, "<tr>") === 201, "HTML stress table has 1 header + 200 data rows");
+ck(substr_count($csv_big, "\n") === 201, "CSV stress output has 1 header + 200 data lines");
+ck(strpos($html_big, "Item &lt;199&gt; &amp; &quot;tag&quot;") !== false, "HTML stress final row escaped intact");
+ck(strpos($csv_big, "199,\"Item <199> & \"\"tag\"\"\",\"val,597\"\n") !== false, "CSV stress final row quoted intact");
+
+// =========================================================================
+// 6. Deep Nested Map Mutations (COW Semantics — 2,000 Iterations)
+// =========================================================================
+
+$master = [
+    "meta" => ["version" => 3, "env" => "prod"],
+    "regions" => [
+        "eu" => [
+            "shards" => [
+                "s0" => ["load" => 10, "tags" => ["a", "b"], "extra" => "keep"],
+                "s1" => ["load" => 20, "tags" => ["c"], "extra" => "stay"],
+            ],
+        ],
+        "us" => [
+            "shards" => [
+                "s0" => ["load" => 30, "tags" => ["x", "y", "z"], "extra" => "hold"],
+            ],
+        ],
+    ],
+];
+
+$cow_ok = true;
+for ($iter = 0; $iter < 2000; $iter++) {
+    // Branch 1: deep copy via assignment (COW) + multi-level mutations + unset
+    $b1 = $master;
+    $b1["meta"]["version"] = 1000 + $iter;
+    $b1["regions"]["eu"]["shards"]["s0"]["load"] = $iter * 2;
+    $b1["regions"]["eu"]["shards"]["s0"]["tags"][] = "mut_" . strval($iter);
+    $s1_copy = $b1["regions"]["eu"]["shards"]["s1"];
+    unset($s1_copy["extra"]);
+    $b1["regions"]["eu"]["shards"]["s1"] = $s1_copy;
+    $b1["regions"]["ap"] = ["shards" => ["s9" => ["load" => $iter]]];
+
+    // Branch 2: fork from $b1 and diverge further
+    $b2 = $b1;
+    $b2["regions"]["us"]["shards"]["s0"]["load"] = -($iter + 1);
+    $b2["regions"]["eu"]["shards"]["s0"]["tags"][0] = "override";
+    $s0_copy = $b2["regions"]["eu"]["shards"]["s0"];
+    unset($s0_copy["extra"]);
+    $b2["regions"]["eu"]["shards"]["s0"] = $s0_copy;
+
+    // Verify independent branch states on every iteration
+    if ($b1["meta"]["version"] !== 1000 + $iter ||
+        $b1["regions"]["eu"]["shards"]["s0"]["load"] !== $iter * 2 ||
+        count($b1["regions"]["eu"]["shards"]["s0"]["tags"]) !== 3 ||
+        $b1["regions"]["eu"]["shards"]["s0"]["tags"][0] !== "a" ||
+        isset($b1["regions"]["eu"]["shards"]["s1"]["extra"]) ||
+        !isset($b1["regions"]["eu"]["shards"]["s0"]["extra"]) ||
+        $b1["regions"]["us"]["shards"]["s0"]["load"] !== 30) {
+        $cow_ok = false;
+        break;
+    }
+    if ($b2["regions"]["us"]["shards"]["s0"]["load"] !== -($iter + 1) ||
+        $b2["regions"]["eu"]["shards"]["s0"]["tags"][0] !== "override" ||
+        isset($b2["regions"]["eu"]["shards"]["s0"]["extra"])) {
+        $cow_ok = false;
+        break;
+    }
+
+    // Periodically verify $master is untouched
+    if (($iter % 250) === 0) {
+        if ($master["meta"]["version"] !== 3 ||
+            $master["regions"]["eu"]["shards"]["s0"]["load"] !== 10 ||
+            count($master["regions"]["eu"]["shards"]["s0"]["tags"]) !== 2 ||
+            isset($master["regions"]["ap"])) {
+            $cow_ok = false;
+            break;
+        }
+    }
+}
+
+ck($cow_ok, "2,000 iterations of 4-level deep COW branches stayed completely isolated");
+ck($master["meta"]["version"] === 3 && $master["meta"]["env"] === "prod", "master meta completely intact");
+ck(count($master["regions"]) === 2 && !isset($master["regions"]["ap"]), "master top-level regions uncorrupted");
+ck($master["regions"]["eu"]["shards"]["s0"]["load"] === 10, "master eu.s0.load unchanged");
+ck(count($master["regions"]["eu"]["shards"]["s0"]["tags"]) === 2 &&
+   $master["regions"]["eu"]["shards"]["s0"]["tags"][0] === "a" &&
+   $master["regions"]["eu"]["shards"]["s0"]["tags"][1] === "b", "master eu.s0.tags unchanged");
+ck($master["regions"]["eu"]["shards"]["s0"]["extra"] === "keep" &&
+   $master["regions"]["eu"]["shards"]["s1"]["extra"] === "stay", "master unset targets untouched");
+ck($master["regions"]["us"]["shards"]["s0"]["load"] === 30 &&
+   count($master["regions"]["us"]["shards"]["s0"]["tags"]) === 3, "master us.s0 untouched");
+
+// =========================================================================
+// Summary
+// =========================================================================
+
+if ($v3_alg_fail > 0) {
+    echo "v3_algorithms_collections: " . strval($v3_alg_fail) . " failure(s)\n";
+    exit(1);
+}
+echo "v3_algorithms_collections: ALL " . strval($v3_alg_pass) . " CHECKS PASSED\n";

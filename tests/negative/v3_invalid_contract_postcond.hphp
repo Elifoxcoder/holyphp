@@ -1,0 +1,11 @@
+// v3_invalid_contract_postcond.hphp — postcondition that fails on a reachable branch must be rejected by contract verification.
+//@ in $x >= 0
+//@ out $return > 0
+function clamp_broken(int $x): int {
+    if ($x == 0) {
+        return 0; // error: violates postcondition $return > 0
+    }
+    return $x;
+}
+
+echo clamp_broken(5);

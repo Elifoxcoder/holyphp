@@ -1,0 +1,439 @@
+<?php
+// HolyPHP 3.0.0: End-to-end Inventory & Orders Ledger mini-app.
+// Exercises sqlite_open_safe / sqlite_prepare_safe / bt_open_safe over a real
+// SQLite3 .db file, transactional commit & rollback, JSON encode/decode
+// round-trips, preg_match / preg_replace, hash_hmac, password_hash /
+// password_verify, gzcompress / gzuncompress, base64_encode / base64_decode,
+// and file I/O in a unique /tmp directory (cleaned up before exit).
+
+$fails = 0;
+
+function check(bool $cond, string $label): void {
+    global $fails;
+    if (!$cond) {
+        echo "FAIL: " . $label . "\n";
+        $fails = $fails + 1;
+    }
+}
+
+// =====================================================================
+// Minimal SQLite3 binary writer (page size 4096, leaf table B-trees)
+// =====================================================================
+function sq_encode_varint(int $v): string {
+    if ($v < 128) {
+        return chr($v);
+    }
+    if ($v < 16384) {
+        return chr((($v >> 7) & 127) | 128) . chr($v & 127);
+    }
+    return chr((($v >> 14) & 127) | 128)
+         . chr((($v >> 7) & 127) | 128)
+         . chr($v & 127);
+}
+
+// Encode a SQLite3 record from columns: each entry is ["t" => "null"|"int"|"text", "v" => ...]
+function sq_encode_record(array $cols): string {
+    $serials = "";
+    $body = "";
+    foreach ($cols as $c) {
+        $t = strval($c["t"]);
+        if ($t === "null") {
+            $serials = $serials . sq_encode_varint(0);
+        } elseif ($t === "int") {
+            $serials = $serials . sq_encode_varint(4);
+            $body = $body . pack("N", intval($c["v"]));
+        } else {
+            $s = strval($c["v"]);
+            $serials = $serials . sq_encode_varint(13 + 2 * strlen($s));
+            $body = $body . $s;
+        }
+    }
+    $hlen = strlen($serials) + 1;
+    if ($hlen >= 128) {
+        $hlen = strlen($serials) + 2;
+    }
+    return sq_encode_varint($hlen) . $serials . $body;
+}
+
+// Build a 4096-byte leaf table B-tree page (page 1 reserves 100-byte DB header)
+function sq_build_leaf_page(array $rows, bool $is_page1, int $total_pages): string {
+    $page_size = 4096;
+    $hdr_off = $is_page1 ? 100 : 0;
+    $cells = [];
+    $cell_offs = [];
+    $cur_end = $page_size;
+
+    foreach ($rows as $row) {
+        $rowid = intval($row["rowid"]);
+        $rec = sq_encode_record($row["cols"]);
+        $cell = sq_encode_varint(strlen($rec)) . sq_encode_varint($rowid) . $rec;
+        $cur_end = $cur_end - strlen($cell);
+        $cells[] = $cell;
+        $cell_offs[] = $cur_end;
+    }
+
+    // Build prefix: optional 100-byte SQLite header + 8-byte leaf header + cell pointer array
+    $prefix = "";
+    if ($is_page1) {
+        $prefix = "SQLite format 3" . chr(0);          // 0..15
+        $prefix = $prefix . pack("n", $page_size);      // 16..17 page size 4096
+        $prefix = $prefix . chr(1) . chr(1);            // 18..19 write/read format v1
+        $prefix = $prefix . chr(0);                     // 20 reserved bytes
+        $prefix = $prefix . chr(64) . chr(32) . chr(32);// 21..23 payload fractions
+        $prefix = $prefix . pack("N", 1);               // 24..27 file change counter
+        $prefix = $prefix . pack("N", $total_pages);    // 28..31 db size in pages
+        $prefix = $prefix . str_repeat(chr(0), 24);     // 32..55 freelist/schema/cache
+        $prefix = $prefix . pack("N", 1);               // 56..59 UTF-8 encoding
+        $prefix = $prefix . str_repeat(chr(0), 40);     // 60..99 rest of 100-byte header
+    }
+
+    $ncells = count($cells);
+    // Leaf table B-tree header (8 bytes): type=13, freeblock=0, ncells, cell_content_start, frag=0
+    $prefix = $prefix . chr(13) . pack("n", 0) . pack("n", $ncells) . pack("n", $cur_end) . chr(0);
+    foreach ($cell_offs as $off) {
+        $prefix = $prefix . pack("n", $off);
+    }
+
+    // Cells are placed at the end of the page in reverse layout order (last cell at $cur_end)
+    $tail = "";
+    $idx = $ncells - 1;
+    while ($idx >= 0) {
+        $tail = $tail . $cells[$idx];
+        $idx = $idx - 1;
+    }
+
+    $pad_len = $page_size - strlen($prefix) - strlen($tail);
+    return $prefix . str_repeat(chr(0), $pad_len) . $tail;
+}
+
+function write_ledger_sqlite(string $db_path, array $products, array $orders): bool {
+    $master_rows = [
+        [
+            "rowid" => 1,
+            "cols" => [
+                ["t" => "text", "v" => "table"],
+                ["t" => "text", "v" => "products"],
+                ["t" => "text", "v" => "products"],
+                ["t" => "int",  "v" => 2],
+                ["t" => "text", "v" => "CREATE TABLE products (id INTEGER PRIMARY KEY, sku TEXT, name TEXT, stock INTEGER, price_cents INTEGER)"]
+            ]
+        ],
+        [
+            "rowid" => 2,
+            "cols" => [
+                ["t" => "text", "v" => "table"],
+                ["t" => "text", "v" => "orders"],
+                ["t" => "text", "v" => "orders"],
+                ["t" => "int",  "v" => 3],
+                ["t" => "text", "v" => "CREATE TABLE orders (id INTEGER PRIMARY KEY, product_id INTEGER, qty INTEGER, total_cents INTEGER, status TEXT)"]
+            ]
+        ]
+    ];
+
+    $prod_rows = [];
+    foreach ($products as $p) {
+        $prod_rows[] = [
+            "rowid" => intval($p["id"]),
+            "cols" => [
+                ["t" => "null", "v" => 0],
+                ["t" => "text", "v" => strval($p["sku"])],
+                ["t" => "text", "v" => strval($p["name"])],
+                ["t" => "int",  "v" => intval($p["stock"])],
+                ["t" => "int",  "v" => intval($p["price_cents"])]
+            ]
+        ];
+    }
+
+    $ord_rows = [];
+    foreach ($orders as $o) {
+        $ord_rows[] = [
+            "rowid" => intval($o["id"]),
+            "cols" => [
+                ["t" => "null", "v" => 0],
+                ["t" => "int",  "v" => intval($o["product_id"])],
+                ["t" => "int",  "v" => intval($o["qty"])],
+                ["t" => "int",  "v" => intval($o["total_cents"])],
+                ["t" => "text", "v" => strval($o["status"])]
+            ]
+        ];
+    }
+
+    $p1 = sq_build_leaf_page($master_rows, true, 3);
+    $p2 = sq_build_leaf_page($prod_rows, false, 3);
+    $p3 = sq_build_leaf_page($ord_rows, false, 3);
+    return file_put_contents($db_path, $p1 . $p2 . $p3) !== false;
+}
+
+// =====================================================================
+// Inventory & Orders Ledger with Transactions + HMAC + Regex Validation
+// =====================================================================
+class LedgerApp {
+    pub string $dir;
+    pub string $hmacKey;
+    pub array $products = [];
+    pub array $orders = [];
+    pub array $audit = [];
+    pub bool $inTx = false;
+    pub string $txBackupJson = "";
+
+    pub function __construct(string $dir, string $hmacKey) {
+        $this->dir = $dir;
+        $this->hmacKey = $hmacKey;
+    }
+
+    pub function beginTransaction(): void {
+        if ($this->inTx) {
+            throw new Exception("already in transaction");
+        }
+        $this->txBackupJson = json_encode([
+            "products" => $this->products,
+            "orders"   => $this->orders,
+            "audit"    => $this->audit
+        ]);
+        $this->inTx = true;
+    }
+
+    pub function rollback(): void {
+        if (!$this->inTx) {
+            throw new Exception("no active transaction");
+        }
+        $snap = json_decode($this->txBackupJson, true);
+        $this->products = $snap["products"];
+        $this->orders   = $snap["orders"];
+        $this->audit    = $snap["audit"];
+        $this->txBackupJson = "";
+        $this->inTx = false;
+    }
+
+    pub function commit(): string {
+        if (!$this->inTx) {
+            throw new Exception("no active transaction");
+        }
+        $payload = json_encode([
+            "products" => $this->products,
+            "orders"   => $this->orders,
+            "audit"    => $this->audit
+        ]);
+        $sig = hash_hmac("sha256", $payload, $this->hmacKey);
+        $envelope = json_encode([
+            "payload" => $payload,
+            "hmac"    => $sig
+        ]);
+        // Atomic write via temp staging file + rename
+        $tmpJson = $this->dir . "/ledger.json.tmp";
+        $finalJson = $this->dir . "/ledger.json";
+        file_put_contents($tmpJson, $envelope);
+        rename($tmpJson, $finalJson);
+
+        // Rebuild SQLite3 binary snapshot atomically
+        $tmpDb = $this->dir . "/ledger.db.tmp";
+        $finalDb = $this->dir . "/ledger.db";
+        write_ledger_sqlite($tmpDb, $this->products, $this->orders);
+        rename($tmpDb, $finalDb);
+
+        $this->txBackupJson = "";
+        $this->inTx = false;
+        return $sig;
+    }
+
+    pub function addProduct(int $id, string $sku, string $name, int $stock, int $priceCents): bool {
+        if (preg_match("/^SKU-[A-Z]{3}-[0-9]{4}$/", $sku) !== 1) {
+            return false;
+        }
+        $this->products[] = [
+            "id"          => $id,
+            "sku"         => $sku,
+            "name"        => $name,
+            "stock"       => $stock,
+            "price_cents" => $priceCents
+        ];
+        return true;
+    }
+
+    pub function placeOrder(int $orderId, int $productId, int $qty, string $rawNote): bool {
+        $found = -1;
+        $i = 0;
+        while ($i < count($this->products)) {
+            if (intval($this->products[$i]["id"]) === $productId) {
+                $found = $i;
+                break;
+            }
+            $i = $i + 1;
+        }
+        if ($found < 0 || $qty <= 0) {
+            return false;
+        }
+        $curStock = intval($this->products[$found]["stock"]);
+        if ($curStock < $qty) {
+            return false;
+        }
+        $unitPrice = intval($this->products[$found]["price_cents"]);
+        $totalCents = $unitPrice * $qty;
+        $this->products[$found]["stock"] = $curStock - $qty;
+
+        // Redact sensitive tokens from order notes using preg_replace
+        $cleanNote = preg_replace("/token=[A-Za-z0-9_-]+/", "token=[REDACTED]", $rawNote);
+        $this->orders[] = [
+            "id"          => $orderId,
+            "product_id"  => $productId,
+            "qty"         => $qty,
+            "total_cents" => $totalCents,
+            "status"      => "CONFIRMED"
+        ];
+        $this->audit[] = "ORDER#" . strval($orderId) . ": " . $cleanNote;
+        return true;
+    }
+}
+
+// =====================================================================
+// Run end-to-end mini-app test in a unique /tmp directory
+// =====================================================================
+$workDir = "/tmp/hphp_v3_ledger_" . strval(posix_getpid()) . "_" . strval(time());
+check(mkdir($workDir, 493, true) === true, "mkdir unique workDir");
+
+// 1. Operator authentication: password_hash / password_verify
+$opPass = "Hphp3-Ledger#Op!2026";
+$opHash = password_hash($opPass);
+check(strlen($opHash) > 40, "password_hash non-empty");
+check(password_verify($opPass, $opHash) === true, "password_verify valid password");
+check(password_verify("wrong-password", $opHash) === false, "password_verify rejects wrong password");
+
+// 2. Transaction 1 (COMMIT): seed products & first order
+$hmacSecret = "ledger-signing-key-v3-2026";
+$app = new LedgerApp($workDir, $hmacSecret);
+
+$app->beginTransaction();
+check($app->addProduct(1, "INVALID-SKU", "Bad Item", 5, 100) === false, "preg_match rejects invalid SKU");
+check($app->addProduct(1, "SKU-CPU-1001", "ZenCore Processor", 10, 29900) === true, "add product 1");
+check($app->addProduct(2, "SKU-RAM-2048", "DDR5 32GB Kit", 25, 11550) === true, "add product 2");
+check($app->addProduct(3, "SKU-SSD-4096", "NVMe 2TB Drive", 15, 14999) === true, "add product 3");
+check($app->placeOrder(101, 1, 3, "ref=ORD-101 token=sec_abc123_XYZ priority") === true, "place order 101");
+$sig1 = $app->commit();
+check(strlen($sig1) === 64, "commit 1 HMAC-SHA256 hex length 64");
+
+// Verify regex redaction in audit trail
+check(count($app->audit) === 1, "audit entry count after tx1");
+check(str_contains($app->audit[0], "token=[REDACTED]"), "preg_replace redacted token");
+check(!str_contains($app->audit[0], "sec_abc123_XYZ"), "raw token removed from audit");
+
+// 3. Transaction 2 (ROLLBACK): partial mutation then insufficient stock -> full rollback
+$app->beginTransaction();
+check($app->placeOrder(102, 2, 5, "ref=ORD-102 token=tmp_999") === true, "provisional order 102");
+check($app->placeOrder(103, 1, 99, "ref=ORD-103 oversell") === false, "oversell order rejected");
+$app->rollback();
+check(intval($app->products[0]["stock"]) === 7, "stock[0] preserved after rollback");
+check(intval($app->products[1]["stock"]) === 25, "stock[1] reverted after rollback");
+check(count($app->orders) === 1, "orders count reverted after rollback");
+
+// 4. Transaction 3 (COMMIT): second valid order
+$app->beginTransaction();
+check($app->placeOrder(102, 2, 4, "ref=ORD-102 token=live_777 ok") === true, "place order 102");
+check($app->placeOrder(103, 3, 2, "ref=ORD-103 express") === true, "place order 103");
+$sig2 = $app->commit();
+check(strlen($sig2) === 64 && $sig2 !== $sig1, "commit 2 produced new HMAC");
+
+// 5. Verify SQLite3 via sqlite_open_safe + sqlite_prepare_safe + bt_open_safe
+$memDb = sqlite_open_safe(":memory:");
+check($memDb != 0, "sqlite_open_safe :memory:");
+$memSt = sqlite_prepare_safe($memDb, "SELECT 42");
+check($memSt != 0, "sqlite_prepare_safe constant SELECT");
+check(sqlite_step($memSt) === 100 && sqlite_column_int($memSt, 0) === 42, "constant SELECT 42");
+sqlite_finalize($memSt);
+sqlite_close($memDb);
+
+$dbPath = $workDir . "/ledger.db";
+check(file_exists($dbPath), "ledger.db exists on disk");
+$db = sqlite_open_safe($dbPath);
+check($db != 0, "sqlite_open_safe ledger.db");
+
+// Prepared statement: query product name by id
+$st1 = sqlite_prepare_safe($db, "SELECT name FROM products WHERE id = 2");
+check($st1 != 0, "prepare SELECT name FROM products WHERE id = 2");
+check(sqlite_step($st1) === 100, "step product 2 row");
+$prod2Name = sqlite_column_text($st1, 0);
+check($prod2Name === "DDR5 32GB Kit", "product 2 name matches");
+check(sqlite_step($st1) === 101, "product 2 end of rows");
+sqlite_finalize($st1);
+
+// Prepared statement: verify decremented stock for product 1 (10 - 3 = 7) and product 2 (25 - 4 = 21)
+$st2 = sqlite_prepare_safe($db, "SELECT stock FROM products WHERE id = 1");
+check($st2 != 0 && sqlite_step($st2) === 100, "step product 1 stock");
+check(sqlite_column_int($st2, 0) === 7, "product 1 stock in sqlite is 7");
+sqlite_finalize($st2);
+
+$st3 = sqlite_prepare_safe($db, "SELECT stock FROM products WHERE id = 2");
+check($st3 != 0 && sqlite_step($st3) === 100, "step product 2 stock");
+check(sqlite_column_int($st3, 0) === 21, "product 2 stock in sqlite is 21");
+sqlite_finalize($st3);
+
+// Prepared statement: query order 102 total_cents (4 * 11550 = 46200)
+$st4 = sqlite_prepare_safe($db, "SELECT total_cents FROM orders WHERE id = 102");
+check($st4 != 0 && sqlite_step($st4) === 100, "step order 102 total_cents");
+check(sqlite_column_int($st4, 0) === 46200, "order 102 total_cents is 46200");
+sqlite_finalize($st4);
+
+// Prepared statement: full scan of all product SKUs
+$st5 = sqlite_prepare_safe($db, "SELECT sku FROM products");
+check($st5 != 0, "prepare full scan products sku");
+$skus = [];
+while (sqlite_step($st5) === 100) {
+    $skus[] = sqlite_column_text($st5, 0);
+}
+sqlite_finalize($st5);
+check(count($skus) === 3 && $skus[0] === "SKU-CPU-1001" && $skus[2] === "SKU-SSD-4096", "full scan SKUs match");
+
+// B-tree cursor check via bt_open_safe
+$cur = bt_open_safe($db, "orders", false);
+check($cur != 0, "bt_open_safe orders");
+check(bt_first($cur) === 1 && bt_rowid($cur) === 101, "bt_first order rowid 101");
+check(bt_seek($cur, 103) === 1 && bt_rowid($cur) === 103, "bt_seek order rowid 103");
+bt_close($cur);
+sqlite_close($db);
+
+// Verify copied text outlived sqlite_finalize + sqlite_close
+check($prod2Name === "DDR5 32GB Kit", "copied column text outlives sqlite_close");
+
+// 6. JSON round-trip + HMAC verification + tamper detection
+$jsonPath = $workDir . "/ledger.json";
+$rawEnvelope = strval(file_get_contents($jsonPath));
+$env = json_decode($rawEnvelope, true);
+check(is_array($env) && strval($env["hmac"]) === $sig2, "ledger.json HMAC matches commit 2");
+$payloadStr = strval($env["payload"]);
+check(hash_hmac("sha256", $payloadStr, $hmacSecret) === $sig2, "recomputed HMAC verifies payload");
+check(hash_hmac("sha256", $payloadStr . " ", $hmacSecret) !== $sig2, "tampered payload fails HMAC");
+
+$decoded = json_decode($payloadStr, true);
+check(count($decoded["products"]) === 3, "decoded products count");
+check(count($decoded["orders"]) === 3, "decoded orders count");
+check(intval($decoded["orders"][2]["total_cents"]) === 29998, "decoded order 103 total");
+
+// Regex extraction on order reference in audit log
+$matches = [];
+check(preg_match("/ref=(ORD-[0-9]+)/", strval($decoded["audit"][1]), $matches) === 1, "preg_match extracts order ref");
+check($matches[1] === "ORD-102", "captured order ref is ORD-102");
+
+// 7. gzcompress / gzuncompress + base64_encode / base64_decode archive round-trip
+$compressed = gzcompress($rawEnvelope, 6);
+check(strlen($compressed) > 0 && strlen($compressed) < strlen($rawEnvelope), "gzcompress shrank payload");
+$b64 = base64_encode($compressed);
+$backupPath = $workDir . "/backup.b64";
+check(file_put_contents($backupPath, $b64) !== false, "write backup.b64");
+
+$readB64 = strval(file_get_contents($backupPath));
+$unpackedGz = base64_decode($readB64);
+$restored = gzuncompress($unpackedGz);
+check($restored === $rawEnvelope, "base64 + gzcompress round-trip byte-exact");
+
+// 8. Cleanup unique /tmp directory
+unlink($backupPath);
+unlink($jsonPath);
+unlink($dbPath);
+rmdir($workDir);
+check(!file_exists($workDir), "workDir cleaned up");
+
+if ($fails > 0) {
+    echo "TOTAL FAILS: " . strval($fails) . "\n";
+    exit(1);
+}
+
+echo "OK v3_mini_app_sqlite_json\n";

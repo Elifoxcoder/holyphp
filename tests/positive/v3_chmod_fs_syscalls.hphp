@@ -1,0 +1,100 @@
+<?php
+// v3_chmod_fs_syscalls.hphp — Regression test for native HolyPHP 3.0.0 filesystem
+// syscalls: chmod (0600, 0755, 0644), file_put_contents/file_get_contents,
+// fstat/fileperms, is_readable/is_writable, rename, unlink, mkdir/rmdir.
+
+function check(bool $cond, string $label): void {
+    if (!$cond) {
+        echo "FAIL: " . $label . "\n";
+        exit(1);
+    }
+}
+
+$base = "/tmp/hphp_v3_fs_" . posix_getpid() . "_" . time();
+$sub = $base . "/nested";
+$file_a = $base . "/alpha.txt";
+$file_b = $base . "/beta.txt";
+$file_sub = $sub . "/inside.txt";
+
+// Ensure clean start in the unlikely case of PID+second reuse
+if (file_exists($file_sub)) { unlink($file_sub); }
+if (is_dir($sub)) { rmdir($sub); }
+if (file_exists($file_a)) { unlink($file_a); }
+if (file_exists($file_b)) { unlink($file_b); }
+if (is_dir($base)) { rmdir($base); }
+
+// 1. mkdir / is_dir
+check(mkdir($base) === true, "mkdir base");
+check(is_dir($base) === true, "is_dir base");
+check(mkdir($sub) === true, "mkdir nested");
+check(is_dir($sub) === true, "is_dir nested");
+
+// 2. file_put_contents / file_get_contents
+$payload = "HolyPHP 3.0.0 native fs syscalls\nline2";
+$written = file_put_contents($file_a, $payload);
+check($written === strlen($payload), "file_put_contents byte count");
+check(file_exists($file_a) === true, "file_exists alpha");
+check(is_file($file_a) === true, "is_file alpha");
+check(file_get_contents($file_a) === $payload, "file_get_contents matches payload");
+check(filesize($file_a) === strlen($payload), "filesize matches payload length");
+
+// 3. chmod() native syscall with 0600 (384), 0755 (493), 0644 (420)
+// Note: HolyPHP integer literals are base-10 or hex; use octdec/hex constants.
+$mode_0600 = (int)octdec("0600"); // 384 (0x180)
+$mode_0755 = (int)octdec("0755"); // 493 (0x1ed)
+$mode_0644 = (int)octdec("0644"); // 420 (0x1a4)
+$perm_mask = 0x1ff;               // 0777 (511)
+
+check($mode_0600 === 384 && $mode_0755 === 493 && $mode_0644 === 420, "octal mode values");
+
+check(chmod($file_a, $mode_0600) === true, "chmod 0600");
+check((((int)fileperms($file_a)) & $perm_mask) === $mode_0600, "fileperms reflects 0600");
+
+check(chmod($file_a, $mode_0755) === true, "chmod 0755");
+check((((int)fileperms($file_a)) & $perm_mask) === $mode_0755, "fileperms reflects 0755");
+
+check(chmod($file_a, $mode_0644) === true, "chmod 0644");
+check((((int)fileperms($file_a)) & $perm_mask) === $mode_0644, "fileperms reflects 0644");
+
+// chmod on a missing file must return false
+check(chmod($base . "/does_not_exist.txt", $mode_0644) === false, "chmod missing returns false");
+
+// 4. fstat() + filetype() + is_readable() / is_writable()
+$fh = fopen($file_a, "r");
+check($fh > 0, "fopen for fstat");
+$st = fstat($fh);
+fclose($fh);
+check(is_array($st), "fstat returns array");
+check($st["size"] === strlen($payload), "fstat size matches");
+check((((int)$st["mode"]) & $perm_mask) === $mode_0644, "fstat mode reflects 0644");
+check(filetype($file_a) === "file", "filetype file");
+check(filetype($sub) === "dir", "filetype dir");
+
+check(is_readable($file_a) === true, "is_readable existing file");
+check(is_writable($file_a) === true, "is_writable existing file");
+check(is_readable($base . "/missing_dir/nope.txt") === false, "is_readable missing path");
+check(is_writable($base . "/missing_dir/nope.txt") === false, "is_writable missing path");
+
+// 5. rename() preserves contents and permissions
+check(rename($file_a, $file_b) === true, "rename alpha -> beta");
+check(!file_exists($file_a), "old path gone after rename");
+check(file_exists($file_b), "new path exists after rename");
+check(file_get_contents($file_b) === $payload, "content preserved across rename");
+check((((int)fileperms($file_b)) & $perm_mask) === $mode_0644, "perms preserved across rename");
+
+// 6. Nested file write + chmod + unlink + rmdir cleanup
+check(file_put_contents($file_sub, "nested") === 6, "file_put_contents nested");
+check(chmod($file_sub, $mode_0600) === true, "chmod nested 0600");
+check((((int)fileperms($file_sub)) & $perm_mask) === $mode_0600, "fileperms nested 0600");
+
+check(unlink($file_sub) === true, "unlink nested file");
+check(!file_exists($file_sub), "nested file removed");
+check(rmdir($sub) === true, "rmdir nested dir");
+check(!is_dir($sub), "nested dir removed");
+
+check(unlink($file_b) === true, "unlink beta");
+check(!file_exists($file_b), "beta removed");
+check(rmdir($base) === true, "rmdir base dir");
+check(!is_dir($base), "base dir removed");
+
+echo "OK v3_chmod_fs_syscalls\n";

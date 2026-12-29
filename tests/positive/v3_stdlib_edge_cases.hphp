@@ -1,0 +1,301 @@
+<?php
+// HolyPHP 3.0.0: Comprehensive stdlib edge-case suite.
+// Covers explode/implode, str_replace, substr, sprintf, mb_strlen/mb_substr UTF-8,
+// xml_parse_into_struct + xmlwriter_*, array_map/array_filter/array_reduce/usort/array_splice,
+// pack/unpack, and the bundled `mail` core package (MailMessage + Mailer log driver).
+// Runs cleanly on both Linux ELF64 and Windows PE32+ (Win64).
+
+import "mail";
+
+$fails = 0;
+
+function check(bool $cond, string $label): void {
+    global $fails;
+    if (!$cond) {
+        echo "FAIL: " . $label . "\n";
+        $fails = $fails + 1;
+    }
+}
+
+// =====================================================================
+// 1. explode() and implode()
+// =====================================================================
+$dims = explode("x", "60x40");
+check(count($dims) === 2 && $dims[0] === "60" && $dims[1] === "40", "explode 'x' on '60x40'");
+check(intval($dims[0]) === 60 && intval($dims[1]) === 40, "explode '60x40' numeric values");
+check(implode("x", $dims) === "60x40", "implode round-trip '60x40'");
+
+$edges = explode(",", ",a,,b,");
+check(count($edges) === 5 && $edges[0] === "" && $edges[1] === "a" && $edges[2] === "" && $edges[3] === "b" && $edges[4] === "", "explode leading/trailing/adjacent delimiters");
+
+$noMatch = explode("::", "hello");
+check(count($noMatch) === 1 && $noMatch[0] === "hello", "explode missing delimiter");
+
+$emptyStr = explode(",", "");
+check(count($emptyStr) === 1 && $emptyStr[0] === "", "explode empty string with non-empty delim");
+
+$multi = explode("::", "alpha::beta::gamma");
+check(count($multi) === 3 && $multi[0] === "alpha" && $multi[1] === "beta" && $multi[2] === "gamma", "explode multi-char '::'");
+
+$multiAdj = explode("--", "x----y");
+check(count($multiAdj) === 3 && $multiAdj[0] === "x" && $multiAdj[1] === "" && $multiAdj[2] === "y", "explode adjacent multi-char '--'");
+
+$emptyDelim = explode("", "aé🚀");
+check(count($emptyDelim) === 3 && $emptyDelim[0] === "a" && $emptyDelim[1] === "é" && $emptyDelim[2] === "🚀", "explode empty delim splits UTF-8 codepoints");
+check(count(explode("", "")) === 0, "explode empty delim on empty string");
+
+check(implode(",", []) === "", "implode empty array");
+check(implode(",", ["solo"]) === "solo", "implode single item");
+check(implode("", ["h", "p", "h", "p"]) === "hphp", "implode empty glue");
+check(implode(" :: ", ["one", "two", "three"]) === "one :: two :: three", "implode multi-char glue");
+
+// =====================================================================
+// 2. str_replace()
+// =====================================================================
+check(str_replace("world", "HolyPHP", "hello world!") === "hello HolyPHP!", "str_replace basic");
+check(str_replace("aa", "b", "aaaaa") === "bba", "str_replace left-to-right non-recursive");
+check(str_replace("x", "", "a1x2x3x") === "a123", "str_replace empty replacement deletes");
+check(str_replace("zzz", "yyy", "abcdef") === "abcdef", "str_replace no match unchanged");
+check(str_replace("", "X", "abc") === "abc", "str_replace empty search unchanged");
+check(str_replace("a", "long", "aba") === "longblong", "str_replace expansion");
+check(str_replace("long", "s", "long-long") === "s-s", "str_replace contraction");
+check(str_replace("ü", "ue", "Zürich über") === "Zuerich ueber", "str_replace UTF-8");
+
+// =====================================================================
+// 3. substr()
+// =====================================================================
+check(substr("abcdef", 0, 3) === "abc", "substr start=0 len=3");
+check(substr("abcdef", 2) === "cdef", "substr omitted len");
+check(substr("abcdef", 2, 0) === "", "substr len=0");
+check(substr("abcdef", 10, 2) === "", "substr start beyond end");
+check(substr("abcdef", -2) === "ef", "substr negative start");
+check(substr("abcdef", -4, 2) === "cd", "substr negative start + positive len");
+check(substr("abcdef", 1, -1) === "bcde", "substr positive start + negative len");
+check(substr("abcdef", -4, -1) === "cde", "substr negative start + negative len");
+check(substr("abcdef", 0, -10) === "", "substr negative len past start");
+check(substr("", 0, 5) === "", "substr empty string");
+
+// =====================================================================
+// 4. sprintf()
+// =====================================================================
+check(sprintf("%d + %d = %d", 17, 25, 42) === "17 + 25 = 42", "sprintf %d");
+check(sprintf("%05d|%d", 7, -42) === "00007|-42", "sprintf zero-pad and negative");
+check(sprintf("%x|%X", 255, 255) === "ff|FF", "sprintf hex lower/upper");
+check(sprintf("%.2f|%.4f", 2.345, 3.14159) === "2.35|3.1416", "sprintf float precision");
+check(sprintf("[%6s]|[%-6s]|[%.3s]", "hi", "hi", "abcdef") === "[    hi]|[hi    ]|[abc]", "sprintf string width/align/trunc");
+check(sprintf("100%% ok %c", 65) === "100% ok A", "sprintf literal %% and %c");
+
+// =====================================================================
+// 5. mb_strlen() and mb_substr() UTF-8
+// =====================================================================
+$utf8_lat = "Zürich café";
+$utf8_cjk = "日本語テスト";
+$utf8_emo = "🚀🔥✅";
+$utf8_mix = "Hi café 日本 🚀!";
+
+check(mb_strlen("") === 0, "mb_strlen empty");
+check(mb_strlen("hello") === 5, "mb_strlen ASCII");
+check(mb_strlen($utf8_lat) === 11 && strlen($utf8_lat) === 13, "mb_strlen 2-byte UTF-8 vs bytes");
+check(mb_strlen($utf8_cjk) === 6 && strlen($utf8_cjk) === 18, "mb_strlen 3-byte CJK vs bytes");
+check(mb_strlen($utf8_emo) === 3 && strlen($utf8_emo) === 11, "mb_strlen 4-byte emoji vs bytes");
+check(mb_strlen($utf8_mix) === 13, "mb_strlen mixed UTF-8");
+
+check(mb_substr($utf8_lat, 0, 6) === "Zürich", "mb_substr 2-byte prefix");
+check(mb_substr($utf8_lat, 7) === "café", "mb_substr 2-byte tail");
+check(mb_substr($utf8_cjk, 1, 3) === "本語テ", "mb_substr 3-byte slice");
+check(mb_substr($utf8_cjk, -2) === "スト", "mb_substr negative start CJK");
+check(mb_substr($utf8_emo, 1, 1) === "🔥", "mb_substr 4-byte emoji middle");
+check(mb_substr($utf8_mix, 3, 7) === "café 日本", "mb_substr mixed slice");
+check(mb_substr($utf8_mix, -2, 1) === "🚀", "mb_substr mixed negative start");
+check(mb_substr($utf8_mix, 0, -2) === "Hi café 日本 ", "mb_substr negative len");
+check(mb_substr($utf8_mix, 50, 5) === "", "mb_substr out of bounds");
+check(mb_substr($utf8_mix, 2, 0) === "", "mb_substr zero length");
+
+// =====================================================================
+// 6. xmlwriter_* + xml_parse_into_struct()
+// =====================================================================
+$w = xmlwriter_open_memory();
+check($w > 0, "xmlwriter_open_memory handle");
+check(xmlwriter_set_indent($w, true) === true, "xmlwriter_set_indent");
+check(xmlwriter_set_indent_string($w, "  ") === true, "xmlwriter_set_indent_string");
+check(xmlwriter_start_document($w, "1.0", "UTF-8") === true, "xmlwriter_start_document");
+xmlwriter_write_comment($w, "v3 edge test");
+xmlwriter_start_element($w, "catalog");
+xmlwriter_write_attribute($w, "version", "3.0");
+xmlwriter_start_element($w, "item");
+xmlwriter_write_attribute($w, "id", "10");
+xmlwriter_write_element($w, "title", "A & B <C>");
+xmlwriter_start_element($w, "raw");
+xmlwriter_write_cdata($w, "<literal>&not-entity;</literal>");
+xmlwriter_end_element($w);
+xmlwriter_end_element($w);
+xmlwriter_write_pi($w, "hphp", "mode=v3");
+xmlwriter_end_element($w);
+xmlwriter_end_document($w);
+
+$xmlOut = xmlwriter_output_memory($w, true);
+check(str_contains($xmlOut, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"), "xmlwriter xml decl");
+check(str_contains($xmlOut, "<!--v3 edge test-->"), "xmlwriter comment");
+check(str_contains($xmlOut, "<catalog version=\"3.0\">"), "xmlwriter attr");
+check(str_contains($xmlOut, "<title>A &amp; B &lt;C&gt;</title>"), "xmlwriter entity escaping");
+check(str_contains($xmlOut, "<![CDATA[<literal>&not-entity;</literal>]]>"), "xmlwriter CDATA");
+check(str_contains($xmlOut, "<?hphp mode=v3?>"), "xmlwriter PI");
+check(xmlwriter_output_memory($w, false) === "", "xmlwriter flush cleared buffer");
+
+// Parse generated & structured XML with xml_parse_into_struct
+$p = xml_parser_create("UTF-8");
+check($p > 0, "xml_parser_create");
+$st = xml_parse_into_struct($p, "<catalog version=\"3.0\"><item id=\"10\"><title>A &amp; B &lt;C&gt;</title><flag/></item></catalog>");
+check(is_array($st), "xml_parse_into_struct returns array");
+check(is_array($st["values"]) && count($st["values"]) >= 5, "xml_parse_into_struct values populated");
+check(is_array($st["index"]) && isset($st["index"]["CATALOG"]) && isset($st["index"]["TITLE"]) && isset($st["index"]["FLAG"]), "xml_parse_into_struct index tags");
+$titleIdx = intval($st["index"]["TITLE"][0]);
+check($st["values"][$titleIdx]["value"] === "A & B <C>", "xml_parse_into_struct decoded entities");
+$itemIdx = intval($st["index"]["ITEM"][0]);
+check($st["values"][$itemIdx]["attributes"]["ID"] === "10", "xml_parse_into_struct attributes");
+check(xml_parser_free($p) === true, "xml_parser_free");
+
+// =====================================================================
+// 7. array_map / array_filter / array_reduce / usort / array_splice
+// =====================================================================
+$nums = [1, 2, 3, 4, 5];
+$factor = 10;
+$mapped = array_map(fn($x) => $x * $factor, $nums);
+check(count($mapped) === 5 && $mapped[0] === 10 && $mapped[4] === 50, "array_map with capture");
+check(count(array_map(fn($x) => $x + 1, [])) === 0, "array_map empty");
+
+$evens = array_filter($nums, fn($x) => ($x % 2) === 0);
+$evenVals = array_values($evens);
+check(count($evenVals) === 2 && $evenVals[0] === 2 && $evenVals[1] === 4, "array_filter evens");
+check(count(array_filter($nums, fn($x) => $x > 100)) === 0, "array_filter empty result");
+check(count(array_filter([], fn($x) => true)) === 0, "array_filter empty input");
+
+$sum = array_reduce($nums, fn($acc, $x) => $acc + $x, 0);
+check($sum === 15, "array_reduce sum");
+$prod = array_reduce($nums, fn($acc, $x) => $acc * $x, 1);
+check($prod === 120, "array_reduce product");
+$emptyRed = array_reduce([], fn($acc, $x) => $acc + $x, 99);
+check($emptyRed === 99, "array_reduce empty returns initial");
+
+$toSort = [42, 7, 19, -3, 7, 100];
+usort($toSort, fn($a, $b) => $a - $b);
+check($toSort[0] === -3 && $toSort[1] === 7 && $toSort[2] === 7 && $toSort[5] === 100, "usort ascending with duplicates");
+
+$records = [
+    ["name" => "bob", "score" => 20],
+    ["name" => "ada", "score" => 95],
+    ["name" => "cy",  "score" => 50]
+];
+usort($records, fn($a, $b) => intval($b["score"]) - intval($a["score"]));
+check($records[0]["name"] === "ada" && $records[1]["name"] === "cy" && $records[2]["name"] === "bob", "usort records desc");
+
+// array_splice edge cases
+$sp = [10, 20, 30, 40, 50];
+$rem = array_splice($sp, 1, 2, [21, 22, 23]);
+check(count($rem) === 2 && $rem[0] === 20 && $rem[1] === 30, "array_splice removed slice");
+check(count($sp) === 6 && $sp[0] === 10 && $sp[1] === 21 && $sp[3] === 23 && $sp[4] === 40 && $sp[5] === 50, "array_splice replaced with larger");
+
+$sp2 = ["a", "b", "c", "d"];
+$rem2 = array_splice($sp2, 2, 0, ["X"]);
+check(count($rem2) === 0 && count($sp2) === 5 && $sp2[2] === "X" && $sp2[3] === "c", "array_splice pure insert len=0");
+
+$sp3 = [1, 2, 3, 4, 5];
+$rem3 = array_splice($sp3, -2);
+check(count($rem3) === 2 && $rem3[0] === 4 && $rem3[1] === 5 && count($sp3) === 3 && $sp3[2] === 3, "array_splice negative offset to end");
+
+// =====================================================================
+// 8. pack() and unpack()
+// =====================================================================
+$pC = pack("C", 0xAB);
+check(strlen($pC) === 1 && ord($pC[0]) === 0xAB, "pack C");
+$uC = unpack("Cbyte", $pC);
+check($uC["byte"] === 0xAB, "unpack C");
+
+$pn = pack("n", 0x1234);
+check(strlen($pn) === 2 && ord($pn[0]) === 0x12 && ord($pn[1]) === 0x34, "pack n BE u16");
+$pv = pack("v", 0x1234);
+check(strlen($pv) === 2 && ord($pv[0]) === 0x34 && ord($pv[1]) === 0x12, "pack v LE u16");
+check(unpack("nval", $pn)["val"] === 0x1234, "unpack n BE u16");
+check(unpack("vval", $pv)["val"] === 0x1234, "unpack v LE u16");
+
+$pN = pack("N", 0xDEADBEEF);
+check(strlen($pN) === 4 && ord($pN[0]) === 0xDE && ord($pN[3]) === 0xEF, "pack N BE u32");
+$pV = pack("V", 0x12345678);
+check(strlen($pV) === 4 && ord($pV[0]) === 0x78 && ord($pV[3]) === 0x12, "pack V LE u32");
+check(unpack("Nval", $pN)["val"] === 0xDEADBEEF, "unpack N BE u32");
+check(unpack("Vval", $pV)["val"] === 0x12345678, "unpack V LE u32");
+
+// 64-bit pack J (BE) and P (LE) byte-order verification
+$pJ = pack("J", 0x0102030405060708);
+check(strlen($pJ) === 8 && ord($pJ[0]) === 0x01 && ord($pJ[7]) === 0x08, "pack J BE u64");
+$pP = pack("P", 0x0102030405060708);
+check(strlen($pP) === 8 && ord($pP[0]) === 0x08 && ord($pP[7]) === 0x01, "pack P LE u64");
+
+// Multi-field pack & slash-separated named unpack
+$frame = pack("NnC", 0xCAFEBABE, 8080, 7);
+check(strlen($frame) === 7, "pack multi-field NnC length 7");
+$hdr = unpack("Nmagic/nport/Cflags", $frame);
+check($hdr["magic"] === 0xCAFEBABE && $hdr["port"] === 8080 && $hdr["flags"] === 7, "unpack multi-field named");
+
+// =====================================================================
+// 9. Bundled `mail` core package (MailMessage + Mailer log driver)
+// =====================================================================
+$mailLog = sys_get_temp_dir() . "/hphp_v3_edge_mail_" . strval(posix_getpid()) . ".log";
+if (file_exists($mailLog)) {
+    unlink($mailLog);
+}
+
+$msg = (new MailMessage())
+    ->to("recipient@example.com")
+    ->from("sender@hphp.ch", "HolyPHP V3")
+    ->replyTo("reply@hphp.ch")
+    ->cc("cc1@example.com")
+    ->cc("cc2@example.com")
+    ->bcc("hidden@example.com")
+    ->subject("V3 Edge Suite")
+    ->header("X-Suite-Id", "stdlib-edge-300")
+    ->text("Hello plain body")
+    ->html("<p>Hello <b>HTML</b> body</p>");
+
+$rfc = $msg->toRfc5322();
+check(str_contains($rfc, "From: HolyPHP V3 <sender@hphp.ch>"), "MailMessage From header");
+check(str_contains($rfc, "To: recipient@example.com"), "MailMessage To header");
+check(str_contains($rfc, "Cc: cc1@example.com, cc2@example.com"), "MailMessage Cc header");
+check(str_contains($rfc, "Reply-To: reply@hphp.ch"), "MailMessage Reply-To header");
+check(str_contains($rfc, "Subject: V3 Edge Suite"), "MailMessage Subject header");
+check(str_contains($rfc, "X-Suite-Id: stdlib-edge-300"), "MailMessage custom header");
+check(str_contains($rfc, "multipart/alternative"), "MailMessage multipart/alternative");
+check(!str_contains($rfc, "hidden@example.com"), "MailMessage Bcc not leaked into RFC5322");
+
+// Text-only & HTML-only variants
+$textOnly = (new MailMessage())->to("a@b.ch")->subject("T")->text("plain")->toRfc5322();
+check(str_contains($textOnly, "Content-Type: text/plain; charset=UTF-8"), "MailMessage text-only content type");
+$htmlOnly = (new MailMessage())->to("a@b.ch")->subject("H")->html("<b>hi</b>")->toRfc5322();
+check(str_contains($htmlOnly, "Content-Type: text/html; charset=UTF-8"), "MailMessage html-only content type");
+
+// Mailer via HPHP_MAIL_* env + Mailer::fromConfig() log driver
+putenv("HPHP_MAIL_DRIVER=log");
+putenv("HPHP_MAIL_LOG_PATH=" . $mailLog);
+$mailer = Mailer::fromConfig();
+check($mailer->driver === "log", "Mailer::fromConfig driver=log");
+check($mailer->send($msg) === true, "Mailer->send log driver returns true");
+check(file_exists($mailLog), "mail log file created");
+$logged = strval(file_get_contents($mailLog));
+check(str_contains($logged, "recipient@example.com") && str_contains($logged, "V3 Edge Suite") && str_contains($logged, "X-Suite-Id: stdlib-edge-300"), "mail log contains delivered message");
+
+// Error handling: empty recipient & unknown driver
+$badMsg = (new MailMessage())->subject("No recipient")->text("oops");
+check($mailer->send($badMsg) === false && strlen($mailer->lastError()) > 0, "Mailer rejects empty recipient");
+$badMailer = new Mailer();
+$badMailer->driver = "carrier-pigeon";
+check($badMailer->send($msg) === false && str_contains($badMailer->lastError(), "unknown driver"), "Mailer rejects unknown driver");
+
+unlink($mailLog);
+check(!file_exists($mailLog), "mail log cleaned up");
+
+if ($fails > 0) {
+    echo "TOTAL FAILS: " . strval($fails) . "\n";
+    exit(1);
+}
+
+echo "OK v3_stdlib_edge_cases\n";

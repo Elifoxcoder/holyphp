@@ -1,0 +1,6 @@
+// v3_unsafe_builtin_outside_unsafe.hphp — calling an unsafe builtin outside an unsafe block must fail sema.
+function peek_bits(float $x): int {
+    return f64_to_bits($x); // error: call to unsafe function requires an unsafe block
+}
+
+echo peek_bits(1.5);

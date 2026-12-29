@@ -719,6 +719,7 @@ console.log(`Extracted ${builtinsFull.length} builtins (compact ${(fs.statSync(p
 
 /* ---------------- 2. Packages (60 libraries, auto-parsed from real .hphp sources) ---------------- */
 const LIB_DIR = path.join(REPO_ROOT, 'packages/lib');
+const EXTRA_PKG_DIR = path.resolve(REPO_ROOT, '..', 'holyphp-packages', 'packages');
 const TEST_POS_DIR = path.join(REPO_ROOT, 'tests/positive');
 const bundledPath = path.join(LIB_DIR, 'bundled.txt');
 const bundledSet = new Set(
@@ -1337,13 +1338,22 @@ const PKG_CATEGORIES = {
 const testFileList = fs.existsSync(TEST_POS_DIR) ? new Set(fs.readdirSync(TEST_POS_DIR)) : new Set();
 
 const packages = [];
-for (const entry of fs.readdirSync(LIB_DIR, { withFileTypes: true })) {
-  if (!entry.isDirectory()) continue;
-  const name = entry.name;
-  if (name === 'ide') continue;
-  const pkgDir = path.join(LIB_DIR, name);
+const pkgEntries = [];
+const seenPkgNames = new Set();
+for (const baseDir of [LIB_DIR, ...(fs.existsSync(EXTRA_PKG_DIR) ? [EXTRA_PKG_DIR] : [])]) {
+  for (const entry of fs.readdirSync(baseDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const name = entry.name;
+    if (name === 'ide' || seenPkgNames.has(name)) continue;
+    const pkgDir = path.join(baseDir, name);
+    if (!fs.existsSync(path.join(pkgDir, 'hphp.json'))) continue;
+    seenPkgNames.add(name);
+    pkgEntries.push({ name, pkgDir });
+  }
+}
+
+for (const { name, pkgDir } of pkgEntries) {
   const manifestPath = path.join(pkgDir, 'hphp.json');
-  if (!fs.existsSync(manifestPath)) continue;
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   const entryFile = manifest.entry || `${name}.hphp`;

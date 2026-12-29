@@ -1,0 +1,10 @@
+// v3_return_type_mismatch_branch.hphp — returning a mismatched type on one branch of a typed function must fail sema.
+function compute_score(bool $ok): int {
+    if ($ok) {
+        return 100;
+    } else {
+        return "invalid_score"; // error: return type mismatch (expected int, got string)
+    }
+}
+
+echo compute_score(true);

@@ -1,0 +1,11 @@
+// v3_double_mut_borrow.hphp — two simultaneously live mutable borrows of the same variable must fail borrow check.
+function double_mut(): int {
+    let mut $count: int = 10;
+    let $r1 = &mut $count;
+    let $r2 = &mut $count; // error: conflicting mutable borrow while $r1 is live
+    *$r1 = *$r1 + 1;
+    *$r2 = *$r2 + 2;
+    return *$r1 + *$r2;
+}
+
+echo double_mut();

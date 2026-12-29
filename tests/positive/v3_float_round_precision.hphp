@@ -1,0 +1,268 @@
+<?php
+// HolyPHP 3.0.0: IEEE-754 float literal parsing, floatval(), json_decode()
+// float parsing, bit-exact f64_to_bits() checks, and round() precision/modes.
+
+$fails = 0;
+
+function check(bool $cond, string $label): void {
+    global $fails;
+    if (!$cond) {
+        echo "FAIL: " . $label . "\n";
+        $fails = $fails + 1;
+    }
+}
+
+function fbits(float $x): int {
+    $b = 0;
+    unsafe {
+        $b = f64_to_bits($x);
+    }
+    return $b;
+}
+
+function check_bits(float $got, int $want_bits, string $label): void {
+    $gb = fbits($got);
+    check($gb === $want_bits, $label . " (got_bits=" . strval($gb) . " want_bits=" . strval($want_bits) . ")");
+}
+
+function check_bits_ulp(float $got, int $want_bits, int $max_ulp, string $label): void {
+    $gb = fbits($got);
+    $d = $gb - $want_bits;
+    if ($d < 0) { $d = 0 - $d; }
+    check($d <= $max_ulp, $label . " (got_bits=" . strval($gb) . " want_bits=" . strval($want_bits) . " ulp=" . strval($d) . ")");
+}
+
+function check_close(float $got, float $want, float $eps, string $label): void {
+    $diff = $got - $want;
+    if ($diff < 0.0) { $diff = 0.0 - $diff; }
+    check($diff <= $eps, $label . " (got=" . strval($got) . " want=" . strval($want) . ")");
+}
+
+// =====================================================================
+// 1. Exact IEEE-754 binary64 bit patterns for float literals
+// =====================================================================
+$SIGN_BIT = 1 << 63;
+
+$B_2_35         = 0x4002cccccccccccd;
+$B_2_345        = 0x4002c28f5c28f5c3;
+$B_0_1          = 0x3fb999999999999a;
+$B_0_2          = 0x3fc999999999999a;
+$B_0_3          = 0x3fd3333333333333;
+$B_1E_M13       = 0x3d3c25c268497682;
+$B_1E22         = 0x4480f0cf064dd592;
+$B_1E_M300      = 0x01a56e1fc2f8f359;
+$B_1E300        = 0x7e37e43c8800759c;
+$B_POS_ZERO     = 0x0000000000000000;
+$B_NEG_ZERO     = $SIGN_BIT;
+$B_BIG_INT_F    = 0x42dc12218377de40; // 123456789012345.0
+$B_NEG_2_35     = $SIGN_BIT | $B_2_35;
+
+check_bits(2.35,              $B_2_35,      "lit 2.35");
+check_bits(2.345,             $B_2_345,     "lit 2.345");
+check_bits(0.1,               $B_0_1,       "lit 0.1");
+check_bits(0.2,               $B_0_2,       "lit 0.2");
+check_bits(0.3,               $B_0_3,       "lit 0.3");
+check_bits(1e-13,             $B_1E_M13,    "lit 1e-13");
+check_bits(1e22,              $B_1E22,      "lit 1e22");
+check_bits(1e-300,            $B_1E_M300,   "lit 1e-300");
+check_bits_ulp(1e300,         $B_1E300, 1,  "lit 1e300 (<= 1 ULP)");
+check_bits(0.0,               $B_POS_ZERO,  "lit +0.0");
+check(-0.0 == 0.0,            "lit -0.0 == 0.0");
+$neg_one = floatval("-1.0");
+$pos_zero = floatval("0.0");
+$neg_zero_rt = $neg_one * $pos_zero;
+check_bits($neg_zero_rt,      $B_NEG_ZERO,  "IEEE-754 negative zero via runtime -1.0 * 0.0");
+check_bits(123456789012345.0, $B_BIG_INT_F, "lit 123456789012345.0");
+check_bits(-2.35,             $B_NEG_2_35,  "lit -2.35");
+
+// Classic IEEE-754 arithmetic invariants
+check(0.1 + 0.2 !== 0.3, "0.1 + 0.2 !== 0.3 in IEEE-754");
+check_bits(0.1 + 0.2, 0x3fd3333333333334, "0.1 + 0.2 exact 1-ulp above 0.3");
+check($neg_zero_rt == 0.0, "runtime -0.0 == 0.0 numerically");
+check(fbits($neg_zero_rt) !== fbits(0.0), "runtime negative zero and +0.0 have distinct sign bit");
+
+// =====================================================================
+// 2. floatval() exact IEEE-754 parsing
+// =====================================================================
+check_bits(floatval("2.35"),              $B_2_35,      "floatval 2.35");
+check_bits(floatval("2.345"),             $B_2_345,     "floatval 2.345");
+check_bits(floatval("0.1"),               $B_0_1,       "floatval 0.1");
+check_bits(floatval("0.2"),               $B_0_2,       "floatval 0.2");
+check_bits(floatval("0.3"),               $B_0_3,       "floatval 0.3");
+check_bits(floatval("1e-13"),             $B_1E_M13,    "floatval 1e-13");
+check_bits(floatval("1e22"),              $B_1E22,      "floatval 1e22");
+check_bits(floatval("1e-300"),            $B_1E_M300,   "floatval 1e-300");
+check_bits_ulp(floatval("1e300"),         $B_1E300, 1,  "floatval 1e300 (<= 1 ULP)");
+check(fbits(floatval("1e300")) === fbits(1e300),        "floatval 1e300 matches literal bits");
+check_bits(floatval("0.0"),               $B_POS_ZERO,  "floatval 0.0");
+check(floatval("-0.0") == 0.0,            "floatval -0.0 == 0.0");
+check_bits(floatval("123456789012345.0"), $B_BIG_INT_F, "floatval 123456789012345.0");
+check_bits(floatval("-2.35"),             $B_NEG_2_35,  "floatval -2.35");
+check_bits(floatval("  +2.35  "),         $B_2_35,      "floatval trimmed +2.35");
+check_bits(floatval("1E+22"),             $B_1E22,      "floatval uppercase 1E+22");
+check_bits(floatval("1E-13"),             $B_1E_M13,    "floatval uppercase 1E-13");
+
+// =====================================================================
+// 3. json_decode() float parsing bit-exactness
+// =====================================================================
+$json_str = '{"a":2.35,"b":2.345,"c":0.1,"d":0.2,"e":0.3,"f":1e-13,"g":1e22,"h":1e-300,"i":1e300,"j":-0.0,"k":123456789012345.0,"l":-2.35}';
+$jd = json_decode($json_str, true);
+check(is_array($jd), "json_decode returned array");
+check_bits((float)$jd["a"], $B_2_35,      "json 2.35");
+check_bits((float)$jd["b"], $B_2_345,     "json 2.345");
+check_bits((float)$jd["c"], $B_0_1,       "json 0.1");
+check_bits((float)$jd["d"], $B_0_2,       "json 0.2");
+check_bits((float)$jd["e"], $B_0_3,       "json 0.3");
+check_bits((float)$jd["f"], $B_1E_M13,    "json 1e-13");
+check_bits((float)$jd["g"], $B_1E22,      "json 1e22");
+check_bits((float)$jd["h"], $B_1E_M300,   "json 1e-300");
+check_bits_ulp((float)$jd["i"], $B_1E300, 1, "json 1e300 (<= 1 ULP)");
+check(fbits((float)$jd["i"]) === fbits(1e300), "json 1e300 matches literal bits");
+check((float)$jd["j"] == 0.0,             "json -0.0 == 0.0");
+check_bits((float)$jd["k"], $B_BIG_INT_F, "json 123456789012345.0");
+check_bits((float)$jd["l"], $B_NEG_2_35,  "json -2.35");
+
+// Scalar json_decode directly
+check_bits((float)json_decode("2.345"), $B_2_345, "json scalar 2.345");
+check_bits((float)json_decode("1e-300"), $B_1E_M300, "json scalar 1e-300");
+check_bits_ulp((float)json_decode("1e300"), $B_1E300, 1, "json scalar 1e300 (<= 1 ULP)");
+check(fbits((float)json_decode("1e300")) === fbits(1e300), "json scalar 1e300 matches literal bits");
+
+// =====================================================================
+// 4. round() across positive/negative values, precisions -2..6, modes 0..3
+// =====================================================================
+check(PHP_ROUND_HALF_UP === 0, "PHP_ROUND_HALF_UP === 0");
+check(PHP_ROUND_HALF_DOWN === 1, "PHP_ROUND_HALF_DOWN === 1");
+check(PHP_ROUND_HALF_EVEN === 2, "PHP_ROUND_HALF_EVEN === 2");
+check(PHP_ROUND_HALF_ODD === 3, "PHP_ROUND_HALF_ODD === 3");
+
+// 1-arg default round (precision 0, HALF_UP)
+check(round(0.0) === 0.0, "round(0.0)");
+check(round(2.4) === 2.0, "round(2.4)");
+check(round(2.5) === 3.0, "round(2.5)");
+check(round(2.6) === 3.0, "round(2.6)");
+check(round(-2.4) === -2.0, "round(-2.4)");
+check(round(-2.5) === -3.0, "round(-2.5)");
+check(round(-2.6) === -3.0, "round(-2.6)");
+
+// Precision 0 across all 4 modes, positive & negative, even & odd halves
+// Mode 0: HALF_UP (away from zero)
+check(round(1.5, 0, 0) === 2.0,  "round(1.5, 0, HALF_UP)");
+check(round(2.5, 0, 0) === 3.0,  "round(2.5, 0, HALF_UP)");
+check(round(3.5, 0, 0) === 4.0,  "round(3.5, 0, HALF_UP)");
+check(round(-1.5, 0, 0) === -2.0, "round(-1.5, 0, HALF_UP)");
+check(round(-2.5, 0, 0) === -3.0, "round(-2.5, 0, HALF_UP)");
+check(round(-3.5, 0, 0) === -4.0, "round(-3.5, 0, HALF_UP)");
+
+// Mode 1: HALF_DOWN (towards zero)
+check(round(1.5, 0, PHP_ROUND_HALF_DOWN) === 1.0,  "round(1.5, 0, HALF_DOWN)");
+check(round(2.5, 0, PHP_ROUND_HALF_DOWN) === 2.0,  "round(2.5, 0, HALF_DOWN)");
+check(round(3.5, 0, PHP_ROUND_HALF_DOWN) === 3.0,  "round(3.5, 0, HALF_DOWN)");
+check(round(-1.5, 0, 1) === -1.0, "round(-1.5, 0, HALF_DOWN)");
+check(round(-2.5, 0, 1) === -2.0, "round(-2.5, 0, HALF_DOWN)");
+check(round(-3.5, 0, 1) === -3.0, "round(-3.5, 0, HALF_DOWN)");
+
+// Mode 2: HALF_EVEN (banker's rounding)
+check(round(1.5, 0, PHP_ROUND_HALF_EVEN) === 2.0,  "round(1.5, 0, HALF_EVEN)");
+check(round(2.5, 0, PHP_ROUND_HALF_EVEN) === 2.0,  "round(2.5, 0, HALF_EVEN)");
+check(round(3.5, 0, PHP_ROUND_HALF_EVEN) === 4.0,  "round(3.5, 0, HALF_EVEN)");
+check(round(4.5, 0, 2) === 4.0,  "round(4.5, 0, HALF_EVEN)");
+check(round(-1.5, 0, 2) === -2.0, "round(-1.5, 0, HALF_EVEN)");
+check(round(-2.5, 0, 2) === -2.0, "round(-2.5, 0, HALF_EVEN)");
+check(round(-3.5, 0, 2) === -4.0, "round(-3.5, 0, HALF_EVEN)");
+check(round(-4.5, 0, 2) === -4.0, "round(-4.5, 0, HALF_EVEN)");
+
+// Mode 3: HALF_ODD
+check(round(1.5, 0, PHP_ROUND_HALF_ODD) === 1.0,  "round(1.5, 0, HALF_ODD)");
+check(round(2.5, 0, PHP_ROUND_HALF_ODD) === 3.0,  "round(2.5, 0, HALF_ODD)");
+check(round(3.5, 0, PHP_ROUND_HALF_ODD) === 3.0,  "round(3.5, 0, HALF_ODD)");
+check(round(4.5, 0, 3) === 5.0,  "round(4.5, 0, HALF_ODD)");
+check(round(-1.5, 0, 3) === -1.0, "round(-1.5, 0, HALF_ODD)");
+check(round(-2.5, 0, 3) === -3.0, "round(-2.5, 0, HALF_ODD)");
+check(round(-3.5, 0, 3) === -3.0, "round(-3.5, 0, HALF_ODD)");
+check(round(-4.5, 0, 3) === -5.0, "round(-4.5, 0, HALF_ODD)");
+
+// Negative precisions: -2 and -1 across modes & signs
+check_close(round(1250.0, -2, 0),  1300.0, 1e-9, "round(1250, -2, UP)");
+check_close(round(1250.0, -2, 1),  1200.0, 1e-9, "round(1250, -2, DOWN)");
+check_close(round(1250.0, -2, 2),  1200.0, 1e-9, "round(1250, -2, EVEN)");
+check_close(round(1350.0, -2, 2),  1400.0, 1e-9, "round(1350, -2, EVEN)");
+check_close(round(1250.0, -2, 3),  1300.0, 1e-9, "round(1250, -2, ODD)");
+check_close(round(1350.0, -2, 3),  1300.0, 1e-9, "round(1350, -2, ODD)");
+check_close(round(-1250.0, -2, 0), -1300.0, 1e-9, "round(-1250, -2, UP)");
+check_close(round(-1250.0, -2, 1), -1200.0, 1e-9, "round(-1250, -2, DOWN)");
+check_close(round(-1250.0, -2, 2), -1200.0, 1e-9, "round(-1250, -2, EVEN)");
+check_close(round(-1250.0, -2, 3), -1300.0, 1e-9, "round(-1250, -2, ODD)");
+
+check_close(round(125.0, -1, 0),  130.0, 1e-9, "round(125, -1, UP)");
+check_close(round(125.0, -1, 1),  120.0, 1e-9, "round(125, -1, DOWN)");
+check_close(round(125.0, -1, 2),  120.0, 1e-9, "round(125, -1, EVEN)");
+check_close(round(135.0, -1, 2),  140.0, 1e-9, "round(135, -1, EVEN)");
+check_close(round(125.0, -1, 3),  130.0, 1e-9, "round(125, -1, ODD)");
+check_close(round(-125.0, -1, 0), -130.0, 1e-9, "round(-125, -1, UP)");
+check_close(round(-125.0, -1, 1), -120.0, 1e-9, "round(-125, -1, DOWN)");
+check_close(round(-135.0, -1, 2), -140.0, 1e-9, "round(-135, -1, EVEN)");
+check_close(round(-135.0, -1, 3), -130.0, 1e-9, "round(-135, -1, ODD)");
+
+// Positive precisions 1..6 across modes & signs (including famous decimal half cases!)
+// Precision 1
+check(round(2.35, 1, 0) === 2.4,   "round(2.35, 1, UP)");
+check(round(2.35, 1, 1) === 2.3,   "round(2.35, 1, DOWN)");
+check(round(2.35, 1, 2) === 2.4,   "round(2.35, 1, EVEN)");
+check(round(2.35, 1, 3) === 2.3,   "round(2.35, 1, ODD)");
+check(round(2.25, 1, 2) === 2.2,   "round(2.25, 1, EVEN)");
+check(round(2.25, 1, 3) === 2.3,   "round(2.25, 1, ODD)");
+check(round(-2.35, 1, 0) === -2.4, "round(-2.35, 1, UP)");
+check(round(-2.35, 1, 1) === -2.3, "round(-2.35, 1, DOWN)");
+
+// Precision 2 (2.345 * 100 = 234.49999999999997 in binary64!)
+check(round(2.345, 2) === 2.35,     "round(2.345, 2) default");
+check(round(2.345, 2, 0) === 2.35,  "round(2.345, 2, UP)");
+check(round(2.345, 2, 1) === 2.34,  "round(2.345, 2, DOWN)");
+check(round(2.345, 2, 2) === 2.34,  "round(2.345, 2, EVEN)");
+check(round(2.345, 2, 3) === 2.35,  "round(2.345, 2, ODD)");
+check(round(-2.345, 2, 0) === -2.35, "round(-2.345, 2, UP)");
+check(round(-2.345, 2, 1) === -2.34, "round(-2.345, 2, DOWN)");
+check(round(-2.345, 2, 2) === -2.34, "round(-2.345, 2, EVEN)");
+check(round(-2.345, 2, 3) === -2.35, "round(-2.345, 2, ODD)");
+
+// Precision 3
+check(round(1.2345, 3, 0) === 1.235,  "round(1.2345, 3, UP)");
+check(round(1.2345, 3, 1) === 1.234,  "round(1.2345, 3, DOWN)");
+check(round(1.2345, 3, 2) === 1.234,  "round(1.2345, 3, EVEN)");
+check(round(1.2345, 3, 3) === 1.235,  "round(1.2345, 3, ODD)");
+check(round(-1.2345, 3, 0) === -1.235, "round(-1.2345, 3, UP)");
+check(round(-1.2345, 3, 1) === -1.234, "round(-1.2345, 3, DOWN)");
+
+// Precision 4
+check(round(3.14159, 4, 0) === 3.1416,   "round(3.14159, 4, UP)");
+check(round(-3.14159, 4, 0) === -3.1416, "round(-3.14159, 4, UP)");
+check(round(0.12345, 4, 0) === 0.1235,   "round(0.12345, 4, UP)");
+check(round(0.12345, 4, 1) === 0.1234,   "round(0.12345, 4, DOWN)");
+check(round(0.12345, 4, 2) === 0.1234,   "round(0.12345, 4, EVEN)");
+check(round(0.12345, 4, 3) === 0.1235,   "round(0.12345, 4, ODD)");
+
+// Precision 5
+check(round(3.1415926, 5, 0) === 3.14159,   "round(3.1415926, 5, UP)");
+check(round(-3.1415926, 5, 0) === -3.14159, "round(-3.1415926, 5, UP)");
+check(round(0.123455, 5, 0) === 0.12346,    "round(0.123455, 5, UP)");
+check(round(0.123455, 5, 1) === 0.12345,    "round(0.123455, 5, DOWN)");
+check(round(0.123455, 5, 2) === 0.12346,    "round(0.123455, 5, EVEN)");
+check(round(0.123455, 5, 3) === 0.12345,    "round(0.123455, 5, ODD)");
+
+// Precision 6
+check(round(0.1234567, 6, 0) === 0.123457,   "round(0.1234567, 6, UP)");
+check(round(-0.1234567, 6, 0) === -0.123457, "round(-0.1234567, 6, UP)");
+check(round(0.1234565, 6, 0) === 0.123457,   "round(0.1234565, 6, UP)");
+check(round(0.1234565, 6, 1) === 0.123456,   "round(0.1234565, 6, DOWN)");
+check(round(0.1234565, 6, 2) === 0.123456,   "round(0.1234565, 6, EVEN)");
+check(round(0.1234565, 6, 3) === 0.123457,   "round(0.1234565, 6, ODD)");
+check(round(-0.1234565, 6, 0) === -0.123457, "round(-0.1234565, 6, UP)");
+check(round(-0.1234565, 6, 1) === -0.123456, "round(-0.1234565, 6, DOWN)");
+
+if ($fails > 0) {
+    echo "TOTAL FAILS: " . strval($fails) . "\n";
+    exit(1);
+}
+
+echo "OK v3_float_round_precision\n";
