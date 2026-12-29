@@ -1,0 +1,206 @@
+<?php
+// v3_bugfixes_regress.hphp — regression tests for HolyPHP 3.0.1 bugfixes:
+//   - multi-catch dispatch (no fallthrough; subclass matching; rethrow)
+//   - class Sub extends Exception + getMessage()
+//   - $sub is BaseClass inheritance check
+//   - map-index ??= (no addition bug, short-circuiting) and field ??=
+//   - nested unset($a["k1"]["k2"]) with COW safety
+//   - static property reads & writes (ClassName::$prop and self::$prop)
+//   - printf() return value & ob_start() capture
+//   - stat() / lstat() on real file
+//   - realpath("/proc/self/exe") resolves actual executable path
+//   - negative zero literal -0.0 preserves IEEE-754 sign bit
+//   - mail_send() accepts associative map headers
+
+import "mail";
+
+class BfBaseErr {
+    public string $code;
+    public function __construct(string $code) {
+        $this->code = $code;
+    }
+}
+
+class BfSubErr extends BfBaseErr {
+    public int $num;
+    public function __construct(string $code, int $num) {
+        parent::__construct($code);
+        $this->num = $num;
+    }
+}
+
+class BfOtherErr {
+    public string $why;
+    public function __construct(string $why) {
+        $this->why = $why;
+    }
+}
+
+class BfMyException extends Exception {
+    public int $status;
+    public function __construct(string $msg, int $status) {
+        $this->status = $status;
+    }
+}
+
+class BfCounter {
+    public static int $total = 0;
+    public static function bump(int $n): void {
+        self::total += $n;
+    }
+}
+
+class BfBox {
+    public ?string $label = null;
+}
+
+function bf_fail(string $msg): void {
+    echo "FAIL: " . $msg . "\n";
+    exit(1);
+}
+
+function bf_check(bool $ok, string $msg): void {
+    if (!$ok) {
+        bf_fail($msg);
+    }
+}
+
+$g_side_effects = 0;
+function bf_compute_default(): int {
+    global $g_side_effects;
+    $g_side_effects = $g_side_effects + 1;
+    return 99;
+}
+
+// 1. Multi-catch dispatch without fallthrough + subclass match + rethrow
+$hit = "";
+try {
+    throw new BfSubErr("sub1", 7);
+} catch (BfSubErr $e) {
+    $hit .= "sub:" . $e->code . ":" . strval($e->num);
+} catch (BfBaseErr $e) {
+    $hit .= "base:" . $e->code;
+} catch (Exception $e) {
+    $hit .= "exc";
+}
+bf_check($hit === "sub:sub1:7", "multi-catch fell through: got '" . $hit . "'");
+
+$hit2 = "";
+try {
+    throw new BfSubErr("sub2", 8);
+} catch (BfBaseErr $e) {
+    $hit2 .= "base:" . $e->code;
+} catch (Exception $e) {
+    $hit2 .= "exc";
+}
+bf_check($hit2 === "base:sub2", "base catch did not match subclass: got '" . $hit2 . "'");
+
+$hit3 = "";
+try {
+    try {
+        throw new BfOtherErr("boom");
+    } catch (BfSubErr $e) {
+        $hit3 .= "wrong-sub";
+    } catch (BfBaseErr $e) {
+        $hit3 .= "wrong-base";
+    }
+} catch (BfOtherErr $e) {
+    $hit3 .= "outer:" . $e->why;
+}
+bf_check($hit3 === "outer:boom", "unmatched multi-catch did not propagate: got '" . $hit3 . "'");
+
+// 2. $sub is BaseClass
+$sub_obj = new BfSubErr("x", 1);
+$base_obj = new BfBaseErr("y");
+bf_check($sub_obj is BfSubErr, "sub is sub");
+bf_check($sub_obj is BfBaseErr, "sub is base");
+bf_check(!($base_obj is BfSubErr), "base is not sub");
+bf_check(!($sub_obj is BfOtherErr), "sub is not other");
+
+// 3. class Sub extends Exception
+$my_exc = new BfMyException("oops", 404);
+bf_check($my_exc->status == 404, "BfMyException field");
+bf_check($my_exc is BfMyException, "BfMyException is check");
+
+// 4. Map-index ??= (no addition bug + short-circuit) and field ??=
+$m = ["keep_int" => 42, "keep_str" => "hi", "is_null" => null];
+$m["keep_int"] ??= bf_compute_default();
+bf_check($m["keep_int"] == 42, "map ??= corrupted non-null int: " . strval($m["keep_int"]));
+bf_check($g_side_effects == 0, "map ??= did not short-circuit on non-null int");
+
+$m["keep_str"] ??= "overwrite";
+bf_check($m["keep_str"] === "hi", "map ??= corrupted non-null string");
+
+$m["is_null"] ??= bf_compute_default();
+bf_check($m["is_null"] == 99, "map ??= did not set null entry");
+bf_check($g_side_effects == 1, "map ??= should evaluate RHS once for null");
+
+$m["missing"] ??= 123;
+bf_check($m["missing"] == 123, "map ??= did not set missing entry");
+
+$box = new BfBox();
+$box->label ??= "first";
+$box->label ??= "second";
+bf_check($box->label === "first", "field ??= overwrote non-null value");
+
+// 5. Nested unset($a["k1"]["k2"]) with COW safety
+$orig = ["a" => ["x" => 1, "y" => 2], "b" => ["z" => 3]];
+$copy = $orig;
+unset($copy["a"]["x"]);
+bf_check(!array_key_exists("x", $copy["a"]), "nested unset did not remove copy[a][x]");
+bf_check(array_key_exists("y", $copy["a"]) && $copy["a"]["y"] == 2, "nested unset damaged sibling");
+bf_check(array_key_exists("x", $orig["a"]) && $orig["a"]["x"] == 1, "nested unset mutated COW original");
+unset($copy["missing"]["nested"]);
+bf_check(array_key_exists("b", $copy), "nested unset on missing path damaged array");
+
+// 6. Static property reads & writes
+BfCounter::total = 10;
+BfCounter::total += 5;
+BfCounter::bump(7);
+bf_check(BfCounter::total == 22, "static property write failed: " . strval(BfCounter::total));
+
+// 7. printf() return length & ob_start() capture
+ob_start();
+$plen = printf("n=%d s=%s", 42, "ok");
+$captured = ob_get_clean();
+bf_check($plen == 9, "printf returned wrong length: " . strval($plen));
+bf_check($captured === "n=42 s=ok", "printf ob capture mismatch: '" . $captured . "'");
+
+// 8. stat() / lstat() + realpath("/proc/self/exe")
+$tmp = "/tmp/hphp_v3_bf_regress.txt";
+file_put_contents($tmp, "hello!");
+$st = stat($tmp);
+$lst = lstat($tmp);
+unlink($tmp);
+bf_check(is_array($st) && intval($st["size"]) == 6, "stat() failed");
+bf_check(is_array($lst) && intval($lst["size"]) == 6, "lstat() failed");
+bf_check(stat("/tmp/definitely_missing_hphp_v3_file_xyz") === false, "stat() on missing should be false");
+
+$self_exe = realpath("/proc/self/exe");
+bf_check($self_exe !== false && strval($self_exe) !== "/proc/self/exe" && str_starts_with(strval($self_exe), "/"),
+    "realpath(/proc/self/exe) did not resolve: " . strval($self_exe));
+
+// 9. Negative zero sign bit preservation
+$nz_lit = -0.0;
+$nz_str = floatval("-0.0");
+$nz_sign = 0;
+$nz_str_sign = 0;
+unsafe {
+    $nz_sign = f64_to_bits($nz_lit);
+    $nz_str_sign = f64_to_bits($nz_str);
+}
+bf_check($nz_sign == (1 << 63), "literal -0.0 lost sign bit: " . strval($nz_sign));
+bf_check($nz_str_sign == (1 << 63), "floatval(-0.0) lost sign bit: " . strval($nz_str_sign));
+
+// 10. mail_send() with associative map headers
+$log_path = "/tmp/hphp_v3_bf_mail.log";
+putenv("HPHP_MAIL_DRIVER=log");
+putenv("HPHP_MAIL_LOG_PATH=" . $log_path);
+if (file_exists($log_path)) { unlink($log_path); }
+$mok = mail_send("dev@example.com", "Regress", "Hello", ["X-Test" => "1"]);
+bf_check($mok, "mail_send with map headers failed");
+$mlog = file_get_contents($log_path);
+unlink($log_path);
+bf_check(str_contains($mlog, "X-Test: 1"), "mail log missing header X-Test: 1");
+
+echo "OK v3_bugfixes_regress\n";

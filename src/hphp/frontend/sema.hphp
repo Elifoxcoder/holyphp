@@ -915,6 +915,16 @@ fn sema_types_compatible(AstType $want, AstType $got): bool {
             return true;
         }
     }
+    if ($want->kind == TY_CLASS() && $want->name === "Exception" &&
+        $got->kind == TY_CLASS() && $got->decl != null) {
+        $ec = $got->decl;
+        $esteps = 0;
+        while ($ec != null && $esteps < 64) {
+            if ($ec->extends_name === "Exception") { return true; }
+            $ec = $ec->base;
+            $esteps = $esteps + 1;
+        }
+    }
     if ($want->kind == TY_INTERFACE() && ($got->kind == TY_CLASS() || $got->kind == TY_STRUCT()) &&
         $got->decl != null) {
         if (sema_class_implements($got->decl, $want->name)) {
@@ -2395,7 +2405,7 @@ fn sema_declare_decls(SemaCtx $ctx, AstProgram $prog): void {
             if ($b != null) {
                 $c->base = $b;
                 $g_sema_has_sub["hs:" . $b->class_id] = 1;
-            } else {
+            } elseif ($c->extends_name !== "Exception") {
                 sema_error($ctx, $c->name_tok, "unknown base class '" . $c->extends_name . "'");
             }
         }
@@ -4354,10 +4364,22 @@ fn sema_check_method_call(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
            $rb->kind == TY_OWN() || $rb->kind == TY_RC())) {
         $rb = $rb->elem;
     }
-    if ($rb != null && $rb->kind == TY_CLASS() && $rb->name === "Exception" && $e->name === "getMessage") {
-        $e->builtin = "exception_get_message";
-        $e->type = ast_ty_string();
-        return $e->type;
+    if ($rb != null && $rb->kind == TY_CLASS() && $e->name === "getMessage") {
+        $is_exc = ($rb->name === "Exception");
+        if (!$is_exc && $rb->decl != null && sema_class_find_method($rb->decl, "getMessage") == null) {
+            $ec = $rb->decl;
+            $esteps = 0;
+            while ($ec != null && $esteps < 64) {
+                if ($ec->extends_name === "Exception") { $is_exc = true; break; }
+                $ec = $ec->base;
+                $esteps = $esteps + 1;
+            }
+        }
+        if ($is_exc) {
+            $e->builtin = "exception_get_message";
+            $e->type = ast_ty_string();
+            return $e->type;
+        }
     }
     if ($rb != null && ($rb->kind == TY_ARRAY() || $rb->kind == TY_VEC() ||
         $rb->kind == TY_MAP() || $rb->kind == TY_SET())) {
@@ -4836,11 +4858,16 @@ fn sema_check_assign(SemaCtx $ctx, SemaScope $sc, AstExpr $e): AstType {
         }
         $tgt->type = $tt;
     } elseif ($tgt != null && ($tgt->kind == EX_INDEX() || $tgt->kind == EX_FIELD())) {
-        $bt = sema_check_expr($ctx, $sc, $tgt->obj);
-        if (($bt != null && $bt->kind == TY_REF()) || sema_expr_through_shared_ref($tgt->obj)) {
-            sema_error($ctx, $tgt->tok, "cannot mutate through an immutable reference; use &mut");
+        if ($tgt->kind != EX_FIELD() || !$tgt->is_static) {
+            $bt = sema_check_expr($ctx, $sc, $tgt->obj);
+            if (($bt != null && $bt->kind == TY_REF()) || sema_expr_through_shared_ref($tgt->obj)) {
+                sema_error($ctx, $tgt->tok, "cannot mutate through an immutable reference; use &mut");
+            }
         }
         $tt = sema_check_expr($ctx, $sc, $tgt);
+        if ($tgt->kind == EX_FIELD() && $tgt->field_res != null && $tgt->field_res->is_const) {
+            sema_error($ctx, $tgt->tok, "cannot assign to class constant");
+        }
         if ($tgt->kind == EX_FIELD() && $tgt->field_res != null && $tgt->field_res->is_weak && $op != TOK_ASSIGN()) {
             sema_error($ctx, $tgt->tok, "weak properties support plain assignment only");
         }

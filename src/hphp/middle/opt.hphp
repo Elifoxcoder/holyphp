@@ -1313,7 +1313,12 @@ fn opt_const_fold_inst_fast(IrInst $ins, [int] $kind, [int] $ival, [int] $itag, 
         if ($op == 27) { opt_make_const_f64($ins, $fa * $fb); return true; }
         if ($op == 28 && $fb != 0.0) { opt_make_const_f64($ins, $fa / $fb); return true; }
     }
-    if ($ka == 2 && $op == 29) { opt_make_const_f64($ins, -floatval($cf[opt_vk($a)])); return true; }
+    if ($ka == 2 && $op == 29) {
+        $fa = floatval($cf[opt_vk($a)]);
+        if ($fa == 0.0) { return false; }
+        opt_make_const_f64($ins, -$fa);
+        return true;
+    }
     if ($ka == 2 && $op == 85) {
         $fa = floatval($cf[opt_vk($a)]);
         if ($fa >= 0.0) { opt_make_const_f64($ins, sqrt($fa)); return true; }

@@ -61,6 +61,8 @@ CORE_LIBS = (
     "thread",
     "websocket",
     "html",
+    "ide",
+    "mail",
 )
 
 _BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)

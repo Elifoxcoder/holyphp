@@ -178,10 +178,10 @@ fn pkg_is_known_official_name(string $stem): bool {
     }
     $known = "|ansi|async|base32|bitset|bloom|checksum|cipher|cli|cliargs|collections|"
         . "color|cron|csv|datetime|di|diff|dotenv|envfile|event|format|fsm|fuzzy|"
-        . "glob|graph|heap|html|http|ide|ini|jwt|lexer|logger|lru|markdown|password|"
+        . "glob|graph|heap|html|http|ide|ini|jwt|lexer|logger|lru|mail|markdown|mathx|password|"
         . "plural|ratelimit|retry|ringbuffer|router|sanitize|semver|set|stats|str|"
         . "table|template|test|testing|thread|toml|totp|trie|holyui|url|uuid|validate|"
-        . "websocket|xml|yaml|";
+        . "websocket|webstream|xml|yaml|";
     return str_contains($known, "|" . $stem . "|");
 }
 

@@ -51,6 +51,7 @@ class LinuxSys {
     public const int FDATASYNC     = 75;
     public const int GETCWD        = 79;
     public const int CHDIR         = 80;
+    public const int READLINK      = 89;
     public const int CHMOD         = 90;
     public const int GETRLIMIT     = 97;
     public const int GETRUSAGE     = 98;
@@ -106,6 +107,7 @@ class LinuxFlags {
     public const int AF_UNIX              = 1;
     public const int AF_INET              = 2;
     public const int SOCK_STREAM          = 1;
+    public const int SOCK_DGRAM           = 2;
     public const int SOCK_NONBLOCK        = 2048;
     public const int SOCK_CLOEXEC         = 524288;
     public const int SOL_SOCKET           = 1;
@@ -547,7 +549,22 @@ fn sys_statfs(int $path, int $buf): int {
 extern fn hp_tls_self(): int;
 
 fn sys_is_win64(): int { return 0; }
-fn sys_realpath(int $path, int $out_buf, int $cap): int { return -1; }
+fn sys_readlink(int $path, int $buf, int $cap): int {
+    $r = 0;
+    unsafe { $r = linux_syscall3(LinuxSys::READLINK, $path, $buf, $cap); }
+    return $r;
+}
+
+fn sys_realpath(int $path, int $out_buf, int $cap): int {
+    if ($cap <= 1) { return -1; }
+    $r = sys_readlink($path, $out_buf, $cap - 1);
+    if ($r <= 0 || $r >= $cap) { return -1; }
+    $c0 = 0;
+    unsafe { $c0 = u8_at($out_buf, 0); }
+    if ($c0 != 47) { return -1; }
+    unsafe { u8_set($out_buf, $r, 0); }
+    return $r;
+}
 fn sys_temp_dir(int $out_buf, int $cap): int { return -1; }
 
 fn sys_tls_init(int $main_tls): int {

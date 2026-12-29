@@ -282,10 +282,12 @@ class Mailer {
     }
 }
 
-function mail_send(string $to, string $subject, string $body, array $headers = []): bool {
+function mail_send(string $to, string $subject, string $body, mixed $headers = null): bool {
     $msg = (new MailMessage())->to($to)->subject($subject)->text($body);
-    foreach ($headers as $k => $v) {
-        $msg->header(strval($k), strval($v));
+    if ($headers !== null) {
+        foreach ($headers as $k => $v) {
+            $msg->header(strval($k), strval($v));
+        }
     }
     $mailer = Mailer::fromConfig();
     return $mailer->send($msg);
