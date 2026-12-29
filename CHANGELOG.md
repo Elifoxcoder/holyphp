@@ -9,6 +9,24 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 3.0.1 — 2026-12-29
+
+- **Pure-HolyPHP UDP DNS Resolver (`hphp pkg search`):**
+  - Added an RFC-1035 IPv4 A-record resolver in `src/runtime/hp_rt.hphp` (reading `/etc/resolv.conf` with `1.1.1.1` fallback and 3s `poll` timeout) plus `SOCK_DGRAM` / `readlink` syscall support, so `hphp pkg search` and HTTP requests work against hostnames natively without libc DNS.
+- **Runtime & Stdlib Fixes:**
+  - `http_request()` now parses the HTTP status line and returns `["status" => int, "body" => string]` (`http_get()`/`http_post()` continue returning the raw response body string).
+  - Added `printf()` via shared `hp_sprintf_raw()` (respects `ob_start()` and returns the byte count written).
+  - Added `stat()` and `lstat()` sharing `hp_stat_buf_to_arr()` with `fstat()`.
+  - Fixed nested copy-on-write `unset($a["k1"]["k2"])` via `hp_arr_path_unset_owner()` / `hp_arr_path_unset_hval_owner()`.
+  - Preserved the IEEE-754 sign bit for `-0.0` in `hp_parse_float_raw()` and skipped `neg_f` constant folding at `0.0` in `src/hphp/middle/opt.hphp`.
+- **Compiler, OOP & Exception Fixes:**
+  - Allowed `class Sub extends Exception` with subtype assignability to `Exception` and inherited `getMessage()` dispatch.
+  - Fixed multi-`catch` dispatch without fallthrough (with `hp_throw` rethrow on unmatched types) and fixed `lower_emit_is_class_or_sub()` to match exact base-class instances as well as subclasses.
+  - Fixed static property writes (`ClassName::prop` / `self::prop`) and rejected assignments to `const` class constants.
+  - Fixed short-circuit evaluation for `??=` on array-index and object-field targets.
+- **Bundling & `mail` Library:**
+  - Added `ide` and `mail` to `CORE_LIBS` in the embedded `HPHPRT01` standalone bundle (`lib=18`), added `mail`/`mathx`/`webstream` to `pkg_is_known_official_name()`, and changed `mail_send()`'s `$headers` parameter to `mixed $headers = null` so map literals type-check cleanly.
+
 ## 3.0.0 — 2026-12-29
 
 - **Built-in Native Linkers (Zero External `ld`, Zero `binutils`, Zero MinGW):**

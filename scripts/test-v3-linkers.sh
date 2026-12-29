@@ -226,7 +226,7 @@ fi
 # 4. CLI commands (--version, doctor, check, doc strlen, fmt, emit)
 # ==============================================================================
 ver_out="$("$hphp" --version 2>&1)"
-if echo "$ver_out" | grep -q 'HolyPHP 3\.0\.0'; then
+if echo "$ver_out" | grep -qE 'HolyPHP 3\.0\.[0-9]+'; then
     ok "CLI --version ($ver_out)"
 else
     ko "CLI --version" "got: $ver_out"

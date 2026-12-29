@@ -17,7 +17,7 @@
 #
 
 param(
-    [string]$Version = '3.0.0',
+    [string]$Version = '3.0.1',
     [switch]$NoBootstrap
 )
 

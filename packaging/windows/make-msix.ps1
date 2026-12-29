@@ -24,7 +24,7 @@
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # repo root
-$version = '3.0.0'
+$version = '3.0.1'
 
 # 1. stage the package layout
 $stage = Join-Path $PSScriptRoot 'stage'
