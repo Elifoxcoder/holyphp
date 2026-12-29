@@ -1,17 +1,18 @@
 # HolyPHP — Windows installer (MSIX)
 
-Ships **the compiler only**: `hphp.exe` with runtime + stdlib embedded. No gcc,
-and six libraries (`ui`, `websocket`, `async`, `thread`, `html`, `ide`)
-are already embedded — extras come from the public registry:
-`hphp pkg install <name>`.
+Ships **the self-contained compiler**: `hphp.exe` with the built-in PE32+ linker,
+pure-HolyPHP zero-`msvcrt` runtime, and bundled core libraries (`async`, `cli`,
+`dotenv`, `html`, `http`, `ide`, `mail`, `testing`, `thread`, `websocket`)
+already embedded. Zero GCC, MinGW, or external linker is required — extras come
+from the public registry: `hphp pkg install <name>`.
 
 ## Build
 
 ```powershell
-bash scripts/build.sh                                # -> hphp.exe at repo root
-powershell -File packaging/windows/make-msix.ps1     # -> packaging/windows/out/HolyPHP-1.0.2-x64.msix
+bash scripts/build-selfhost-win64.sh                 # -> build/hphp-standalone.exe
+powershell -File packaging/windows/make-msix.ps1     # -> packaging/windows/out/HolyPHP-3.0.0-x64.msix
 powershell -File packaging/windows/sign-msix.ps1     # sign with the HolyPHP dev cert
-powershell -File packaging/windows/make-exe.ps1      # -> packaging/windows/out/HolyPHP-1.0.2-x64-setup.exe
+powershell -File packaging/windows/make-exe.ps1      # -> packaging/windows/out/HolyPHP-3.0.0-x64-setup.exe
 ```
 
 `make-exe.ps1` builds the standard setup.exe with [Inno Setup](https://jrsoftware.org/isinfo.php).
@@ -22,10 +23,9 @@ Pass `-NoBootstrap` to require an existing installation instead.
 
 The setup.exe is a normal Windows installer: welcome page, install-folder
 choice (default `%LOCALAPPDATA%\Programs\HolyPHP`), an "Add HolyPHP to your
-PATH" checkbox, a gcc note on the finish page when gcc is missing, and a
-proper uninstaller listed under **Apps & features**. A legacy
-`%LOCALAPPDATA%\HolyPHP` install from the old script wizard is offered for
-cleanup on first run.
+PATH" checkbox, and a proper uninstaller listed under **Apps & features**. A
+legacy `%LOCALAPPDATA%\HolyPHP` install from the old script wizard is offered
+for cleanup on first run. No GCC or MinGW is required.
 
 Needs the [Windows SDK](https://developer.microsoft.com/windows/downloads/windows-sdk/)
 (`makeappx` + `signtool`): `winget install Microsoft.WindowsSDK.10.0.18362`
@@ -56,10 +56,9 @@ Either way you get:
    freshly written exes on Windows (the compiler fights the same battle)
 3. appends that folder to the **user PATH** (`HKCU\Environment`) and broadcasts
    `WM_SETTINGCHANGE`, so new terminals see `hphp` immediately
-4. checks for `gcc` and, if missing, tells you how to get one
-   (`winget install MSYS2.MSYS2` / `choco install mingw`) — `hphp run/build`
-   shells out to gcc to compile your programs
-5. reports the bundled libraries: `ui`, `websocket`, `async`, `thread`, `html` and `ide`
+4. confirms the built-in PE32+ linker, zero-`msvcrt` runtime, and bundled
+   libraries (`async`, `cli`, `dotenv`, `html`, `http`, `ide`, `mail`,
+   `testing`, `thread`, `websocket`) — no GCC or MinGW required
 
 ## Uninstall
 

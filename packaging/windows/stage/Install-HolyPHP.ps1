@@ -1,4 +1,4 @@
-# Install-HolyPHP.ps1 -- HolyPHP MSIX install wizard.
+﻿# Install-HolyPHP.ps1 -- HolyPHP MSIX install wizard.
 #
 # Users run:  Install-HolyPHP.ps1        (the MSIX wizard route -- the
 # double-clickable setup.exe ships its own standard Inno Setup wizard and does
@@ -13,11 +13,10 @@
 #   2. copies the toolchain to %LOCALAPPDATA%\HolyPHP (no admin needed)
 #   3. adds it to the *user* PATH (HKCU\Environment, no admin)
 #   4. broadcasts WM_SETTINGCHANGE so new shells pick up the PATH
-#   5. checks for gcc (compiled programs need it) and prints how to get it
-#   6. confirms the bundled libraries
+#   5. confirms the built-in PE32+ linker, zero-msvcrt runtime, and bundled libraries
 #
-# The installer contains the toolchain and libraries embedded at build time;
-# gcc is separate and needed when HolyPHP compiles source programs.
+# Ships hphp.exe with built-in PE32+ linker, pure-HolyPHP zero-msvcrt runtime,
+# and bundled core libraries embedded — zero GCC, MinGW, or external linker required.
 
 [CmdletBinding()]
 param(
@@ -32,7 +31,7 @@ try { Start-Transcript -Path (Join-Path $env:TEMP 'holyphp-install.log') -Force 
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'HolyPHP'
 $ToolchainDir = Join-Path $PackageRoot 'hphp'
-$Version = '1.0.2'
+$Version = '3.0.0'
 
 function Write-Step($n, $msg)  { Write-Host "`n== [$n] $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)        { Write-Host "   OK  $msg" -ForegroundColor Green }
@@ -139,17 +138,9 @@ Write-Ok 'running shells notified (new terminals see it immediately)'
 # have come from a package layout (MSIX) that no longer exists
 Copy-Item -Force $PSCommandPath (Join-Path $InstallDir 'Uninstall-HolyPHP.ps1')
 
-Write-Step 4 'Checking for gcc (compiled programs need it at build time)'
-$gcc = Get-Command gcc -ErrorAction SilentlyContinue
-if ($gcc) { Write-Ok "found $($gcc.Source)" }
-else {
-    Write-Warn2 'gcc not found on PATH'
-    Write-Info '  hphp itself runs fine, but `hphp build/run` shells out to gcc.'
-    Write-Info '  install one of:  winget install MSYS2.MSYS2   |   choco install mingw'
-}
-
-Write-Step 5 'Libraries'
-Write-Info 'Bundled: ui, websocket, async, thread, html and ide.'
+Write-Step 4 'Libraries'
+Write-Ok 'Built-in PE32+ linker & pure-HolyPHP runtime (no GCC or MinGW required)'
+Write-Info 'Bundled: async, cli, dotenv, html, http, ide, mail, testing, thread, websocket.'
 
 Write-Host ''
 Write-Host 'HolyPHP installed.' -ForegroundColor Green

@@ -14,8 +14,8 @@
 # Layout inside the package:
 #   AppxManifest.xml
 #   hphp/hphp.exe            <- the whole toolchain, runtime embedded
-#   Install-HolyPHP.ps1      <- the wizard (gcc check + pkg hints; PATH is
-#                               handled by the manifest's appExecutionAlias)
+#   Install-HolyPHP.ps1      <- the wizard (PATH is handled by the manifest's
+#                               appExecutionAlias; zero GCC/MinGW required)
 #   assets/icon.png
 #
 # The libraries are compiled into hphp.exe itself (lib/<name>/), so the
@@ -24,17 +24,18 @@
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # repo root
-$version = '1.0.2'
+$version = '3.0.0'
 
 # 1. stage the package layout
 $stage = Join-Path $PSScriptRoot 'stage'
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force -Path "$stage\hphp", "$stage\assets" | Out-Null
 
-if (-not (Test-Path "$root\hphp.exe")) {
-    Write-Error 'no hphp.exe at repo root -- run: bash scripts/build.sh'
+$srcExe = @("$root\build\hphp-standalone.exe", "$root\hphp.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $srcExe) {
+    Write-Error 'no build\hphp-standalone.exe or hphp.exe found -- run: bash scripts/build-selfhost-win64.sh'
 }
-Copy-Item "$root\hphp.exe" "$stage\hphp\hphp.exe"
+Copy-Item $srcExe "$stage\hphp\hphp.exe"
 Copy-Item "$PSScriptRoot\AppxManifest.xml" $stage
 Copy-Item "$PSScriptRoot\Install-HolyPHP.ps1" $stage
 if (Test-Path "$PSScriptRoot\assets\icon.png") {

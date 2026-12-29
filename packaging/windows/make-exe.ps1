@@ -17,7 +17,7 @@
 #
 
 param(
-    [string]$Version = '1.0.2',
+    [string]$Version = '3.0.0',
     [switch]$NoBootstrap
 )
 
@@ -34,21 +34,27 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 # after the first silently packaged a STALE hphp.exe -- the installer shipped
 # whatever the stage dir happened to hold, not what was just compiled.
 $toolchain = Join-Path $stage 'hphp\hphp.exe'
-if (-not (Test-Path (Join-Path $root 'hphp.exe'))) {
-    Write-Host 'hphp.exe not found -- building it first (bash scripts/build.sh)'
+$srcCandidates = @(
+    (Join-Path $root 'build\hphp-standalone.exe'),
+    (Join-Path $root 'hphp.exe')
+)
+$srcExe = $srcCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $srcExe) {
+    Write-Host 'hphp-standalone.exe / hphp.exe not found -- building it first (bash scripts/build-selfhost-win64.sh)'
     Push-Location $root
-    try { bash scripts/build.sh } finally { Pop-Location }
-    if (-not (Test-Path (Join-Path $root 'hphp.exe'))) {
-        throw 'build did not produce hphp.exe at the repo root'
+    try { bash scripts/build-selfhost-win64.sh } finally { Pop-Location }
+    $srcExe = Join-Path $root 'build\hphp-standalone.exe'
+    if (-not (Test-Path $srcExe)) {
+        throw 'build did not produce build\hphp-standalone.exe'
     }
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $stage 'hphp') | Out-Null
-Write-Host 'staging hphp.exe from repo root'
-Copy-Item -Force (Join-Path $root 'hphp.exe') $toolchain
+Write-Host "staging hphp.exe from $srcExe"
+Copy-Item -Force $srcExe $toolchain
 
 # Guard against exactly the regression above: the staged payload must match
 # the freshly built compiler, otherwise the installer embeds a stale binary.
-$builtHash  = (Get-FileHash (Join-Path $root 'hphp.exe') -Algorithm SHA256).Hash
+$builtHash  = (Get-FileHash $srcExe -Algorithm SHA256).Hash
 $stagedHash = (Get-FileHash $toolchain -Algorithm SHA256).Hash
 if ($builtHash -ne $stagedHash) {
     throw "staged hphp.exe does not match the build ($stagedHash != $builtHash)"

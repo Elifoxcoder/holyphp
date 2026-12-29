@@ -7,8 +7,8 @@
 ; Build (make-exe.ps1 does this for you):
 ;   iscc /DAppVersion=1.0.2 packaging\windows\holyphp.iss
 ;
-; Ships the compiler only: hphp.exe with runtime + bundled libraries embedded.
-; GCC remains a separate build dependency for HolyPHP source programs.
+; Ships hphp.exe with built-in PE32+ linker, pure-HolyPHP zero-msvcrt runtime,
+; and bundled core libraries embedded — zero GCC, MinGW, or external linker required.
 
 #ifndef AppVersion
   #define AppVersion "3.0.0"
@@ -42,9 +42,6 @@ Source: "stage\hphp\hphp.exe"; DestDir: "{app}"; Flags: ignoreversion
 [Code]
 const
   EnvironmentKey = 'Environment';
-
-var
-  GccMissing: Boolean;
 
 function GetUserPath: string;
 begin
@@ -138,20 +135,14 @@ begin
            'Your antivirus may have quarantined it -- whitelist the install' + #13#10 +
            'folder, then run "hphp version" to verify.', mbError, MB_OK);
   end;
-
-  GccMissing := (not Exec(ExpandConstant('{cmd}'), '/C where gcc >nul 2>nul', '',
-                  SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0);
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = wpFinished then begin
     WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 +
-      'Bundled libraries: ui, websocket, async, thread, html and ide.';
-    if GccMissing then
-      WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 +
-        'Note: gcc was not found. hphp runs fine, but "hphp build/run" needs it' + #13#10 +
-        'to compile programs:  winget install MSYS2.MSYS2   (or: choco install mingw)';
+      'Built-in PE32+ linker & zero-msvcrt runtime (no GCC/MinGW required).' + #13#10 +
+      'Bundled libraries: async, cli, dotenv, html, http, ide, mail, testing, thread, websocket.';
   end;
 end;
 

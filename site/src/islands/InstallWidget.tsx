@@ -23,6 +23,12 @@ const COMMANDS = {
       note: 'Portable Windows x64 binary with built-in PE32+ linker & zero-msvcrt runtime — zero MinGW, zero GCC, zero external linker required.',
       url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/hphp-windows-x86_64.exe',
     },
+    setup: {
+      label: '.exe setup',
+      cmd: 'curl.exe -LO https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/HolyPHP-3.0.0-x64-setup.exe',
+      note: 'Windows x64 installer with PATH setup and uninstaller — built-in PE32+ linker & zero-msvcrt runtime (zero MinGW/GCC required).',
+      url: 'https://github.com/Elifoxcoder/holyphp/releases/download/v3.0.0/HolyPHP-3.0.0-x64-setup.exe',
+    },
     winget: {
       label: 'winget',
       cmd: 'winget install hphp',

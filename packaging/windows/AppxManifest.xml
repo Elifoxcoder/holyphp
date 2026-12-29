@@ -2,11 +2,9 @@
 <!--
   HolyPHP MSIX manifest.
 
-  The package carries the self-contained `hphp` compiler (runtime + stdlib
-  embedded). No gcc, no libraries — the `ui`/`websocket` libraries are not
-  included; users get them through the package manager
-  (`hphp pkg install holyui`, ...). Compiled programs need a local gcc at *build*
-  time; the wizard warns if none is found.
+  The package carries the self-contained `hphp` compiler (built-in PE32+ linker,
+  pure-HolyPHP zero-msvcrt runtime, and bundled core libraries embedded). Zero
+  GCC, MinGW, or external linker is required.
 
   "Adds it to PATH" is handled the MSIX-native way: the uap3 appExecutionAlias
   below makes Windows surface `hphp.exe` in
@@ -25,7 +23,7 @@
   <Identity
       Name="HolyPHP.HolyPHP"
       Publisher="CN=HolyPHP"
-      Version="1.0.2.0"
+      Version="3.0.0.0"
       ProcessorArchitecture="x64" />
 
   <Properties>
