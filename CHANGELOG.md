@@ -9,6 +9,13 @@ behaves differently, what they have to change.
 
 ## Unreleased
 
+## 3.0.2 — 2026-12-29
+
+- **Full `Exception` Subclass Inheritance:**
+  - Lazily synthesizes the built-in `__HphpExceptionBase` base class whenever a program declares `class Sub extends Exception`, providing `$message`, `$code`, `__construct(string $message = "", int $code = 0)`, `getMessage(): string`, and `getCode(): int` out of the box (including empty subclasses, multi-level hierarchies, `parent::__construct(...)`, and custom method overrides).
+  - Updated `Exception::getMessage()` / `Exception::getCode()` lowering to dispatch polymorphically on `__HphpExceptionBase` instances (calling `_virt` on overrides) and fall back cleanly for plain/unthrown `new Exception(...)` values.
+  - Zero code size overhead for programs that do not extend `Exception`.
+
 ## 3.0.1 — 2026-12-29
 
 - **Pure-HolyPHP UDP DNS Resolver (`hphp pkg search`):**

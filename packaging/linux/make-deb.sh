@@ -19,7 +19,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."          # repo root
 
-VERSION=3.0.1
+VERSION=3.0.2
 STAGE=build/holyphp-deb-stage
 OUT=packaging/linux/out/holyphp_${VERSION}_amd64.deb
 

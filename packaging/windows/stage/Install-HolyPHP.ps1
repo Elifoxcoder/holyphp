@@ -31,7 +31,7 @@ try { Start-Transcript -Path (Join-Path $env:TEMP 'holyphp-install.log') -Force 
 
 $InstallDir = Join-Path $env:LOCALAPPDATA 'HolyPHP'
 $ToolchainDir = Join-Path $PackageRoot 'hphp'
-$Version = '3.0.1'
+$Version = '3.0.2'
 
 function Write-Step($n, $msg)  { Write-Host "`n== [$n] $msg" -ForegroundColor Cyan }
 function Write-Ok($msg)        { Write-Host "   OK  $msg" -ForegroundColor Green }

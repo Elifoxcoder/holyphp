@@ -35,7 +35,7 @@ Website, language guide, built-in reference, and online playground: **[hphp.ch](
 
 | Platform | How | External compiler required? |
 |---|---|---|
-| **Linux x86-64** | Standalone `hphp-linux-x86_64` or `.deb` (`sudo apt install ./holyphp_3.0.1_amd64.deb`) from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) | **No** — built-in ELF64 linker & pure-HolyPHP zero-`libc` runtime (zero GCC, zero `binutils`, zero `libc6-dev`) |
+| **Linux x86-64** | Standalone `hphp-linux-x86_64` or `.deb` (`sudo apt install ./holyphp_3.0.2_amd64.deb`) from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) | **No** — built-in ELF64 linker & pure-HolyPHP zero-`libc` runtime (zero GCC, zero `binutils`, zero `libc6-dev`) |
 | **Windows x64** | Standalone `hphp-windows-x86_64.exe` from [Releases](https://github.com/Elifoxcoder/holyphp/releases/latest) (no admin rights required) | **No** — built-in PE32+ linker & pure-HolyPHP zero-`msvcrt` runtime (zero MinGW, zero GCC, zero external linker) |
 
 ---

@@ -11,7 +11,7 @@
 ; and bundled core libraries embedded — zero GCC, MinGW, or external linker required.
 
 #ifndef AppVersion
-  #define AppVersion "3.0.1"
+  #define AppVersion "3.0.2"
 #endif
 
 [Setup]

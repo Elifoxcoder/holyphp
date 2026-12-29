@@ -10,9 +10,9 @@ from the public registry: `hphp pkg install <name>`.
 
 ```powershell
 bash scripts/build-selfhost-win64.sh                 # -> build/hphp-standalone.exe
-powershell -File packaging/windows/make-msix.ps1     # -> packaging/windows/out/HolyPHP-3.0.1-x64.msix
+powershell -File packaging/windows/make-msix.ps1     # -> packaging/windows/out/HolyPHP-3.0.2-x64.msix
 powershell -File packaging/windows/sign-msix.ps1     # sign with the HolyPHP dev cert
-powershell -File packaging/windows/make-exe.ps1      # -> packaging/windows/out/HolyPHP-3.0.1-x64-setup.exe
+powershell -File packaging/windows/make-exe.ps1      # -> packaging/windows/out/HolyPHP-3.0.2-x64-setup.exe
 ```
 
 `make-exe.ps1` builds the standard setup.exe with [Inno Setup](https://jrsoftware.org/isinfo.php).
